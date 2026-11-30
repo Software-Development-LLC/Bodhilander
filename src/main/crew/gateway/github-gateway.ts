@@ -132,8 +132,8 @@ function argvRefusal(argv: string[]): GhPlan | null {
   return null;
 }
 
-function readShapeRefusal(group: string, rest: string[]): GhPlan | null {
-  if (rest.some((a) => a === '--web' || (a === '-w' && group !== 'run'))) return { kind: 'refused', why: 'A run cannot open a browser.' };
+function readShapeRefusal(group: string, sub: string, rest: string[]): GhPlan | null {
+  if (rest.some((a) => a === '--web' || (a === '-w' && !(group === 'run' && sub === 'list')))) return { kind: 'refused', why: 'A run cannot open a browser.' };
   if (group !== 'search' && rest.some((a) => /:\/\/|github\.com/i.test(a))) return { kind: 'refused', why: 'Name the issue or PR by number, not by URL.' };
   return null;
 }
@@ -145,7 +145,7 @@ export function planGh(argv: string[], repos: readonly string[]): GhPlan {
   if (group === 'api') return planApi(argv.slice(1), repos);
   if (!group || !(group in READS)) return { kind: 'write' };
   if (!sub || !READS[group].includes(sub)) return { kind: 'write' };
-  const shape = readShapeRefusal(group, rest);
+  const shape = readShapeRefusal(group, sub, rest);
   if (shape) return shape;
   const named = flagValues(rest, REPO_FLAGS);
   if (named.length > 1) return { kind: 'refused', why: 'Name one repo with -R.' };

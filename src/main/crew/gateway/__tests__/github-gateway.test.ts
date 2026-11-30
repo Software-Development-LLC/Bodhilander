@@ -51,6 +51,7 @@ describe('planGh', () => {
     expect(planGh(['pr', 'view', 'feat/login', '-R', 'acme/app'], REPOS).kind).toBe('read');
     expect(planGh(['issue', 'list', '-l', 'needs/triage'], REPOS).kind).toBe('read');
     expect(planGh(['run', 'list', '-w', 'ci.yml'], REPOS).kind).toBe('read');
+    expect(planGh(['run', 'view', '123', '-w'], REPOS).kind).toBe('refused');
     expect(planGh(['issue', 'view', '1', '-w'], REPOS).kind).toBe('refused');
   });
 
