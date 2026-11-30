@@ -248,6 +248,11 @@ export class RunLoop {
       child.write(prepared.input);
     } catch (err) {
       log.warn('[Crew] could not start a run', err);
+      try {
+        run.child?.kill('SIGKILL');
+      } catch (killErr) {
+        log.warn('[Crew] could not kill a run that failed to start', killErr);
+      }
       this.settle(run);
       return 'started';
     }

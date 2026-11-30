@@ -12,9 +12,11 @@ class FakeChild implements RunChild {
   readonly pid = 4242;
   input: string | null = null;
   signals: string[] = [];
+  writeThrows = false;
   private readonly lines: Record<string, ((l: string) => void)[]> = {};
   private closers: (() => void)[] = [];
   write(input: string) {
+    if (this.writeThrows) throw new Error('stdin gone');
     this.input = input;
   }
   onLine(stream: 'stdout' | 'stderr', cb: (line: string) => void) {
@@ -44,7 +46,7 @@ class FakeChild implements RunChild {
 function setup(opts: {
   maxRuns?: number; leased?: boolean; prepare?: (job: CrewJob) => Promise<Prepared>; replyThrows?: string; finishedThrows?: boolean;
   waitingOnCard?: (jobId: string) => boolean; onSettled?: (jobId: string, outcome: string) => void;
-  onHeld?: (hireId: string, hold: string) => void;
+  onHeld?: (hireId: string, hold: string) => void; writeThrows?: boolean;
 } = {}) {
   const { raw, db } = crewDb();
   const children: FakeChild[] = [];
@@ -65,6 +67,7 @@ function setup(opts: {
     prepare: opts.prepare ?? (async (job) => prepared(job)),
     spawn: () => {
       const c = new FakeChild();
+      c.writeThrows = opts.writeThrows ?? false;
       children.push(c);
       return c;
     },
@@ -203,6 +206,14 @@ describe('run loop', () => {
     expect(t.state(1).state).toBe('done');
     expect(t.replies).toEqual([[uuid(1), 'all good']]);
     expect(t.signedOut).toEqual([]);
+  });
+
+  test('a child whose stdin write throws is killed, not left running', async () => {
+    const t = setup({ writeThrows: true });
+    t.job(1);
+    await t.loop.tick();
+    expect(t.children[0].signals).toEqual(['SIGKILL']);
+    expect(t.loop.running()).toEqual([]);
   });
 
   test('a usage-limit rejection requeues without spending the attempt, posts nothing, and records the reset for the account', async () => {
