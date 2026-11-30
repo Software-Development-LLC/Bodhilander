@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from 'bun:test';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 
-const { RunLoop, ERROR_REPLY, threadKeyFor } = await import('../loop');
+const { RunLoop, ERROR_REPLY, threadKeyFor, spawnRun } = await import('../loop');
 import type { CrewJob, FinishedRun, Prepared, PreparedRun, RunChild } from '../loop';
 import { usageRecordFor } from '../../usage-report';
 import { RunSlots } from '../slots';
@@ -436,5 +436,25 @@ describe('parking', () => {
       expect(Object.keys(r).sort()).toEqual(['accountUuid', 'cacheCreationTokens', 'cacheReadTokens', 'durationMs', 'inputTokens', 'model', 'outputTokens', 'requestedBy', 'runId', 'startedAt', 'windows', 'windowsReadAt']);
       expect(JSON.stringify(r)).not.toMatch(/cost|usd|price/i);
     }
+  });
+});
+
+describe('spawnRun', () => {
+  test('a child that exits without reading its prompt or token does not raise in main', async () => {
+    const raised: unknown[] = [];
+    const onUncaught = (err: unknown) => raised.push(err);
+    process.on('uncaughtException', onUncaught);
+    try {
+      const child = spawnRun({
+        command: '/bin/sh', args: ['-c', 'exec 0<&- 3>&-; exit 0'], cwd: '/', env: { PATH: '/usr/bin:/bin' }, input: 'x'.repeat(4 * 1024 * 1024), accountId: 'a', sessionId: null, token: 'tok',
+      });
+      const closed = new Promise<void>((resolve) => child.onClose(resolve));
+      child.write('x'.repeat(4 * 1024 * 1024));
+      await closed;
+      await new Promise((r) => setTimeout(r, 100));
+    } finally {
+      process.off('uncaughtException', onUncaught);
+    }
+    expect(raised).toEqual([]);
   });
 });

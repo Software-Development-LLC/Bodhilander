@@ -445,8 +445,10 @@ export function spawnRun(run: PreparedRun): RunChild {
     env: run.env,
     stdio: ['pipe', 'pipe', 'pipe', run.token === null ? 'ignore' : 'pipe'],
   });
+  child.stdin?.on('error', () => undefined);
   if (run.token !== null) {
     const fd3 = child.stdio[3] as NodeJS.WritableStream | null;
+    fd3?.on('error', () => undefined);
     fd3?.end(`${run.token}\n`);
   }
   const lines = (stream: NodeJS.ReadableStream | null, cb: (line: string) => void) => {
