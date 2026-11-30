@@ -57,8 +57,11 @@ function v4Public(b: number[]): boolean {
   if (x === 169 && y === 254) return false;
   if (x === 172 && y >= 16 && y < 32) return false;
   if (x === 192 && y === 168) return false;
-  if (x === 192 && y === 0 && b[2] === 0) return false;
+  if (x === 192 && y === 0 && (b[2] === 0 || b[2] === 2)) return false;
+  if (x === 192 && y === 88 && b[2] === 99) return false;
   if (x === 198 && (y === 18 || y === 19)) return false;
+  if (x === 198 && y === 51 && b[2] === 100) return false;
+  if (x === 203 && y === 0 && b[2] === 113) return false;
   return true;
 }
 
