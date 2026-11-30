@@ -656,6 +656,17 @@ export class HubClient extends EventEmitter {
     return true;
   }
 
+  /** A card goes out only once its inbox log row is written with it. */
+  private queueCard(frame: CardRaiseFrame, meta: { hireId: string; epoch: number; jobId?: string }): boolean {
+    const queued = this.deps.db.transaction(() => {
+      if (!this.outbox.enqueue(frame, meta)) return false;
+      recordCardRaise(this.deps.db, frame, this.clocks.wall());
+      return true;
+    })();
+    if (queued && this.phase === 'open') this.outbox.sendNow(frame.id, this.sender, this.clocks.wall());
+    return queued;
+  }
+
   /** Ask the Hub for one object's body; it lands in the cache with a later 'synced'. */
   fetchObject(ref: SyncRef): void {
     this.sendPull(this.sync.fetch(ref, this.clocks.wall()));
@@ -686,9 +697,7 @@ export class HubClient extends EventEmitter {
     const stamp = this.fence.stampFor(jobId);
     if (!stamp) return false;
     const frame: CardRaiseFrame = { type: 'card_raise', ...raise, hireId: stamp.hireId, epoch: stamp.epoch };
-    const queued = this.queue(frame, { hireId: stamp.hireId, epoch: stamp.epoch, jobId });
-    if (queued) recordCardRaise(this.deps.db, frame, this.clocks.wall());
-    return queued;
+    return this.queueCard(frame, { hireId: stamp.hireId, epoch: stamp.epoch, jobId });
   }
 
   /** Queue a run's note write, stamped with its job's epoch. False when fenced or gone. */
@@ -704,9 +713,7 @@ export class HubClient extends EventEmitter {
     const epoch = this.fence.known(hireId);
     if (epoch === null) return null;
     const frame: CardRaiseFrame = { type: 'card_raise', id: this.newId(), hireId, epoch, kind: 'move', tainted: false, payload };
-    if (!this.queue(frame, { hireId, epoch })) return null;
-    recordCardRaise(this.deps.db, frame, this.clocks.wall());
-    return frame.id;
+    return this.queueCard(frame, { hireId, epoch }) ? frame.id : null;
   }
 
   sendUnlink(machineId: string): boolean {

@@ -990,6 +990,16 @@ describe('HubClient cards and tokens', () => {
     expect(t.client.sendCard(uuid(99), { id: uuid(22), kind: 'permission', tainted: false, payload: { tool: 'Bash', summary: 's' } })).toBe(false);
   });
 
+  test('a card raise whose inbox log cannot be written is neither queued nor sent', () => {
+    const t = setup();
+    t.online();
+    t.sock().hub(deliver(1, 1));
+    t.raw.run(`DROP TABLE crew_card_log`);
+    expect(() => t.client.sendCard(uuid(1), { id: uuid(20), kind: 'permission', tainted: false, payload: { tool: 'Bash', summary: 's' } })).toThrow();
+    expect(t.sock().sent.filter((f) => f.type === 'card_raise')).toEqual([]);
+    expect(t.raw.query(`SELECT id FROM crew_outbox_local WHERE id = ?`).all(uuid(20))).toEqual([]);
+  });
+
   test('the inbox log follows a raise: sending, waiting once acked, decided on its decision, gone when refused', () => {
     const t = setup();
     t.online();
