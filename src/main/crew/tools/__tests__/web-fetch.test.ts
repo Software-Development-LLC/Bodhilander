@@ -92,6 +92,11 @@ describe('web_fetch', () => {
     const hangs: FetchTransport = { lookup: async () => [PUBLIC], get: (_u, _a, _m, signal) => new Promise((_r, reject) => signal.addEventListener('abort', () => reject(new Error('aborted')))) };
     expect(await fetchPage('https://example.com/', false, [], hangs, 20)).toEqual({ ok: false, reason: 'The fetch took over 20 seconds.' });
   });
+
+  test('a lookup that never answers still times out', async () => {
+    const stalls: FetchTransport = { lookup: () => new Promise(() => {}), get: async () => ({ status: 200, location: null, contentType: 'text/plain', body: Buffer.from('x') }) };
+    expect(await fetchPage('https://example.com/', false, [], stalls, 20)).toEqual({ ok: false, reason: 'The fetch took over 20 seconds.' });
+  });
 });
 
 describe('web_fetch tool', () => {

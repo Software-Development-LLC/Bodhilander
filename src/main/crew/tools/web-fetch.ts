@@ -98,9 +98,18 @@ function urlProblem(u: URL): string | null {
 
 const listed = (host: string, hosts: readonly string[]): boolean => hosts.some((h) => h.toLowerCase() === host);
 
-async function checkedAddress(u: URL, transport: FetchTransport): Promise<string | null> {
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(new Error('aborted'));
+    const onAbort = () => reject(new Error('aborted'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
+async function checkedAddress(u: URL, transport: FetchTransport, signal: AbortSignal): Promise<string | null> {
   const host = hostOf(u);
-  const addresses = net.isIP(host) ? [host] : await transport.lookup(host);
+  const addresses = net.isIP(host) ? [host] : await untilAborted(transport.lookup(host), signal);
   if (addresses.length === 0 || !addresses.every(addressAllowed)) return null;
   return addresses[0];
 }
@@ -141,7 +150,7 @@ export async function fetchPage(raw: unknown, tainted: boolean, fetchHosts: read
     for (let hop = 0; hop <= FETCH_MAX_REDIRECTS; hop++) {
       const problem = hostProblem(url, tainted, fetchHosts);
       if (problem) return { ok: false, reason: problem };
-      const address = await checkedAddress(url, transport);
+      const address = await checkedAddress(url, transport, controller.signal);
       if (!address) return { ok: false, reason: `${hostOf(url)} is not a public address.` };
       const res = await transport.get(url, address, FETCH_MAX_BYTES, controller.signal);
       if (!REDIRECTS.has(res.status)) return pageResult(url, res);
