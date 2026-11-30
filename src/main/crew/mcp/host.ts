@@ -124,7 +124,9 @@ export class McpHost {
   }
 
   listen(): Promise<void> {
-    fs.mkdirSync(path.dirname(this.socketPath), { recursive: true, mode: 0o700 });
+    const dir = path.dirname(this.socketPath);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (process.platform !== 'win32') fs.chmodSync(dir, 0o700);
     fs.rmSync(this.socketPath, { force: true });
     const server = net.createServer((conn) => this.serve(conn));
     this.server = server;

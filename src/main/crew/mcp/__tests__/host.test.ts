@@ -108,6 +108,19 @@ describe('MCP host', () => {
     expect(fs.statSync(host.socketPath).mode & 0o777).toBe(0o600);
   });
 
+  posixOnly('a socket directory that already exists is made 0700 before listening', async () => {
+    const { db } = crewDb();
+    const dir = fs.mkdtempSync(path.join('/tmp', 'crh-'));
+    dirs.push(dir);
+    const crew = path.join(dir, 'crew');
+    fs.mkdirSync(crew, { mode: 0o755 });
+    fs.chmodSync(crew, 0o755);
+    const host = new McpHost(db, path.join(crew, 'm.sock'));
+    hosts.push(host);
+    await host.listen();
+    expect(fs.statSync(crew).mode & 0o777).toBe(0o700);
+  });
+
   posixOnly('a failed listen is not kept: the next ready() listens again', async () => {
     const { db } = crewDb();
     const dir = fs.mkdtempSync(path.join('/tmp', 'crh-'));
