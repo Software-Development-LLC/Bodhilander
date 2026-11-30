@@ -130,6 +130,16 @@ describe('approve broker', () => {
     expect(t.raised).toHaveLength(2);
   });
 
+  test('an approval after a park is spent only by the run it resumes, never by a later job on the thread', async () => {
+    const t = setup();
+    const first = t.broker.ask(RUN, ASK);
+    t.timers[0]();
+    await first;
+    t.broker.decide(t.decision(uuid(101), 'approved'));
+    void t.broker.ask({ ...RUN, jobId: uuid(300) }, ASK);
+    expect(t.raised).toHaveLength(2);
+  });
+
   test('a denied decision after a park grants nothing', async () => {
     const t = setup();
     const first = t.broker.ask(RUN, ASK);

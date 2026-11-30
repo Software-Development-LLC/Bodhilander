@@ -109,15 +109,15 @@ export class ApproveBroker {
     };
   }
 
-  /** An approval decided after a park is spent once, on the same call when the resumed run repeats it. */
+  /** An approval decided after a park is spent once, on the same call, by the card job that resumes it. */
   private takeGrant(run: ApproveRun, hash: string): boolean {
     const used = this.deps.db
       .prepare(
         `UPDATE crew_card SET state = 'used' WHERE raise_id = (
-           SELECT raise_id FROM crew_card WHERE hire_id = ? AND thread_key = ? AND input_hash = ? AND state = 'decided' AND decision = 'approved'
+           SELECT raise_id FROM crew_card WHERE hire_id = ? AND thread_key = ? AND input_hash = ? AND decision_job_id = ? AND state = 'decided' AND decision = 'approved'
            ORDER BY created_at LIMIT 1)`,
       )
-      .run(run.hireId, run.threadKey, hash);
+      .run(run.hireId, run.threadKey, hash, run.jobId);
     return used.changes > 0;
   }
 
