@@ -142,7 +142,7 @@ function forgetTaintedSession(db: Database.Database, hireId: string, threadKey: 
   })();
 }
 
-/** The thread's session resumed, or a fresh one carrying the last turns when it can't be. */
+/** The thread's session resumed, or a fresh one carrying the last turns when it can't be. A card decision resumes a tainted session, mark and all. */
 export function chooseSession(db: Database.Database, job: CrewJob, threadKey: string, now: number, timeZone: string | null, accountId: string): { sessionId: string | null; input: string } {
   const thread = db.prepare(`SELECT session_id, account_id, updated_at FROM crew_thread WHERE hire_id = ? AND thread_key = ?`).get(job.hireId, threadKey) as
     | { session_id: string | null; account_id: string | null; updated_at: string | null }
@@ -153,7 +153,7 @@ export function chooseSession(db: Database.Database, job: CrewJob, threadKey: st
       sessionId: thread?.session_id ?? null,
       contextTokens: null,
       lastRunAt: Number.isNaN(lastRunAt) ? null : lastRunAt,
-      tainted: isTainted(db, job.hireId, threadKey),
+      tainted: job.kind !== 'card' && isTainted(db, job.hireId, threadKey),
       moved: false,
       otherAccount: !!thread?.account_id && thread.account_id !== accountId,
     },

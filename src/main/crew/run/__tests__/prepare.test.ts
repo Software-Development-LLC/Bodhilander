@@ -165,6 +165,16 @@ describe('preparing a run', () => {
     expect(t.raw.query(`SELECT session_id FROM crew_thread`).get()).toEqual({ session_id: null });
   });
 
+  test('a card decision on a tainted thread resumes the parked session, and the thread stays tainted', async () => {
+    const t = setup();
+    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 'parked-sess', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
+    markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
+    const p = (await prepareRun(t.deps, job({ kind: 'card', text: 'The owner approved the Bash call you asked about. Carry on from where you stopped.' }), 'chat:owner', 'run-1')) as PreparedRun;
+    expect(p.sessionId).toBe('parked-sess');
+    expect(p.args).toContain('--resume');
+    expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
+  });
+
   test('a token-mode hold leaves a tainted thread marked', async () => {
     const t = setup({ ships: true });
     t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 'old', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
