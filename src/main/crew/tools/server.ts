@@ -8,7 +8,7 @@ import type Database from 'better-sqlite3';
 import { writeAudit } from '../audit';
 import { textResult, type McpServerHandler, type McpTool } from '../mcp/host';
 import { NOTE_MAX_CHARS, cachedNote, parseNotePath, snapshotShared } from '../notes';
-import { MAX_SKILL_BYTES, MAX_TEXT, type CardRaiseFrame, type NoteWriteFrame, type RunScope, type SendFrame, type SkillFile, type Unstamped } from '../protocol';
+import { MAX_FRAME_BYTES, MAX_SKILL_BYTES, MAX_TEXT, type CardRaiseFrame, type NoteWriteFrame, type RunScope, type SendFrame, type SkillFile, type Unstamped } from '../protocol';
 import type { FileAnswer, FileInput } from '../hub-client';
 import { isTainted, markTainted, wrapUntrusted } from '../taint';
 import { checkAndRead, type FileAccess, type FileCheckHooks } from './send-file';
@@ -16,6 +16,7 @@ import { fetchPage, type FetchTransport } from './web-fetch';
 
 export const SKILL_PROPOSAL_MAX_BYTES = 1024 * 1024;
 export const BUILD_MESSAGE = 'Builds arrive in phase 2.';
+export const OVER_FRAME_MESSAGE = `This is too large to send to the Hub in one piece (${MAX_FRAME_BYTES / 1024} KB once encoded). Make it smaller.`;
 
 export interface ToolsJob {
   id: string;
@@ -108,6 +109,10 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
   const newId = deps.newId ?? randomUUID;
   const sharedAtStart = snapshotShared(deps.db, job.hireId);
   const tainted = () => isTainted(deps.db, job.hireId, threadKey);
+  /** The stamp is added later; the largest epoch stands in for it, so a frame that fits here still fits then. */
+  const fitsFrame = (type: string, body: object): boolean =>
+    Buffer.byteLength(JSON.stringify({ type, ...body, hireId: job.hireId, epoch: Number.MAX_SAFE_INTEGER }), 'utf8') <= MAX_FRAME_BYTES;
+
   const inbound = (): { inboundId?: string } => {
     const row = deps.db.prepare(`SELECT kind FROM crew_job WHERE id = ?`).get(job.id) as { kind: string } | undefined;
     return row?.kind === 'message' ? { inboundId: job.id } : {};
@@ -190,11 +195,15 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
     if (where.scope === 'shared' && tainted()) {
       const base = sharedAtStart.get(where.rest) ?? { rev: 0, content: '' };
       const payload = { path, rev: base.rev, baseContent: base.content, newContent: content };
-      const ok = deps.raiseCard(job.id, { id: newId(), kind: 'note_patch', tainted: true, payload, ...inbound() });
+      const raise: Unstamped<CardRaiseFrame> = { id: newId(), kind: 'note_patch', tainted: true, payload, ...inbound() };
+      if (!fitsFrame('card_raise', raise)) return textResult(OVER_FRAME_MESSAGE, true);
+      const ok = deps.raiseCard(job.id, raise);
       return ok ? textResult('Proposed. This run read untrusted content, so the owner decides before the note changes.') : textResult('The change could not be queued.', true);
     }
     const rev = cachedNote(deps.db, job.hireId, where)?.rev ?? 0;
-    const ok = deps.writeNote(job.id, { id: newId(), scope: job.scope, path, rev, content, deleted, ...inbound() });
+    const write: Unstamped<NoteWriteFrame> = { id: newId(), scope: job.scope, path, rev, content, deleted, ...inbound() };
+    if (!fitsFrame('note_write', write)) return textResult(OVER_FRAME_MESSAGE, true);
+    const ok = deps.writeNote(job.id, write);
     return ok ? textResult('Saved. The Hub applies it unless the note changed since this run read it.') : textResult('The note could not be queued.', true);
   };
 
@@ -213,7 +222,9 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
     if (bytes > SKILL_PROPOSAL_MAX_BYTES) return textResult('The proposal is over 1 MB.', true);
     const baseBundle = hireBundle(deps.db, job.hireId);
     if (!baseBundle) return textResult('This hire has no pinned skill bundle yet.', true);
-    const ok = deps.raiseCard(job.id, { id: newId(), kind: 'skill_change', tainted: tainted(), payload: { baseBundle, files }, ...inbound() });
+    const raise: Unstamped<CardRaiseFrame> = { id: newId(), kind: 'skill_change', tainted: tainted(), payload: { baseBundle, files }, ...inbound() };
+    if (!fitsFrame('card_raise', raise)) return textResult(OVER_FRAME_MESSAGE, true);
+    const ok = deps.raiseCard(job.id, raise);
     return ok ? textResult('Proposed. The owner decides in Teams; skills change only after that.') : textResult('The proposal could not be queued.', true);
   };
 

@@ -115,6 +115,21 @@ describe('Crew tools', () => {
     expect(t.cards[0][1]).toMatchObject({ kind: 'skill_change', tainted: false, payload: { baseBundle: BUNDLE, files: [{ path: 'triage/SKILL.md', content: '# new' }] } });
   });
 
+  test('a note or proposal too large for one Hub frame is refused with a plain reason and nothing is queued', async () => {
+    const t = setup();
+    const skill = await t.tools.call('skill_propose', { files: [{ path: 'a.md', content: 'x'.repeat(600_000) }] });
+    expect(skill.isError).toBe(true);
+    expect(skill.content[0].text).toContain('too large');
+    const note = await t.tools.call('note_write', { path: 'owner/big.md', content: '€'.repeat(90_000) });
+    expect(note.isError).toBe(true);
+    expect(note.content[0].text).toContain('too large');
+    markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
+    const patch = await t.tools.call('note_write', { path: 'shared/team.md', content: '€'.repeat(90_000) });
+    expect(patch.isError).toBe(true);
+    expect(t.cards).toEqual([]);
+    expect(t.notes).toEqual([]);
+  });
+
   test('skill_propose refuses paths outside the bundle and proposals over 1 MB', async () => {
     const t = setup();
     for (const p of ['../x', '/etc/passwd', 'a/../../b', 'a\\b', 'a//b', './a', '']) {
