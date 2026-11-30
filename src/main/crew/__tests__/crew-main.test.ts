@@ -34,6 +34,22 @@ mock.module('../hub-service', () => ({
   setCrewInterrupt: (fn: typeof interrupt) => (interrupt = fn),
   setCrewHubReplaced: (fn: typeof replaced) => (replaced = fn),
 }));
+const cleanup: string[] = [];
+const realReap = { ...(await import('../run/reap')) };
+const realSockets = { ...(await import('../run/sockets')) };
+const realWslReap = { ...(await import('../wsl-reap')) };
+mock.module('../run/reap', () => ({
+  ...realReap,
+  reapLeftoverRuns: (...a: Parameters<typeof realReap.reapLeftoverRuns>) => (cleanup.push('reap'), realReap.reapLeftoverRuns(...a)),
+}));
+mock.module('../run/sockets', () => ({
+  ...realSockets,
+  sweepRunDirs: (...a: Parameters<typeof realSockets.sweepRunDirs>) => (cleanup.push('sweep'), realSockets.sweepRunDirs(...a)),
+}));
+mock.module('../wsl-reap', () => ({
+  ...realWslReap,
+  takeLeftoverRuns: (...a: Parameters<typeof realWslReap.takeLeftoverRuns>) => (cleanup.push('take'), realWslReap.takeLeftoverRuns(...a)),
+}));
 
 const { startCrew, stopCrew } = await import('../crew-main');
 
@@ -83,6 +99,24 @@ describe('Crew in the main process', () => {
     expect(raw.query(`SELECT event FROM crew_audit WHERE event = 'held:setup'`).all()).toEqual([{ event: 'held:setup' }]);
     stopCrew();
   }));
+
+  test('on Windows startup only collects leftover WSL runs; elsewhere it reaps and sweeps', async () => {
+    raw.query(`DELETE FROM crew_run`).run();
+    raw.query(`INSERT INTO crew_run (id, job_id, hire_id, pid) VALUES ('r1', 'j1', ?, 900)`).run(HIRE);
+    cleanup.length = 0;
+    await onPlatform('win32', async () => {
+      startCrew();
+      stopCrew();
+    });
+    expect(cleanup).toEqual(['take']);
+    expect(raw.query(`SELECT outcome, pid FROM crew_run WHERE id = 'r1'`).get()).toEqual({ outcome: 'interrupted', pid: null });
+    cleanup.length = 0;
+    await onPlatform('linux', async () => {
+      startCrew();
+      stopCrew();
+    });
+    expect(cleanup).toEqual(['reap', 'sweep']);
+  });
 
   test('a replaced Hub client moves the runtime onto it', () => {
     startCrew();
