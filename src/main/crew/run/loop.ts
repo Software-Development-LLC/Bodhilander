@@ -362,7 +362,7 @@ export class RunLoop {
       this.finishAs(run, 'parked', { park: true });
     } else if (run.interrupted) {
       this.finishAs(run, 'interrupted', { requeue: true });
-    } else if (run.authFailed || (result?.is_error === true && isAuthFailure(resultText))) {
+    } else if ((run.authFailed && (!result || result.is_error === true)) || (result?.is_error === true && isAuthFailure(resultText))) {
       this.finishAs(run, 'signed-out', { requeue: true });
       if (run.prepared) this.deps.onSignedOut(run.job.hireId, run.prepared.accountId);
     } else {

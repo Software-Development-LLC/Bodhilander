@@ -194,6 +194,17 @@ describe('run loop', () => {
     expect(t.replies).toEqual([]);
   });
 
+  test('a successful result is kept even when a stray 401 line reached stderr', async () => {
+    const t = setup();
+    t.job(1);
+    await t.loop.tick();
+    t.children[0].err('fetch https://example.test returned 401 Unauthorized');
+    t.children[0].finish('all good');
+    expect(t.state(1).state).toBe('done');
+    expect(t.replies).toEqual([[uuid(1), 'all good']]);
+    expect(t.signedOut).toEqual([]);
+  });
+
   test('a usage-limit rejection requeues without spending the attempt, posts nothing, and records the reset for the account', async () => {
     const t = setup();
     t.job(1);
