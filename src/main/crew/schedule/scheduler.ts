@@ -200,11 +200,16 @@ export class RoutineScheduler {
     const text = due.late ? `${prompt}\n\nThis was due at ${zonedTime(due.at, when.tz)} and is running at ${zonedTime(new Date(now), when.tz)}.` : prompt;
     const dueAt = due.at.getTime();
     const jobId = derivedUuid(`routine:${row.routine_id}:${dueAt}`);
-    if (!this.insertJob({ jobId, row, epoch, requestedBy, text, dueAt, now })) return null;
-    this.deps.hub.sendRoutineFired(jobId, row.routine_id, dueAt, now);
+    try {
+      if (!this.insertJob({ jobId, row, epoch, requestedBy, text, dueAt, now })) return null;
+    } catch (err) {
+      this.complainOnce(`${jobId}:fire`, row.hire_id, 'routine-fire-failed', { routineId: row.routine_id, why: String(err) });
+      return null;
+    }
     return { routineId: row.routine_id, jobId, dueAt, late: due.late };
   }
 
+  /** The job, the routine's lastFired and the Hub's routine_fired are written together, or none of them is. */
   private insertJob(j: { jobId: string; row: Row; epoch: number; requestedBy: string; text: string; dueAt: number; now: number }): boolean {
     const db = this.deps.db;
     return db.transaction(() => {
@@ -217,7 +222,9 @@ export class RoutineScheduler {
       db.prepare(
         `UPDATE crew_routine_cache SET last_fired = ?, data = json_set(data, '$.lastFired', ?, '$.lastRun', ?) WHERE routine_id = ?`,
       ).run(String(j.dueAt), j.dueAt, j.now, j.row.routine_id);
-      return result.changes > 0;
+      if (result.changes === 0) return false;
+      this.deps.hub.sendRoutineFired(j.jobId, j.row.routine_id, j.dueAt, j.now);
+      return true;
     })();
   }
 }

@@ -11,7 +11,7 @@ const at = (date: string, hhmm: string) => zonedToUtc(date, hhmm, TZ).getTime();
 
 type Sent = { jobId: string; routineId: string; dueAt: number; startedAt: number };
 
-function setup(opts: { cron?: string; lastFired?: number | null; home?: string; state?: string; skewed?: boolean; lease?: boolean; owner?: boolean } = {}) {
+function setup(opts: { cron?: string; lastFired?: number | null; home?: string; state?: string; skewed?: boolean; lease?: boolean; owner?: boolean; failSends?: number } = {}) {
   const { db } = crewDb();
   const hire = { name: 'Fresh PO', homeMachineId: opts.home ?? MACHINE, state: opts.state ?? 'active', epoch: 3, ...(opts.owner === false ? {} : { ownerId: PERSON }) };
   db.prepare(`INSERT INTO crew_hire_cache (hire_id, rev, epoch, data) VALUES (?, 1, 3, ?)`).run(HIRE, JSON.stringify(hire));
@@ -19,13 +19,14 @@ function setup(opts: { cron?: string; lastFired?: number | null; home?: string; 
   db.prepare(`INSERT INTO crew_routine_cache (routine_id, hire_id, rev, data) VALUES (?, ?, 1, ?)`).run(ROUTINE, HIRE, JSON.stringify(body));
   const sent: Sent[] = [];
   const told: string[] = [];
-  const state = { skewed: opts.skewed ?? false, now: 0 };
+  const state = { skewed: opts.skewed ?? false, now: 0, failSends: opts.failSends ?? 0 };
   const hub: SchedulerHub = {
     routinesHeldForSkew: () => state.skewed,
     clockSkewMs: () => 3 * 3_600_000,
     canStart: () => opts.lease ?? true,
     knownEpoch: () => 3,
     sendRoutineFired: (jobId, routineId, dueAt, startedAt) => {
+      if ((state.failSends -= 1) >= 0) throw new Error('outbox write failed');
       sent.push({ jobId, routineId, dueAt, startedAt });
       return true;
     },
@@ -72,6 +73,16 @@ describe('RoutineScheduler', () => {
 
     s.state.now += 60_000;
     expect(s.scheduler.tick()).toEqual([]);
+    expect(jobs(s.db)).toHaveLength(1);
+  });
+
+  test('a firing whose routine_fired could not be queued is fired again on the next tick, once', () => {
+    const s = setup({ lastFired: at('2026-11-01', '08:00'), failSends: 1 });
+    s.state.now = at('2026-11-04', '09:42');
+    expect(s.scheduler.tick()).toEqual([]);
+    s.state.now += 60_000;
+    expect(s.scheduler.tick()).toHaveLength(1);
+    expect(s.sent).toHaveLength(1);
     expect(jobs(s.db)).toHaveLength(1);
   });
 
