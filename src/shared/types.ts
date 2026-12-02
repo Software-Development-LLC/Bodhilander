@@ -1143,6 +1143,9 @@ export interface CrewHireAccount {
   needs: 'sign-in' | 'crew-token' | null;
 }
 
+/** Repos the Hire picker offers; not ok when gh is missing or signed out, and the form takes typed names. */
+export type CrewHireRepos = { ok: true; repos: string[] } | { ok: false };
+
 /** hireId is set once the create was sent, even when the Hub has not answered yet. */
 export type CrewHireResult = CrewEditResult & { hireId?: string };
 

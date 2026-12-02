@@ -13,7 +13,7 @@ import type { EditInput } from './sync';
 
 export const MAX_HIRE_NAME = 64;
 export const MAX_HIRE_REPOS = 50;
-const REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
+export const REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 const PRINTABLE = /^[^\p{Cc}\p{Cf}]+$/u;
 
 export interface HireInput {
@@ -60,6 +60,22 @@ function needsOf(deps: AccountDeps, account: ClaudeAccount): CrewHireAccount['ne
   if (!ref.accountUuid || !ref.email) return 'sign-in';
   if (deps.signedIn(account)) return null;
   return deps.mode() === 'token' ? 'crew-token' : 'sign-in';
+}
+
+/**
+ * The login evidence `signedIn` reads. A Windows run signs in inside BodhiCrew, so there that
+ * login decides, and with Crew not started nothing counts; elsewhere the account's own login does.
+ */
+export async function loginEvidence(
+  accounts: ClaudeAccount[],
+  onWindows: boolean,
+  wsl: ((accountId: string) => Promise<boolean>) | null,
+  host: (account: ClaudeAccount) => boolean | undefined,
+): Promise<(account: ClaudeAccount) => boolean | undefined> {
+  if (!onWindows) return host;
+  const seen = new Map<string, boolean>();
+  await Promise.all(accounts.map(async (a) => seen.set(a.id, wsl ? await wsl(a.id).catch(() => false) : false)));
+  return (account) => seen.get(account.id) ?? false;
 }
 
 export function hireAccounts(deps: AccountDeps & Pick<HireDeps, 'accounts'>): CrewHireAccount[] {

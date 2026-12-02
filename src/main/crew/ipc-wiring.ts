@@ -2,20 +2,23 @@
 import { randomUUID } from 'crypto';
 import { app, safeStorage, shell } from 'electron';
 import log from 'electron-log';
-import type { CrewCardList, CrewEditResult, CrewHireAccount, CrewHireInput, CrewHireResult, CrewLinkView, CrewOfficeImportResult } from '../../shared/types';
+import type { CrewCardList, CrewEditResult, CrewHireAccount, CrewHireInput, CrewHireRepos, CrewHireResult, CrewLinkView, CrewOfficeImportResult } from '../../shared/types';
 import { getDatabase } from '../database';
 import { getAllAccounts } from '../repositories/accounts';
 import { getPreference } from '../repositories/preferences';
 import { accountRefFor, resolveAccountRef } from './account-ref';
 import { listCards } from './card-log';
-import { crewHomeDeps, crewRuntime } from './crew-main';
+import { crewHomeDeps, crewRuntime, crewWindowsLoggedIn } from './crew-main';
+import { runGh } from './gateway/github-gateway';
+import { hireRepoLister } from './hire-repos';
+import { ghPath } from '../run-engine/machine-config';
 import { cachedHire, makeHomeHere, unlinkHere } from './home';
 import { MACHINE_ID_PREF, type HubClient } from './hub-client';
 import type { LinkFlow } from './hub-link';
 import { getCrewHub, newLinkFlow } from './hub-service';
 import { resolveAccountIdentity } from '../account-identity';
 import { CrewSignIn } from './crew-token';
-import { createHire, HIRE_ANSWER_MS, hireAccounts, type HireDeps } from './hire';
+import { createHire, HIRE_ANSWER_MS, hireAccounts, loginEvidence, type HireDeps } from './hire';
 import { crewStatusFrom, KEYCHAIN_NEEDED, linkViewFrom, registerCrewIpc } from './ipc';
 import { LET_GO_ANSWER_MS, letGoHire as letGo, moveHireAside } from './let-go';
 import type { EditResultFrame, UsageFrame } from './protocol';
@@ -76,18 +79,27 @@ function onLateEditResult(hub: HubClient, id: string, handle: (frame: EditResult
   hub.on('edit-result', onResult);
 }
 
-function accountChecks(): Pick<HireDeps, 'accounts' | 'refFor' | 'signedIn' | 'mode'> {
+async function accountChecks(): Promise<Pick<HireDeps, 'accounts' | 'refFor' | 'signedIn' | 'mode'>> {
   const signIn = new CrewSignIn(getDatabase(), safeStorage);
+  const accounts = getAllAccounts();
+  const loggedIn = await loginEvidence(accounts, process.platform === 'win32', crewWindowsLoggedIn(), (a) => resolveAccountIdentity(a.configDir).loggedIn);
   return {
-    accounts: getAllAccounts,
+    accounts: () => accounts,
     refFor: accountRefFor,
-    signedIn: (account) => signIn.signedIn(account.id, resolveAccountIdentity(account.configDir).loggedIn, Date.now()),
+    signedIn: (account) => signIn.signedIn(account.id, loggedIn(account), Date.now()),
     mode: () => signIn.mode(),
   };
 }
 
-export function hireAccountsHere(): CrewHireAccount[] {
-  return hireAccounts(accountChecks());
+export async function hireAccountsHere(): Promise<CrewHireAccount[]> {
+  return hireAccounts(await accountChecks());
+}
+
+let listHireRepos: (() => Promise<CrewHireRepos>) | null = null;
+
+export function hireReposHere(): Promise<CrewHireRepos> {
+  listHireRepos ??= hireRepoLister((args) => runGh(ghPath())(args, { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' } as Record<string, string>));
+  return listHireRepos();
 }
 
 export async function hireFromHere(input: CrewHireInput): Promise<CrewHireResult> {
@@ -95,7 +107,7 @@ export async function hireFromHere(input: CrewHireInput): Promise<CrewHireResult
   if (!hub) return { ok: false, error: "Crew isn't running on this machine." };
   return createHire(
     {
-      ...accountChecks(),
+      ...(await accountChecks()),
       db: getDatabase(),
       online: () => hub.getStatus() === 'online',
       sendEdit: (edit) => hub.sendEdit(edit),
@@ -287,6 +299,7 @@ export function wireCrewIpc(handle: (channel: string, handler: (...args: unknown
     openCard: openHubCard,
     letGo: letGoHire,
     hireAccounts: hireAccountsHere,
+    hireRepos: hireReposHere,
     createHire: async (input) => {
       const result = await hireFromHere(input);
       notify();

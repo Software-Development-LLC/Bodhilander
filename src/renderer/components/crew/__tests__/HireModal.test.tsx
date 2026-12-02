@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
-import { HireModal, type HireModalApi } from '../HireModal';
-import type { CrewHireAccount, CrewHireInput, CrewHireResult } from '../../../../shared/types';
+import { HireModal, MAX_PICKED_REPOS, REPOS_HINT, WINDOWS_SIGN_IN_WHY, type HireModalApi } from '../HireModal';
+import type { CrewHireAccount, CrewHireInput, CrewHireRepos, CrewHireResult, CrewWindowsSignInResult } from '../../../../shared/types';
 
 afterEach(cleanup);
 
@@ -12,7 +12,9 @@ const accounts: CrewHireAccount[] = [
   { id: 'acc-3', label: 'Spare', needs: 'crew-token' },
 ];
 
-function api(answer: CrewHireResult = { ok: true, hireId: 'h-new' }): HireModalApi & { sent: CrewHireInput[] } {
+const ORG_REPOS: CrewHireRepos = { ok: true, repos: ['acme/api', 'acme/app', 'acme/web'] };
+
+function api(answer: CrewHireResult = { ok: true, hireId: 'h-new' }, over: Partial<HireModalApi> = {}): HireModalApi & { sent: CrewHireInput[] } {
   const sent: CrewHireInput[] = [];
   return {
     sent,
@@ -21,43 +23,98 @@ function api(answer: CrewHireResult = { ok: true, hireId: 'h-new' }): HireModalA
       { roleId: 'fresh-po', name: 'fresh-po' },
     ],
     hireAccounts: async () => accounts,
+    hireRepos: async () => ORG_REPOS,
     createHire: async (input) => (sent.push(input), answer),
+    ...over,
   };
 }
 
-async function fill(): Promise<void> {
+async function fill(accountId = 'acc-2'): Promise<void> {
   await screen.findByRole('option', { name: 'fresh-po' });
+  await screen.findByRole('option', { name: 'Personal' });
   fireEvent.change(screen.getByLabelText('Role'), { target: { value: 'fresh-po' } });
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Fresh PO' } });
-  fireEvent.change(screen.getByLabelText('Repos'), { target: { value: 'acme/app\n\n acme/web , acme/api' } });
-  fireEvent.change(screen.getByLabelText('Claude account'), { target: { value: 'acc-2' } });
+  fireEvent.change(screen.getByLabelText('Claude account'), { target: { value: accountId } });
 }
 
+const hireButton = () => screen.getByRole('button', { name: 'Hire' }) as HTMLButtonElement;
+
 describe('the Hire form', () => {
-  test('sends the role, name, one repo per entry and the chosen account, then hands back the new hire', async () => {
+  test('sends the role, name, picked repos and the chosen account, then hands back the new hire', async () => {
     const a = api();
     const hired: string[] = [];
     render(<HireModal api={a} onHired={(id) => hired.push(id)} onClose={() => {}} />);
     await fill();
-    fireEvent.click(screen.getByRole('button', { name: 'Hire' }));
+    fireEvent.click(await screen.findByLabelText('web'));
+    fireEvent.click(screen.getByLabelText('api'));
+    fireEvent.click(hireButton());
     await waitFor(() => expect(hired).toEqual(['h-new']));
-    expect(a.sent).toEqual([{ name: 'Fresh PO', roleId: 'fresh-po', repos: ['acme/app', 'acme/web', 'acme/api'], accountId: 'acc-2' }]);
+    expect(a.sent).toEqual([{ name: 'Fresh PO', roleId: 'fresh-po', repos: ['acme/web', 'acme/api'], accountId: 'acc-2' }]);
   });
 
-  test("Hire stays off until a role, a name and an account are picked", async () => {
+  test('repos are optional: a hire with none picked is sent with an empty list', async () => {
+    const a = api();
+    render(<HireModal api={a} onHired={() => {}} onClose={() => {}} />);
+    await fill();
+    await screen.findByLabelText('web');
+    expect(hireButton().disabled).toBe(false);
+    fireEvent.click(hireButton());
+    await waitFor(() => expect(a.sent).toHaveLength(1));
+    expect(a.sent[0].repos).toEqual([]);
+  });
+
+  test('the repo list says what it is for, and filters as you type', async () => {
+    render(<HireModal api={api()} onHired={() => {}} onClose={() => {}} />);
+    await screen.findByLabelText('web');
+    expect(screen.getByText(REPOS_HINT)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Repos'), { target: { value: 'AP' } });
+    expect(screen.getByLabelText('api')).toBeTruthy();
+    expect(screen.getByLabelText('app')).toBeTruthy();
+    expect(screen.queryByLabelText('web')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Repos'), { target: { value: 'zzz' } });
+    expect(screen.getByText('No repos match.')).toBeTruthy();
+  });
+
+  test(`no more than ${MAX_PICKED_REPOS} repos can be picked`, async () => {
+    const many = Array.from({ length: MAX_PICKED_REPOS + 1 }, (_, i) => `acme/r${String(i).padStart(2, '0')}`);
+    render(<HireModal api={api(undefined, { hireRepos: async () => ({ ok: true, repos: many }) })} onHired={() => {}} onClose={() => {}} />);
+    await screen.findByLabelText('r00');
+    for (const r of many.slice(0, MAX_PICKED_REPOS)) fireEvent.click(screen.getByLabelText(r.slice(5)));
+    const last = screen.getByLabelText(`r${MAX_PICKED_REPOS}`) as HTMLInputElement;
+    expect(last.disabled).toBe(true);
+    fireEvent.click(screen.getByLabelText('r00'));
+    expect(last.disabled).toBe(false);
+  });
+
+  test('without a repo list from gh, repos are typed as owner/name', async () => {
+    for (const hireRepos of [async (): Promise<CrewHireRepos> => ({ ok: false }), async (): Promise<CrewHireRepos> => ({ ok: true, repos: [] }), () => Promise.reject(new Error('gone'))]) {
+      const a = api(undefined, { hireRepos });
+      const hired: string[] = [];
+      render(<HireModal api={a} onHired={(id) => hired.push(id)} onClose={() => {}} />);
+      await fill();
+      const box = (await screen.findByPlaceholderText('owner/name, one per line')) as HTMLTextAreaElement;
+      expect(box.tagName).toBe('TEXTAREA');
+      fireEvent.change(screen.getByLabelText('Repos'), { target: { value: 'acme/app\n\n acme/web , acme/api' } });
+      fireEvent.click(hireButton());
+      await waitFor(() => expect(hired).toEqual(['h-new']));
+      expect(a.sent[0].repos).toEqual(['acme/app', 'acme/web', 'acme/api']);
+      cleanup();
+    }
+  });
+
+  test('Hire stays off until a role, a name and an account are picked', async () => {
     render(<HireModal api={api()} onHired={() => {}} onClose={() => {}} />);
     await screen.findByRole('option', { name: 'fresh-po' });
-    const hire = screen.getByRole('button', { name: 'Hire' }) as HTMLButtonElement;
-    expect(hire.disabled).toBe(true);
+    expect(hireButton().disabled).toBe(true);
     await fill();
-    expect(hire.disabled).toBe(false);
+    expect(hireButton().disabled).toBe(false);
   });
 
-  test("a refusal is shown and the form stays open with what was typed", async () => {
+  test('a refusal is shown and the form stays open with what was typed', async () => {
     const hired: string[] = [];
     render(<HireModal api={api({ ok: false, error: 'roleId is not a known role' })} onHired={(id) => hired.push(id)} onClose={() => {}} />);
     await fill();
-    fireEvent.click(screen.getByRole('button', { name: 'Hire' }));
+    fireEvent.click(hireButton());
     expect((await screen.findByRole('alert')).textContent).toContain('roleId is not a known role');
     expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Fresh PO');
     expect(hired).toEqual([]);
@@ -67,7 +124,7 @@ describe('the Hire form', () => {
     const hired: string[] = [];
     render(<HireModal api={api({ ok: false, hireId: 'h-late', error: "Crew Hub hasn't answered yet." })} onHired={(id) => hired.push(id)} onClose={() => {}} />);
     await fill();
-    fireEvent.click(screen.getByRole('button', { name: 'Hire' }));
+    fireEvent.click(hireButton());
     await waitFor(() => expect(hired).toEqual(['h-late']));
   });
 
@@ -77,25 +134,63 @@ describe('the Hire form', () => {
     expect((await screen.findByText(/No roles have synced/)).textContent).toBeTruthy();
   });
 
-  test('an account Crew cannot run on is shown with what it needs, and cannot be picked', async () => {
+  test('an account that still needs sign-in can be picked, says what it needs, and keeps Hire off', async () => {
+    render(<HireModal api={api()} platform="darwin" onHired={() => {}} onClose={() => {}} />);
+    await fill('acc-3');
+    expect((screen.getByRole('option', { name: 'Spare' }) as HTMLOptionElement).disabled).toBe(false);
+    expect(screen.getByText('Set up Crew sign-in for Spare first.')).toBeTruthy();
+    expect(screen.queryByText('Sign in for Crew')).toBeNull();
+    expect(hireButton().disabled).toBe(true);
+  });
+
+  test('Escape, a click outside and Cancel each close it; a click inside does not', async () => {
+    let closed = 0;
+    render(<HireModal api={api()} onHired={() => {}} onClose={() => void closed++} />);
+    await screen.findByRole('option', { name: 'fresh-po' });
+    const dialog = screen.getByRole('dialog');
+    fireEvent.click(screen.getByLabelText('Name'));
+    expect(closed).toBe(0);
+    fireEvent.keyDown(screen.getByLabelText('Name'), { key: 'Escape' });
+    fireEvent.click(dialog.parentElement!);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(closed).toBe(3);
+  });
+
+  test('Tab wraps inside the dialog', async () => {
     render(<HireModal api={api()} onHired={() => {}} onClose={() => {}} />);
-    const spare = (await screen.findByRole('option', { name: 'Spare (Set up Crew sign-in)' })) as HTMLOptionElement;
-    expect(spare.disabled).toBe(true);
-    expect((screen.getByRole('option', { name: 'Work' }) as HTMLOptionElement).disabled).toBe(false);
+    await screen.findByLabelText('web');
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    const role = screen.getByLabelText('Role');
+    cancel.focus();
+    fireEvent.keyDown(cancel, { key: 'Tab' });
+    expect(document.activeElement).toBe(role);
+    fireEvent.keyDown(role, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(cancel);
   });
 });
 
 describe('the Hire form on Windows', () => {
-  test('an account that needs Crew sign-in gets Sign in for Crew under the account list', async () => {
-    const w = window as unknown as { electronAPI?: unknown };
-    const before = w.electronAPI;
-    w.electronAPI = { platform: 'win32' };
-    try {
-      render(<HireModal api={api()} onHired={() => {}} onClose={() => {}} />);
-      expect(await screen.findByText('Sign in for Crew')).toBeTruthy();
-      expect(screen.getByRole('list', { name: 'Accounts to sign in for Crew' }).textContent).toContain('Spare');
-    } finally {
-      w.electronAPI = before;
-    }
+  test('sign-in shows only under the selected account, with why, and only while it needs it', async () => {
+    render(<HireModal api={api()} platform="win32" onHired={() => {}} onClose={() => {}} />);
+    await fill('acc-2');
+    expect(screen.queryByText('Sign in for Crew')).toBeNull();
+    expect(screen.queryByText(WINDOWS_SIGN_IN_WHY)).toBeNull();
+    fireEvent.change(screen.getByLabelText('Claude account'), { target: { value: 'acc-3' } });
+    expect(screen.getAllByText('Sign in for Crew')).toHaveLength(1);
+    expect(screen.getByText(WINDOWS_SIGN_IN_WHY)).toBeTruthy();
+    expect(hireButton().disabled).toBe(true);
+  });
+
+  test('once the sign-in finishes the accounts are read again, the sign-in goes away and Hire turns on', async () => {
+    let list = accounts;
+    let end: (r: CrewWindowsSignInResult) => void = () => {};
+    const a = api(undefined, { hireAccounts: async () => list });
+    render(<HireModal api={a} platform="win32" signIn={{ start: () => new Promise((r) => (end = r)) }} onHired={() => {}} onClose={() => {}} />);
+    await fill('acc-3');
+    fireEvent.click(screen.getByText('Sign in for Crew'));
+    list = accounts.map((x) => ({ ...x, needs: null }));
+    await act(async () => end({ ok: true, accountUuid: 'u' }));
+    await waitFor(() => expect(screen.queryByText(WINDOWS_SIGN_IN_WHY)).toBeNull());
+    expect(hireButton().disabled).toBe(false);
   });
 });

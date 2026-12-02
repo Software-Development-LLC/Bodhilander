@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from 'bun:test';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 
-const { createHire, hireAccounts } = await import('../hire');
+const { createHire, hireAccounts, loginEvidence } = await import('../hire');
 import type { HireDeps } from '../hire';
 import type { ClaudeAccount } from '../../../shared/types';
 import type { EditResultFrame } from '../protocol';
@@ -89,5 +89,37 @@ describe('hiring', () => {
     ]);
     const noToken = setup('applied', { signedIn: () => false, mode: () => 'token' });
     expect(hireAccounts(noToken.deps)).toEqual([{ id: 'a1', label: 'Work Max', needs: 'crew-token' }]);
+  });
+});
+
+describe('login evidence for the hire account list', () => {
+  const other = { id: 'a2', label: 'Personal', configDir: '/acct/a2', email: 'p@x.com' } as ClaudeAccount;
+
+  test("off Windows it is the account's own login", async () => {
+    const read = await loginEvidence([ACCOUNT], false, async () => true, (a) => (a.id === 'a1' ? false : undefined));
+    expect(read(ACCOUNT)).toBe(false);
+    expect(read(other)).toBeUndefined();
+  });
+
+  test('on Windows it is the login inside BodhiCrew, whatever the account says outside it', async () => {
+    const read = await loginEvidence([ACCOUNT, other], true, async (id) => id === 'a2', () => true);
+    expect(read(ACCOUNT)).toBe(false);
+    expect(read(other)).toBe(true);
+  });
+
+  test('on Windows, with Crew not started or the check failing, no account counts as signed in', async () => {
+    expect((await loginEvidence([ACCOUNT], true, null, () => true))(ACCOUNT)).toBe(false);
+    expect((await loginEvidence([ACCOUNT], true, () => Promise.reject(new Error('wsl')), () => true))(ACCOUNT)).toBe(false);
+  });
+
+  test('a Windows account signed in inside BodhiCrew no longer needs sign-in', async () => {
+    const wslIn = new Set<string>();
+    const listed = async () => {
+      const read = await loginEvidence([ACCOUNT], true, async (id) => wslIn.has(id), () => true);
+      return hireAccounts(setup('applied', { signedIn: (a) => read(a) !== false }).deps);
+    };
+    expect(await listed()).toEqual([{ id: 'a1', label: 'Work Max', needs: 'sign-in' }]);
+    wslIn.add('a1');
+    expect(await listed()).toEqual([{ id: 'a1', label: 'Work Max', needs: null }]);
   });
 });

@@ -328,6 +328,11 @@ export function crewWindowsSignIn(): WindowsCrew['signIn'] | null {
   return windowsCrew?.signIn ?? null;
 }
 
+/** Whether an account is signed in inside BodhiCrew; null off Windows or before Crew has started. */
+export function crewWindowsLoggedIn(): WindowsCrew['loggedIn'] | null {
+  return windowsCrew?.loggedIn ?? null;
+}
+
 /** The Windows setup screen's service; null off Windows or before Crew has started. */
 export function crewWindowsSetup(): WindowsCrew['setup'] | null {
   return windowsCrew?.setup ?? null;
