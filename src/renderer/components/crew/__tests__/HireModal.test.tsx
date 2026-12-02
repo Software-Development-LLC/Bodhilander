@@ -52,6 +52,18 @@ describe('the Hire form', () => {
     expect(a.sent).toEqual([{ name: 'Fresh PO', roleId: 'fresh-po', repos: ['acme/web', 'acme/api'], accountId: 'acc-2' }]);
   });
 
+  test('a picked repo stays picked while a filter hides it', async () => {
+    const a = api();
+    render(<HireModal api={a} onHired={() => {}} onClose={() => {}} />);
+    await fill();
+    fireEvent.click(await screen.findByLabelText('web'));
+    fireEvent.change(screen.getByLabelText('Repos'), { target: { value: 'api' } });
+    expect(screen.queryByLabelText('web') === null).toBe(true);
+    fireEvent.click(hireButton());
+    await waitFor(() => expect(a.sent).toHaveLength(1));
+    expect(a.sent[0].repos).toEqual(['acme/web']);
+  });
+
   test('repos are optional: a hire with none picked is sent with an empty list', async () => {
     const a = api();
     render(<HireModal api={a} onHired={() => {}} onClose={() => {}} />);

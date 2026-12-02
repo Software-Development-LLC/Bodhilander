@@ -257,6 +257,8 @@
 }
 
 .crew-hire-modal {
+  position: static;
+  margin: 0;
   width: 440px;
   max-width: 90vw;
   max-height: 90vh;
@@ -436,7 +438,7 @@
 }
 
 .crew-hire-modal .confirm-btn:disabled {
-  background: #555;
+  background: var(--color-border-control);
   color: var(--color-text-muted);
   cursor: not-allowed;
 }

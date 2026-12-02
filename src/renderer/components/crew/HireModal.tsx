@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { CrewHireAccount, CrewHireInput, CrewHireRepos, CrewHireResult, CrewRole } from '../../../shared/types';
 import { WindowsSignIn, type WindowsSignInProps } from './settings/WindowsSignIn';
 import './Crew.css';
@@ -118,29 +118,45 @@ export const HireModal: React.FC<HireModalProps> = ({ api: injected, platform = 
     }
   };
 
-  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === 'Escape') {
-      e.stopPropagation();
-      onClose();
-      return;
-    }
-    if (e.key !== 'Tab') return;
-    const focusable = e.currentTarget.querySelectorAll<HTMLElement>(FOCUSABLE);
-    if (focusable.length === 0) return;
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    if (e.shiftKey && document.activeElement === first) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && document.activeElement === last) {
-      e.preventDefault();
-      first.focus();
-    }
-  };
+  const overlay = useRef<HTMLDivElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const back = overlay.current;
+    const box = dialog.current;
+    if (!back || !box) return;
+    const onBackdrop = (e: MouseEvent) => {
+      if (e.target === back) onClose();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      const focusable = box.querySelectorAll<HTMLElement>(FOCUSABLE);
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    back.addEventListener('click', onBackdrop);
+    box.addEventListener('keydown', onKey);
+    return () => {
+      back.removeEventListener('click', onBackdrop);
+      box.removeEventListener('keydown', onKey);
+    };
+  }, [onClose]);
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="crew-hire-modal" role="dialog" aria-modal="true" aria-labelledby="crew-hire-title" onClick={(e) => e.stopPropagation()} onKeyDown={onKeyDown}>
+    <div className="modal-overlay" ref={overlay}>
+      <dialog open className="crew-hire-modal" aria-modal="true" aria-labelledby="crew-hire-title" ref={dialog}>
         <h3 id="crew-hire-title">Hire an assistant</h3>
         <form onSubmit={(e) => void submit(e)}>
           {roles?.length === 0 && <p className="crew-hire-modal__empty">No roles have synced to this machine yet.</p>}
@@ -198,7 +214,7 @@ export const HireModal: React.FC<HireModalProps> = ({ api: injected, platform = 
             </button>
           </div>
         </form>
-      </div>
+      </dialog>
     </div>
   );
 };

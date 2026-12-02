@@ -50,6 +50,7 @@ mock.module('../crew/crew-main', () => ({
   crewRecordSignIn: () => calls.push('signed-in'),
   crewWindowsSignIn: () => null,
   crewWindowsSetup: () => null,
+  crewWindowsLoggedIn: () => null,
   stopCrew: () => calls.push('stop'),
   crewRuntime: () => null,
   crewHomeDeps: () => null,
