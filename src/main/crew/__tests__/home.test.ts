@@ -77,6 +77,9 @@ describe('make this machine home', () => {
     const fine = setup();
     await moveDecided(fine.deps, decision('approved'));
     expect(fine.told).toEqual(['Fresh PO is moving to this machine. Its queued messages run here once the old machine has stopped.']);
+    const failed = setup({ signedIn: () => Promise.reject(new Error('wsl')) });
+    await moveDecided(failed.deps, decision('approved'));
+    expect(failed.told).toEqual(["Fresh PO is moving to this machine. Its Claude account Work here isn't signed in here, so it will hold until it is."]);
     const out = setup({ signedIn: async () => false });
     await moveDecided(out.deps, decision('approved'));
     expect(out.told).toEqual(["Fresh PO is moving to this machine. Its Claude account Work here isn't signed in here, so it will hold until it is."]);

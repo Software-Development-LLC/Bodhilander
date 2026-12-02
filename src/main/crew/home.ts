@@ -74,7 +74,7 @@ export function isMoveRaisedHere(db: Database.Database, frame: CardDecisionFrame
 
 /**
  * A move card raised here was decided. The lease and the queued messages follow from the Hub.
- * The cache is read before the first await, so a failed read still throws to the caller.
+ * The cache and the account are read before the first await, so a failed read still throws to the caller.
  */
 export function moveDecided(deps: HomeDeps, frame: CardDecisionFrame): Promise<void> {
   const body = hireBody(deps.db, frame.hireId) ?? {};
@@ -83,13 +83,17 @@ export function moveDecided(deps: HomeDeps, frame: CardDecisionFrame): Promise<v
     deps.tellOwner(`${name} stays without a home machine.`);
     return Promise.resolve();
   }
+  const moving = `${name} is moving to this machine. Its queued messages run here once the old machine has stopped.`;
   const ref = refOf(body);
-  return (ref ? movePayload(deps, ref) : Promise.resolve(null)).then((found) => {
-    if (found && found.account !== 'signed-in') {
-      deps.tellOwner(`${name} is moving to this machine. Its Claude account ${found.accountLabel} isn't signed in here, so it will hold until it is.`);
-      return;
-    }
-    deps.tellOwner(`${name} is moving to this machine. Its queued messages run here once the old machine has stopped.`);
+  if (!ref) {
+    deps.tellOwner(moving);
+    return Promise.resolve();
+  }
+  const account = deps.resolve(ref);
+  const signedIn = account ? deps.signedIn(account).catch(() => false) : Promise.resolve(false);
+  return signedIn.then((yes) => {
+    const label = account?.label ?? ref.label;
+    deps.tellOwner(yes ? moving : `${name} is moving to this machine. Its Claude account ${label} isn't signed in here, so it will hold until it is.`);
   });
 }
 
