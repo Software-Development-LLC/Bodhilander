@@ -124,8 +124,12 @@ export const HireModal: React.FC<HireModalProps> = ({ api: injected, platform = 
     const back = overlay.current;
     const box = dialog.current;
     if (!back || !box) return;
+    let pressedBack = false;
+    const onPress = (e: MouseEvent) => {
+      pressedBack = e.target === back;
+    };
     const onBackdrop = (e: MouseEvent) => {
-      if (e.target === back) onClose();
+      if (pressedBack && e.target === back) onClose();
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -146,9 +150,11 @@ export const HireModal: React.FC<HireModalProps> = ({ api: injected, platform = 
         first.focus();
       }
     };
+    back.addEventListener('mousedown', onPress);
     back.addEventListener('click', onBackdrop);
     box.addEventListener('keydown', onKey);
     return () => {
+      back.removeEventListener('mousedown', onPress);
       back.removeEventListener('click', onBackdrop);
       box.removeEventListener('keydown', onKey);
     };

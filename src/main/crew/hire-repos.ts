@@ -1,4 +1,5 @@
 /** The repos Hire offers: what this machine's own gh login can see in the Hub's org. The Hub still checks each one. */
+import log from 'electron-log';
 import type { CrewHireRepos } from '../../shared/types';
 import { REPO } from './hire';
 
@@ -26,7 +27,10 @@ export function hireRepoLister(run: GhList, now: () => number = Date.now): () =>
   const read = async (): Promise<CrewHireRepos> => {
     const result = await run(HIRE_REPOS_ARGS).catch(() => null);
     const repos = result?.code === 0 ? parseRepos(result.stdout) : null;
-    if (!repos) return { ok: false };
+    if (!repos) {
+      log.warn(`[Crew] gh gave no repo list for Hire (exit ${result?.code ?? 'none'}); repos are typed instead`);
+      return { ok: false };
+    }
     cached = { at: now(), repos };
     return { ok: true, repos };
   };

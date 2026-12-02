@@ -155,14 +155,18 @@ describe('the Hire form', () => {
     expect(hireButton().disabled).toBe(true);
   });
 
-  test('Escape, a click outside and Cancel each close it; a click inside does not', async () => {
+  test('Escape, a click outside and Cancel each close it; a click or a drag that starts inside does not', async () => {
     let closed = 0;
     render(<HireModal api={api()} onHired={() => {}} onClose={() => void closed++} />);
     await screen.findByRole('option', { name: 'fresh-po' });
     const dialog = screen.getByRole('dialog');
     fireEvent.click(screen.getByLabelText('Name'));
     expect(closed).toBe(0);
+    fireEvent.mouseDown(screen.getByLabelText('Name'));
+    fireEvent.click(dialog.parentElement!);
+    expect(closed).toBe(0);
     fireEvent.keyDown(screen.getByLabelText('Name'), { key: 'Escape' });
+    fireEvent.mouseDown(dialog.parentElement!);
     fireEvent.click(dialog.parentElement!);
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(closed).toBe(3);

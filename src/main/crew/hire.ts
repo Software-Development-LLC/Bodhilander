@@ -84,10 +84,12 @@ export async function loginEvidence(
 function within(check: Promise<boolean>, ms: number): Promise<boolean> {
   return new Promise((resolve) => {
     const timer = setTimeout(() => resolve(false), ms);
-    check.then(
-      (v) => (clearTimeout(timer), resolve(v)),
-      () => (clearTimeout(timer), resolve(false)),
-    );
+    check
+      .catch(() => false)
+      .then((v) => {
+        clearTimeout(timer);
+        resolve(v);
+      });
   });
 }
 
