@@ -70,7 +70,7 @@ describe('the Hire form', () => {
     fireEvent.change(screen.getByLabelText('Repos'), { target: { value: 'AP' } });
     expect(screen.getByLabelText('api')).toBeTruthy();
     expect(screen.getByLabelText('app')).toBeTruthy();
-    expect(screen.queryByLabelText('web')).toBeNull();
+    expect(screen.queryByLabelText('web') === null).toBe(true);
     fireEvent.change(screen.getByLabelText('Repos'), { target: { value: 'zzz' } });
     expect(screen.getByText('No repos match.')).toBeTruthy();
   });
@@ -139,7 +139,7 @@ describe('the Hire form', () => {
     await fill('acc-3');
     expect((screen.getByRole('option', { name: 'Spare' }) as HTMLOptionElement).disabled).toBe(false);
     expect(screen.getByText('Set up Crew sign-in for Spare first.')).toBeTruthy();
-    expect(screen.queryByText('Sign in for Crew')).toBeNull();
+    expect(screen.queryByText('Sign in for Crew') === null).toBe(true);
     expect(hireButton().disabled).toBe(true);
   });
 
@@ -162,10 +162,11 @@ describe('the Hire form', () => {
     const cancel = screen.getByRole('button', { name: 'Cancel' });
     const role = screen.getByLabelText('Role');
     cancel.focus();
+    expect(document.activeElement === cancel).toBe(true);
     fireEvent.keyDown(cancel, { key: 'Tab' });
-    expect(document.activeElement).toBe(role);
+    expect(document.activeElement === role).toBe(true);
     fireEvent.keyDown(role, { key: 'Tab', shiftKey: true });
-    expect(document.activeElement).toBe(cancel);
+    expect(document.activeElement === cancel).toBe(true);
   });
 });
 
@@ -173,8 +174,8 @@ describe('the Hire form on Windows', () => {
   test('sign-in shows only under the selected account, with why, and only while it needs it', async () => {
     render(<HireModal api={api()} platform="win32" onHired={() => {}} onClose={() => {}} />);
     await fill('acc-2');
-    expect(screen.queryByText('Sign in for Crew')).toBeNull();
-    expect(screen.queryByText(WINDOWS_SIGN_IN_WHY)).toBeNull();
+    expect(screen.queryByText('Sign in for Crew') === null).toBe(true);
+    expect(screen.queryByText(WINDOWS_SIGN_IN_WHY) === null).toBe(true);
     fireEvent.change(screen.getByLabelText('Claude account'), { target: { value: 'acc-3' } });
     expect(screen.getAllByText('Sign in for Crew')).toHaveLength(1);
     expect(screen.getByText(WINDOWS_SIGN_IN_WHY)).toBeTruthy();
@@ -190,7 +191,7 @@ describe('the Hire form on Windows', () => {
     fireEvent.click(screen.getByText('Sign in for Crew'));
     list = accounts.map((x) => ({ ...x, needs: null }));
     await act(async () => end({ ok: true, accountUuid: 'u' }));
-    await waitFor(() => expect(screen.queryByText(WINDOWS_SIGN_IN_WHY)).toBeNull());
+    await waitFor(() => expect(screen.queryByText(WINDOWS_SIGN_IN_WHY) === null).toBe(true));
     expect(hireButton().disabled).toBe(false);
   });
 });
