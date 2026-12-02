@@ -49,7 +49,7 @@ function setup(opts: { machineId?: string | null; signThrows?: boolean } = {}) {
   const interrupted: string[] = [];
   const client = new HubClient({
     db,
-    hubUrl: 'https://crew.bodhi.software',
+    hubUrl: 'https://crew.gobodhi.com',
     getMachineId: () => machineId,
     forgetMachineId: () => {
       machineId = null;
@@ -142,9 +142,9 @@ describe('HubClient handshake', () => {
   test('signs exactly the auth message over the challenge nonce, then waits for welcome', () => {
     const t = setup();
     t.client.start();
-    expect(t.urls).toEqual(['wss://crew.bodhi.software/ws']);
+    expect(t.urls).toEqual(['wss://crew.gobodhi.com/ws']);
     t.sock().hub({ type: 'challenge', version: 2, nonce: 'n1', hubTime: t.c.w + 5000 });
-    expect(t.signed).toEqual([`bodhi-crew-hub-auth-v1:crew.bodhi.software:${MACHINE}:n1`]);
+    expect(t.signed).toEqual([`bodhi-crew-hub-auth-v1:crew.gobodhi.com:${MACHINE}:n1`]);
     expect(t.sock().sent).toEqual([{ type: 'auth', version: 2, machineId: MACHINE, sig: Buffer.from('sig').toString('base64') }]);
     expect(t.client.clockSkewMs()).toBe(5000);
     t.sock().hub({ type: 'welcome', machineId: MACHINE, hubTime: t.c.w, ownerName: 'Ann', ownerUpn: 'ann@x' });

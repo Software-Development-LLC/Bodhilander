@@ -20,14 +20,14 @@ import { HIRE, MACHINE, PERSON, uuid } from './crew-db';
 
 describe('the copied protocol', () => {
   test('pins the auth message the Hub verifies', () => {
-    expect(authMessage('crew.bodhi.software', MACHINE, 'n0nce')).toBe(
-      `bodhi-crew-hub-auth-v1:crew.bodhi.software:${MACHINE}:n0nce`,
+    expect(authMessage('crew.gobodhi.com', MACHINE, 'n0nce')).toBe(
+      `bodhi-crew-hub-auth-v1:crew.gobodhi.com:${MACHINE}:n0nce`,
     );
   });
 
   test('pins the link message, newline separated, issuedAt as an integer', () => {
-    expect(linkMessage('crew.bodhi.software', 'ED', 'X', 1700000000000, 'Mac mini')).toBe(
-      'bodhi-crew-link-v1\ncrew.bodhi.software\nED\nX\n1700000000000\nMac mini',
+    expect(linkMessage('crew.gobodhi.com', 'ED', 'X', 1700000000000, 'Mac mini')).toBe(
+      'bodhi-crew-link-v1\ncrew.gobodhi.com\nED\nX\n1700000000000\nMac mini',
     );
   });
 
