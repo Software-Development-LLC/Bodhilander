@@ -130,7 +130,7 @@ describe('crew runtime', () => {
     const told: string[] = [];
     t.db.prepare(`INSERT INTO crew_hire_cache (hire_id, rev, epoch, data) VALUES (?, 1, 1, ?)`).run(HIRE, JSON.stringify({ name: 'Fresh PO', state: 'held:no-home' }));
     t.db.prepare(`INSERT INTO crew_audit (hire_id, event, detail) VALUES (?, 'move-raised', ?)`).run(HIRE, JSON.stringify({ raiseId: uuid(80) }));
-    const home = { db: t.db, machineId: () => MACHINE, online: () => true, resolve: () => null, signedIn: () => true, raiseMove: () => null, sendUnlink: () => false, tellOwner: (x: string) => void told.push(x) };
+    const home = { db: t.db, machineId: () => MACHINE, online: () => true, resolve: () => null, signedIn: async () => true, raiseMove: () => null, sendUnlink: () => false, tellOwner: (x: string) => void told.push(x) };
     const rt = startCrewRuntime({ ...t.deps, home });
     const frame = { type: 'card_decision', id: uuid(81), hireId: HIRE, epoch: 2, raiseId: uuid(80), decision: 'denied', decidedBy: PERSON };
     t.hub.emit('card-decision', frame);

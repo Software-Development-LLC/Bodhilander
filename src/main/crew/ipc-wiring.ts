@@ -18,7 +18,7 @@ import type { LinkFlow } from './hub-link';
 import { getCrewHub, newLinkFlow } from './hub-service';
 import { resolveAccountIdentity } from '../account-identity';
 import { CrewSignIn } from './crew-token';
-import { createHire, HIRE_ANSWER_MS, hireAccounts, loginEvidence, type HireDeps } from './hire';
+import { accountsToCheck, createHire, HIRE_ANSWER_MS, hireAccounts, loginEvidence, type HireDeps } from './hire';
 import { crewStatusFrom, KEYCHAIN_NEEDED, linkViewFrom, registerCrewIpc } from './ipc';
 import { LET_GO_ANSWER_MS, letGoHire as letGo, moveHireAside } from './let-go';
 import type { EditResultFrame, UsageFrame } from './protocol';
@@ -79,10 +79,11 @@ function onLateEditResult(hub: HubClient, id: string, handle: (frame: EditResult
   hub.on('edit-result', onResult);
 }
 
-async function accountChecks(): Promise<Pick<HireDeps, 'accounts' | 'refFor' | 'signedIn' | 'mode'>> {
+async function accountChecks(only?: string): Promise<Pick<HireDeps, 'accounts' | 'refFor' | 'signedIn' | 'mode'>> {
   const signIn = new CrewSignIn(getDatabase(), safeStorage);
   const accounts = getAllAccounts();
-  const loggedIn = await loginEvidence(accounts, process.platform === 'win32' && signIn.mode() === 'login', crewWindowsLoggedIn(), (a) => resolveAccountIdentity(a.configDir).loggedIn);
+  const checked = only === undefined ? accounts : accountsToCheck(accounts, only);
+  const loggedIn = await loginEvidence(checked, process.platform === 'win32' && signIn.mode() === 'login', crewWindowsLoggedIn(), (a) => resolveAccountIdentity(a.configDir).loggedIn);
   return {
     accounts: () => accounts,
     refFor: accountRefFor,
@@ -107,7 +108,7 @@ export async function hireFromHere(input: CrewHireInput): Promise<CrewHireResult
   if (!hub) return { ok: false, error: "Crew isn't running on this machine." };
   return createHire(
     {
-      ...(await accountChecks()),
+      ...(await accountChecks(input.accountId)),
       db: getDatabase(),
       online: () => hub.getStatus() === 'online',
       sendEdit: (edit) => hub.sendEdit(edit),
@@ -318,10 +319,10 @@ export function wireCrewIpc(handle: (channel: string, handler: (...args: unknown
       const dataDir = findOfficeData(app.getPath('appData'));
       return dataDir ? officeEmployees(dataDir) : null;
     },
-    makeHome: (hireId) => {
+    makeHome: async (hireId) => {
       const client = hub();
       if (!client) return { ok: false, error: "Crew isn't running on this machine." };
-      const result = makeHomeHere(crewHomeDeps(client, new CrewSignIn(getDatabase(), safeStorage)), hireId);
+      const result = await makeHomeHere(crewHomeDeps(client, new CrewSignIn(getDatabase(), safeStorage)), hireId);
       notify();
       return result;
     },

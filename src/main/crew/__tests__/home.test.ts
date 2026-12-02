@@ -27,7 +27,7 @@ function setup(over: Partial<HomeDeps> = {}, hire: Record<string, unknown> = {})
     machineId: () => MACHINE,
     online: () => true,
     resolve: (r) => (r.accountUuid === 'u-1' ? work : null),
-    signedIn: () => true,
+    signedIn: async () => true,
     raiseMove: (hireId, payload) => (raised.push([hireId, payload]), 'r-1'),
     sendUnlink: (id) => (unlinked.push(id), true),
     tellOwner: (t) => told.push(t),
@@ -39,46 +39,49 @@ function setup(over: Partial<HomeDeps> = {}, hire: Record<string, unknown> = {})
 const decision = (d: 'approved' | 'denied'): CardDecisionFrame => ({ type: 'card_decision', id: 'd-1', hireId: HIRE, epoch: 6, raiseId: 'r-1', decision: d, decidedBy: 'p-owner' });
 
 describe('make this machine home', () => {
-  test('a held:no-home hire raises a move card naming what this machine found for its account', () => {
+  test('a held:no-home hire raises a move card naming what this machine found for its account', async () => {
     const t = setup();
-    expect(makeHomeHere(t.deps, HIRE)).toEqual({ ok: true });
+    expect(await makeHomeHere(t.deps, HIRE)).toEqual({ ok: true });
     expect(t.raised).toEqual([[HIRE, { account: 'signed-in', accountLabel: 'Work here' }]]);
     expect(isMoveRaisedHere(t.db, decision('approved'))).toBe(true);
     expect(isMoveRaisedHere(t.db, { ...decision('approved'), raiseId: 'r-other' })).toBe(false);
   });
 
-  test("the machine leaves the owner check to the Hub: the move is raised whoever the body names as owner", () => {
+  test("the machine leaves the owner check to the Hub: the move is raised whoever the body names as owner", async () => {
     for (const ownerId of [PERSON, uuid(77), undefined]) {
       const t = setup({}, { ownerId });
-      expect(makeHomeHere(t.deps, HIRE)).toEqual({ ok: true });
+      expect(await makeHomeHere(t.deps, HIRE)).toEqual({ ok: true });
       expect(t.raised).toHaveLength(1);
     }
   });
 
-  test('the account is reported missing or signed out as found, and the card is still raised', () => {
-    expect(movePayload(setup({ resolve: () => null }).deps, ref)).toEqual({ account: 'missing', accountLabel: 'Work' });
-    expect(movePayload(setup({ signedIn: () => false }).deps, ref)).toEqual({ account: 'signed-out', accountLabel: 'Work here' });
+  test('the account is reported missing or signed out as found, and the card is still raised', async () => {
+    expect(await movePayload(setup({ resolve: () => null }).deps, ref)).toEqual({ account: 'missing', accountLabel: 'Work' });
+    expect(await movePayload(setup({ signedIn: async () => false }).deps, ref)).toEqual({ account: 'signed-out', accountLabel: 'Work here' });
   });
 
-  test('refused for a hire with a home, a hire already here, offline or unlinked', () => {
-    expect(makeHomeHere(setup({}, { state: 'active' }).deps, HIRE).ok).toBe(false);
-    expect(makeHomeHere(setup({}, { homeMachineId: MACHINE }).deps, HIRE).ok).toBe(false);
-    expect(makeHomeHere(setup({ online: () => false }).deps, HIRE).ok).toBe(false);
-    expect(makeHomeHere(setup({ machineId: () => null }).deps, HIRE).ok).toBe(false);
-    expect(makeHomeHere(setup().deps, 'unknown').ok).toBe(false);
+  test('refused for a hire with a home, a hire already here, offline or unlinked', async () => {
+    expect((await makeHomeHere(setup({}, { state: 'active' }).deps, HIRE)).ok).toBe(false);
+    expect((await makeHomeHere(setup({}, { homeMachineId: MACHINE }).deps, HIRE)).ok).toBe(false);
+    expect((await makeHomeHere(setup({ online: () => false }).deps, HIRE)).ok).toBe(false);
+    expect((await makeHomeHere(setup({ machineId: () => null }).deps, HIRE)).ok).toBe(false);
+    expect((await makeHomeHere(setup().deps, 'unknown')).ok).toBe(false);
     const t = setup({ raiseMove: () => null });
-    expect(makeHomeHere(t.deps, HIRE)).toEqual({ ok: false, error: "The move couldn't be queued." });
+    expect(await makeHomeHere(t.deps, HIRE)).toEqual({ ok: false, error: "The move couldn't be queued." });
   });
 
-  test('an approval with the account missing here tells the owner; a denial tells them it stays held', () => {
+  test('an approval with the account missing here tells the owner; a denial tells them it stays held', async () => {
     const missing = setup({ resolve: () => null });
-    moveDecided(missing.deps, decision('approved'));
+    await moveDecided(missing.deps, decision('approved'));
     expect(missing.told).toEqual(["Fresh PO is moving to this machine. Its Claude account Work isn't signed in here, so it will hold until it is."]);
     const fine = setup();
-    moveDecided(fine.deps, decision('approved'));
+    await moveDecided(fine.deps, decision('approved'));
     expect(fine.told).toEqual(['Fresh PO is moving to this machine. Its queued messages run here once the old machine has stopped.']);
+    const out = setup({ signedIn: async () => false });
+    await moveDecided(out.deps, decision('approved'));
+    expect(out.told).toEqual(["Fresh PO is moving to this machine. Its Claude account Work here isn't signed in here, so it will hold until it is."]);
     const denied = setup();
-    moveDecided(denied.deps, decision('denied'));
+    await moveDecided(denied.deps, decision('denied'));
     expect(denied.told).toEqual(['Fresh PO stays without a home machine.']);
   });
 });

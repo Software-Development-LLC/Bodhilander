@@ -263,7 +263,7 @@ export interface CrewIpcDeps extends UsageReadPort {
   beginLink(): Promise<CrewLinkView>;
   confirmLinkOwner(isMe: boolean): boolean;
   officeEmployees(): CrewOfficeEmployees;
-  makeHome(hireId: string): CrewEditResult;
+  makeHome(hireId: string): Promise<CrewEditResult>;
   unlink(): CrewEditResult;
   importFromOffice(hireId: string, handle: string): Promise<CrewOfficeImportResult>;
   pinSkillBundle(hireId: string, bundleId: string): Promise<CrewEditResult>;

@@ -80,6 +80,30 @@ export async function loginEvidence(
   return (account) => seen.get(account.id) ?? false;
 }
 
+/** A submit reads only the account it hires on, so the other accounts' checks are not waited on. */
+export function accountsToCheck(accounts: ClaudeAccount[], accountId: unknown): ClaudeAccount[] {
+  return accounts.filter((a) => a.id === accountId);
+}
+
+export interface SignInState {
+  signedIn(accountId: string, loggedIn: boolean | undefined, now: number): boolean;
+  mode(): 'token' | 'login';
+}
+
+/** One account's sign-in, read the way Hire reads it. */
+export function signedInHere(
+  signIn: SignInState,
+  onWin32: boolean,
+  wsl: () => ((accountId: string) => Promise<boolean>) | null,
+  host: (account: ClaudeAccount) => boolean | undefined,
+  timeoutMs = WSL_LOGIN_CHECK_MS,
+): (account: ClaudeAccount) => Promise<boolean> {
+  return async (account) => {
+    const loggedIn = await loginEvidence([account], onWin32 && signIn.mode() === 'login', wsl(), host, timeoutMs);
+    return signIn.signedIn(account.id, loggedIn(account), Date.now());
+  };
+}
+
 /** A stalled check counts as signed out rather than holding the Hire form open. */
 function within(check: Promise<boolean>, ms: number): Promise<boolean> {
   return new Promise((resolve) => {

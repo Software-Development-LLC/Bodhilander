@@ -24,6 +24,7 @@ import type { RefusedFrame, TokenFrame } from './protocol';
 import type { CrewJob, Prepared } from './run/loop';
 import { sweepLetGo } from './let-go';
 import { cachedHire, type HomeDeps } from './home';
+import { signedInHere } from './hire';
 import { McpHost, hostSocketPath } from './mcp/host';
 import { resolveAccountRef } from './account-ref';
 import { HireDayUsage } from './run/hire-usage';
@@ -74,7 +75,7 @@ export function crewHomeDeps(hub: HubClient, signIn: CrewSignIn): HomeDeps {
     machineId: () => getPreference(MACHINE_ID_PREF),
     online: () => hub.getStatus() === 'online',
     resolve: (ref) => resolveAccountRef(ref, getAllAccounts()),
-    signedIn: (account) => signIn.signedIn(account.id, resolveAccountIdentity(account.configDir).loggedIn, Date.now()),
+    signedIn: signedInHere(signIn, process.platform === 'win32', crewWindowsLoggedIn, (account) => resolveAccountIdentity(account.configDir).loggedIn),
     raiseMove: (hireId, payload) => hub.sendMoveCard(hireId, payload),
     sendUnlink: (machineId) => hub.sendUnlink(machineId),
     tellOwner: tellOwnerHere,

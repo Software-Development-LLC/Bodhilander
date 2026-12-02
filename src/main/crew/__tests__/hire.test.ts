@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from 'bun:test';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 
-const { createHire, hireAccounts, loginEvidence } = await import('../hire');
+const { accountsToCheck, createHire, hireAccounts, loginEvidence, signedInHere } = await import('../hire');
 import type { HireDeps } from '../hire';
 import type { ClaudeAccount } from '../../../shared/types';
 import type { EditResultFrame } from '../protocol';
@@ -133,5 +133,37 @@ describe('login evidence for the hire account list', () => {
     expect(await listed()).toEqual([{ id: 'a1', label: 'Work Max', needs: 'sign-in' }]);
     wslIn.add('a1');
     expect(await listed()).toEqual([{ id: 'a1', label: 'Work Max', needs: null }]);
+  });
+});
+
+describe("one account's sign-in, for a submit and for Make this machine home", () => {
+  const other = { id: 'a2', label: 'Personal', configDir: '/acct/a2', email: 'p@x.com' } as ClaudeAccount;
+  const signIn = (mode: 'token' | 'login') => ({ mode: () => mode, signedIn: (_id: string, loggedIn: boolean | undefined) => loggedIn !== false });
+
+  test('a submit checks only the account it hires on', () => {
+    expect(accountsToCheck([ACCOUNT, other], 'a2')).toEqual([other]);
+    expect(accountsToCheck([ACCOUNT, other], 'gone')).toEqual([]);
+  });
+
+  test('on Windows the login inside BodhiCrew decides, for that account alone', async () => {
+    const asked: string[] = [];
+    const read = signedInHere(signIn('login'), true, () => async (id) => (asked.push(id), id === 'a2'), () => true);
+    expect(await read(ACCOUNT)).toBe(false);
+    expect(await read(other)).toBe(true);
+    expect(asked).toEqual(['a1', 'a2']);
+  });
+
+  test('on Windows a stalled check reads as signed out after the timeout', async () => {
+    const read = signedInHere(signIn('login'), true, () => () => new Promise<boolean>(() => {}), () => true, 10);
+    expect(await read(ACCOUNT)).toBe(false);
+  });
+
+  test('in token mode, and off Windows, the WSL login is never asked', async () => {
+    const asked: string[] = [];
+    const wsl = () => async (id: string) => (asked.push(id), false);
+    expect(await signedInHere(signIn('token'), true, wsl, () => true)(ACCOUNT)).toBe(true);
+    expect(await signedInHere(signIn('login'), false, wsl, () => false)(ACCOUNT)).toBe(false);
+    expect(await signedInHere(signIn('login'), false, wsl, () => true)(ACCOUNT)).toBe(true);
+    expect(asked).toEqual([]);
   });
 });
