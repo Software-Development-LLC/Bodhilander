@@ -65,8 +65,8 @@ export const FILE_ANSWER_WAIT_MS = 120_000;
 /** How often a paced file send looks again while the socket still holds the last chunk. */
 export const FILE_PACE_MS = 10;
 
-export const HUB_URL_PRODUCTION = 'https://crew.bodhi.software';
-export const HUB_URL_DEVELOPMENT = 'https://crew-dev.bodhi.software';
+export const HUB_URL_PRODUCTION = 'https://crew.gobodhi.com';
+export const HUB_URL_DEVELOPMENT = 'https://crew-dev.gobodhi.com';
 export const HUB_URL_PREF = 'crew.hubUrl';
 export const MACHINE_ID_PREF = 'crew.machineId';
 

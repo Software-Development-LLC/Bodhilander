@@ -42,9 +42,9 @@ import * as os from 'os';
 
 describe('the app Crew connection', () => {
   test('a packaged build talks to production whatever crew.hubUrl says; an unpackaged one takes the override', () => {
-    expect(crewHubUrl()).toBe('https://crew.bodhi.software');
+    expect(crewHubUrl()).toBe('https://crew.gobodhi.com');
     prefs.set('crew.hubUrl', 'https://h.example');
-    expect(crewHubUrl()).toBe('https://crew.bodhi.software');
+    expect(crewHubUrl()).toBe('https://crew.gobodhi.com');
     app.isPackaged = false;
     expect(crewHubUrl()).toBe('https://h.example');
     app.isPackaged = true;
@@ -56,7 +56,7 @@ describe('the app Crew connection', () => {
     expect(sockets).toEqual([]);
     prefs.set('crew.machineId', '44444444-4444-4444-8444-444444444444');
     expect(startCrewHub()).toBe(hub);
-    expect(sockets.map((s) => s.url)).toEqual(['wss://crew.bodhi.software/ws']);
+    expect(sockets.map((s) => s.url)).toEqual(['wss://crew.gobodhi.com/ws']);
     let resumed = 0;
     const original = hub.onResume.bind(hub);
     hub.onResume = () => {

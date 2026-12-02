@@ -9,7 +9,7 @@ function deps(answers: Answer[], now = 1_700_000_000_000) {
   const signed: string[] = [];
   let clock = now;
   const d: LinkDeps = {
-    hubUrl: 'https://crew.bodhi.software/',
+    hubUrl: 'https://crew.gobodhi.com/',
     keys: { ed25519Pub: 'ED', x25519Pub: 'X' },
     name: 'Mac mini',
     sign: (m) => {
@@ -39,9 +39,9 @@ const code = { code: 'abc', confirmCode: 'K7Q2ZP', machineId: MACHINE };
 describe('buildLinkRequest', () => {
   test('sends exactly the five published keys and signs the link message', () => {
     const { d, signed } = deps([]);
-    const body = buildLinkRequest({ ...d, hubUrl: 'https://crew.bodhi.software' }, 42);
+    const body = buildLinkRequest({ ...d, hubUrl: 'https://crew.gobodhi.com' }, 42);
     expect(Object.keys(body).sort()).toEqual(['ed25519Pub', 'issuedAt', 'name', 'sig', 'x25519Pub']);
-    expect(signed).toEqual(['bodhi-crew-link-v1\ncrew.bodhi.software\nED\nX\n42\nMac mini']);
+    expect(signed).toEqual(['bodhi-crew-link-v1\ncrew.gobodhi.com\nED\nX\n42\nMac mini']);
     expect(body.sig).toBe(Buffer.from('s').toString('base64'));
   });
 });
@@ -49,8 +49,8 @@ describe('buildLinkRequest', () => {
 describe('requestLinkCode', () => {
   test('a code comes back with the link page URL', async () => {
     const { d, calls } = deps([{ status: 200, body: code }]);
-    expect(await requestLinkCode(d)).toEqual({ kind: 'code', ...code, linkUrl: 'https://crew.bodhi.software/link?code=abc' });
-    expect(calls[0].url).toBe('https://crew.bodhi.software/link/codes');
+    expect(await requestLinkCode(d)).toEqual({ kind: 'code', ...code, linkUrl: 'https://crew.gobodhi.com/link?code=abc' });
+    expect(calls[0].url).toBe('https://crew.gobodhi.com/link/codes');
   });
 
   test('a malformed answer is refused before anything is stored', async () => {
@@ -149,7 +149,7 @@ describe('LinkFlow', () => {
     const t = flow([{ status: 200, body: code }]);
     expect(await t.f.begin()).toEqual({ step: 'show-codes', name: 'Mac mini', confirmCode: 'K7Q2ZP' });
     expect(t.stored).toEqual([MACHINE]);
-    expect(t.opened).toEqual(['https://crew.bodhi.software/link?code=abc']);
+    expect(t.opened).toEqual(['https://crew.gobodhi.com/link?code=abc']);
     expect(t.connects()).toBe(1);
   });
 
