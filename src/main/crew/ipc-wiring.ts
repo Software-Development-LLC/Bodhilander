@@ -82,7 +82,7 @@ function onLateEditResult(hub: HubClient, id: string, handle: (frame: EditResult
 async function accountChecks(): Promise<Pick<HireDeps, 'accounts' | 'refFor' | 'signedIn' | 'mode'>> {
   const signIn = new CrewSignIn(getDatabase(), safeStorage);
   const accounts = getAllAccounts();
-  const loggedIn = await loginEvidence(accounts, process.platform === 'win32', crewWindowsLoggedIn(), (a) => resolveAccountIdentity(a.configDir).loggedIn);
+  const loggedIn = await loginEvidence(accounts, process.platform === 'win32' && signIn.mode() === 'login', crewWindowsLoggedIn(), (a) => resolveAccountIdentity(a.configDir).loggedIn);
   return {
     accounts: () => accounts,
     refFor: accountRefFor,

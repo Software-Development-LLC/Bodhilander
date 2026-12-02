@@ -22,12 +22,19 @@ function parseRepos(stdout: string): string[] | null {
 /** Only a list is cached, so signing in to gh shows repos on the next open. */
 export function hireRepoLister(run: GhList, now: () => number = Date.now): () => Promise<CrewHireRepos> {
   let cached: { at: number; repos: string[] } | null = null;
-  return async () => {
-    if (cached && now() - cached.at < HIRE_REPOS_CACHE_MS) return { ok: true, repos: cached.repos };
+  let pending: Promise<CrewHireRepos> | null = null;
+  const read = async (): Promise<CrewHireRepos> => {
     const result = await run(HIRE_REPOS_ARGS).catch(() => null);
     const repos = result?.code === 0 ? parseRepos(result.stdout) : null;
     if (!repos) return { ok: false };
     cached = { at: now(), repos };
     return { ok: true, repos };
+  };
+  return () => {
+    if (cached && now() - cached.at < HIRE_REPOS_CACHE_MS) return Promise.resolve({ ok: true, repos: cached.repos });
+    pending ??= read().finally(() => {
+      pending = null;
+    });
+    return pending;
   };
 }

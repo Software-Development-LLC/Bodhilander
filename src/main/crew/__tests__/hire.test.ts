@@ -112,6 +112,12 @@ describe('login evidence for the hire account list', () => {
     expect((await loginEvidence([ACCOUNT], true, () => Promise.reject(new Error('wsl')), () => true))(ACCOUNT)).toBe(false);
   });
 
+  test('on Windows, a check that stalls counts as signed out instead of holding the list', async () => {
+    const read = await loginEvidence([ACCOUNT, other], true, (id) => (id === 'a1' ? new Promise<boolean>(() => {}) : Promise.resolve(true)), () => true, 10);
+    expect(read(ACCOUNT)).toBe(false);
+    expect(read(other)).toBe(true);
+  });
+
   test('on Windows, one account whose check fails does not decide another', async () => {
     const read = await loginEvidence([ACCOUNT, other], true, (id) => (id === 'a1' ? Promise.reject(new Error('wsl')) : Promise.resolve(true)), () => false);
     expect(read(ACCOUNT)).toBe(false);

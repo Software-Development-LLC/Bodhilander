@@ -43,4 +43,14 @@ describe('the repos Hire offers', () => {
     for (let i = 0; i < 4; i++) expect(await list()).toEqual({ ok: false });
     expect(await list()).toEqual({ ok: true, repos: ['Org/a'] });
   });
+
+  test('two opens at once share one gh run', async () => {
+    let finish: (v: { code: number; stdout: string }) => void = () => {};
+    const calls: string[][] = [];
+    const list = hireRepoLister((args) => (calls.push(args), new Promise((r) => (finish = r))), () => 0);
+    const both = Promise.all([list(), list()]);
+    finish({ code: 0, stdout: listed(['Org/a']) });
+    expect(await both).toEqual([{ ok: true, repos: ['Org/a'] }, { ok: true, repos: ['Org/a'] }]);
+    expect(calls).toHaveLength(1);
+  });
 });

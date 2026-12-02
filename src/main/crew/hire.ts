@@ -39,6 +39,7 @@ export interface HireDeps {
 export type HireResult = CrewHireResult;
 
 export const HIRE_ANSWER_MS = 30_000;
+export const WSL_LOGIN_CHECK_MS = 5_000;
 
 const refuse = (error: string): HireResult => ({ ok: false, error });
 
@@ -71,11 +72,23 @@ export async function loginEvidence(
   onWindows: boolean,
   wsl: ((accountId: string) => Promise<boolean>) | null,
   host: (account: ClaudeAccount) => boolean | undefined,
+  timeoutMs = WSL_LOGIN_CHECK_MS,
 ): Promise<(account: ClaudeAccount) => boolean | undefined> {
   if (!onWindows) return host;
   const seen = new Map<string, boolean>();
-  await Promise.all(accounts.map(async (a) => seen.set(a.id, wsl ? await wsl(a.id).catch(() => false) : false)));
+  await Promise.all(accounts.map(async (a) => seen.set(a.id, wsl ? await within(wsl(a.id), timeoutMs) : false)));
   return (account) => seen.get(account.id) ?? false;
+}
+
+/** A stalled check counts as signed out rather than holding the Hire form open. */
+function within(check: Promise<boolean>, ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms);
+    check.then(
+      (v) => (clearTimeout(timer), resolve(v)),
+      () => (clearTimeout(timer), resolve(false)),
+    );
+  });
 }
 
 export function hireAccounts(deps: AccountDeps & Pick<HireDeps, 'accounts'>): CrewHireAccount[] {
