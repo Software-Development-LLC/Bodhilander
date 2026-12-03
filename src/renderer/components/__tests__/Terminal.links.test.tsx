@@ -102,7 +102,7 @@ test("a link's real address shows while the pointer is on it", () => {
   expect(tooltip()).toBe('');
 });
 
-test('a link whose text differs from its address does not open until that address is shown', () => {
+test('does not open a link the pointer is not on', () => {
   activate(0);
   hover('https://example.org/');
   activate(0);
