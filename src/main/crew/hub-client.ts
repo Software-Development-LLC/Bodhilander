@@ -18,8 +18,11 @@ import {
   HEARTBEAT_MS,
   MAX_FRAME_BYTES,
   OFFLINE_AFTER_MS,
+  HUB_FEATURES,
   PROTOCOL_VERSION,
   authMessage,
+  type HubFeature,
+  type Product,
   type AuditFrame,
   type AuthFrame,
   type CardDecisionFrame,
@@ -46,6 +49,7 @@ import {
   type SyncPullFrame,
   type SyncRef,
   type TokenRequestFrame,
+  type GithubAccess,
   type TypingFrame,
   type ArtifactRequestFrame,
   type MovePayload,
@@ -59,9 +63,10 @@ export type UsageInput = Omit<UsageRecordFrame, 'type' | 'id' | 'hireId' | 'epoc
 /** A send_file item, as the tool read it: the bytes travel, never the path. */
 export type FileInput = { id: string; name: string; size: number; sha256: string; tainted: boolean; bytes: Uint8Array; inboundId?: string; recipient?: string };
 /** The Hub's one answer per file, or `pending` while it is still being sent or re-sent. */
-export type FileAnswer = { state: 'ack' } | { state: 'refused'; reason: string } | { state: 'pending' } | { state: 'not-queued' };
+export type HubAnswer = { state: 'ack' } | { state: 'refused'; reason: string; why?: string } | { state: 'pending' } | { state: 'not-queued' };
 
 export const FILE_ANSWER_WAIT_MS = 120_000;
+export const SEND_ANSWER_WAIT_MS = 10_000;
 /** How often a paced file send looks again while the socket still holds the last chunk. */
 export const FILE_PACE_MS = 10;
 
@@ -77,6 +82,23 @@ export function derivedUuid(seed: string): string {
   b[8] = (b[8] & 0x3f) | 0x80;
   const h = b.subarray(0, 16).toString('hex');
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+/** The features this machine understands, of those the challenge advertised. */
+export function advertisedFeatures(raw: unknown): HubFeature[] {
+  if (!Array.isArray(raw)) return [];
+  return HUB_FEATURES.filter((f) => raw.includes(f));
+}
+
+function withoutProducts(fields: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(fields).filter(([key]) => key !== 'products'));
+}
+
+/** welcome.products as sent, or null when the Hub sent no usable catalog. */
+export function productCatalog(raw: unknown): Product[] | null {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const ok = raw.every((p) => typeof p === 'object' && p !== null && typeof p.id === 'string' && p.id !== '' && typeof p.label === 'string');
+  return ok ? raw.map((p: Product) => ({ id: p.id, label: p.label })) : null;
 }
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -214,9 +236,11 @@ export class HubClient extends EventEmitter {
   private skewMs = 0;
   private ownerName: string | null = null;
   private ownerUpn: string | null = null;
+  private features: HubFeature[] = [];
+  private catalog: Product[] | null = null;
   private files: { id: string; chunks: Iterator<string>; last: number; sent: (sentAt: number, ms: number) => void }[] = [];
   private filePump: unknown = null;
-  private readonly fileWaiters = new Map<string, (answer: FileAnswer) => void>();
+  private readonly answerWaiters = new Map<string, (answer: HubAnswer) => void>();
 
   constructor(private readonly deps: HubClientDeps) {
     super();
@@ -244,6 +268,21 @@ export class HubClient extends EventEmitter {
 
   owner(): { name: string; upn: string } | null {
     return this.ownerName === null ? null : { name: this.ownerName, upn: this.ownerUpn ?? '' };
+  }
+
+  /** The Hub's product catalog from the latest welcome; null when it sent none or does not take products on a hire edit. */
+  products(): Product[] | null {
+    return this.hireProducts() ? this.catalog : null;
+  }
+
+  /** Whether the connected Hub advertised hire-to-hire sends on its challenge. */
+  hireSend(): boolean {
+    return this.features.includes('hire-send');
+  }
+
+  /** Whether the connected Hub advertised that hire edits may carry products. */
+  hireProducts(): boolean {
+    return this.features.includes('products');
   }
 
   /** Signed Hub minus local wall time, from the latest challenge or renew. */
@@ -278,6 +317,7 @@ export class HubClient extends EventEmitter {
 
   private connectionClosed(): void {
     this.phase = 'challenge';
+    this.features = [];
     for (const settle of [...this.usageWaiters.values()]) settle(null);
     this.lease.onConnectionClosed();
     this.outbox.onConnectionClosed();
@@ -485,7 +525,8 @@ export class HubClient extends EventEmitter {
       this.socket?.close(1000);
       return;
     }
-    const auth: AuthFrame = { type: 'auth', version: PROTOCOL_VERSION, machineId, sig };
+    this.features = advertisedFeatures(frame.features);
+    const auth: AuthFrame = { type: 'auth', version: PROTOCOL_VERSION, machineId, sig, ...(this.features.length > 0 ? { features: this.features } : {}) };
     this.send(auth);
     this.phase = 'welcome';
   }
@@ -501,6 +542,7 @@ export class HubClient extends EventEmitter {
     this.skewMs = frame.hubTime - this.clocks.wall();
     this.ownerName = frame.ownerName;
     this.ownerUpn = frame.ownerUpn;
+    this.catalog = productCatalog(frame.products);
     this.setStatus('online');
     this.emit('welcome', frame);
     this.guarded('drain', () => this.outbox.drain(this.sender, this.clocks.wall()));
@@ -580,7 +622,7 @@ export class HubClient extends EventEmitter {
   }
 
   private onAck(id: string): void {
-    this.fileWaiters.get(id)?.({ state: 'ack' });
+    this.answerWaiters.get(id)?.({ state: 'ack' });
     if (!this.outbox.onAck(id)) log.info(`[Crew] ack for ${id} matched no outbox item`);
     markCardAcked(this.deps.db, id);
   }
@@ -600,7 +642,7 @@ export class HubClient extends EventEmitter {
 
   private onRefused(frame: RefusedFrame): void {
     const result = this.outbox.onRefused(frame.id, frame.reason);
-    this.fileWaiters.get(frame.id)?.({ state: 'refused', reason: frame.reason });
+    this.answerWaiters.get(frame.id)?.({ state: 'refused', reason: frame.reason, ...(frame.why ? { why: frame.why } : {}) });
     const usageWaiter = this.usageWaiters.get(frame.id);
     if (usageWaiter) return usageWaiter(null);
     if (!result) {
@@ -681,7 +723,8 @@ export class HubClient extends EventEmitter {
   /** Queue an edit against the cached rev; a hire's edit carries its newest known epoch. Returns the edit id. */
   sendEdit(input: EditInput): string {
     const epoch = input.epoch ?? (input.hireId === undefined ? undefined : (this.fence.known(input.hireId) ?? undefined));
-    const frame = this.sync.buildEdit({ ...input, epoch });
+    const fields = input.kind === 'hire' && !this.hireProducts() ? withoutProducts(input.fields) : input.fields;
+    const frame = this.sync.buildEdit({ ...input, fields, epoch });
     this.queue(frame, { hireId: frame.hireId, epoch: frame.epoch });
     return frame.id;
   }
@@ -744,26 +787,41 @@ export class HubClient extends EventEmitter {
 
   /** Queue a run's send through the outbox, stamped with its job's epoch. False when fenced or gone. */
   sendMessage(jobId: string, send: Unstamped<SendFrame>): boolean {
+    if (send.toHireId !== undefined && !this.hireSend()) return false;
     const stamp = this.fence.stampFor(jobId);
     if (!stamp) return false;
     const frame: SendFrame = { type: 'send', ...send, text: cutText(send.text), hireId: stamp.hireId, epoch: stamp.epoch };
     return this.queue(frame, { hireId: stamp.hireId, epoch: stamp.epoch, jobId });
   }
 
+  /** The Hub's answer to a queued send; `pending` at once when the connection is down, or after `waitMs`. */
+  sendAnswer(id: string, waitMs = SEND_ANSWER_WAIT_MS): Promise<HubAnswer> {
+    if (this.phase !== 'open' || this.answerWaiters.has(id)) return Promise.resolve({ state: 'pending' });
+    return new Promise((resolve) => {
+      const settle = (answer: HubAnswer) => {
+        this.timers.clearTimeout(timer);
+        this.answerWaiters.delete(id);
+        resolve(answer);
+      };
+      const timer = this.timers.setTimeout(() => settle({ state: 'pending' }), waitMs);
+      this.answerWaiters.set(id, settle);
+    });
+  }
+
   /** Queue one file as one item, chunked as it is sent; resolves with the Hub's answer, or `pending` after `waitMs`. */
-  sendFile(jobId: string, file: FileInput, waitMs = FILE_ANSWER_WAIT_MS): Promise<FileAnswer> {
+  sendFile(jobId: string, file: FileInput, waitMs = FILE_ANSWER_WAIT_MS): Promise<HubAnswer> {
     const stamp = this.fence.stampFor(jobId);
     if (!stamp) return Promise.resolve({ state: 'not-queued' });
     const { bytes, ...head } = file;
     const frame: FileFrame & { index: 0 } = { type: 'file', ...head, hireId: stamp.hireId, epoch: stamp.epoch, index: 0, final: false, data: '' };
     return new Promise((resolve) => {
-      const settle = (answer: FileAnswer) => {
+      const settle = (answer: HubAnswer) => {
         this.timers.clearTimeout(timer);
-        this.fileWaiters.delete(file.id);
+        this.answerWaiters.delete(file.id);
         resolve(answer);
       };
       const timer = this.timers.setTimeout(() => settle({ state: 'pending' }), waitMs);
-      this.fileWaiters.set(file.id, settle);
+      this.answerWaiters.set(file.id, settle);
       if (!this.outbox.enqueueFile(frame, bytes, { hireId: stamp.hireId, epoch: stamp.epoch, jobId })) return settle({ state: 'not-queued' });
       if (this.phase === 'open') this.outbox.sendNow(frame.id, this.sender, this.clocks.wall());
     });
@@ -773,10 +831,10 @@ export class HubClient extends EventEmitter {
    * Ask for a read token for a job's requester; the answer arrives as a `token` or `refused` event with this id.
    * Sent only on an open connection and never queued: nobody is waiting for a token minted after a reconnect.
    */
-  sendTokenRequest(jobId: string, id: string, requestedBy: string, repos: string[]): boolean {
+  sendTokenRequest(jobId: string, id: string, requestedBy: string, repos: string[], access: GithubAccess = 'read', tainted = true): boolean {
     const stamp = this.fence.stampFor(jobId);
     if (!stamp || this.phase !== 'open') return false;
-    const frame: TokenRequestFrame = { type: 'token_request', id, hireId: stamp.hireId, epoch: stamp.epoch, requestedBy, repos };
+    const frame: TokenRequestFrame = { type: 'token_request', id, hireId: stamp.hireId, epoch: stamp.epoch, requestedBy, repos, ...(access === 'write' ? { access } : {}), ...(this.features.includes('token-taint') ? { tainted } : {}) };
     this.send(frame);
     return true;
   }
@@ -884,7 +942,8 @@ export class HubClient extends EventEmitter {
     db.transaction(() => {
       db.prepare(`UPDATE crew_job SET state = 'dropped', updated_at = CURRENT_TIMESTAMP WHERE state IN ('queued', 'running', 'parked')`).run();
       this.outbox.dropAll();
-      for (const table of ['crew_hire_cache', 'crew_role_cache', 'crew_skill_cache', 'crew_routine_cache', 'crew_note', 'crew_sync_state', 'crew_thread', 'crew_taint', 'crew_card', 'crew_card_log']) {
+      // Taint marks and cut-offs outlive the link: run history does, and a relink brings the same hires back.
+      for (const table of ['crew_hire_cache', 'crew_role_cache', 'crew_skill_cache', 'crew_routine_cache', 'crew_note', 'crew_sync_state', 'crew_thread', 'crew_card', 'crew_card_log']) {
         db.prepare(`DELETE FROM ${table}`).run();
       }
       writeAudit(db, null, 'unlinked', {});

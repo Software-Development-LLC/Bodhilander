@@ -263,13 +263,14 @@ describe('HubClient close handling', () => {
     expect(jittered.backoffMs(10)).toBe(24000);
   });
 
-  test('unlinked stops every job, clears the caches, forgets the machine and stops', () => {
+  test('unlinked stops every job, clears the caches but not the taint, forgets the machine and stops', () => {
     const t = setup();
     t.online();
     t.sock().hub(deliver(1));
     t.raw.exec(`INSERT INTO crew_role_cache (role_id, rev, data) VALUES ('r', 1, '{}')`);
     t.raw.exec(`INSERT INTO crew_thread (hire_id, thread_key, session_id) VALUES ('${HIRE}', 'chat:owner', 's-1')`);
     t.raw.exec(`INSERT INTO crew_taint (hire_id, thread_key, source) VALUES ('${HIRE}', 'chat:owner', 'github')`);
+    t.raw.exec(`INSERT INTO crew_taint_cutoff (hire_id, thread_key, run_rowid) VALUES ('${HIRE}', 'chat:x', 7)`);
     t.raw.exec(`INSERT INTO crew_card (raise_id, job_id, hire_id, thread_key, scope, requested_by, kind) VALUES ('c', 'j', '${HIRE}', 'chat:owner', 'owner', 'p', 'tool')`);
     t.raw.exec(`INSERT INTO crew_card_log (raise_id, hire_id, kind, summary, raised_at) VALUES ('c', '${HIRE}', 'tool', 's', 1)`);
     t.client.sendReply(uuid(1), 'pending reply');
@@ -280,8 +281,11 @@ describe('HubClient close handling', () => {
     expect((t.raw.query(`SELECT state FROM crew_outbox_local`).get() as { state: string }).state).toBe('unsendable');
     expect((t.raw.query(`SELECT COUNT(*) AS n FROM crew_role_cache`).get() as { n: number }).n).toBe(0);
     expect((t.raw.query(`SELECT COUNT(*) AS n FROM crew_hire_cache`).get() as { n: number }).n).toBe(0);
-    for (const table of ['crew_thread', 'crew_taint', 'crew_card', 'crew_card_log']) {
+    for (const table of ['crew_thread', 'crew_card', 'crew_card_log']) {
       expect((t.raw.query(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n).toBe(0);
+    }
+    for (const table of ['crew_taint', 'crew_taint_cutoff']) {
+      expect((t.raw.query(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n).toBe(1);
     }
     t.client.start();
     expect(t.sockets.length).toBe(1);
@@ -1143,6 +1147,146 @@ describe('HubClient cards and tokens', () => {
     expect(t.sock().sent.filter((f) => f.type === 'send')).toEqual([{ type: 'send', id: uuid(30), text: 'hello', tainted: false, recipient: 'a@b.c', hireId: HIRE, epoch: 1 }]);
     expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_outbox_local WHERE frame_type = 'send'`).get()).toEqual({ n: 1 });
     expect(t.client.sendMessage(uuid(99), { id: uuid(31), text: 'x', tainted: false, recipient: 'a@b.c' })).toBe(false);
+  });
+});
+
+describe('HubClient features and products', () => {
+  const sig = Buffer.from('sig').toString('base64');
+  const connect = (t: ReturnType<typeof setup>, challenge: Record<string, unknown>, welcome: Record<string, unknown> = {}) => {
+    t.client.start();
+    t.sock().hub({ type: 'challenge', version: 2, nonce: 'n1', hubTime: t.c.w, ...challenge });
+    t.sock().hub({ type: 'welcome', machineId: MACHINE, hubTime: t.c.w, ownerName: 'Ann', ownerUpn: 'ann@x', ...welcome });
+  };
+
+  test('auth echoes hire-send only when the challenge advertised it', () => {
+    const t = setup();
+    connect(t, { features: ['hire-send'] });
+    expect(t.sock().sent[0]).toEqual({ type: 'auth', version: 2, machineId: MACHINE, sig, features: ['hire-send'] });
+    expect(t.client.hireSend()).toBe(true);
+  });
+
+  test('an old Hub that advertises nothing gets an auth with no features key', () => {
+    for (const challenge of [{}, { features: [] }, { features: ['something-else'] }, { features: 'hire-send' }]) {
+      const t = setup();
+      connect(t, challenge);
+      expect(t.sock().sent[0]).toEqual({ type: 'auth', version: 2, machineId: MACHINE, sig });
+      expect(t.client.hireSend()).toBe(false);
+    }
+  });
+
+  test('auth echoes every feature this machine knows of those advertised', () => {
+    const t = setup();
+    connect(t, { features: ['products', 'something-else', 'token-taint', 'hire-send'] });
+    expect(t.sock().sent[0]).toEqual({ type: 'auth', version: 2, machineId: MACHINE, sig, features: ['hire-send', 'token-taint', 'products'] });
+    expect(t.client.hireProducts()).toBe(true);
+  });
+
+  test('a Hub that advertised token-taint gets the run taint on every token request, tainted unless the caller says otherwise', () => {
+    const t = setup();
+    connect(t, { features: ['token-taint'] });
+    t.sock().hub(deliver(1, 1));
+    expect(t.client.sendTokenRequest(uuid(1), uuid(21), PERSON, ['o/r'])).toBe(true);
+    expect(t.client.sendTokenRequest(uuid(1), uuid(22), PERSON, ['o/r'], 'write', false)).toBe(true);
+    const sent = t.sock().sent.filter((f) => f.type === 'token_request');
+    expect(sent.map((f) => [f.access, f.tainted])).toEqual([[undefined, true], ['write', false]]);
+  });
+
+  test('a Hub that did not advertise token-taint gets token requests with no tainted key', () => {
+    const t = setup();
+    connect(t, { features: ['hire-send'] });
+    t.sock().hub(deliver(1, 1));
+    expect(t.client.sendTokenRequest(uuid(1), uuid(21), PERSON, ['o/r'], 'write', false)).toBe(true);
+    expect(t.sock().sent.filter((f) => f.type === 'token_request').map((f) => 'tainted' in f)).toEqual([false]);
+  });
+
+  test('a hire edit carries products only to a Hub that advertised them, and other kinds keep theirs', () => {
+    const fields = { name: 'PO', products: ['care'] };
+    const on = setup();
+    connect(on, { features: ['products'] });
+    on.client.sendEdit({ op: 'create', kind: 'hire', objectId: HIRE, fields });
+    expect(on.sock().sent.filter((f) => f.type === 'edit').map((f) => f.fields)).toEqual([fields]);
+    const off = setup();
+    connect(off, { features: ['hire-send', 'token-taint'] });
+    off.client.sendEdit({ op: 'create', kind: 'hire', objectId: HIRE, fields });
+    off.client.sendEdit({ op: 'create', kind: 'routine', fields: { cron: 'x', products: ['care'] } });
+    expect(off.sock().sent.filter((f) => f.type === 'edit').map((f) => f.fields)).toEqual([{ name: 'PO' }, { cron: 'x', products: ['care'] }]);
+    expect(off.client.hireProducts()).toBe(false);
+  });
+
+  test('a send to a hire is queued only while the Hub takes them', () => {
+    const on = setup();
+    connect(on, { features: ['hire-send'] });
+    on.sock().hub(deliver(1, 1));
+    expect(on.client.sendMessage(uuid(1), { id: uuid(30), text: 'hi', tainted: true, toHireId: uuid(50) })).toBe(true);
+    expect(on.sock().sent.filter((f) => f.type === 'send')).toEqual([{ type: 'send', id: uuid(30), text: 'hi', tainted: true, toHireId: uuid(50), hireId: HIRE, epoch: 1 }]);
+    const off = setup();
+    connect(off, {});
+    off.sock().hub(deliver(1, 1));
+    expect(off.client.sendMessage(uuid(1), { id: uuid(31), text: 'hi', tainted: false, toHireId: uuid(50) })).toBe(false);
+    expect(off.client.sendMessage(uuid(1), { id: uuid(32), text: 'hi', tainted: false, recipient: 'a@b.c' })).toBe(true);
+  });
+
+  test('a refused send reaches its waiter with the why the Hub gave, and a send offline does not wait', async () => {
+    const t = setup();
+    connect(t, { features: ['hire-send'] });
+    t.sock().hub(deliver(1, 1));
+    expect(t.client.sendMessage(uuid(1), { id: uuid(30), text: 'hi', tainted: false, toHireId: uuid(50) })).toBe(true);
+    const capped = t.client.sendAnswer(uuid(30));
+    t.sock().hub({ type: 'refused', id: uuid(30), reason: 'rate-limited', why: 'Wait an hour.' });
+    expect(await capped).toEqual({ state: 'refused', reason: 'rate-limited', why: 'Wait an hour.' });
+    expect(t.client.sendMessage(uuid(1), { id: uuid(31), text: 'hi', tainted: false, toHireId: uuid(50) })).toBe(true);
+    const plain = t.client.sendAnswer(uuid(31));
+    t.sock().hub({ type: 'refused', id: uuid(31), reason: 'scope' });
+    expect(await plain).toEqual({ state: 'refused', reason: 'scope' });
+    const acked = t.client.sendAnswer(uuid(32));
+    t.sock().hub({ type: 'ack', id: uuid(32) });
+    expect(await acked).toEqual({ state: 'ack' });
+    t.sock().drop(1006);
+    expect(await t.client.sendAnswer(uuid(33))).toEqual({ state: 'pending' });
+  });
+
+  test('a reconnect forgets what the last Hub advertised', () => {
+    const t = setup();
+    connect(t, { features: ['hire-send'] });
+    t.sock().drop(1006);
+    expect(t.client.hireSend()).toBe(false);
+  });
+
+  test('welcome.products is held as the catalog; absent or malformed is no catalog', () => {
+    const products = [{ id: 'all', label: 'Everything' }, { id: 'care', label: 'Care' }];
+    const t = setup();
+    connect(t, { features: ['products'] }, { products });
+    expect(t.client.products()).toEqual(products);
+    for (const bad of [undefined, [], [{ id: '', label: 'x' }], [{ id: 'care' }], 'care']) {
+      const old = setup();
+      connect(old, { features: ['products'] }, bad === undefined ? {} : { products: bad });
+      expect(old.client.products()).toBeNull();
+    }
+  });
+
+  test('a catalog from a Hub that does not take products on a hire edit is no catalog, so nothing can hire or change products', () => {
+    const t = setup();
+    connect(t, { features: ['hire-send', 'token-taint'] }, { products: [{ id: 'care', label: 'Care' }] });
+    expect(t.client.products()).toBeNull();
+  });
+
+  test('a deliver from another hire stores who sent it and its taint', () => {
+    const t = setup();
+    t.online();
+    t.sock().hub({ ...deliver(1, 1), fromHireId: uuid(50), tainted: true });
+    t.sock().hub(deliver(2, 1));
+    expect(t.raw.query(`SELECT id, from_hire_id, tainted FROM crew_job ORDER BY id`).all()).toEqual([
+      { id: uuid(1), from_hire_id: uuid(50), tainted: 1 },
+      { id: uuid(2), from_hire_id: null, tainted: 0 },
+    ]);
+  });
+
+  test('a deliver whose fromHireId is not a uuid is dropped', () => {
+    const t = setup();
+    t.online();
+    t.sock().hub({ ...deliver(1, 1), fromHireId: 'nope' });
+    t.sock().hub({ ...deliver(2, 1), tainted: 'yes' });
+    expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_job`).get()).toEqual({ n: 0 });
   });
 });
 

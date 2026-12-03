@@ -1,6 +1,7 @@
-// Copied verbatim from bodhi-service-crew src/protocol.ts at 49ad5ff (branch feat/1498-service-crew, head 3be52ceb98ac5b8ff76eba25ca13b2fcbc324b93).
+// Copied verbatim from bodhi-service-crew src/protocol.ts at 84cebb416c3c5a301250dbd3171633717e30387b.
 // The machine protocol between the Crew Hub and Bodhilander, which keeps a verbatim copy at
-// src/main/crew/protocol.ts. Any frame change after phase 1 ships bumps PROTOCOL_VERSION.
+// src/main/crew/protocol.ts. Frame changes are additive, new keys only, and never bump
+// PROTOCOL_VERSION: both sides compare it exactly, so a bump disconnects every older Bodhilander.
 // Times (*At, hubTime) are epoch ms; every id on the wire is a lowercase UUIDv4; MAX_TEXT counts
 // UTF-16 code units, as JavaScript's `length` does.
 
@@ -17,6 +18,13 @@ export const AUTH_TIMEOUT_MS = 10_000;
 export const LINK_SKEW_MS = 300_000;
 export const MAX_NAME = 64;
 export const MAX_SKILL_BYTES = 1_048_576;
+// A hire's explicit repo list, and the repos one token_request may name.
+export const MAX_HIRE_REPOS = 500;
+export const MAX_TOKEN_REPOS = 50;
+// The most hires in one lead chain, top lead to deepest report inclusive.
+export const MAX_LEAD_CHAIN = 3;
+// The product id that means every org repo the owner can read. It stands alone.
+export const ALL_PRODUCTS = 'all';
 
 // ---- value sets ----------------------------------------------------------------------------------
 
@@ -72,6 +80,8 @@ export const REFUSED_REASONS = [
   'scope',
   'paused',
   'malformed',
+  'rate-limited',
+  'denied',
 ] as const;
 export type RefusedReason = (typeof REFUSED_REASONS)[number];
 
@@ -134,6 +144,19 @@ export const HIRE_STATES = [
 ] as const;
 export type HireState = (typeof HIRE_STATES)[number];
 
+export const GITHUB_ACCESS = ['read', 'write'] as const;
+export type GithubAccess = (typeof GITHUB_ACCESS)[number];
+
+// What a Hub advertises on `challenge`; a machine echoes on `auth` the ones it understands.
+export const HUB_FEATURES = ['hire-send', 'token-taint', 'products'] as const;
+export type HubFeature = (typeof HUB_FEATURES)[number];
+export const MAX_FEATURES = 16;
+
+// The audit events a gateway sends per GitHub write, and the only detail keys they may carry.
+export const GH_WRITE_EVENTS = ['gh.write', 'gh.write-refused'] as const;
+export const GH_WRITE_DETAIL_KEYS = ['jobId', 'repo', 'command', 'branch', 'pr'] as const;
+export const GH_WRITE_DETAIL_MAX = 300;
+
 export const SYNC_KINDS = ['hire', 'role', 'skill_bundle', 'routine', 'note'] as const;
 export type SyncKind = (typeof SYNC_KINDS)[number];
 
@@ -147,6 +170,37 @@ export type EditOp = (typeof EDIT_OPS)[number];
 export const EDIT_RESULTS = ['applied', 'conflict', 'refused'] as const;
 export type EditResult = (typeof EDIT_RESULTS)[number];
 
+// A refused edit_result's `code`, for the refusals a machine acts on. An older Hub sends none.
+export const EDIT_REFUSAL_CODES = [
+  'repos-invalid',
+  'repo-outside-org',
+  'repos-unchecked',
+  'owner-no-github',
+  'repo-unreadable',
+  'scope-empty',
+  'products-invalid',
+  'scope-widened-by-run',
+  'lead-invalid',
+  'lead-cycle',
+  'lead-too-deep',
+] as const;
+export type EditRefusalCode = (typeof EDIT_REFUSAL_CODES)[number];
+
+// The texts of those refusals, as `why` carries them.
+export const EDIT_REFUSALS = {
+  reposInvalid: `repos is up to ${MAX_HIRE_REPOS} distinct owner/name repositories`,
+  repoOutsideOrg: (repo: string, org: string) => `${repo} is not in ${org}`,
+  reposUnchecked: "repos can't be checked: GitHub tokens are not set up on this Hub",
+  ownerNoGithub: 'the owner has no verified GitHub id, so no repo can be checked',
+  repoUnreadable: (repos: string[]) => `the owner can't read ${repos.join(', ')}`,
+  scopeEmpty: 'a hire needs a product or a repo',
+  productsInvalid: "products is distinct catalog ids, and 'all' stands alone",
+  scopeWidenedByRun: "a hire's run can't widen its scope or change its lead",
+  leadInvalid: 'leadHireId is another hire of the same owner, not let go',
+  leadCycle: 'that lead would make a cycle',
+  leadTooDeep: `a lead chain is at most ${MAX_LEAD_CHAIN} hires`,
+} as const;
+
 // ---- the two signed messages ---------------------------------------------------------------------
 
 // Signed by the machine key on /ws. hubHost is the host the machine dialled.
@@ -159,7 +213,8 @@ export const linkMessage = (hubHost: string, ed25519Pub: string, x25519Pub: stri
 
 // ---- machine -> Hub frames -----------------------------------------------------------------------
 
-export type AuthFrame = { type: 'auth'; version: number; machineId: string; sig: string };
+// features: only those the challenge advertised; an older Hub refuses the key.
+export type AuthFrame = { type: 'auth'; version: number; machineId: string; sig: string; features?: string[] };
 // Both directions: the machine acks a deliver or card_decision; the Hub acks a committed machine frame.
 export type AckFrame = { type: 'ack'; id: string };
 export type HeartbeatFrame = { type: 'heartbeat'; seq: number };
@@ -184,9 +239,10 @@ export type FileFrame = {
   recipient?: string;
   tainted?: boolean;
 };
-// A message to inboundId's conversation or to recipient (a Bodhi person's UPN), exactly one. From a
-// tainted run, or to anyone outside the circle, the Hub raises an `outbound` card for the owner first.
-export type SendFrame = { type: 'send'; id: string; hireId: string; epoch: number; text: string; tainted: boolean; inboundId?: string; recipient?: string };
+// A message to inboundId's conversation, to recipient (a Bodhi person's UPN), or to toHireId (the
+// sender's lead or direct report), exactly one. To a person from a tainted run, or to anyone outside
+// the circle, the Hub raises an `outbound` card first; a hire-to-hire send carries its taint instead.
+export type SendFrame = { type: 'send'; id: string; hireId: string; epoch: number; text: string; tainted: boolean; inboundId?: string; recipient?: string; toHireId?: string };
 export type PermissionPayload = { tool: string; summary: string };
 export type SkillFile = { path: string; content: string };
 export type SkillChangePayload = { baseBundle: string; files: SkillFile[] };
@@ -228,15 +284,16 @@ export type UsageReadFrame = { type: 'usage_read'; id: string; hireId: string; e
 export type SyncRef = { kind: SyncKind; objectId: string };
 export type SyncPullFrame = { type: 'sync_pull'; id: string; since: number; fetch?: SyncRef[] };
 export type AccountRef = { accountUuid: string; email: string; label: string };
-export type HireBody = { name: string; roleId: string; skillBundleId: string; skillBundleHash: string; repos: string[]; sharedWith: string[]; accountRef: AccountRef; homeMachineId: string | null; epoch: number; state: HireState; dailyTokenCap: number | null; ownerTimezone: string | null; ownerId: string };
+// repos is the explicit list; products are catalog ids resolved at token time. The scope is both.
+export type HireBody = { name: string; roleId: string; skillBundleId: string; skillBundleHash: string; repos: string[]; sharedWith: string[]; accountRef: AccountRef; homeMachineId: string | null; epoch: number; state: HireState; dailyTokenCap: number | null; ownerTimezone: string | null; ownerId: string; products: string[]; leadHireId: string | null };
 // skillBundleId and skillBundleHash pin the hire's bundle: an update only, and only together.
-export type HireFields = { name?: string; roleId?: string; repos?: string[]; accountRef?: AccountRef; dailyTokenCap?: number | null; skillBundleId?: string; skillBundleHash?: string };
+export type HireFields = { name?: string; roleId?: string; repos?: string[]; accountRef?: AccountRef; dailyTokenCap?: number | null; skillBundleId?: string; skillBundleHash?: string; products?: string[]; leadHireId?: string | null };
 export type RoutineBody = { hireId: string; cron: string; timezone: string; prompt: string; lastFired: number | null; lastRun: number | null };
 export type RoutineFields = { cron?: string; timezone?: string; prompt?: string };
 export const NOTE_SCOPES = ['owner', 'shared'] as const;
 export type NoteScope = (typeof NOTE_SCOPES)[number];
 export type NoteBody = { hireId: string; scope: NoteScope; path: string; content: string };
-export type RoleBody = { role: string; roleMd: string; skillBundle: string };
+export type RoleBody = { role: string; roleMd: string; skillBundle: string; githubAccess: GithubAccess };
 export type SkillBundleBody = { role: string; files: SkillFile[]; hash: string };
 export type EditFrame = {
   type: 'edit';
@@ -277,6 +334,10 @@ export type TokenRequestFrame = {
   epoch: number;
   requestedBy: string;
   repos: string[];
+  // Absent means read. A write names one repo.
+  access?: GithubAccess;
+  // A write is minted only when this is present and false: a run that read untrusted content gets none.
+  tainted?: boolean;
 };
 // Local audit shipped to the Hub. Event `hold` with detail.state reports an automatic hold or its release.
 export type AuditFrame = {
@@ -315,8 +376,10 @@ export type MachineFrame =
 
 // ---- Hub -> machine frames -----------------------------------------------------------------------
 
-export type ChallengeFrame = { type: 'challenge'; version: number; nonce: string; hubTime: number };
-export type WelcomeFrame = { type: 'welcome'; machineId: string; hubTime: number; ownerName: string; ownerUpn: string };
+export type ChallengeFrame = { type: 'challenge'; version: number; nonce: string; hubTime: number; features?: string[] };
+export type Product = { id: string; label: string };
+// products: the catalog a hire is scoped by, 'all' first. An older Hub sends none.
+export type WelcomeFrame = { type: 'welcome'; machineId: string; hubTime: number; ownerName: string; ownerUpn: string; products?: Product[] };
 export type DeliverFrame = {
   type: 'deliver';
   id: string;
@@ -326,10 +389,14 @@ export type DeliverFrame = {
   requestedBy: string;
   text: string;
   from: string;
+  // Set on a message from another hire; tainted is that sender's taint, false otherwise.
+  fromHireId?: string;
+  tainted?: boolean;
 };
 export type Lease = { hireId: string; epoch: number };
 export type RenewFrame = { type: 'renew'; seq: number; hubTime: number; leases: Lease[] };
-export type RefusedFrame = { type: 'refused'; id: string; reason: RefusedReason };
+// `why`, when set, is plain text for the hire, such as what a rate limit was.
+export type RefusedFrame = { type: 'refused'; id: string; reason: RefusedReason; why?: string };
 export type LeaseRevokeFrame = { type: 'lease_revoke'; hireId: string; mode: LeaseMode };
 export type ErrorFrame = { type: 'error'; reason: ErrorReason };
 // Something changed for this machine's owner: pull from your last sequence.
@@ -352,6 +419,7 @@ export type EditResultFrame = {
   objectId?: string;
   rev?: number;
   why?: string;
+  code?: EditRefusalCode;
   current?: SyncObject;
 };
 // A decision on a card this machine raised (raiseId), delivered as a job; the machine acks it by id.
@@ -374,7 +442,8 @@ export type UsageFrame = {
   cacheCreationTokens: number;
   records: number;
 };
-export type TokenFrame = { type: 'token'; id: string; token: string; expiresAt: number; repos: string[] };
+// access: what was minted. An older Hub sends none, which means read.
+export type TokenFrame = { type: 'token'; id: string; token: string; expiresAt: number; repos: string[]; access?: GithubAccess };
 export type ArtifactFrame = { type: 'artifact'; id: string; name: string; url: string; expiresAt: number };
 
 export type HubFrame =
@@ -437,7 +506,7 @@ const PAYLOADS: Record<MachineCardKind, Spec> = {
 };
 
 const SPECS: Record<MachineFrameType, Spec> = {
-  auth: { type: [bool], version: [int], machineId: [nonEmpty(64)], sig: [nonEmpty(200)] },
+  auth: { type: [bool], version: [int], machineId: [nonEmpty(64)], sig: [nonEmpty(200)], features: [list(nonEmpty(64), MAX_FEATURES), OPT] },
   ack: { type: [bool], id: [uuid] },
   heartbeat: { type: [bool], seq: [int] },
   reply: { type: [bool], id: [uuid], ...hireFrame, text: [text(MAX_TEXT)] },
@@ -457,7 +526,7 @@ const SPECS: Record<MachineFrameType, Spec> = {
     recipient: [nonEmpty(320), OPT],
     tainted: [bool, OPT],
   },
-  send: { type: [bool], id: [uuid], ...hireFrame, text: [nonEmpty(MAX_TEXT)], tainted: [bool], inboundId: [uuid, OPT], recipient: [nonEmpty(320), OPT] },
+  send: { type: [bool], id: [uuid], ...hireFrame, text: [nonEmpty(MAX_TEXT)], tainted: [bool], inboundId: [uuid, OPT], recipient: [nonEmpty(320), OPT], toHireId: [uuid, OPT] },
   card_raise: {
     type: [bool],
     id: [uuid],
@@ -509,7 +578,7 @@ const SPECS: Record<MachineFrameType, Spec> = {
     deleted: [bool],
   },
   routine_fired: { type: [bool], id: [uuid], ...hireFrame, routineId: [uuid], dueAt: [int], startedAt: [int] },
-  token_request: { type: [bool], id: [uuid], ...hireFrame, requestedBy: [uuid], repos: [list(repo, 50)] },
+  token_request: { type: [bool], id: [uuid], ...hireFrame, requestedBy: [uuid], repos: [list(repo, MAX_TOKEN_REPOS)], access: [oneOf(GITHUB_ACCESS), OPT], tainted: [bool, OPT] },
   audit: { type: [bool], id: [uuid], hireId: [uuid, OPT], epoch: [int, OPT], event: [nonEmpty(64)], at: [int], detail: [record] },
   unlink: { type: [bool], id: [uuid], machineId: [uuid] },
   artifact_request: { type: [bool], id: [uuid], name: [nonEmpty(200)] },
@@ -545,7 +614,8 @@ export function parseMachineFrame(raw: string): Parsed {
   if (!fits(o, SPECS[o.type])) return malformed;
   if (o.type === 'card_raise' && !fits(o.payload as Record<string, unknown>, PAYLOADS[o.kind as MachineCardKind])) return malformed;
   if (o.type === 'file' && !fileChunkFits(o)) return malformed;
-  if (o.type === 'send' && [o.inboundId, o.recipient].filter(t => t !== undefined).length !== 1) return malformed;
+  if (o.type === 'send' && [o.inboundId, o.recipient, o.toHireId].filter(t => t !== undefined).length !== 1) return malformed;
+  if (o.type === 'audit' && (GH_WRITE_EVENTS as readonly unknown[]).includes(o.event) && !ghWriteDetailFits(o.event, o.detail as Record<string, unknown>)) return malformed;
   if (o.type === 'edit' && o.op !== 'create' && (o.objectId === undefined || o.rev === undefined)) return malformed;
   return { ok: true, frame: o as unknown as MachineFrame };
 }
@@ -558,6 +628,21 @@ function hasNul(v: unknown): boolean {
   if (Array.isArray(v)) return v.some(hasNul);
   if (v && typeof v === 'object') return Object.entries(v).some(([k, x]) => unstorable(k) || hasNul(x));
   return false;
+}
+
+// A GitHub write's audit names the job, repo, command and branch or PR: never argv, a body or a token.
+// A refusal made before any repo is known (a read-only role, a hard-line command) has no repo.
+const ghText: Check = nonEmpty(GH_WRITE_DETAIL_MAX);
+const GH_WRITE_DETAIL: Spec = {
+  jobId: [ghText],
+  repo: [ghText],
+  command: [ghText],
+  branch: [ghText, OPT],
+  pr: [v => int(v) || ghText(v), OPT],
+};
+const GH_WRITE_REFUSED_DETAIL: Spec = { ...GH_WRITE_DETAIL, repo: [ghText, OPT] };
+function ghWriteDetailFits(event: unknown, d: Record<string, unknown>): boolean {
+  return fits(d, event === 'gh.write-refused' ? GH_WRITE_REFUSED_DETAIL : GH_WRITE_DETAIL);
 }
 
 // index 0 carries name, size, sha256, tainted and exactly one target; later chunks carry none of them.

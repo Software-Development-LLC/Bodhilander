@@ -4,7 +4,7 @@ import * as path from 'node:path';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 
-const { RunServiceManager } = await import('../services');
+const { RunServiceManager, runGit } = await import('../services');
 const { McpHost, textResult } = await import('../../mcp/host');
 const { GithubGateway } = await import('../../gateway/github-gateway');
 const { ApproveBroker } = await import('../../approve/broker');
@@ -66,7 +66,7 @@ describe('run services', () => {
     expect(approve.env.CREW_MCP_SOCKET).toBe(t.host.socketPath);
     expect(s.mcpToken).toMatch(/^[0-9a-f]{64}$/);
     expect(JSON.stringify(approve)).not.toContain(s.mcpToken);
-    expect(s.env).toMatchObject({ CREW_GH_SOCKET: s.sockets[0], CREW_NODE: '/app/electron', CREW_GH_SHIM_JS: '/app/gh-shim/gh-shim.js' });
+    expect(s.env).toMatchObject({ CREW_GH_SOCKET: s.sockets[0], CREW_NODE: '/app/electron', CREW_GH_SHIM_JS: '/app/gh-shim/gh-shim.js', CREW_REAL_GIT: '/usr/bin/git' });
     expect(s.env.CREW_GH_TOKEN).toMatch(/^[0-9a-f]{64}$/);
     expect(s.env.CREW_GH_TOKEN).not.toBe(s.mcpToken);
     expect(t.host.registered(job.id)).toBe(true);
@@ -82,5 +82,22 @@ describe('run services', () => {
     const b = await t.manager.start({ ...job, id: uuid(2) }, 'chat:owner', 'run-2');
     expect(path.dirname(a.sockets[0])).not.toBe(path.dirname(b.sockets[0]));
     t.manager.endAll();
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('runGit', () => {
+  const found = (...files: string[]) => (f: string) => files.includes(f);
+
+  test("the run's git is the first one on PATH past the shim, not always the system stub", () => {
+    expect(runGit('/app/gh-shim:/opt/homebrew/bin:/usr/bin', ['/app/gh-shim'], found('/app/gh-shim/git', '/opt/homebrew/bin/git', '/usr/bin/git'))).toBe('/opt/homebrew/bin/git');
+  });
+
+  test('a git under a skipped folder or a relative PATH entry is passed over', () => {
+    expect(runGit('bin:/Users/me/.local/bin:/usr/local/bin', ['/Users/me'], found('bin/git', '/Users/me/.local/bin/git', '/usr/local/bin/git'))).toBe('/usr/local/bin/git');
+  });
+
+  test('with no git on PATH the system one is used', () => {
+    expect(runGit(undefined, [], found())).toBe('/usr/bin/git');
+    expect(runGit('/nowhere', [], found())).toBe('/usr/bin/git');
   });
 });

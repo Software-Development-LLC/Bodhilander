@@ -406,3 +406,43 @@
   color: var(--color-text-muted);
   cursor: not-allowed;
 }
+
+.crew-products {
+  margin: 16px 0 0;
+  padding: 0;
+  border: none;
+  min-width: 0;
+}
+
+.crew-products legend {
+  margin-bottom: 6px;
+  padding: 0;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.crew-products__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 12px;
+}
+
+.crew-products__option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+
+.crew-products__option input {
+  margin: 0;
+}
+
+.crew-panel__hires li.crew-team--depth-1 {
+  padding-left: 16px;
+}
+
+.crew-panel__hires li.crew-team--depth-2 {
+  padding-left: 32px;
+}

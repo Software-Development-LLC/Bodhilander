@@ -1,6 +1,6 @@
 /**
- * The read-only GitHub gateway behind a run's `gh` shim. Reads run with a
- * token the Hub minted for the job's requester, reused for under 5 minutes.
+ * The GitHub gateway behind a run's `gh` and `git` shims. Reads run with a token the Hub minted for the
+ * job's requester; a write role's writes run under a write token for the one repo they touch.
  */
 import { execFile } from 'child_process';
 import { randomUUID } from 'crypto';
@@ -12,14 +12,20 @@ import type { Duplex } from 'stream';
 import type Database from 'better-sqlite3';
 import log from 'electron-log';
 import { writeAudit } from '../audit';
-import type { TokenFrame } from '../protocol';
+import { GH_WRITE_DETAIL_KEYS, GH_WRITE_DETAIL_MAX, MAX_TOKEN_REPOS, type GithubAccess, type TokenFrame } from '../protocol';
 import { tokenMatches } from '../run/sockets';
-import { markTainted, wrapUntrusted } from '../taint';
+import { clonesTainted, isTainted, markTainted, wrapUntrusted } from '../taint';
+import { argumentRepo, defaultRepo, endpointRepo, flagName, flagValues, inScope, positionals, REPO_FLAGS, scopeOf, targetsOf, type RepoScope } from './argv';
+import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
+import { planWrite } from './write-plan';
 
 export const TOKEN_REUSE_MS = 5 * 60_000;
 export const TOKEN_WAIT_MS = 20_000;
 export const MAX_OUTPUT_BYTES = 5 * 1024 * 1024;
-export const WRITE_MESSAGE = 'GitHub writes arrive in phase 2. This gh command was not run.';
+export const WRITE_MESSAGE = "This hire's role reads GitHub only. This command was not run.";
+export const TAINTED_WRITE_MESSAGE = "This run read outside content, so it can't write to GitHub. Send your owner the change instead: the issue, the files, the diff, and what you tested.";
+export const WINDOWS_PUSH_MESSAGE = "Pushing from Windows isn't ready yet. Send your owner the change: the issue, the files, the diff, and what you tested.";
+export { MAX_TOKEN_REPOS };
 
 const READS: Record<string, readonly string[]> = {
   issue: ['list', 'view', 'status'],
@@ -33,28 +39,8 @@ const READS: Record<string, readonly string[]> = {
 const API_WRITE_FLAGS = new Set(['-f', '-F', '--field', '--raw-field', '--input']);
 const API_VALUE_FLAGS = new Set(['-H', '--header', '-q', '--jq', '-t', '--template', '-p', '--preview', '--cache', '-X', '--method']);
 const API_REFUSED_FLAGS = new Set(['--hostname']);
-const REPO_FLAGS = new Set(['-R', '--repo']);
-const VALUE_FLAGS = new Set(['-R', '--repo', '-b', '--branch', '-q', '--jq', '-t', '--template', '--json', '-L', '--limit', '-s', '--state', '-S', '--search', '-A', '--author', '-a', '--assignee', '-l', '--label', '-B', '--base', '-H', '--head', '-w', '--workflow', '-u', '--user', '-c', '--commit', '-e', '--event', '-j', '--job', '--attempt', '-O', '--order', '--sort', '--created', '-m', '--milestone', '--app', '--mention']);
-
-/** The arguments that are not flags or flag values. */
-function positionals(args: string[]): string[] {
-  return args.filter((a, i) => !a.startsWith('-') && !(i > 0 && VALUE_FLAGS.has(args[i - 1])));
-}
 
 export type GhPlan = { kind: 'read'; args: string[] } | { kind: 'write' } | { kind: 'refused'; why: string };
-
-const flagName = (a: string): string => (a.startsWith('--') && a.includes('=') ? a.slice(0, a.indexOf('=')) : a);
-
-/** Every value given for any of `names`, in order. */
-function flagValues(args: string[], names: Set<string>): string[] {
-  const values: string[] = [];
-  for (let i = 0; i < args.length; i += 1) {
-    const a = args[i];
-    if (names.has(a)) values.push(args[i + 1] ?? '');
-    else if (a.startsWith('--') && a.includes('=') && names.has(flagName(a))) values.push(a.slice(a.indexOf('=') + 1));
-  }
-  return values;
-}
 
 const METHOD_FLAGS = new Set(['-X', '--method']);
 
@@ -64,15 +50,14 @@ function apiFlagPlan(name: string): GhPlan | null {
   return null;
 }
 
-function apiEndpointPlan(positional: string[], repos: readonly string[], rest: string[]): GhPlan {
-  const endpoint = positional.length === 1 ? positional[0] : null;
-  const m = endpoint && !/\.\.|%|\\/.test(endpoint) ? /^\/?repos\/([^/]+\/[^/?#]+)(?:[/?#]|$)/.exec(endpoint) : null;
-  if (!m) return { kind: 'refused', why: 'gh api takes one endpoint, under repos/<owner>/<repo>/ of this hire.' };
-  if (!repos.includes(m[1].toLowerCase())) return { kind: 'refused', why: `${m[1]} is not one of this hire's repos.` };
+function apiEndpointPlan(positional: string[], scope: RepoScope, rest: string[]): GhPlan {
+  const repo = positional.length === 1 ? endpointRepo(positional[0]) : null;
+  if (!repo) return { kind: 'refused', why: 'gh api takes one endpoint, under repos/<owner>/<repo>/ of this hire.' };
+  if (!inScope(scope, repo)) return { kind: 'refused', why: `${repo} is not one of this hire's repos.` };
   return { kind: 'read', args: ['api', ...rest] };
 }
 
-function planApi(rest: string[], repos: readonly string[]): GhPlan {
+function planApi(rest: string[], scope: RepoScope): GhPlan {
   const positional: string[] = [];
   let method: string | null = null;
   let i = 0;
@@ -90,41 +75,28 @@ function planApi(rest: string[], repos: readonly string[]): GhPlan {
     i += 1;
   }
   if (method !== null && method.toUpperCase() !== 'GET') return { kind: 'write' };
-  return apiEndpointPlan(positional, repos, rest);
+  return apiEndpointPlan(positional, scope, rest);
 }
 
 /** What a run's `gh` argv may do. Repos are lowercase owner/name. */
 const GROUPED_SHORT = /^-[^-].+/;
 const SEARCH_SCOPE = /(^|\s)-?(repo|org|user|owner):/i;
 
-function repoViewPlan(argv: string[], rest: string[], repos: readonly string[], named: string | null): GhPlan {
+function repoViewPlan(argv: string[], rest: string[], scope: RepoScope, named: string | null): GhPlan {
   if (named !== null) return { kind: 'refused', why: 'gh repo view names its repo as an argument, not with -R.' };
   const [target, ...extra] = positionals(rest);
   if (extra.length > 0) return { kind: 'refused', why: 'gh repo view takes one repo.' };
   if (target === undefined) {
-    if (repos.length !== 1) return { kind: 'refused', why: `Name the repo: one of ${repos.join(', ')}.` };
-    return { kind: 'read', args: [...argv, repos[0]] };
+    const d = defaultRepo(scope);
+    if ('why' in d) return { kind: 'refused', why: scope.open ? 'Name the repo.' : `Name the repo: one of ${scope.repos.join(', ')}.` };
+    return { kind: 'read', args: [...argv, d.repo] };
   }
-  if (!repos.includes(target.toLowerCase())) return { kind: 'refused', why: `${target} is not one of this hire's repos.` };
+  if (!inScope(scope, target)) return { kind: 'refused', why: `${target} is not one of this hire's repos.` };
   return { kind: 'read', args: argv };
 }
 
 const FILTER_FLAGS = new Set(['-q', '--jq', '-t', '--template']);
 const READS_ENV = /\$ENV\b|(^|[^.\w$])env\b|\bgetenv\b/;
-const REPO_ISSUE = /^([\w.-]+\/[\w.-]+)#\d+$/;
-const REPO_NAME = /^[\w.-]+\/[\w.-]+$/;
-const NO_SLASHED_ARGS = new Set(['issue', 'run', 'label']);
-
-/** A repo named in an argument rather than with -R, which gh would read instead. */
-function argumentRepo(group: string, rest: string[]): string | null {
-  if (group === 'search') return null;
-  for (const a of rest) {
-    const m = a.startsWith('-') ? null : REPO_ISSUE.exec(a);
-    if (m) return m[1];
-  }
-  if (!NO_SLASHED_ARGS.has(group)) return null;
-  return positionals(rest).find((a) => REPO_NAME.test(a)) ?? null;
-}
 
 function argvRefusal(argv: string[]): GhPlan | null {
   if (argv.some((a) => GROUPED_SHORT.test(a))) return { kind: 'refused', why: 'Give each short flag on its own, with its value as the next argument.' };
@@ -138,39 +110,49 @@ function readShapeRefusal(group: string, sub: string, rest: string[]): GhPlan | 
   return null;
 }
 
-export function planGh(argv: string[], repos: readonly string[]): GhPlan {
+function searchPlan(argv: string[], rest: string[], scope: RepoScope, named: string | null): GhPlan {
+  if (rest.some((a) => a === '--owner' || a.startsWith('--owner='))) return { kind: 'refused', why: 'Search names repos with --repo, never --owner.' };
+  if (named !== null) return { kind: 'read', args: argv };
+  if (scope.open) return { kind: 'refused', why: 'Name the repos with --repo.' };
+  if (scope.repos.length > MAX_TOKEN_REPOS) return { kind: 'refused', why: `Name up to ${MAX_TOKEN_REPOS} repos with --repo.` };
+  return { kind: 'read', args: [...argv, ...scope.repos.flatMap((r) => ['--repo', r])] };
+}
+
+export function planGh(argv: string[], hireScope: readonly string[] | RepoScope): GhPlan {
+  const scope = scopeOf(hireScope);
   const refusal = argvRefusal(argv);
   if (refusal) return refusal;
   const [group, sub, ...rest] = argv;
-  if (group === 'api') return planApi(argv.slice(1), repos);
+  if (group === 'api') return planApi(argv.slice(1), scope);
   if (!group || !(group in READS)) return { kind: 'write' };
   if (!sub || !READS[group].includes(sub)) return { kind: 'write' };
   const shape = readShapeRefusal(group, sub, rest);
   if (shape) return shape;
   const named = flagValues(rest, REPO_FLAGS);
   if (named.length > 1) return { kind: 'refused', why: 'Name one repo with -R.' };
-  const repo = { value: named[0] ?? null };
-  if (repo.value !== null && !repos.includes(repo.value.toLowerCase())) return { kind: 'refused', why: `${repo.value} is not one of this hire's repos.` };
-  if (group === 'repo') return repoViewPlan(argv, rest, repos, repo.value);
+  const bad = named.find((r) => !inScope(scope, r));
+  if (bad !== undefined) return { kind: 'refused', why: `${bad} is not one of this hire's repos.` };
+  const repo = named[0] ?? null;
+  if (group === 'repo') return repoViewPlan(argv, rest, scope, repo);
   const inArgs = argumentRepo(group, rest);
-  if (inArgs !== null && !repos.includes(inArgs.toLowerCase())) return { kind: 'refused', why: `${inArgs} is not one of this hire's repos.` };
+  if (inArgs !== null && !inScope(scope, inArgs)) return { kind: 'refused', why: `${inArgs} is not one of this hire's repos.` };
   if (rest.some((a) => SEARCH_SCOPE.test(a))) return { kind: 'refused', why: 'Search names repos with --repo, never a qualifier.' };
-  if (group === 'search') {
-    if (rest.some((a) => a === '--owner' || a.startsWith('--owner='))) return { kind: 'refused', why: 'Search names repos with --repo, never --owner.' };
-    return { kind: 'read', args: repo.value === null ? [...argv, ...repos.flatMap((r) => ['--repo', r])] : argv };
-  }
-  if (repo.value !== null) return { kind: 'read', args: argv };
-  if (repos.length !== 1) return { kind: 'refused', why: `Name the repo with -R: one of ${repos.join(', ')}.` };
-  return { kind: 'read', args: [...argv, '-R', repos[0]] };
+  if (group === 'search') return searchPlan(argv, rest, scope, repo);
+  if (repo !== null || (inArgs !== null && scope.open)) return { kind: 'read', args: argv };
+  const d = defaultRepo(scope);
+  if ('why' in d) return { kind: 'refused', why: d.why };
+  return { kind: 'read', args: [...argv, '-R', d.repo] };
 }
 
-/** A read planned for the hire's repos, planned again for the ones the token covers. */
-function grantedPlan(args: string[], repos: readonly string[], granted: readonly string[]): { kind: 'read'; args: string[] } | { kind: 'refused'; why: string } {
-  const plan = planGh(args, granted);
-  if (plan.kind === 'read') return plan;
-  const dropped = repos.filter((r) => !granted.includes(r));
-  const lost = dropped.find((d) => planGh(args, repos.filter((r) => r !== d)).kind !== 'read') ?? dropped[0];
-  return { kind: 'refused', why: lost ? `The owner can't read ${lost}.` : 'No GitHub read access for this request right now.' };
+/** A read planned again for the repos the token covers; a search that named none narrows to them. */
+function grantedPlan(args: string[], plan: { args: string[] }, targets: readonly string[], granted: readonly string[]): { kind: 'read'; args: string[] } | { kind: 'refused'; why: string } {
+  const lost = targets.filter((t) => !granted.includes(t));
+  if (lost.length === 0) return { kind: 'read', args: plan.args };
+  const keep = targets.filter((t) => granted.includes(t));
+  if (args[0] === 'search' && flagValues(args, REPO_FLAGS).length === 0 && keep.length > 0) {
+    return { kind: 'read', args: [...args, ...keep.flatMap((r) => ['--repo', r])] };
+  }
+  return { kind: 'refused', why: `The owner can't read ${lost[0]}.` };
 }
 
 export interface GatewayRun {
@@ -179,6 +161,10 @@ export interface GatewayRun {
   threadKey: string;
   requestedBy: string;
   repos: string[];
+  /** A products hire: any org repo passes locally and the Hub decides at mint. */
+  products?: string[];
+  /** The role's GitHub access; only a write role's writes are planned at all. */
+  access?: GithubAccess;
   token: string;
 }
 
@@ -186,12 +172,19 @@ export interface GhResult {
   code: number;
   stdout: string;
   stderr: string;
+  /** Local git the shim runs next, against the mirror the gateway just refreshed. */
+  then?: string[];
 }
 
 export interface GatewayDeps {
   db: Database.Database;
-  requestToken(jobId: string, id: string, requestedBy: string, repos: string[]): boolean;
+  requestToken(jobId: string, id: string, requestedBy: string, repos: string[], access: GithubAccess, tainted: boolean): boolean;
   run(args: string[], env: Record<string, string>): Promise<GhResult>;
+  /** Ships an audit event to the Hub. */
+  sendAudit?(event: string, detail: Record<string, unknown>, hireId: string): void;
+  git?: GitDeps;
+  /** Set where git push is not offered: the hire is told this instead. */
+  pushOff?: string;
   now?(): number;
   newId?(): string;
   tokenWaitMs?: number;
@@ -201,22 +194,41 @@ interface Cached {
   token: string;
   mintedAt: number;
   repos: string[];
+  access: GithubAccess;
 }
 
 export interface Grant {
   token: string;
   repos: string[];
+  access: GithubAccess;
 }
 
+type Refusal = { refused: string };
+type GrantAnswer = Grant | Refusal | null;
+
 interface Pending {
-  resolve(grant: Grant | null): void;
+  resolve(grant: GrantAnswer): void;
   timer: NodeJS.Timeout;
+  tainted: boolean;
 }
+
+const runScope = (run: GatewayRun): RepoScope => ({ repos: run.repos.map((r) => r.toLowerCase()), open: (run.products?.length ?? 0) > 0 });
+const refusedResult = (why: string): GhResult => ({ code: 1, stdout: '', stderr: `${why}\n` });
+/** The answer to the hire's own write is wrapped like any GitHub text, but does not taint the thread. */
+const wrapped = (result: GhResult): GhResult => ({ ...result, stdout: wrapUntrusted('github', result.stdout), stderr: result.stderr && wrapUntrusted('github', result.stderr) });
+const GIT_NETWORK = new Set(['push', 'fetch', 'pull']);
+
+/** On WSL root owns the mirror and the run is another user, so the run's git must be told the mirror is safe to read. */
+const trustMirror = (mirror: string): string[] => ['-c', `safe.directory=${mirror}`];
+
+/** The Hub refuses an empty or over-long detail value, so run-controlled text is cut to fit. */
+const wireText = (v: unknown): unknown => (typeof v === 'string' ? v.slice(0, GH_WRITE_DETAIL_MAX) || '-' : v);
 
 export class GithubGateway {
   private readonly cache = new Map<string, Cached>();
   private readonly pending = new Map<string, Pending>();
   private readonly servers = new Map<string, { server: net.Server; conns: Set<net.Socket> }>();
+  private readonly mirrorTurns = new Map<string, Promise<unknown>>();
   private readonly now: () => number;
   private readonly newId: () => string;
 
@@ -225,9 +237,10 @@ export class GithubGateway {
     this.newId = deps.newId ?? randomUUID;
   }
 
-  /** Never across requesters: the key is the requester and the exact repo set. */
-  private key(requestedBy: string, repos: string[]): string {
-    return `${requestedBy}\n${repos.map((r) => r.toLowerCase()).sort((a, b) => a.localeCompare(b)).join(',')}`;
+  /** Never across hires, requesters or access levels; a write token never outlives its job. */
+  private key(run: GatewayRun, repos: readonly string[], access: GithubAccess): string {
+    const set = repos.map((r) => r.toLowerCase()).sort((a, b) => a.localeCompare(b)).join(',');
+    return [run.hireId, run.requestedBy, access, access === 'write' ? run.jobId : '', set].join('\n');
   }
 
   onToken(frame: TokenFrame): void {
@@ -235,71 +248,198 @@ export class GithubGateway {
     if (!pending) return;
     this.pending.delete(frame.id);
     clearTimeout(pending.timer);
-    pending.resolve({ token: frame.token, repos: frame.repos.map((r) => r.toLowerCase()) });
+    pending.resolve({ token: frame.token, repos: frame.repos.map((r) => r.toLowerCase()), access: frame.access ?? 'read' });
   }
 
-  onRefused(id: string): void {
+  /** A 'denied' answer to a request sent as tainted is the taint refusal, whatever its wording; any other keeps its why. */
+  onRefused(id: string, why?: string, reason?: string): void {
     const pending = this.pending.get(id);
     if (!pending) return;
     this.pending.delete(id);
     clearTimeout(pending.timer);
-    pending.resolve(null);
+    const refused = reason === 'denied' && pending.tainted ? 'tainted' : why;
+    pending.resolve(refused ? { refused } : null);
   }
 
-  async tokenFor(run: GatewayRun): Promise<string | null> {
-    return (await this.grantFor(run))?.token ?? null;
+  async tokenFor(run: GatewayRun, repos: string[] = run.repos, access: GithubAccess = 'read'): Promise<string | null> {
+    const grant = await this.grantFor(run, repos, access);
+    return grant && 'token' in grant ? grant.token : null;
   }
 
   /** The Hub may grant fewer repos than asked; the token is kept under the ones it covers. */
-  async grantFor(run: GatewayRun): Promise<Grant | null> {
-    const key = this.key(run.requestedBy, run.repos);
-    const cached = this.cache.get(key);
-    if (cached && this.now() - cached.mintedAt < TOKEN_REUSE_MS) return { token: cached.token, repos: cached.repos };
+  async grantFor(run: GatewayRun, repos: string[], access: GithubAccess): Promise<GrantAnswer> {
+    const key = this.key(run, repos, access);
+    const tainted = isTainted(this.deps.db, run.hireId, run.threadKey) || (access === 'write' && clonesTainted(this.deps.db, run.hireId));
+    const cached = access === 'write' && tainted ? undefined : this.cache.get(key);
+    if (cached && this.now() - cached.mintedAt < TOKEN_REUSE_MS) return { token: cached.token, repos: cached.repos, access: cached.access };
     this.cache.delete(key);
     const id = this.newId();
-    const grant = await new Promise<Grant | null>((resolve) => {
+    const grant = await new Promise<GrantAnswer>((resolve) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         resolve(null);
       }, this.deps.tokenWaitMs ?? TOKEN_WAIT_MS);
-      this.pending.set(id, { resolve, timer });
-      if (!this.deps.requestToken(run.jobId, id, run.requestedBy, run.repos)) this.onRefused(id);
+      this.pending.set(id, { resolve, timer, tainted });
+      if (!this.deps.requestToken(run.jobId, id, run.requestedBy, repos, access, tainted)) this.onRefused(id);
     });
-    if (grant === null) return null;
-    const asked = new Set(run.repos.map((r) => r.toLowerCase()));
-    const entry: Cached = { token: grant.token, mintedAt: this.now(), repos: grant.repos.filter((r) => asked.has(r)) };
-    this.cache.set(this.key(run.requestedBy, entry.repos), entry);
+    if (grant === null || 'refused' in grant) return grant;
+    if (grant.access !== access) return null;
+    const asked = new Set(repos.map((r) => r.toLowerCase()));
+    const entry: Cached = { token: grant.token, mintedAt: this.now(), repos: grant.repos.filter((r) => asked.has(r)), access };
+    this.cache.set(this.key(run, entry.repos, access), entry);
     this.cache.set(key, entry);
-    return { token: entry.token, repos: entry.repos };
+    return { token: entry.token, repos: entry.repos, access };
   }
 
-  async handle(run: GatewayRun, request: { token?: unknown; args?: unknown }): Promise<GhResult> {
+  /** A token for exactly one repo at `access`, or null. */
+  private async repoToken(run: GatewayRun, repo: string, access: GithubAccess): Promise<string | null> {
+    const grant = await this.grantFor(run, [repo], access);
+    return grant && 'token' in grant && grant.repos.includes(repo.toLowerCase()) ? grant.token : null;
+  }
+
+  /** A write token for one repo, or what to tell the hire instead. */
+  private async writeToken(run: GatewayRun, repo: string): Promise<string | { why: string }> {
+    const grant = await this.grantFor(run, [repo], 'write');
+    if (grant && 'refused' in grant && grant.refused === 'tainted') return { why: TAINTED_WRITE_MESSAGE };
+    return grant && 'token' in grant && grant.repos.includes(repo.toLowerCase()) ? grant.token : { why: `No GitHub write access for ${repo} right now.` };
+  }
+
+  private audit(run: GatewayRun, event: 'gh.write' | 'gh.write-refused', detail: Record<string, unknown>): void {
+    const full: Record<string, unknown> = { jobId: run.jobId, ...detail };
+    writeAudit(this.deps.db, run.hireId, event, full);
+    // The Hub takes only its detail keys; a write it can attribute needs the repo, a refusal goes without one.
+    if (event === 'gh.write' && typeof full.repo !== 'string') return;
+    const wire = Object.fromEntries(GH_WRITE_DETAIL_KEYS.filter((k) => full[k] !== undefined).map((k) => [k, wireText(full[k])]));
+    try {
+      this.deps.sendAudit?.(event, wire, run.hireId);
+    } catch (err) {
+      log.warn('[Crew] could not ship a GitHub write audit', err);
+    }
+  }
+
+  private untrusted(run: GatewayRun, result: GhResult): GhResult {
+    // What GitHub returns is written by other people, so the thread is tainted before the run sees it.
+    markTainted(this.deps.db, run.hireId, run.threadKey, 'github');
+    return wrapped(result);
+  }
+
+  private async runGh(args: string[], token: string): Promise<GhResult> {
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-gh-'));
+    try {
+      return await this.deps.run(args, { GH_TOKEN: token, GH_CONFIG_DIR: configDir, GH_PROMPT_DISABLED: '1', NO_COLOR: '1', PATH: process.env.PATH ?? '' });
+    } finally {
+      fs.rmSync(configDir, { recursive: true, force: true });
+    }
+  }
+
+  async handle(run: GatewayRun, request: { token?: unknown; args?: unknown; git?: unknown; cwd?: unknown; bundle?: unknown }): Promise<GhResult> {
     if (typeof request.token !== 'string' || !tokenMatches(request.token, run.token)) {
       writeAudit(this.deps.db, run.hireId, 'gateway-refused', { jobId: run.jobId, reason: 'token' });
       return { code: 1, stdout: '', stderr: 'refused\n' };
     }
-    const raw: unknown = request.args;
-    const args: string[] = Array.isArray(raw) && raw.every((a): a is string => typeof a === 'string') ? raw : [];
-    const plan = planGh(args, run.repos);
-    if (plan.kind === 'write') {
-      writeAudit(this.deps.db, run.hireId, 'gh-write-refused', { jobId: run.jobId, command: args.slice(0, 2).join(' ') });
-      return { code: 1, stdout: '', stderr: `${WRITE_MESSAGE}\n` };
+    const strings = (raw: unknown): string[] | null => (Array.isArray(raw) && raw.every((a): a is string => typeof a === 'string') ? raw : null);
+    const git = strings(request.git);
+    if (git !== null) return this.handleGit(run, git, typeof request.cwd === 'string' ? request.cwd : '', typeof request.bundle === 'string' ? request.bundle : undefined);
+    const args = strings(request.args) ?? [];
+    if (args[0] === 'repo' && args[1] === 'clone') return this.handleClone(run, args.slice(2));
+    const scope = runScope(run);
+    const plan = planGh(args, scope);
+    if (plan.kind === 'write') return this.handleWrite(run, args, scope);
+    if (plan.kind === 'refused') return refusedResult(plan.why);
+    const targets = targetsOf(plan.args);
+    if (targets.length === 0 || targets.length > MAX_TOKEN_REPOS) return refusedResult(`Name up to ${MAX_TOKEN_REPOS} repos.`);
+    const grant = await this.grantFor(run, targets, 'read');
+    if (grant === null || 'refused' in grant) return refusedResult('No GitHub read access for this request right now.');
+    const granted = grantedPlan(args, plan, targets, grant.repos);
+    if (granted.kind !== 'read') return refusedResult(granted.why);
+    return this.untrusted(run, await this.runGh(granted.args, grant.token));
+  }
+
+  private async handleWrite(run: GatewayRun, args: string[], scope: RepoScope): Promise<GhResult> {
+    const command = args.slice(0, 2).join(' ');
+    if (run.access !== 'write') {
+      this.audit(run, 'gh.write-refused', { command, reason: 'role' });
+      return refusedResult(WRITE_MESSAGE);
     }
-    if (plan.kind === 'refused') return { code: 1, stdout: '', stderr: `${plan.why}\n` };
-    const grant = await this.grantFor(run);
-    if (grant === null) return { code: 1, stdout: '', stderr: 'No GitHub read access for this request right now.\n' };
-    const ghToken = grant.token;
-    const granted = grantedPlan(args, run.repos, grant.repos);
-    if (granted.kind !== 'read') return { code: 1, stdout: '', stderr: `${granted.why}\n` };
-    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-gh-'));
-    try {
-      const result = await this.deps.run(granted.args, { GH_TOKEN: ghToken, GH_CONFIG_DIR: configDir, GH_PROMPT_DISABLED: '1', NO_COLOR: '1', PATH: process.env.PATH ?? '' });
-      // What GitHub returns is written by other people, so the thread is tainted before the run sees it.
-      markTainted(this.deps.db, run.hireId, run.threadKey, 'github');
-      return { ...result, stdout: wrapUntrusted('github', result.stdout), stderr: result.stderr && wrapUntrusted('github', result.stderr) };
-    } finally {
-      fs.rmSync(configDir, { recursive: true, force: true });
+    const plan = planWrite(args, scope);
+    if (plan.kind === 'refused') {
+      this.audit(run, 'gh.write-refused', { command: plan.command, reason: plan.why });
+      return refusedResult(plan.why);
     }
+    const detail = { repo: plan.repo, command: plan.command, ...(plan.pr === undefined ? {} : { pr: plan.pr }) };
+    const token = await this.writeToken(run, plan.repo);
+    if (typeof token !== 'string') {
+      this.audit(run, 'gh.write-refused', { ...detail, reason: token.why === TAINTED_WRITE_MESSAGE ? 'tainted' : 'no write grant' });
+      return refusedResult(token.why);
+    }
+    const result = await this.runGh(plan.args, token);
+    this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });
+    return plan.args[0] === 'api' ? this.untrusted(run, result) : wrapped(result);
+  }
+
+  /** A hire's mirror work runs one at a time, so two runs never fetch into the same bare repo at once. */
+  private inTurn<T>(hireId: string, work: () => Promise<T>): Promise<T> {
+    const before = this.mirrorTurns.get(hireId) ?? Promise.resolve();
+    let settled: Promise<unknown> | undefined;
+    const turn = before.then(async () => {
+      try {
+        return await work();
+      } finally {
+        if (this.mirrorTurns.get(hireId) === settled) this.mirrorTurns.delete(hireId);
+      }
+    });
+    settled = turn.catch(() => undefined);
+    this.mirrorTurns.set(hireId, settled);
+    return turn;
+  }
+
+  private async handleClone(run: GatewayRun, rest: string[]): Promise<GhResult> {
+    const git = this.deps.git;
+    if (!git) return refusedResult('Cloning is not set up on this machine.');
+    const [repo, ...extra] = rest;
+    if (repo === undefined || extra.length > 0 || repo.startsWith('-')) return refusedResult('Clone one repo: gh repo clone <owner>/<repo>.');
+    const lower = repo.toLowerCase();
+    if (!/^[a-z0-9-]{1,39}\/[a-z0-9_.-]{1,100}$/.test(lower) || !inScope(runScope(run), lower)) return refusedResult(`${repo} is not one of this hire's repos.`);
+    const token = await this.repoToken(run, lower, 'read');
+    if (token === null) return refusedResult(`No GitHub read access for ${lower} right now.`);
+    const fresh = await this.inTurn(run.hireId, () => refreshMirror(git, run.hireId, lower, token));
+    if (fresh.code !== 0) return refusedResult(`Could not fetch ${lower} from GitHub.`);
+    return { code: 0, stdout: '', stderr: '', then: [...trustMirror(git.mirror(run.hireId, lower)), 'clone', '--quiet', '--no-hardlinks', git.mirror(run.hireId, lower), `${git.clonesRoot(run.hireId)}/${lower}`] };
+  }
+
+  private async handleGit(run: GatewayRun, args: string[], cwd: string, bundle?: string): Promise<GhResult> {
+    const git = this.deps.git;
+    const sub = args[0] ?? '';
+    if (!GIT_NETWORK.has(sub)) return refusedResult(`git ${sub} runs locally, not through the gateway.`);
+    if (sub === 'push') return this.handlePush(run, args, cwd, bundle);
+    if (!git) return refusedResult(`git ${sub} is not set up on this machine.`);
+    const scope = runScope(run);
+    const clone = await cloneRepo(git, run.hireId, cwd);
+    if (!clone) return refusedResult(`Run git ${sub} inside a clone made with gh repo clone.`);
+    if (!inScope(scope, clone.repo)) return refusedResult(`${clone.repo} is not one of this hire's repos.`);
+    const token = await this.repoToken(run, clone.repo, 'read');
+    if (token === null) return refusedResult(`No GitHub read access for ${clone.repo} right now.`);
+    const fresh = await this.inTurn(run.hireId, () => refreshMirror(git, run.hireId, clone.repo, token));
+    if (fresh.code !== 0) return refusedResult(`Could not fetch ${clone.repo} from GitHub.`);
+    return { code: 0, stdout: '', stderr: '', then: [...trustMirror(git.mirror(run.hireId, clone.repo)), ...args] };
+  }
+
+  private async handlePush(run: GatewayRun, args: string[], cwd: string, bundle?: string): Promise<GhResult> {
+    const git = this.deps.git;
+    if (run.access !== 'write') {
+      this.audit(run, 'gh.write-refused', { command: 'git push', reason: 'role' });
+      return refusedResult(WRITE_MESSAGE);
+    }
+    if (this.deps.pushOff) {
+      this.audit(run, 'gh.write-refused', { command: 'git push', reason: 'platform' });
+      return refusedResult(this.deps.pushOff);
+    }
+    if (!git) return refusedResult('git push is not set up on this machine.');
+    const out = await this.inTurn(run.hireId, () => push(git, branchOwners(this.deps.db), { hireId: run.hireId, scope: runScope(run), cwd, args: args.slice(1), bundle, token: (repo) => this.repoToken(run, repo, 'read'), writeToken: (repo) => this.writeToken(run, repo) }));
+    const detail = { command: 'git push', ...(out.repo ? { repo: out.repo } : {}), ...(out.branch ? { branch: out.branch } : {}) };
+    this.audit(run, out.code === 0 ? 'gh.write' : 'gh.write-refused', out.code === 0 ? detail : { ...detail, reason: out.refusedWhy ?? `git exit ${out.code}` });
+    if (out.refusedWhy) return refusedResult(out.refusedWhy);
+    return wrapped({ code: out.code, stdout: out.stdout, stderr: out.stderr });
   }
 
   /** One listener per run, on its 0600 socket. */
@@ -374,7 +514,7 @@ export class GithubGateway {
 export function runGh(ghPath: string): GatewayDeps['run'] {
   return (args, env) =>
     new Promise((resolve) => {
-      execFile(ghPath, args, { env, maxBuffer: MAX_OUTPUT_BYTES, timeout: 60_000 }, (err, stdout, stderr) => {
+      execFile(ghPath, args, { env, cwd: env.GH_CONFIG_DIR || undefined, maxBuffer: MAX_OUTPUT_BYTES, timeout: 60_000 }, (err, stdout, stderr) => {
         const exit = (err as { code?: unknown } | null)?.code;
         let code = 0;
         if (err) code = typeof exit === 'number' ? exit : 1;

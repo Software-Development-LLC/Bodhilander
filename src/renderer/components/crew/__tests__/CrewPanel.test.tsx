@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
-import { CrewPanel } from '../CrewPanel';
+import { CrewPanel, teamOrder } from '../CrewPanel';
 import type { CrewHireSummary, CrewLinkView, CrewStatus } from '../../../../shared/types';
 
 afterEach(cleanup);
@@ -14,6 +14,8 @@ const hire = (over: Partial<CrewHireSummary>): CrewHireSummary => ({
   activity: 'idle',
   cause: null,
   accountLabel: 'Work',
+  leadHireId: null,
+  canLead: true,
   ...over,
 });
 
@@ -151,5 +153,38 @@ describe('unlinking this machine', () => {
     fireEvent.click(screen.getByText('Unlink this machine'));
     await screen.findByText('Unlinking this machine. Its hires wait for a new home.');
     expect(calls).toEqual(['unlink']);
+  });
+});
+
+describe('the team in the sidebar', () => {
+  const team = [
+    hire({ hireId: 'r2', name: 'Zed', leadHireId: 'lead' }),
+    hire({ hireId: 'solo', name: 'Bea' }),
+    hire({ hireId: 'lead', name: 'Ada' }),
+    hire({ hireId: 'r1', name: 'Cy', leadHireId: 'lead' }),
+    hire({ hireId: 'deep', name: 'Dee', leadHireId: 'r1' }),
+    hire({ hireId: 'orphan', name: 'Eve', leadHireId: 'gone' }),
+  ];
+
+  test('each report follows its lead, one level deeper', () => {
+    expect(teamOrder(team).map(({ hire: h, depth }) => `${h.name}:${depth}`)).toEqual(['Bea:0', 'Ada:0', 'Zed:1', 'Cy:1', 'Dee:2', 'Eve:0']);
+  });
+
+  test('a lead cycle still lists every hire once', () => {
+    const loop = [hire({ hireId: 'a', name: 'A', leadHireId: 'b' }), hire({ hireId: 'b', name: 'B', leadHireId: 'a' })];
+    expect(teamOrder(loop).map(({ hire: h }) => h.hireId).sort()).toEqual(['a', 'b']);
+  });
+
+  test('reports are indented under their lead', () => {
+    panel({ hires: team });
+    const items = [...document.querySelectorAll('.crew-panel__hires li')];
+    expect(items.map((li) => [li.textContent?.split(/(?=Idle)/)[0], li.className])).toEqual([
+      ['Bea', ''],
+      ['Ada', ''],
+      ['Zed', 'crew-team--depth-1'],
+      ['Cy', 'crew-team--depth-1'],
+      ['Dee', 'crew-team--depth-2'],
+      ['Eve', ''],
+    ]);
   });
 });

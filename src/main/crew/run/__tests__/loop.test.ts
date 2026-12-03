@@ -341,6 +341,12 @@ describe('run loop', () => {
     expect(threadKeyFor({ kind: 'message', scope: 'circle' })).toBe('chat:circle');
     expect(threadKeyFor({ kind: 'routine', scope: 'owner' })).toBe('routine:owner');
   });
+
+  test('a message from another hire gets a thread of its own per sending hire', () => {
+    expect(threadKeyFor({ kind: 'message', scope: 'owner', fromHireId: 'h2' })).toBe('chat:owner:hire:h2');
+    expect(threadKeyFor({ kind: 'message', scope: 'owner', fromHireId: null })).toBe('chat:owner');
+    expect(threadKeyFor({ kind: 'routine', scope: 'owner', fromHireId: 'h2' })).toBe('routine:owner');
+  });
 });
 
 describe('parking', () => {

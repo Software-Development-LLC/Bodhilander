@@ -1,5 +1,5 @@
 /**
- * Hiring from this machine: a role, a name, a signed-in account and the owner's recent repos,
+ * Hiring from this machine: a role, a name, a signed-in account, its products and its lead,
  * checked here as the Hub checks them, then sent as a hire create. The Hub
  * homes the hire on this machine and it syncs back in `provisioning`.
  */
@@ -8,16 +8,22 @@ import type Database from 'better-sqlite3';
 import log from 'electron-log';
 import type { ClaudeAccount, CrewHireAccount, CrewHireResult } from '../../shared/types';
 import type { ClaudeAccountRef } from './account-ref';
-import type { EditResultFrame } from './protocol';
+import { editRefusalText } from './edit-refusal';
+import { ALL_PRODUCTS, MAX_HIRE_REPOS, type EditResultFrame } from './protocol';
 import type { EditInput } from './sync';
+import { leadChoices, teamHires } from './team';
 
 export const MAX_HIRE_NAME = 64;
+export { MAX_HIRE_REPOS };
+export const NO_CATALOG = 'Crew Hub needs an update before you can hire.';
 const PRINTABLE = /^[^\p{Cc}\p{Cf}]+$/u;
 
 export interface HireInput {
   name: unknown;
   roleId: unknown;
   accountId: unknown;
+  products?: unknown;
+  leadHireId?: unknown;
 }
 
 export interface HireDeps {
@@ -28,8 +34,8 @@ export interface HireDeps {
   /** Whether Crew could start a run on the account now. */
   signedIn(account: ClaudeAccount): boolean;
   mode(): 'token' | 'login';
-  /** Never rejects; an empty list when gh cannot say. */
-  listRepos(): Promise<string[]>;
+  /** The Hub's product ids; null when it sent no catalog. */
+  productIds(): string[] | null;
   sendEdit(input: EditInput): string;
   editResult(id: string): Promise<EditResultFrame | null>;
   newId?(): string;
@@ -144,6 +150,15 @@ export function hireAccounts(deps: AccountDeps & Pick<HireDeps, 'accounts'>): Cr
   return deps.accounts().map((a) => ({ id: a.id, label: a.label, needs: needsOf(deps, a) }));
 }
 
+/** At least one known product, distinct, and Everything only on its own. */
+export function productsProblem(products: unknown, catalog: string[]): string | null {
+  if (!Array.isArray(products) || products.length === 0) return 'Pick at least one product.';
+  if (!products.every((p) => typeof p === 'string' && catalog.includes(p))) return 'Pick products from the list.';
+  if (new Set(products).size !== products.length) return 'Each product once.';
+  if (products.includes(ALL_PRODUCTS) && products.length > 1) return 'Everything already covers every product.';
+  return null;
+}
+
 /** The fields the Hub's hire create takes, or why this input cannot be one. */
 export function hireFields(deps: Pick<HireDeps, 'db' | 'accounts'> & AccountDeps, input: HireInput): { fields: Record<string, unknown> } | { error: string } {
   const name = typeof input.name === 'string' ? input.name.trim() : '';
@@ -155,41 +170,28 @@ export function hireFields(deps: Pick<HireDeps, 'db' | 'accounts'> & AccountDeps
   if (needs === 'crew-token') return { error: `Set up Crew sign-in for ${account.label} first.` };
   if (needs === 'sign-in') return { error: `${account.label} hasn't signed in on this machine, so Crew can't use it. Sign in first.` };
   const ref = deps.refFor(account);
-  return { fields: { name, roleId: input.roleId, accountRef: { accountUuid: ref.accountUuid, email: ref.email, label: ref.label } } };
+  const lead = input.leadHireId ?? null;
+  if (lead !== null && (typeof lead !== 'string' || !leadChoices(teamHires(deps.db), null).some((h) => h.hireId === lead))) return { error: 'Pick a lead from the list.' };
+  return { fields: { name, roleId: input.roleId, accountRef: { accountUuid: ref.accountUuid, email: ref.email, label: ref.label }, ...(lead ? { leadHireId: lead } : {}) } };
 }
-
-/** The Hub's refusals of a create over its starting repos, word for word. */
-const REPO_REFUSALS = [
-  /^repos is up to 50 distinct owner\/name repositories$/,
-  /^[\w.-]+\/[\w.-]+ is not in [\w.-]+$/,
-  /^repos can't be checked: /,
-  /^the owner has no verified GitHub id, so no repo can be checked$/,
-  /^the owner can't read /,
-];
-export const refusedOverRepos = (why: string | undefined): boolean => !!why && REPO_REFUSALS.some((re) => re.test(why));
 
 export async function createHire(deps: HireDeps, input: HireInput): Promise<HireResult> {
   if (!deps.online()) return refuse("Crew Hub isn't connected, so the hire can't be made now.");
+  const catalog = deps.productIds();
+  if (!catalog) return refuse(NO_CATALOG);
+  const problem = productsProblem(input.products, catalog);
+  if (problem) return refuse(problem);
   const checked = hireFields(deps, input);
   if ('error' in checked) return refuse(checked.error);
   const hireId = (deps.newId ?? randomUUID)();
-  const send = async (repos: string[]) => {
-    try {
-      return { answer: await deps.editResult(deps.sendEdit({ op: 'create', kind: 'hire', objectId: hireId, fields: { ...checked.fields, repos } })) };
-    } catch (err) {
-      log.warn('[Crew] could not queue a hire', err);
-      return null;
-    }
-  };
-  const repos = await deps.listRepos();
-  let sent = await send(repos);
-  if (repos.length && sent?.answer?.result === 'refused' && refusedOverRepos(sent.answer.why)) {
-    log.warn(`[Crew] Crew Hub refused the starting repos (${sent.answer.why}); hiring with none`);
-    sent = await send([]);
+  let answer: EditResultFrame | null;
+  try {
+    answer = await deps.editResult(deps.sendEdit({ op: 'create', kind: 'hire', objectId: hireId, fields: { ...checked.fields, products: input.products, repos: [] } }));
+  } catch (err) {
+    log.warn('[Crew] could not queue a hire', err);
+    return refuse("The hire couldn't be queued.");
   }
-  if (!sent) return refuse("The hire couldn't be queued.");
-  const { answer } = sent;
   if (!answer) return { ok: false, hireId, error: "Crew Hub hasn't answered yet. If it makes the hire, it shows up here as provisioning." };
-  if (answer.result !== 'applied') return refuse(answer.why ?? 'Crew Hub refused the hire.');
+  if (answer.result !== 'applied') return refuse(editRefusalText(answer, 'Crew Hub refused the hire.'));
   return { ok: true, hireId };
 }

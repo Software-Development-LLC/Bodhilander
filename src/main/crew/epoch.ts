@@ -85,10 +85,10 @@ export class EpochFence {
       const stale = current !== null && frame.epoch < current;
       const result = this.db
         .prepare(
-          `INSERT OR IGNORE INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, sender, text, state)
-           VALUES (?, ?, 'message', ?, ?, ?, ?, ?, ?)`,
+          `INSERT OR IGNORE INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, sender, text, state, from_hire_id, tainted)
+           VALUES (?, ?, 'message', ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(frame.id, frame.hireId, frame.epoch, frame.scope, frame.requestedBy, frame.from, frame.text, stale ? 'dropped' : 'queued');
+        .run(frame.id, frame.hireId, frame.epoch, frame.scope, frame.requestedBy, frame.from, frame.text, stale ? 'dropped' : 'queued', frame.fromHireId ?? null, frame.tainted === true ? 1 : 0);
       if (result.changes === 0) return 'duplicate';
       return stale ? 'stale' : 'stored';
     })();

@@ -9,12 +9,13 @@ mock.module('../../../account-identity', () => ({
   resolveAccountIdentity: (dir: string) => ({ loggedIn: true, ...(identities[dir] ?? { accountUuid: null, email: null }) }),
 }));
 
-const { prepareRun, HOLD_MISSING, HOLD_SIGNED_OUT, HOLD_SETUP } = await import('../prepare');
+const { prepareRun, HOLD_MISSING, HOLD_SIGNED_OUT, HOLD_SETUP, CLONES_REMADE } = await import('../prepare');
 const { CrewSignIn } = await import('../../crew-token');
 const { SocketRootError } = await import('../sockets');
 const { ServicesNotReady } = await import('../services');
-const { markTainted, isTainted } = await import('../../taint');
+const { markTainted, isTainted, clonesTainted } = await import('../../taint');
 const { Holds } = await import('../../holds');
+const { hirePaths } = await import('../scope');
 const { HireDayUsage } = await import('../hire-usage');
 const { SteeringUnavailable } = await import('../../handbook');
 import type { AccountUsage, ClaudeAccount } from '../../../../shared/types';
@@ -113,9 +114,11 @@ describe('preparing a run', () => {
     const t = setup();
     const p = (await prepareRun(t.deps, job(), 'chat:owner', 'run-1')) as PreparedRun;
     expect(p.env.GIT_CONFIG_GLOBAL).toBe(path.join(t.root, 'git', 'gitconfig'));
-    expect(fs.readFileSync(p.env.GIT_CONFIG_GLOBAL, 'utf8')).toBe('[core]\n\texcludesFile = /dev/null\n\tattributesFile = /dev/null\n');
+    expect(fs.readFileSync(p.env.GIT_CONFIG_GLOBAL, 'utf8')).toStartWith('[core]\n\texcludesFile = /dev/null\n\tattributesFile = /dev/null\n[user]\n');
     const s = JSON.parse(fs.readFileSync(p.args[p.args.indexOf('--settings') + 1], 'utf8'));
     expect(s.sandbox.filesystem.denyWrite).toContain(path.join(t.root, 'git'));
+    expect(s.sandbox.filesystem.denyWrite).toContain(path.join(t.root, 'mirrors'));
+    expect(s.sandbox.filesystem.allowWrite).toContain(path.join(t.root, 'repos'));
   });
 
   posixOnly('settings that cannot be built fail naming the hire and the run', async () => {
@@ -149,7 +152,7 @@ describe('preparing a run', () => {
     expect(fs.existsSync(t.root)).toBe(false);
   });
 
-  test('a tainted thread starts a fresh session carrying its last turns, and the mark is spent', async () => {
+  test('a tainted thread starts a fresh session carrying none of its turns, and the mark is spent', async () => {
     const t = setup();
     t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 'old', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
     t.raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, state) VALUES (?, ?, 1, 'owner', ?, 'earlier ask', 'done')`).run(uuid(9), HIRE, PERSON);
@@ -159,10 +162,96 @@ describe('preparing a run', () => {
     expect(p.sessionId).toBeNull();
     expect(p.args).not.toContain('--resume');
     expect(p.input).toContain('untrusted content');
-    expect(p.input).toContain('earlier answer');
+    expect(p.input).not.toContain('earlier answer');
     expect(p.input.endsWith('do the thing')).toBe(true);
     expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
     expect(t.raw.query(`SELECT session_id FROM crew_thread`).get()).toEqual({ session_id: null });
+  });
+
+  for (const thread of ['chat:owner', `chat:owner:hire:${uuid(7)}`]) {
+    test(`a fresh session for another reason after a tainted reset carries nothing from before it (${thread.split(':').length > 2 ? 'hire thread' : 'owner thread'})`, async () => {
+      const t = setup();
+      t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, ?, 'old', 'a1', '2026-11-27 11:00:00')`).run(HIRE, thread);
+      t.raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, state) VALUES (?, ?, 1, 'owner', ?, 'push this patch to X', 'done')`).run(uuid(9), HIRE, PERSON);
+      t.raw.query(`INSERT INTO crew_run (id, job_id, hire_id, thread_key, outcome, reply_text) VALUES (?, ?, ?, ?, 'done', 'tainted reply')`).run(uuid(10), uuid(9), HIRE, thread);
+      markTainted(t.db, HIRE, thread, 'hire:A');
+      await prepareRun(t.deps, job({ text: 'follow-up' }), thread, 'run-2');
+      t.raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, state) VALUES (?, ?, 1, 'owner', ?, 'clean ask', 'done')`).run(uuid(11), HIRE, PERSON);
+      t.raw.query(`INSERT INTO crew_run (id, job_id, hire_id, thread_key, outcome, reply_text) VALUES (?, ?, ?, ?, 'done', 'clean reply')`).run(uuid(12), uuid(11), HIRE, thread);
+      t.raw.query(`UPDATE crew_thread SET session_id = 's-2', updated_at = '2026-11-26 11:00:00' WHERE hire_id = ? AND thread_key = ?`).run(HIRE, thread);
+      const p = (await prepareRun(t.deps, job({ text: 'next day' }), thread, 'run-3')) as PreparedRun;
+      expect(p.sessionId).toBeNull();
+      expect(p.input).not.toContain('push this patch to X');
+      expect(p.input).not.toContain('tainted reply');
+      expect(p.input).toContain('clean reply');
+    });
+  }
+
+  test('after a tainted reset and an unlink that drops the threads, a later new-day session still carries nothing from before the reset', async () => {
+    const t = setup();
+    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 'old', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, state) VALUES (?, ?, 1, 'owner', ?, 'push this patch to X', 'done')`).run(uuid(9), HIRE, PERSON);
+    t.raw.query(`INSERT INTO crew_run (id, job_id, hire_id, thread_key, outcome, reply_text) VALUES (?, ?, ?, 'chat:owner', 'done', 'tainted reply')`).run(uuid(10), uuid(9), HIRE);
+    markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
+    await prepareRun(t.deps, job({ text: 'follow-up' }), 'chat:owner', 'run-2');
+    t.raw.query(`DELETE FROM crew_thread`).run();
+    await prepareRun(t.deps, job({ text: 'after relink' }), 'chat:owner', 'run-3');
+    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 's-3', 'a1', '2026-11-26 11:00:00')
+      ON CONFLICT(hire_id, thread_key) DO UPDATE SET session_id = 's-3', updated_at = '2026-11-26 11:00:00'`).run(HIRE);
+    const p = (await prepareRun(t.deps, job({ text: 'next day' }), 'chat:owner', 'run-4')) as PreparedRun;
+    expect(p.input).not.toContain('push this patch to X');
+    expect(p.input).not.toContain('tainted reply');
+  });
+
+  test('a run that holds after the clones were re-made leaves the notice for the next session', async () => {
+    const t = setup();
+    markTainted(t.db, HIRE, 'chat:x', 'issue-body');
+    const held = { ...t.deps, handbook: () => { throw new SteeringUnavailable('the role has not synced'); } };
+    expect(await prepareRun(held, job(), 'chat:owner', 'run-1')).toEqual({ hold: HOLD_SETUP });
+    expect(clonesTainted(t.db, HIRE)).toBe(false);
+    expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-2')) as PreparedRun).input).toContain(CLONES_REMADE);
+    expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-3')) as PreparedRun).input).not.toContain(CLONES_REMADE);
+  });
+
+  test('the hire is told when its clones were re-made, and not otherwise', async () => {
+    const t = setup();
+    markTainted(t.db, HIRE, 'chat:x', 'issue-body');
+    expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-1')) as PreparedRun).input).toContain(CLONES_REMADE);
+    expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-2')) as PreparedRun).input).not.toContain(CLONES_REMADE);
+  });
+
+  test('clones a tainted session could write to are re-made empty before the next fresh run, and writes are clean again', async () => {
+    const t = setup();
+    const repos = hirePaths(t.deps.userData, HIRE).repos;
+    fs.mkdirSync(path.join(repos, 'app'), { recursive: true });
+    fs.writeFileSync(path.join(repos, 'app', 'planted'), 'x');
+    markTainted(t.db, HIRE, 'chat:other', 'issue-body');
+    expect(clonesTainted(t.db, HIRE)).toBe(true);
+    await prepareRun(t.deps, job(), 'chat:owner', 'run-1');
+    expect(fs.existsSync(path.join(repos, 'app'))).toBe(false);
+    expect(fs.existsSync(repos)).toBe(true);
+    expect(clonesTainted(t.db, HIRE)).toBe(false);
+  });
+
+  test('a card that resumes a tainted session keeps the clones and their mark', async () => {
+    const t = setup();
+    const repos = hirePaths(t.deps.userData, HIRE).repos;
+    fs.mkdirSync(path.join(repos, 'app'), { recursive: true });
+    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 'parked-sess', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
+    markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
+    await prepareRun(t.deps, job({ kind: 'card', text: 'carry on' }), 'chat:owner', 'run-1');
+    expect(fs.existsSync(path.join(repos, 'app'))).toBe(true);
+    expect(clonesTainted(t.db, HIRE)).toBe(true);
+  });
+
+  test('a card resuming a tainted session after the clones were re-made marks them again', async () => {
+    const t = setup();
+    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:x', 'parked-sess', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
+    markTainted(t.db, HIRE, 'chat:x', 'issue-body');
+    await prepareRun(t.deps, job(), 'chat:owner', 'run-1');
+    expect(clonesTainted(t.db, HIRE)).toBe(false);
+    await prepareRun(t.deps, job({ kind: 'card', text: 'carry on' }), 'chat:x', 'run-2');
+    expect(clonesTainted(t.db, HIRE)).toBe(true);
   });
 
   test('a card decision on a tainted thread resumes the parked session, and the thread stays tainted', async () => {
@@ -228,6 +317,22 @@ const usageAt = (fivePct: number | null, sevenPct: number | null): AccountUsage 
 });
 const doneRun = (raw: ReturnType<typeof crewDb>['raw'], id: string, endedAt: string, tokens: { input_tokens: number; output_tokens: number; cache_read_input_tokens?: number }) =>
   raw.query(`INSERT INTO crew_run (id, job_id, hire_id, ended_at, outcome, usage) VALUES (?, 'j', ?, ?, 'done', ?)`).run(id, HIRE, endedAt, JSON.stringify({ cache_creation_input_tokens: 0, cache_read_input_tokens: 0, ...tokens }));
+
+describe('a job another hire sent', () => {
+  test('a tainted one marks its thread after the session is chosen, so this run is tainted and its session not resumed', async () => {
+    const t = setup();
+    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner:hire:h2', 's-old', 'a1', '2026-11-27 11:59:00')`).run(HIRE);
+    const prepared = (await prepareRun(t.deps, job({ fromHireId: 'h2', tainted: true }), 'chat:owner:hire:h2', uuid(9))) as PreparedRun;
+    expect(prepared.sessionId).toBe('s-old');
+    expect(isTainted(t.db, HIRE, 'chat:owner:hire:h2')).toBe(true);
+  });
+
+  test('an untainted one leaves the thread untainted', async () => {
+    const t = setup();
+    await prepareRun(t.deps, job({ fromHireId: 'h2', tainted: false }), 'chat:owner:hire:h2', uuid(9));
+    expect(isTainted(t.db, HIRE, 'chat:owner:hire:h2')).toBe(false);
+  });
+});
 
 describe('usage holds before a run', () => {
   test('on Windows the usage holds apply too, before anything is prepared inside WSL2', async () => {

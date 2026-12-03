@@ -105,7 +105,7 @@ export async function hireFromHere(input: CrewHireInput): Promise<CrewHireResult
       ...(await accountChecks(input.accountId)),
       db: getDatabase(),
       online: () => hub.getStatus() === 'online',
-      listRepos: listReposHere,
+      productIds: () => hub.products()?.map((p) => p.id) ?? null,
       sendEdit: (edit) => hub.sendEdit(edit),
       editResult: (id) => editResultFrom(hub, id, HIRE_ANSWER_MS),
     },
@@ -240,12 +240,6 @@ const ACCOUNT_REFUSALS: Record<string, string> = {
   'send-failed': "The change couldn't be queued.",
 };
 
-/** Loaded on first hire, not at startup: the gh gateway and machine config are a heavy cold import. */
-async function listReposHere(): Promise<string[]> {
-  const [{ runGh }, { listHireRepos }, { ghPath }] = await Promise.all([import('./gateway/github-gateway'), import('./hire-repos'), import('../run-engine/machine-config')]);
-  return listHireRepos((args) => runGh(ghPath())(args, { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' } as Record<string, string>));
-}
-
 export function wireCrewIpc(handle: (channel: string, handler: (...args: unknown[]) => unknown) => void, notify: () => void): void {
   let watched: HubClient | null = null;
   const onChange = () => notify();
@@ -336,6 +330,7 @@ export function wireCrewIpc(handle: (channel: string, handler: (...args: unknown
     createRoutine: (hireId, input) => routineHere({ op: 'create', hireId, input }).finally(notify),
     updateRoutine: (hireId, routineId, input) => routineHere({ op: 'update', hireId, routineId, input }).finally(notify),
     deleteRoutine: (hireId, routineId) => routineHere({ op: 'delete', hireId, routineId }).finally(notify),
+    products: () => hub()?.products() ?? null,
     defaultTimezone: (hireId) => hireTimeZone(cachedHire(getDatabase(), hireId)),
     confirmLinkOwner: (isMe) => {
       const confirmed = link?.confirmOwner(isMe) ?? false;

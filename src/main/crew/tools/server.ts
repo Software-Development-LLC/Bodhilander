@@ -9,8 +9,9 @@ import { writeAudit } from '../audit';
 import { textResult, type McpServerHandler, type McpTool } from '../mcp/host';
 import { NOTE_MAX_CHARS, cachedNote, parseNotePath, snapshotShared } from '../notes';
 import { MAX_FRAME_BYTES, MAX_SKILL_BYTES, MAX_TEXT, type CardRaiseFrame, type NoteWriteFrame, type RunScope, type SendFrame, type SkillFile, type Unstamped } from '../protocol';
-import type { FileAnswer, FileInput } from '../hub-client';
+import type { HubAnswer, FileInput } from '../hub-client';
 import { isTainted, markTainted, wrapUntrusted } from '../taint';
+import { findTeammate, teamHires, teamOf } from '../team';
 import { checkAndRead, type FileAccess, type FileCheckHooks } from './send-file';
 import { fetchPage, type FetchTransport } from './web-fetch';
 
@@ -28,10 +29,14 @@ export interface ToolsDeps {
   db: Database.Database;
   raiseCard(jobId: string, raise: Unstamped<CardRaiseFrame>): boolean;
   sendMessage(jobId: string, send: Unstamped<SendFrame>): boolean;
+  /** The Hub's answer to a queued send, so a refusal reaches the run that sent it. */
+  sendAnswer?(id: string): Promise<HubAnswer>;
+  /** Whether the Hub takes sends to another hire. */
+  hireSend?(): boolean;
   writeNote(jobId: string, write: Unstamped<NoteWriteFrame>): boolean;
   /** Absent where the main process cannot see the run's files, so send_file is refused. */
   fileAccess?(job: ToolsJob): FileAccess | null;
-  sendFile?(jobId: string, file: FileInput): Promise<FileAnswer>;
+  sendFile?(jobId: string, file: FileInput): Promise<HubAnswer>;
   fetchTransport?: FetchTransport;
   fetchHosts?(hireId: string): string[];
   fileHooks?: FileCheckHooks;
@@ -41,8 +46,8 @@ export interface ToolsDeps {
 const TOOLS: McpTool[] = [
   {
     name: 'send',
-    description: 'Send a message: to a Bodhi person by their UPN, or with no recipient back to the conversation that asked.',
-    inputSchema: { type: 'object', properties: { recipient: { type: 'string' }, text: { type: 'string' } }, required: ['text'] },
+    description: 'Send a message: to a Bodhi person by their UPN, to your lead or a direct report by hire name, or with neither back to the conversation that asked.',
+    inputSchema: { type: 'object', properties: { recipient: { type: 'string' }, hire: { type: 'string' }, text: { type: 'string' } }, required: ['text'] },
   },
   {
     name: 'send_file',
@@ -118,7 +123,33 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
     return row?.kind === 'message' ? { inboundId: job.id } : {};
   };
 
+  const queueSend = async (send: Unstamped<SendFrame>, sent: string) => {
+    if (!deps.sendMessage(job.id, send)) return textResult('The message could not be queued.', true);
+    const answer = (await deps.sendAnswer?.(send.id)) ?? { state: 'pending' };
+    if (answer.state === 'refused') return textResult(answer.why ?? `The Hub refused the message (${answer.reason}).`, true);
+    return textResult(sent);
+  };
+
+  const sendToHire = (args: Record<string, unknown>, text: string) => {
+    const wanted = typeof args.hire === 'string' ? args.hire.trim() : '';
+    if (!wanted || args.recipient !== undefined) return textResult('Name one hire, and no recipient with it.', true);
+    if (!deps.hireSend?.()) return textResult('Crew Hub needs an update before hires can message each other.', true);
+    const team = teamOf(teamHires(deps.db), job.hireId);
+    const mate = findTeammate(team, wanted);
+    if (!mate) {
+      writeAudit(deps.db, job.hireId, 'hire-send-refused', { jobId: job.id });
+      const names = team.map((m) => m.name).join(', ');
+      return textResult(names ? `You can message only your lead and your direct reports: ${names}.` : 'You have no lead or direct reports to message.', true);
+    }
+    return queueSend({ id: newId(), text, tainted: tainted(), toHireId: mate.hireId }, `Queued for ${mate.name}.`);
+  };
+
   const send = (args: Record<string, unknown>) => {
+    if (args.hire !== undefined) {
+      const text = typeof args.text === 'string' ? args.text : '';
+      if (!text || text.length > MAX_TEXT) return textResult(`text must be 1 to ${MAX_TEXT} characters.`, true);
+      return sendToHire(args, text);
+    }
     const recipient = typeof args.recipient === 'string' ? args.recipient.trim() : '';
     const text = typeof args.text === 'string' ? args.text : '';
     if (args.recipient !== undefined && (!recipient || recipient.length > 320 || !recipient.includes('@'))) return textResult('recipient must be a UPN.', true);
@@ -126,10 +157,10 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
     const { inboundId } = inbound();
     if (!recipient && !inboundId) return textResult('This run has no conversation to answer; name a recipient.', true);
     const target = recipient ? { recipient } : { inboundId };
-    const ok = deps.sendMessage(job.id, { id: newId(), text, tainted: tainted(), ...target });
-    return ok
-      ? textResult('Queued. People outside the circle, or any send from a run that read untrusted content, get it after the owner approves.')
-      : textResult('The message could not be queued.', true);
+    return queueSend(
+      { id: newId(), text, tainted: tainted(), ...target },
+      'Queued. People outside the circle, or any send from a run that read untrusted content, get it after the owner approves.',
+    );
   };
 
   const target = (args: Record<string, unknown>): { inboundId?: string; recipient?: string } | string => {
@@ -141,6 +172,7 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
   };
 
   const sendFile = async (args: Record<string, unknown>) => {
+    if (args.hire !== undefined) return textResult('Files cannot go to another hire. Send a message saying where the file is.', true);
     const to = target(args);
     if (typeof to === 'string') return textResult(to, true);
     const access = deps.fileAccess?.(job) ?? null;
@@ -154,7 +186,7 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
     const answer = await deps.sendFile(job.id, { id: newId(), name: file.name, size: file.size, sha256: file.sha256, bytes: file.bytes, tainted: tainted(), ...to });
     if (answer.state === 'ack') return textResult(`Sent ${file.name}. People outside the circle, or any file from a run that read untrusted content, get it after the owner approves.`);
     if (answer.state === 'pending') return textResult(`${file.name} is queued; the Hub has not answered yet, and it is sent again until it does.`);
-    if (answer.state === 'refused') return textResult(`The Hub refused ${file.name} (${answer.reason}).`, true);
+    if (answer.state === 'refused') return textResult(answer.why ?? `The Hub refused ${file.name} (${answer.reason}).`, true);
     return textResult('The file could not be queued.', true);
   };
 

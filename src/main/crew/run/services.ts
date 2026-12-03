@@ -3,9 +3,11 @@
  * registration (approve broker and Crew tools), a run-private socket
  * directory with the GitHub gateway listening in it, and the shim's env.
  */
+import * as fs from 'fs';
 import * as path from 'path';
 import type { ApproveBroker } from '../approve/broker';
-import type { GithubGateway } from '../gateway/github-gateway';
+import { RUN_GIT } from '../gateway/git-relay';
+import type { GatewayRun, GithubGateway } from '../gateway/github-gateway';
 import type { McpHost, McpServerHandler } from '../mcp/host';
 import { crewMcpServers } from './mcp-config';
 import type { CrewJob } from './loop';
@@ -29,11 +31,38 @@ export interface RunServicesDeps {
   tools(job: CrewJob, threadKey: string): McpServerHandler;
   gateway: GithubGateway;
   repos(hireId: string): string[];
+  github?(hireId: string): Pick<GatewayRun, 'products' | 'access'>;
+  /** The hire's folder for push bundles. */
+  drop?(hireId: string): string;
   uid: number;
   execPath: string;
   relayScript: string;
   shimDir: string;
+  /** The git the run's wrapper hands every local command to. */
+  realGit?: string;
   fsx?: SocketFs;
+}
+
+function canExec(file: string): boolean {
+  try {
+    fs.accessSync(file, fs.constants.X_OK);
+    return fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** The first git on PATH outside the shim's folder and the home folder the run cannot read, else the system one. */
+export function runGit(pathEnv: string | undefined, skip: string[], isExec: (file: string) => boolean = canExec): string {
+  const skipped = skip.map((d) => path.resolve(d));
+  for (const dir of (pathEnv ?? '').split(path.delimiter)) {
+    if (!path.isAbsolute(dir)) continue;
+    const here = path.resolve(dir);
+    if (skipped.some((d) => here === d || here.startsWith(d + path.sep))) continue;
+    const git = path.join(here, 'git');
+    if (isExec(git)) return git;
+  }
+  return RUN_GIT;
 }
 
 interface Open {
@@ -56,7 +85,7 @@ export class RunServiceManager {
     try {
       const ghSocket = socketPath(dir, 'gh');
       const gatewayToken = newRunToken();
-      await this.deps.gateway.listen(ghSocket, { jobId: job.id, hireId: job.hireId, threadKey, requestedBy: job.requestedBy, repos: this.deps.repos(job.hireId), token: gatewayToken });
+      await this.deps.gateway.listen(ghSocket, { jobId: job.id, hireId: job.hireId, threadKey, requestedBy: job.requestedBy, repos: this.deps.repos(job.hireId), ...this.deps.github?.(job.hireId), token: gatewayToken });
       const mcpToken = this.deps.host.register({
         jobId: job.id,
         hireId: job.hireId,
@@ -75,6 +104,8 @@ export class RunServiceManager {
           CREW_GH_TOKEN: gatewayToken,
           CREW_NODE: this.deps.execPath,
           CREW_GH_SHIM_JS: path.join(this.deps.shimDir, 'gh-shim.js'),
+          CREW_REAL_GIT: this.deps.realGit ?? RUN_GIT,
+          ...(this.deps.drop ? { CREW_GIT_DROP: this.deps.drop(job.hireId) } : {}),
         },
       };
     } catch (err) {

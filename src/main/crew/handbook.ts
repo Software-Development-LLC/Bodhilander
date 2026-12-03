@@ -8,6 +8,7 @@ import * as path from 'path';
 import type Database from 'better-sqlite3';
 import type { SkillFile } from './protocol';
 import type { HirePaths } from './run/scope';
+import { teamHires, teamOf, type TeamMate } from './team';
 import { bundlePath } from './tools/server';
 
 export const CREW_NAME = 'Bodhi Crew';
@@ -71,15 +72,45 @@ export interface HandbookInput {
   hireName: string;
   role: RoleText;
   repos: string[];
+  products?: string[];
+  githubAccess?: 'read' | 'write';
+  team?: TeamMate[];
+}
+
+function scopeLine(repos: string[], products: string[]): string {
+  const repoList = repos.map((r) => '`' + r + '`').join(', ');
+  if (products.includes('all')) return '- Repos: every organization repo your owner can read.';
+  if (products.length > 0) {
+    const extra = repos.length > 0 ? `, plus ${repoList}` : '';
+    return `- Repos: those of the products ${products.map((p) => '`' + p + '`').join(', ')}${extra}. Name the repo on every \`gh\` command (\`-R owner/name\`); a repo outside them is refused.`;
+  }
+  return repos.length > 0
+    ? `- Repos: ${repoList}. Your GitHub access covers only these; anything else \`gh\` returns is short without an error, so say so when a list may be.`
+    : '- No repos are granted to you yet. Say so in one line if a task needs one.';
+}
+
+function teamLines(team: TeamMate[]): string[] {
+  if (team.length === 0) return [];
+  const lead = team.find((m) => m.relation === 'lead');
+  const reports = team.filter((m) => m.relation === 'report').map((m) => m.name);
+  return [
+    '## Team',
+    '',
+    ...(lead ? [`- Your lead: ${lead.name}.`] : []),
+    ...(reports.length > 0 ? [`- Your direct reports: ${reports.join(', ')}.`] : []),
+    '- Message them with the `send` tool and `hire` set to their name; no other hire can be messaged. Files cannot go to a hire.',
+    '',
+  ];
 }
 
 export function generateHandbook(input: HandbookInput): string {
   const { hireName, role, repos } = input;
   const roleName = role.name ?? 'Crew hire';
-  const repoList = repos.map((r) => '`' + r + '`').join(', ');
-  const repoLine = repos.length > 0
-    ? `- Repos: ${repoList}. Your GitHub access covers only these; anything else \`gh\` returns is short without an error, so say so when a list may be.`
-    : '- No repos are granted to you yet. Say so in one line if a task needs one.';
+  const repoLine = scopeLine(repos, input.products ?? []);
+  const writes = input.githubAccess === 'write';
+  const ghLine = writes
+    ? '- Bash runs in a sandbox: it reads your folder and your repos and has no network. Reach GitHub with `gh` and `git`: you can push branches, open pull requests and comment. Cloning and fetching your repos never stops that; reading issues, pull requests, comments or anything outside the org does, for the rest of the session.'
+    : '- Bash runs in a sandbox: it reads your folder and your repos and has no network. Reach GitHub with `gh`, which answers reads only.';
   return [
     `# ${hireName}`,
     '',
@@ -96,7 +127,7 @@ export function generateHandbook(input: HandbookInput): string {
     '- Your work folder is the current directory. Save notes and drafts there; anything outside it is refused.',
     '- Your skills are in `../skills/`. Read the one that fits before a task. To change one, propose it with the `skill_propose` tool; the owner decides, and nothing is written until then.',
     '- Notes the owner or the circle keep for you are read with `note_read` (scope `owner` or `shared`).',
-    '- Bash runs in a sandbox: it reads your folder and your repos and has no network. Reach GitHub with `gh`, which answers reads only.',
+    ghLine,
     '- Your instructions are all here. Never search the filesystem for your role, handbook or config.',
     '',
     '## Replies',
@@ -111,7 +142,9 @@ export function generateHandbook(input: HandbookInput): string {
     '- An action that needs approval raises a card in Teams on its own; wait for the decision and do not ask in words as well.',
     '- Never ask anyone to paste or run a command in their own terminal.',
     '- Never merge a PR, push to a default branch, or edit `.github/workflows`.',
+    ...(writes ? ['- Never approve a PR, delete a branch, tag or release, or force-push a branch you did not create.'] : []),
     '',
+    ...teamLines(input.team ?? []),
     '## GitHub',
     '',
     `End every issue, comment and PR body you write with "${signature(hireName)}".`,
@@ -143,8 +176,15 @@ export function handbookFor(db: Database.Database, hireId: string): string {
   const roleId = typeof hire.roleId === 'string' ? hire.roleId : '';
   const role = roleId ? row(db, `SELECT data FROM crew_role_cache WHERE role_id = ?`, roleId) : null;
   if (!role || role.deleted || typeof role.roleMd !== 'string') throw new SteeringUnavailable(`the role ${roleId || '(none)'} has not synced`);
-  const repos = Array.isArray(hire.repos) ? hire.repos.filter((r): r is string => typeof r === 'string') : [];
-  return generateHandbook({ hireName: typeof hire.name === 'string' ? hire.name : hireId, role: parseRoleMd(role.roleMd), repos });
+  const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((r): r is string => typeof r === 'string') : []);
+  return generateHandbook({
+    hireName: typeof hire.name === 'string' ? hire.name : hireId,
+    role: parseRoleMd(role.roleMd),
+    repos: strings(hire.repos),
+    products: strings(hire.products),
+    githubAccess: role.githubAccess === 'write' ? 'write' : 'read',
+    team: teamOf(teamHires(db), hireId),
+  });
 }
 
 /** The hire's role's fetchHosts; none when the hire or its role has not synced. */

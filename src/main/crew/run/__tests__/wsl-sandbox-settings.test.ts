@@ -37,9 +37,10 @@ describe('WSL2 run settings', () => {
 
   test('only the run own paths are opened again, the install dirs read-only', () => {
     const s = buildWslRunSettings(input()).sandbox;
-    expect(s.filesystem.allowRead).toEqual([`${H}/owner`, `${H}/circle`, `${H}/projects/repo`, `${H}/skills`, `${H}/empty-shell`, `${H}/gh-config`, `${H}/git`, WSL_NODE_DIR, WSL_BIN_DIR, '/tmp/cr-1000/abcdefgh']);
-    expect(s.filesystem.denyWrite).toEqual(expect.arrayContaining([`${H}/git`, WSL_NODE_DIR, WSL_BIN_DIR, '/mnt', '/run/WSL', '/init']));
+    expect(s.filesystem.allowRead).toEqual([`${H}/owner`, `${H}/circle`, `${H}/projects/repo`, `${H}/git-drop`, `${H}/skills`, `${H}/empty-shell`, `${H}/gh-config`, `${H}/git`, `${H}/mirrors`, WSL_NODE_DIR, WSL_BIN_DIR, '/tmp/cr-1000/abcdefgh']);
+    expect(s.filesystem.denyWrite).toEqual(expect.arrayContaining([`${H}/git`, `${H}/mirrors`, WSL_NODE_DIR, WSL_BIN_DIR, '/mnt', '/run/WSL', '/init']));
     expect(s.filesystem.allowRead).not.toContain(`${H}/run`);
+    expect(s.filesystem.allowWrite).toContain(`${H}/git-drop`);
     expect(s.network.allowAllUnixSockets).toBe(true);
     expect(s.network).not.toHaveProperty('allowUnixSockets');
   });
@@ -49,6 +50,20 @@ describe('WSL2 run settings', () => {
     expect(fs.allowWrite).toEqual([`${H}/circle`, '/tmp/crt-1000/0123456789abcdef0123456789abcdef']);
     expect(fs.allowRead).not.toContain(`${H}/owner`);
     expect(fs.denyRead).toContain(`${H}/owner`);
+  });
+
+  test("a circle run never reads the mirrors, which hold the owner's repos", () => {
+    const s = buildWslRunSettings(input({ scope: 'circle' }));
+    expect(s.sandbox.filesystem.allowRead).not.toContain(`${H}/mirrors`);
+    expect(s.sandbox.filesystem.denyRead).toContain(`${H}/mirrors`);
+    expect(s.permissions.deny).toContain(`Read(/${H}/mirrors/**)`);
+  });
+
+  test("a circle run's file tools and Bash never read the owner's clones", () => {
+    const s = buildWslRunSettings(input({ scope: 'circle' }));
+    expect(s.sandbox.filesystem.denyRead).toContain(`${H}/repos`);
+    expect(s.permissions.deny).toContain(`Read(/${H}/repos/**)`);
+    expect(buildWslRunSettings(input({ scope: 'owner' })).permissions.deny).not.toContain(`Read(/${H}/repos/**)`);
   });
 
   test('the TMPDIR is writable and never under a denyRead', () => {

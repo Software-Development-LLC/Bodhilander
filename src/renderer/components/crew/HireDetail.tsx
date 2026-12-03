@@ -7,6 +7,7 @@ import type {
   CrewHireUsage,
   CrewOfficeEmployees,
   CrewOfficeImportResult,
+  CrewProduct,
   CrewRoutine,
   CrewRoutineInput,
   CrewSignInStarted,
@@ -16,6 +17,7 @@ import { activityText, formatTokens, hireTokenTotal, parseDailyCap } from '../..
 import { UsageMeters } from '../UsageMeters';
 import { AppLoginTerminal, SignInTerminal } from './SignInTerminal';
 import { WindowsHireSignIn } from './settings/WindowsAccountSignIn';
+import { ProductPicker } from './HireModal';
 import './Crew.css';
 
 export interface HireDetailApi {
@@ -26,6 +28,9 @@ export interface HireDetailApi {
   setDailyCap(hireId: string, cap: number | null): Promise<CrewEditResult>;
   pinSkillBundle(hireId: string, bundleId: string): Promise<CrewEditResult>;
   setRepos(hireId: string, repos: string[]): Promise<CrewEditResult>;
+  setProducts(hireId: string, products: string[]): Promise<CrewEditResult>;
+  setLead(hireId: string, leadHireId: string | null): Promise<CrewEditResult>;
+  listProducts(): Promise<CrewProduct[] | null>;
   changeAccount(hireId: string, accountId: string): Promise<CrewEditResult>;
   letGo(hireId: string): Promise<CrewEditResult>;
   signInAgain(accountId: string): Promise<CrewEditResult>;
@@ -47,6 +52,9 @@ const windowApi = (): HireDetailApi => ({
   setDailyCap: (id, cap) => window.electronAPI.crewSetDailyCap(id, cap),
   pinSkillBundle: (id, bundleId) => window.electronAPI.crewPinSkillBundle(id, bundleId),
   setRepos: (id, repos) => window.electronAPI.crewSetRepos(id, repos),
+  setProducts: (id, products) => window.electronAPI.crewSetProducts(id, products),
+  setLead: (id, leadHireId) => window.electronAPI.crewSetLead(id, leadHireId),
+  listProducts: () => window.electronAPI.crewListProducts(),
   changeAccount: (id, accountId) => window.electronAPI.crewChangeAccount(id, accountId),
   letGo: (id) => window.electronAPI.crewLetGo(id),
   signInAgain: (accountId) => window.electronAPI.crewSignInAgain(accountId),
@@ -227,6 +235,73 @@ export interface HireDetailProps {
 }
 
 const NO_REPOS = 'This assistant has no GitHub repos yet.';
+
+const sameSet = (a: string[], b: string[]): boolean => a.length === b.length && a.every((x) => b.includes(x));
+
+/** Products and lead, editable only while the Hub sends a catalog; ids it does not list are shown as they are. */
+export const HireTeam: React.FC<{ hire: CrewHireDetail; catalog: CrewProduct[] | null; apply(result: Promise<CrewEditResult>, done: string): void; api: HireDetailApi }> = ({
+  hire,
+  catalog,
+  apply,
+  api,
+}) => {
+  const [draft, setDraft] = useState(hire.products);
+  const [lead, setLead] = useState(hire.leadHireId ?? '');
+  const saved = hire.products.join('\n');
+  useEffect(() => setDraft(saved === '' ? [] : saved.split('\n')), [saved]);
+  useEffect(() => setLead(hire.leadHireId ?? ''), [hire.leadHireId]);
+  const known = new Set((catalog ?? []).map((p) => p.id));
+  const unknown = hire.products.filter((p) => !known.has(p));
+  const label = (id: string) => catalog?.find((p) => p.id === id)?.label ?? id;
+  const leadName = (id: string | null) => (id ? (hire.leadChoices.find((h) => h.hireId === id)?.name ?? id) : 'No one');
+  return (
+    <section>
+      <h3>Products</h3>
+      {catalog ? (
+        <>
+          <ProductPicker catalog={catalog} selected={draft.filter((p) => known.has(p))} onChange={setDraft} />
+          {unknown.length > 0 && <span className="crew-detail__hint">Not in Crew Hub's list: {unknown.join(', ')}</span>}
+          <div className="crew-detail__row">
+            <button type="button" disabled={draft.length === 0 || sameSet(draft, hire.products)} onClick={() => apply(api.setProducts(hire.hireId, draft), 'Products saved.')}>
+              Save products
+            </button>
+          </div>
+        </>
+      ) : (
+        <p>{hire.products.length > 0 ? hire.products.map(label).join(', ') : 'None'}</p>
+      )}
+      <h3>Reports to</h3>
+      {catalog ? (
+        <div className="crew-detail__row">
+          <select aria-label="Reports to" value={lead} onChange={(e) => setLead(e.target.value)}>
+            <option value="">No one</option>
+            {hire.leadChoices.map((h) => (
+              <option key={h.hireId} value={h.hireId}>
+                {h.name}
+              </option>
+            ))}
+          </select>
+          <button type="button" disabled={lead === (hire.leadHireId ?? '')} onClick={() => apply(api.setLead(hire.hireId, lead || null), 'Lead saved.')}>
+            Save lead
+          </button>
+        </div>
+      ) : (
+        <p>{leadName(hire.leadHireId)}</p>
+      )}
+      {!catalog && <span className="crew-detail__hint">Crew Hub needs an update before products or the lead can change.</span>}
+      {hire.reports.length > 0 && (
+        <>
+          <h3>Reports</h3>
+          <ul aria-label="Reports" className="crew-detail__repos">
+            {hire.reports.map((r) => (
+              <li key={r.hireId}>{r.name}</li>
+            ))}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+};
 const CAP_REFUSED = 'A daily cap is a whole number of tokens above 0, or empty for off.';
 
 /** One hire: its account and usage, repos, routines, cap and skill bundle. Shows no cost. */
@@ -245,6 +320,7 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
   const [loginPty, setLoginPty] = useState<string | null>(null);
   const [office, setOffice] = useState<string[]>([]);
   const [importing, setImporting] = useState(false);
+  const [catalog, setCatalog] = useState<CrewProduct[] | null>(null);
   const loginPtyRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -285,6 +361,7 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
     api.listAccounts().then((a) => live && setAccounts(a), () => {});
     api.getAccountUsage().then((u) => live && setAccountUsage(u), () => {});
     api.officeEmployees().then((e) => live && setOffice(e ?? []), () => {});
+    api.listProducts().then((c) => live && setCatalog(c), () => live && setCatalog(null));
     return () => {
       live = false;
     };
@@ -418,6 +495,8 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
         </div>
         <WindowsHireSignIn accountId={hire.accountId} label={hire.accountLabel ?? 'this account'} />
       </section>
+
+      <HireTeam hire={hire} catalog={catalog} apply={(r, done) => void apply(r, done)} api={api} />
 
       <section>
         <h3>Repos</h3>

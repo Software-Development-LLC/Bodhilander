@@ -105,6 +105,21 @@ export const CREW_TABLES_SQL = `
       PRIMARY KEY (hire_id, thread_key)
     );
 
+    CREATE TABLE IF NOT EXISTS crew_taint_cutoff (
+      hire_id TEXT NOT NULL,
+      thread_key TEXT NOT NULL,
+      run_rowid INTEGER NOT NULL,
+      PRIMARY KEY (hire_id, thread_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS crew_hire_branch (
+      hire_id TEXT NOT NULL,
+      repo TEXT NOT NULL,
+      branch TEXT NOT NULL,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (hire_id, repo, branch)
+    );
+
     CREATE TABLE IF NOT EXISTS crew_audit (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       hire_id TEXT DEFAULT NULL,
@@ -194,6 +209,8 @@ export function initializeCrewTables(database: Database.Database): void {
   addColumn('crew_run', 'pid', 'pid INTEGER DEFAULT NULL');
   addColumn('crew_job', 'reply_owed', 'reply_owed INTEGER NOT NULL DEFAULT 0');
   addColumn('crew_job', 'quit_clean', 'quit_clean INTEGER NOT NULL DEFAULT 0');
+  addColumn('crew_job', 'from_hire_id', 'from_hire_id TEXT DEFAULT NULL');
+  addColumn('crew_job', 'tainted', 'tainted INTEGER NOT NULL DEFAULT 0');
 
   // A job left running by a quit or crash was interrupted: one waiting on a card parks, so the decision resumes it.
   // The rest run again. A crash's attempt counts, so a job that crashes the app stops at the limit and owes

@@ -65,6 +65,7 @@ describe('Crew on Windows, as the main process runs it', () => {
       '/home/crew/.bodhilander/crew/bin/crew-mcp.js',
       '/home/crew/.bodhilander/crew/bin/gh-shim/gh-shim.js',
       '/home/crew/.bodhilander/crew/bin/gh-shim/gh',
+      '/home/crew/.bodhilander/crew/bin/gh-shim/git',
     ]);
   });
 

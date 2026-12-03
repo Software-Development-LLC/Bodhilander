@@ -14,7 +14,39 @@ export function markTainted(db: Database.Database, hireId: string, threadKey: st
     `INSERT INTO crew_taint (hire_id, thread_key, source) VALUES (?, ?, ?)
      ON CONFLICT(hire_id, thread_key) DO UPDATE SET source = excluded.source, tainted_at = CURRENT_TIMESTAMP`,
   ).run(hireId, threadKey, source);
+  db.prepare(`INSERT OR IGNORE INTO crew_taint (hire_id, thread_key, source) VALUES (?, ?, ?)`).run(hireId, CLONES_KEY, threadKey);
   writeAudit(db, hireId, 'tainted', { threadKey, source });
+}
+
+/** The hire's clones outlive a session, so a taint marks them too, until they are re-made. */
+export const CLONES_KEY = '#clones';
+
+export function clonesTainted(db: Database.Database, hireId: string): boolean {
+  return isTainted(db, hireId, CLONES_KEY);
+}
+
+/** A run that resumes a tainted session re-marks the clones; otherwise the clones are due a re-make when marked. */
+export function cloneRemakeDue(db: Database.Database, hireId: string, threadKey: string, resumesSession: boolean): boolean {
+  if (resumesSession && isTainted(db, hireId, threadKey)) {
+    db.prepare(`INSERT OR IGNORE INTO crew_taint (hire_id, thread_key, source) VALUES (?, ?, ?)`).run(hireId, CLONES_KEY, threadKey);
+    return false;
+  }
+  return clonesTainted(db, hireId);
+}
+
+/** Clears the clone mark and leaves a notice for the hire's next session, so a run that holds after the wipe cannot lose it. */
+export function clearCloneTaint(db: Database.Database, hireId: string): void {
+  db.transaction(() => {
+    consumeTaint(db, hireId, CLONES_KEY);
+    db.prepare(`INSERT OR IGNORE INTO crew_taint (hire_id, thread_key, source) VALUES (?, ?, 'clones-remade')`).run(hireId, REMADE_KEY);
+  })();
+}
+
+export const REMADE_KEY = '#remade';
+
+/** True once after the clones were re-made: the notice is used up by the session that carries it. */
+export function takeRemadeNotice(db: Database.Database, hireId: string): boolean {
+  return consumeTaint(db, hireId, REMADE_KEY);
 }
 
 export function isTainted(db: Database.Database, hireId: string, threadKey: string): boolean {

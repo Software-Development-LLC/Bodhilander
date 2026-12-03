@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import log from 'electron-log';
 import type { CrewEditResult } from '../../shared/types';
+import { editRefusalText } from './edit-refusal';
 import type { EditResultFrame } from './protocol';
 
 export const LET_GO_KEEP_MS = 30 * 24 * 60 * 60_000;
@@ -37,7 +38,7 @@ export async function letGoHire(deps: LetGoDeps, hireId: string): Promise<CrewEd
     });
     return { ok: false, error: "Crew Hub hasn't answered yet. If it lets the hire go, this machine stops it then; check the hire in a minute." };
   }
-  if (answer.result !== 'applied') return { ok: false, error: answer.why ?? 'Crew Hub refused the let go.' };
+  if (answer.result !== 'applied') return { ok: false, error: editRefusalText(answer, 'Crew Hub refused the let go.') };
   await cleanUp(deps, hireId);
   return { ok: true };
 }

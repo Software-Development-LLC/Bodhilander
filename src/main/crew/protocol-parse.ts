@@ -65,10 +65,12 @@ const SHAPES: Partial<Record<HubFrameType, (f: Obj) => boolean>> = {
     isUuidV4(f.requestedBy) &&
     isStr(f.text) &&
     f.text.length <= MAX_TEXT &&
-    isStr(f.from),
+    isStr(f.from) &&
+    (f.fromHireId === undefined || isUuidV4(f.fromHireId)) &&
+    (f.tainted === undefined || typeof f.tainted === 'boolean'),
   ack: (f) => isNonEmpty(f.id),
   renew: (f) => isInt(f.seq) && isEpoch(f.hubTime) && checkLeases(f.leases),
-  refused: (f) => isNonEmpty(f.id) && isNonEmpty(f.reason),
+  refused: (f) => isNonEmpty(f.id) && isNonEmpty(f.reason) && (f.why === undefined || (isStr(f.why) && f.why.length <= MAX_TEXT)),
   lease_revoke: (f) => isUuidV4(f.hireId) && isNonEmpty(f.mode),
   error: (f) => isNonEmpty(f.reason),
   change: (f) => isEpoch(f.seq),

@@ -13,7 +13,7 @@ import type { CrewSignIn } from '../crew-token';
 import { holdState, type Holds } from '../holds';
 import { SteeringUnavailable } from '../handbook';
 import { writeAudit } from '../audit';
-import { consumeTaint, isTainted } from '../taint';
+import { clearCloneTaint, cloneRemakeDue, consumeTaint, isTainted, markTainted, takeRemadeNotice } from '../taint';
 import { runArgs, runEnv } from './env';
 import type { CrewJob, Prepared } from './loop';
 import { buildRunSettings, settingsForRun, type SandboxInput } from './sandbox-settings';
@@ -103,20 +103,36 @@ function lastTurns(db: Database.Database, hireId: string, threadKey: string): Tu
   const rows = db
     .prepare(
       `SELECT j.text AS input, r.reply_text AS reply FROM crew_run r JOIN crew_job j ON j.id = r.job_id
-       WHERE r.hire_id = ? AND r.thread_key = ? AND r.outcome = 'done' ORDER BY r.rowid DESC LIMIT 4`,
+       WHERE r.hire_id = ? AND r.thread_key = ? AND r.outcome = 'done'
+         AND r.rowid > COALESCE((SELECT run_rowid FROM crew_taint_cutoff WHERE hire_id = ? AND thread_key = ?), 0)
+       ORDER BY r.rowid DESC LIMIT 4`,
     )
-    .all(hireId, threadKey) as Turn[];
+    .all(hireId, threadKey, hireId, threadKey) as Turn[];
   return rows.reverse();
 }
 
 /** The cwd's steering paths come from the role and the bundle on every run, so nothing a run left there survives. */
 export const HIRE_GITCONFIG = '[core]\n\texcludesFile = /dev/null\n\tattributesFile = /dev/null\n';
+
+/** Commits a hire makes carry its own name, never the person whose machine ran them. */
+export function hireGitconfig(db: Database.Database, hireId: string): string {
+  const row = db.prepare(`SELECT data FROM crew_hire_cache WHERE hire_id = ?`).get(hireId) as { data: string } | undefined;
+  let name = 'Crew hire';
+  try {
+    const raw = (JSON.parse(row?.data ?? '{}') as { name?: unknown }).name;
+    if (typeof raw === 'string' && raw.trim() !== '') name = [...raw].filter((c) => c.charCodeAt(0) >= 0x20 && !'"\\<>'.includes(c)).join('').trim().slice(0, 80);
+  } catch {
+    // An unreadable cache keeps the generic name.
+  }
+  const id = hireId.replace(/[^A-Za-z0-9-]/g, '');
+  return `${HIRE_GITCONFIG}[user]\n\tname = "${name} (Bodhi Crew)"\n\temail = ${id}@users.noreply.crew.gobodhi.com\n`;
+}
 const gitConfigPath = (paths: HirePaths): string => path.join(paths.git, 'gitconfig');
 
-function regenerate(paths: HirePaths, cwd: string, readHandbook: () => string, restoreSkills?: (p: HirePaths) => void): void {
+function regenerate(paths: HirePaths, cwd: string, readHandbook: () => string, gitconfig: string, restoreSkills?: (p: HirePaths) => void): void {
   const handbook = readHandbook();
-  for (const dir of [paths.owner, paths.circle, paths.run, paths.ghConfig, paths.shell, paths.git]) fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(gitConfigPath(paths), HIRE_GITCONFIG);
+  for (const dir of [paths.owner, paths.circle, paths.run, paths.ghConfig, paths.shell, paths.git, paths.repos, paths.mirrors, paths.drop]) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(gitConfigPath(paths), gitconfig);
   sweepSteering(cwd);
   fs.writeFileSync(path.join(cwd, 'CLAUDE.md'), handbook);
   restoreSkills?.(paths);
@@ -126,7 +142,7 @@ function regenerate(paths: HirePaths, cwd: string, readHandbook: () => string, r
 function steer(deps: PrepareDeps, hireId: string, paths: HirePaths, cwd: string): boolean {
   const restore = deps.restoreSkills;
   try {
-    regenerate(paths, cwd, () => deps.handbook(hireId), restore && ((p) => restore(p, hireId)));
+    regenerate(paths, cwd, () => deps.handbook(hireId), hireGitconfig(deps.db, hireId), restore && ((p) => restore(p, hireId)));
     return true;
   } catch (err) {
     if (err instanceof SteeringUnavailable) return false;
@@ -134,16 +150,44 @@ function steer(deps: PrepareDeps, hireId: string, paths: HirePaths, cwd: string)
   }
 }
 
-/** The tainted session is dropped with its mark, so no later run can resume it. */
+/** The tainted session is dropped with its mark, and no later fresh session carries a turn from before this point. */
 function forgetTaintedSession(db: Database.Database, hireId: string, threadKey: string): void {
   db.transaction(() => {
     db.prepare(`UPDATE crew_thread SET session_id = NULL WHERE hire_id = ? AND thread_key = ?`).run(hireId, threadKey);
+    db.prepare(
+      `INSERT INTO crew_taint_cutoff (hire_id, thread_key, run_rowid)
+       VALUES (?, ?, (SELECT COALESCE(MAX(rowid), 0) FROM crew_run WHERE hire_id = ? AND thread_key = ?))
+       ON CONFLICT(hire_id, thread_key) DO UPDATE SET run_rowid = excluded.run_rowid`,
+    ).run(hireId, threadKey, hireId, threadKey);
     consumeTaint(db, hireId, threadKey);
   })();
 }
 
+/** Clones a tainted session wrote to are set aside and re-made empty, unless this run resumes that session. */
+export function remakeTaintedClones(db: Database.Database, job: CrewJob, threadKey: string, repos: string, now: number): boolean {
+  if (!cloneRemakeDue(db, job.hireId, threadKey, job.kind === 'card')) return false;
+  if (fs.existsSync(repos)) {
+    const aside = `${repos}.tainted-${now}`;
+    fs.renameSync(repos, aside);
+    fs.rmSync(aside, { recursive: true, force: true });
+  }
+  fs.mkdirSync(repos, { recursive: true });
+  clearCloneTaint(db, job.hireId);
+  writeAudit(db, job.hireId, 'clones-remade', { threadKey });
+  return true;
+}
+
 /** The thread's session resumed, or a fresh one carrying the last turns when it can't be. A card decision resumes a tainted session, mark and all. */
 export function chooseSession(db: Database.Database, job: CrewJob, threadKey: string, now: number, timeZone: string | null, accountId: string): { sessionId: string | null; input: string } {
+  const chosen = pickSession(db, job, threadKey, now, timeZone, accountId);
+  if (job.tainted) markTainted(db, job.hireId, threadKey, `hire:${job.fromHireId ?? 'unknown'}`);
+  return takeRemadeNotice(db, job.hireId) ? { ...chosen, input: `${CLONES_REMADE}\n\n${chosen.input}` } : chosen;
+}
+
+export const CLONES_REMADE =
+  'Your repo clones were re-made empty because an earlier session read untrusted content. Local commits that were not pushed are gone: clone again, and tell your owner if work was lost.';
+
+function pickSession(db: Database.Database, job: CrewJob, threadKey: string, now: number, timeZone: string | null, accountId: string): { sessionId: string | null; input: string } {
   const thread = db.prepare(`SELECT session_id, account_id, updated_at FROM crew_thread WHERE hire_id = ? AND thread_key = ?`).get(job.hireId, threadKey) as
     | { session_id: string | null; account_id: string | null; updated_at: string | null }
     | undefined;
@@ -202,11 +246,13 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
     if (err instanceof SocketRootError || err instanceof ServicesNotReady) return { hold: HOLD_SETUP };
     throw err;
   }
+  remakeTaintedClones(deps.db, job, threadKey, paths.repos, now);
   const cwd = cwdFor(paths, job.scope);
   if (!steer(deps, job.hireId, paths, cwd)) return { hold: HOLD_SETUP };
   const settingsPath = settingsPathFor(paths, job.scope);
   const base = deps.sandbox(paths, job, account.configDir);
-  const sandbox: SandboxInput = { ...base, sockets: [...base.sockets, ...services.sockets], paths, scope: job.scope, configDir: account.configDir, userData: deps.userData, home: deps.home };
+  const clones = job.scope === 'owner' ? [paths.repos] : [];
+  const sandbox: SandboxInput = { ...base, clones, sockets: [...base.sockets, ...services.sockets], paths, scope: job.scope, configDir: account.configDir, userData: deps.userData, home: deps.home };
   const settings = settingsForRun({ hireId: job.hireId, runId }, () => buildRunSettings(sandbox));
   fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2), { mode: 0o600 });
   const mcpConfigPath = path.join(paths.run, `mcp-${job.scope}.json`);

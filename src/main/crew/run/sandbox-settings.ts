@@ -70,7 +70,7 @@ export function projectsEntry(configDir: string, cwd: string): string {
 
 /** The paths no run may write, because they configure the next run. */
 export function steeringPaths(paths: HirePaths): string[] {
-  return [paths.root, paths.owner, paths.circle].flatMap((dir) => [path.join(dir, '.claude'), path.join(dir, 'CLAUDE.md')]).concat(paths.skills, paths.run, paths.shell, paths.ghConfig, paths.git);
+  return [paths.root, paths.owner, paths.circle].flatMap((dir) => [path.join(dir, '.claude'), path.join(dir, 'CLAUDE.md')]).concat(paths.skills, paths.run, paths.shell, paths.ghConfig, paths.git, paths.mirrors);
 }
 
 function assertAbsolute(label: string, p: string): void {
@@ -109,7 +109,8 @@ export function sendFileAccess(input: SandboxInput): { cwd: string; roots: strin
 export function macAllowRead(input: SandboxInput): string[] {
   const { paths } = input;
   const reopen = (input.reopen ?? []).filter((p) => MAC_DEFAULT_DENY.some((d) => isUnder(p, d)));
-  return [...new Set([...scopeRoots(input), paths.skills, paths.shell, paths.ghConfig, paths.git, ...reopen])];
+  const mirrors = input.scope === 'circle' ? [] : [paths.mirrors];
+  return [...new Set([...scopeRoots(input), paths.skills, paths.shell, paths.ghConfig, paths.git, ...mirrors, ...reopen])];
 }
 
 /** From /Users down to `<userData>/crew`, every entry but the next step toward the hire is denied to the file tools. */
@@ -137,13 +138,14 @@ export function buildRunSettings(input: SandboxInput): RunSettings {
   const allowRead = macAllowRead(input);
   const clash = named.find((d) => allowRead.some((a) => isUnder(d, a)));
   if (clash) throw new Error(`a named deny sits under a re-opened path: ${clash}`);
-  const denyRead = [...new Set([...MAC_DEFAULT_DENY, ...named, paths.run])];
+  const ownerOnly = scope === 'circle' ? [paths.mirrors, paths.repos] : [];
+  const denyRead = [...new Set([...MAC_DEFAULT_DENY, ...named, paths.run, paths.drop, ...ownerOnly])];
   const crewDir = path.join(input.userData, 'crew');
   const otherHires = input.crewEntries.map((n) => path.join(crewDir, n)).filter((p) => p !== paths.root);
   const accounts = [...new Set([input.configDir, ...input.accountDirs])];
   const scoped = scope === 'circle' ? [paths.owner, projectsEntry(input.configDir, paths.owner)] : [];
   const denyWrite = [...new Set([...accounts, ...otherHires, input.socketRoot, ...steeringPaths(paths), ...scoped])];
-  const fileReadDenies = [...new Set([...named, ...levelDenies(input), ...MAC_DEFAULT_DENY.filter((d) => d !== MAC_USERS), paths.run])];
+  const fileReadDenies = [...new Set([...named, ...levelDenies(input), ...MAC_DEFAULT_DENY.filter((d) => d !== MAC_USERS), paths.run, paths.drop, ...ownerOnly])];
   return {
     autoMemoryEnabled: false,
     permissions: {
@@ -158,7 +160,7 @@ export function buildRunSettings(input: SandboxInput): RunSettings {
       allowUnsandboxedCommands: false,
       autoAllowBashIfSandboxed: true,
       enableWeakerNetworkIsolation: true,
-      filesystem: { allowWrite: scope === 'circle' ? [paths.circle] : scopeRoots(input), allowRead, denyRead, denyWrite },
+      filesystem: { allowWrite: scope === 'circle' ? [paths.circle] : [...scopeRoots(input), paths.drop], allowRead, denyRead, denyWrite },
       network: { allowedDomains: [...input.allowedDomains], allowUnixSockets: [...input.sockets] },
     },
   };
@@ -203,6 +205,9 @@ export function wslHirePaths(hireId: string): HirePaths {
     ghConfig: posix.join(root, 'gh-config'),
     shell: posix.join(root, 'empty-shell'),
     git: posix.join(root, 'git'),
+    repos: posix.join(root, 'repos'),
+    mirrors: posix.join(root, 'mirrors'),
+    drop: posix.join(root, 'git-drop'),
   };
 }
 
@@ -262,13 +267,15 @@ export function buildWslRunSettings(input: WslSandboxInput): WslRunSettings {
   const denyRead = [
     WSL_HOME_ROOT, '/mnt', ...WSL_HIDDEN, WSL_PROC_ENVIRON, sockRoot,
     '/tmp/cc-socks', `/tmp/cc-socks-${input.uid}`, posix.join(input.tmpDir, 'cc-socks'),
-    ...accounts, ...(input.scope === 'circle' ? [paths.owner, ...input.clones] : []),
+    ...accounts, ...(input.scope === 'circle' ? [paths.owner, paths.mirrors, paths.repos, ...input.clones] : []),
   ];
   for (const d of denyRead) if (isUnder(input.tmpDir, d)) throw new Error(`the run's TMPDIR sits under a denyRead: ${d}`);
-  const allowRead = [...scoped, paths.skills, paths.shell, paths.ghConfig, paths.git, WSL_NODE_DIR, WSL_BIN_DIR, input.runDir];
-  const steering = [paths.root, paths.owner, paths.circle].flatMap((d) => [posix.join(d, '.claude'), posix.join(d, 'CLAUDE.md')]).concat(paths.skills, paths.run, paths.shell, paths.ghConfig, paths.git);
+  const drop = input.scope === 'circle' ? [] : [paths.drop];
+  const mirrors = input.scope === 'circle' ? [] : [paths.mirrors];
+  const allowRead = [...scoped, ...drop, paths.skills, paths.shell, paths.ghConfig, paths.git, ...mirrors, WSL_NODE_DIR, WSL_BIN_DIR, input.runDir];
+  const steering = [paths.root, paths.owner, paths.circle].flatMap((d) => [posix.join(d, '.claude'), posix.join(d, 'CLAUDE.md')]).concat(paths.skills, paths.run, paths.shell, paths.ghConfig, paths.git, paths.mirrors);
   const denyWrite = [...new Set(['/mnt', '/run/WSL', '/init', WSL_NODE_DIR, WSL_BIN_DIR, sockRoot, ...accounts, ...steering])];
-  const fileDenies = [...new Set([...wslLevelDenies(paths.root, input.levels), '/mnt', ...WSL_HIDDEN, sockRoot, ...accounts, ...(input.scope === 'circle' ? [paths.owner] : []), paths.run])];
+  const fileDenies = [...new Set([...wslLevelDenies(paths.root, input.levels), '/mnt', ...WSL_HIDDEN, sockRoot, ...accounts, ...(input.scope === 'circle' ? [paths.owner, paths.mirrors, paths.repos] : []), paths.run, paths.drop])];
   return {
     autoMemoryEnabled: false,
     permissions: {
@@ -283,7 +290,7 @@ export function buildWslRunSettings(input: WslSandboxInput): WslRunSettings {
       allowUnsandboxedCommands: false,
       autoAllowBashIfSandboxed: true,
       enableWeakerNetworkIsolation: true,
-      filesystem: { allowRead, allowWrite: [...scoped, input.tmpDir], denyRead, denyWrite },
+      filesystem: { allowRead, allowWrite: [...scoped, ...drop, input.tmpDir], denyRead, denyWrite },
       network: { allowedDomains: [...input.allowedDomains], allowAllUnixSockets: true },
     },
   };

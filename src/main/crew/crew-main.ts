@@ -15,7 +15,9 @@ import { claudePath, ghPath } from '../run-engine/machine-config';
 import { getUsage, setUsage } from '../usage-store';
 import { CrewSignIn, type Reminder } from './crew-token';
 import { startCrewRuntime, type CrewRuntime } from './crew-runtime';
-import { GithubGateway, runGh } from './gateway/github-gateway';
+import { hostGit } from './gateway/git-exec';
+import { wslGit } from './gateway/wsl-git';
+import { GithubGateway, runGh, WINDOWS_PUSH_MESSAGE, type GatewayRun } from './gateway/github-gateway';
 import { handbookFor, pinnedSkills, restoreSkills, roleFetchHosts } from './handbook';
 import { Holds, hireTimeZone } from './holds';
 import { MACHINE_ID_PREF, type HubClient } from './hub-client';
@@ -32,13 +34,13 @@ import { hireAccountRef, prepareRun, type PrepareDeps } from './run/prepare';
 import { sendFileAccess } from './run/sandbox-settings';
 import { hirePaths } from './run/scope';
 import { httpsTransport } from './tools/web-fetch';
-import { RunServiceManager, ServicesNotReady } from './run/services';
+import { RunServiceManager, runGit, ServicesNotReady } from './run/services';
 import { reapLeftoverRuns, systemReap } from './run/reap';
 import { socketRoot, sweepRunDirs } from './run/sockets';
 import { RunSlots } from './run/slots';
 import { crewTools } from './tools/server';
 import { writeAudit } from './audit';
-import { createWindowsCrew, type WindowsCrew } from './wsl-runtime';
+import { createWindowsCrew, realWslExec, type WindowsCrew } from './wsl-runtime';
 import { windowsSetupDeps } from './wsl-main';
 import { takeLeftoverRuns, type LeftoverRun } from './wsl-reap';
 
@@ -98,6 +100,16 @@ export function crewResourcePaths(): { relayScript: string; shimDir: string } {
   };
 }
 
+/** A Hub refusal reaches the gateway with its reason, which decides whether it is the taint refusal. */
+export function forwardRefused(gw: Pick<GithubGateway, 'onRefused'>, frame: RefusedFrame): void {
+  gw.onRefused(frame.id, frame.why, frame.reason);
+}
+
+/** The gateway's token request, sent on whichever Hub is live, carrying the thread's taint as given. */
+export function tokenRequester(hub: () => Pick<HubClient, 'sendTokenRequest'> | null): ConstructorParameters<typeof GithubGateway>[0]['requestToken'] {
+  return (jobId, id, requestedBy, repos, access, tainted) => hub()?.sendTokenRequest(jobId, id, requestedBy, repos, access, tainted) ?? false;
+}
+
 function hireRepos(hireId: string): string[] {
   const row = getDatabase().prepare(`SELECT data FROM crew_hire_cache WHERE hire_id = ?`).get(hireId) as { data: string } | undefined;
   try {
@@ -108,14 +120,36 @@ function hireRepos(hireId: string): string[] {
   }
 }
 
+/** What a hire's role may do on GitHub and the products it covers, from the cached hire and role. */
+function hireGithub(hireId: string): Pick<GatewayRun, 'products' | 'access'> {
+  const db = getDatabase();
+  const parse = (raw: string | undefined): Record<string, unknown> => {
+    try {
+      return JSON.parse(raw ?? '{}') as Record<string, unknown>;
+    } catch {
+      return {};
+    }
+  };
+  const hire = parse((db.prepare(`SELECT data FROM crew_hire_cache WHERE hire_id = ?`).get(hireId) as { data: string } | undefined)?.data);
+  const roleId = typeof hire.roleId === 'string' ? hire.roleId : '';
+  const role = parse((db.prepare(`SELECT data FROM crew_role_cache WHERE role_id = ?`).get(roleId) as { data: string } | undefined)?.data);
+  const products = Array.isArray(hire.products) ? hire.products.filter((p): p is string => typeof p === 'string') : [];
+  return { products, access: role.githubAccess === 'write' ? 'write' : 'read' };
+}
+
 function ensureServices(): RunServiceManager {
   const db = getDatabase();
   const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
   host ??= new McpHost(db, hostSocketPath(app.getPath('userData')));
   gateway ??= new GithubGateway({
     db,
-    requestToken: (jobId, id, requestedBy, repos) => runtimeHub?.sendTokenRequest(jobId, id, requestedBy, repos) ?? false,
+    requestToken: tokenRequester(() => runtimeHub),
     run: runGh(ghPath()),
+    git: process.platform === 'win32' ? wslGit(realWslExec()) : hostGit(app.getPath('userData'), runGit(process.env.PATH, [crewResourcePaths().shimDir, os.homedir()])),
+    pushOff: process.platform === 'win32' ? WINDOWS_PUSH_MESSAGE : undefined,
+    sendAudit: (event, detail, hireId) => {
+      runtimeHub?.sendAudit(event, detail, hireId);
+    },
   });
   const gw = gateway;
   services ??= new RunServiceManager({
@@ -124,9 +158,12 @@ function ensureServices(): RunServiceManager {
     tools: (job, threadKey) => crewTools(crewToolDeps(db), job, threadKey),
     gateway: gw,
     repos: hireRepos,
+    github: hireGithub,
+    drop: (hireId) => hirePaths(app.getPath('userData'), hireId).drop,
     uid,
     execPath: process.execPath,
     ...crewResourcePaths(),
+    realGit: runGit(process.env.PATH, [crewResourcePaths().shimDir, os.homedir()]),
   });
   return services;
 }
@@ -136,6 +173,8 @@ function crewToolDeps(db: ReturnType<typeof getDatabase>): Parameters<typeof cre
     db,
     raiseCard: (jobId, raise) => runtimeHub?.sendCard(jobId, raise) ?? false,
     sendMessage: (jobId, send) => runtimeHub?.sendMessage(jobId, send) ?? false,
+    sendAnswer: (id) => runtimeHub?.sendAnswer(id) ?? Promise.resolve({ state: 'pending' }),
+    hireSend: () => runtimeHub?.hireSend() ?? false,
     writeNote: (jobId, write) => runtimeHub?.sendNoteWrite(jobId, write) ?? false,
     sendFile: (jobId, file) => runtimeHub?.sendFile(jobId, file) ?? Promise.resolve({ state: 'not-queued' }),
     fileAccess: (job) => {
@@ -180,6 +219,7 @@ function ensureWindowsCrew(signIn: CrewSignIn): WindowsCrew | null {
     broker: () => runtime?.broker ?? null,
     tools: (job, threadKey) => crewTools(crewToolDeps(db), job, threadKey),
     repos: hireRepos,
+    github: hireGithub,
     onLost: (hireId) => runtime?.interrupt(hireId),
     handbook: (hireId) => handbookFor(db, hireId),
     skills: (hireId) => pinnedSkills(db, hireId),
@@ -296,7 +336,7 @@ function attach(hub: HubClient): CrewRuntime {
     home: crewHomeDeps(hub, signIn),
   });
   const onToken = (frame: TokenFrame) => gateway?.onToken(frame);
-  const onRefused = (frame: RefusedFrame) => gateway?.onRefused(frame.id);
+  const onRefused = (frame: RefusedFrame) => gateway && forwardRefused(gateway, frame);
   hub.on('token', onToken);
   hub.on('refused', onRefused);
   detachHub = () => {

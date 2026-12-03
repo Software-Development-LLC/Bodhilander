@@ -51,7 +51,7 @@ mock.module('../wsl-reap', () => ({
   takeLeftoverRuns: (...a: Parameters<typeof realWslReap.takeLeftoverRuns>) => (cleanup.push('take'), realWslReap.takeLeftoverRuns(...a)),
 }));
 
-const { startCrew, stopCrew } = await import('../crew-main');
+const { startCrew, stopCrew, tokenRequester, forwardRefused } = await import('../crew-main');
 
 async function onPlatform(platform: NodeJS.Platform, fn: () => Promise<void>): Promise<void> {
   const real = Object.getOwnPropertyDescriptor(process, 'platform');
@@ -126,5 +126,25 @@ describe('Crew in the main process', () => {
     expect(first.listenerCount('job')).toBe(0);
     expect(hub.listenerCount('job')).toBe(1);
     stopCrew();
+  });
+});
+
+describe('the gateway token request', () => {
+  test('carries the thread taint to the Hub as given, and is false with no Hub', () => {
+    const sent: unknown[][] = [];
+    const live = { sendTokenRequest: (...a: unknown[]) => (sent.push(a), true) };
+    const request = tokenRequester(() => live as never);
+    expect(request('j', 'i', 'p', ['o/r'], 'write', true)).toBe(true);
+    expect(request('j', 'i2', 'p', ['o/r'], 'write', false)).toBe(true);
+    expect(sent).toEqual([['j', 'i', 'p', ['o/r'], 'write', true], ['j', 'i2', 'p', ['o/r'], 'write', false]]);
+    expect(tokenRequester(() => null)('j', 'i', 'p', [], 'read', true)).toBe(false);
+  });
+});
+
+describe('a Hub refusal', () => {
+  test('reaches the gateway with its id, why and reason', () => {
+    const got: unknown[][] = [];
+    forwardRefused({ onRefused: (...a: unknown[]) => void got.push(a) } as never, { type: 'refused', id: 'r1', reason: 'denied', why: 'tainted' });
+    expect(got).toEqual([['r1', 'tainted', 'denied']]);
   });
 });

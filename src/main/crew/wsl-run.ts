@@ -18,14 +18,16 @@ import { runArgs, wslRunEnv } from './run/env';
 import type { CrewJob, Prepared } from './run/loop';
 import { crewMcpServers } from './run/mcp-config';
 import { wslSweepSteering } from './run/steering-sweep';
-import { chooseSession, HIRE_GITCONFIG, HOLD_MISSING, HOLD_SETUP, HOLD_SIGNED_OUT, hireAccountRef } from './run/prepare';
+import { chooseSession, hireGitconfig, HOLD_MISSING, HOLD_SETUP, HOLD_SIGNED_OUT, hireAccountRef } from './run/prepare';
 import { buildWslRunSettings, settingsForRun, WSL_BIN_DIR, WSL_CREW_DIR, WSL_HIRES_DIR, WSL_HOME_ROOT, WSL_NODE_DIR, wslHirePaths } from './run/sandbox-settings';
 import { cwdFor, type HirePaths } from './run/scope';
 import { bundlePath } from './tools/server';
 import { makeWslTmpDir, newRunToken, removeWslTmpDir, runDirName, SocketRootError, type DistroSh, type TmpRecords } from './run/sockets';
 import { CREW_HOME, type WslExec } from './wsl';
+import { RUN_GIT } from './gateway/git-relay';
 import { AgentVersionError, startAgent, wslLaunch, type AgentChild, type AgentSession } from './wsl-agent';
 import { CLAUDE_BIN, writeIntoDistro } from './wsl-setup';
+import { clearCloneTaint, cloneRemakeDue } from './taint';
 
 export const WSL_ACCOUNTS_DIR = `${WSL_CREW_DIR}/accounts`;
 export const WSL_MCP_RELAY = `${WSL_BIN_DIR}/crew-mcp.js`;
@@ -71,6 +73,7 @@ export interface WslRunDeps {
   broker(): ApproveBroker | null;
   tools(job: CrewJob, threadKey: string): McpServerHandler;
   repos(hireId: string): string[];
+  github?(hireId: string): Pick<GatewayRun, 'products' | 'access'>;
   agentVersion: string;
   spawnAgent(): AgentChild;
   reinstallAgent(): Promise<boolean>;
@@ -181,7 +184,7 @@ export class WslRuns {
     };
     const tmpDir = await makeWslTmpDir(d.sh, CREW_UID, records);
     const gatewayToken = newRunToken();
-    const gatewayRun: GatewayRun = { jobId: job.id, hireId: job.hireId, threadKey, requestedBy: job.requestedBy, repos: d.repos(job.hireId), token: gatewayToken };
+    const gatewayRun: GatewayRun = { jobId: job.id, hireId: job.hireId, threadKey, requestedBy: job.requestedBy, repos: d.repos(job.hireId), ...d.github?.(job.hireId), token: gatewayToken };
     const mcpToken = d.host.register({
       jobId: job.id,
       hireId: job.hireId,
@@ -215,11 +218,15 @@ export class WslRuns {
     const cwd = cwdFor(paths, job.scope);
     const configDir = wslAccountDir(accountId);
     const gitConfig = posix.join(paths.git, 'gitconfig');
-    const mk = [paths.owner, paths.circle, paths.run, paths.ghConfig, paths.shell, paths.git, configDir].map(q).join(' ');
-    const regen = await d.sh(`umask 077 && mkdir -p ${mk} && ${wslSweepSteering(cwd)} && rm -rf ${q(paths.skills)} && mkdir -p ${q(paths.skills)}`);
+    const clones = job.scope === 'owner' ? [paths.repos] : [];
+    const mk = [paths.owner, paths.circle, paths.run, paths.ghConfig, paths.shell, paths.git, ...clones, configDir].map(q).join(' ');
+    const remake = cloneRemakeDue(d.db, job.hireId, threadKey, job.kind === 'card');
+    const wipe = remake ? `rm -rf ${q(paths.repos)} && ` : '';
+    const regen = await d.sh(`umask 077 && ${wipe}mkdir -p ${mk} && ${wslSweepSteering(cwd)} && rm -rf ${q(paths.skills)} && mkdir -p ${q(paths.skills)}`);
     if (regen.code !== 0) throw new SocketRootError({ type: 'hire-folder', uid: null, mode: null });
+    if (remake) clearCloneTaint(d.db, job.hireId);
     await this.write(posix.join(cwd, 'CLAUDE.md'), handbook, '0644');
-    await this.write(gitConfig, HIRE_GITCONFIG, '0644');
+    await this.write(gitConfig, hireGitconfig(d.db, job.hireId), '0644');
     for (const s of skills) await this.write(s.target, s.content, '0644');
 
     const levels = await listLevels(d.sh);
@@ -229,7 +236,7 @@ export class WslRuns {
       uid: CREW_UID,
       configDir,
       accountDirs: [WSL_ACCOUNTS_DIR],
-      clones: [],
+      clones,
       runDir: started.served.dir,
       tmpDir,
       levels,
@@ -256,7 +263,7 @@ export class WslRuns {
         gitConfig,
         tokenOnFd: token !== null,
         pathFirst: WSL_GH_SHIM_DIR,
-        extra: { CREW_GH_SOCKET: gh, CREW_GH_TOKEN: gatewayToken, CREW_NODE: WSL_NODE, CREW_GH_SHIM_JS: `${WSL_GH_SHIM_DIR}/gh-shim.js` },
+        extra: { CREW_GH_SOCKET: gh, CREW_GH_TOKEN: gatewayToken, CREW_NODE: WSL_NODE, CREW_GH_SHIM_JS: `${WSL_GH_SHIM_DIR}/gh-shim.js`, CREW_REAL_GIT: RUN_GIT },
         tmpDir,
         home: CREW_HOME,
         user: 'crew',

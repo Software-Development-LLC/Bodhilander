@@ -24,8 +24,19 @@ const detail = (over: Partial<CrewHireDetail> = {}): CrewHireDetail => ({
   bundles: [{ id: 'bundle-1', files: 3 }, { id: 'bundle-2', files: 5 }],
   accountId: 'acc-1',
   accountEmail: 'w@x.com',
+  leadHireId: null,
+  canLead: true,
+  products: ['care'],
+  leadChoices: [{ hireId: 'lead-1', name: 'Care Lead' }],
+  reports: [],
   ...over,
 });
+
+const catalog = [
+  { id: 'all', label: 'Everything' },
+  { id: 'care', label: 'Care' },
+  { id: 'fresh', label: 'Fresh' },
+];
 
 const accounts = [
   { id: 'acc-1', label: 'Work', configDir: '/d/1', email: 'w@x.com', color: '#000' },
@@ -56,6 +67,9 @@ function api(over: Partial<HireDetailApi> = {}): HireDetailApi & { edits: unknow
     setDailyCap: async (...args) => (edits.push(['cap', ...args]), ok()),
     pinSkillBundle: async (...args) => (edits.push(['pin', ...args]), ok()),
     setRepos: async (...args) => (edits.push(['repos', ...args]), ok()),
+    setProducts: async (...args) => (edits.push(['products', ...args]), ok()),
+    setLead: async (...args) => (edits.push(['lead', ...args]), ok()),
+    listProducts: async () => catalog,
     changeAccount: async (...args) => (edits.push(['account', ...args]), ok()),
     letGo: async (...args) => (edits.push(['letGo', ...args]), ok()),
     signInAgain: async (...args) => (edits.push(['signIn', ...args]), ok()),
@@ -397,5 +411,52 @@ describe("the hire's routines", () => {
     fireEvent.click(screen.getByText('Save routine'));
     await waitFor(() => expect(screen.getAllByRole('alert').map((e) => e.textContent)).toContain(conflict));
     expect(screen.getByRole('group', { name: 'Edit routine Morning standup' })).toBeTruthy();
+  });
+});
+
+describe("the hire's products and lead", () => {
+  const box = (label: string) => screen.getByRole('checkbox', { name: label }) as HTMLInputElement;
+
+  test('edits the products with Everything standing alone, and saves them', async () => {
+    const a = api();
+    render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
+    await waitFor(() => expect(box('Care').checked).toBe(true));
+    fireEvent.click(box('Fresh'));
+    fireEvent.click(box('Everything'));
+    expect(box('Care').checked).toBe(false);
+    expect(box('Fresh').checked).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Save products' }));
+    await waitFor(() => expect(a.edits).toContainEqual(['products', 'h1', ['all']]));
+  });
+
+  test('no product left keeps Save off', async () => {
+    render(<HireDetail hireId="h1" api={api()} now={() => NOW} />);
+    await waitFor(() => expect(box('Care').checked).toBe(true));
+    fireEvent.click(box('Care'));
+    expect((screen.getByRole('button', { name: 'Save products' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  test('picks a lead from the choices, and lists the reports', async () => {
+    const a = api({ getHire: async () => detail({ reports: [{ hireId: 'r1', name: 'Care Helper' }] }) });
+    render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
+    const select = (await screen.findByRole('combobox', { name: 'Reports to' })) as HTMLSelectElement;
+    expect([...select.options].map((o) => o.textContent)).toEqual(['No one', 'Care Lead']);
+    fireEvent.change(select, { target: { value: 'lead-1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save lead' }));
+    await waitFor(() => expect(a.edits).toContainEqual(['lead', 'h1', 'lead-1']));
+    expect(screen.getByRole('list', { name: 'Reports' }).textContent).toBe('Care Helper');
+  });
+
+  test('with no catalog from the Hub both are read only', async () => {
+    render(<HireDetail hireId="h1" api={api({ listProducts: async () => null, getHire: async () => detail({ leadHireId: 'lead-1' }) })} now={() => NOW} />);
+    await screen.findByText('Crew Hub needs an update before products or the lead can change.');
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByRole('combobox', { name: 'Reports to' })).toBeNull();
+    expect(screen.getByText('Care Lead')).toBeTruthy();
+  });
+
+  test('a product the catalog does not list is shown as its id', async () => {
+    render(<HireDetail hireId="h1" api={api({ getHire: async () => detail({ products: ['care', 'retired-product'] }) })} now={() => NOW} />);
+    expect(await screen.findByText("Not in Crew Hub's list: retired-product")).toBeTruthy();
   });
 });

@@ -216,8 +216,10 @@ describe('the channels', () => {
   let changed: [string, string][];
   let hired: unknown[];
   let imported: [string, string][];
+  let catalog: { id: string; label: string }[] | null;
 
   beforeEach(() => {
+    catalog = [{ id: 'all', label: 'Everything' }, { id: 'care', label: 'Care' }, { id: 'fresh', label: 'Fresh' }];
     db = crewDb().db;
     putHire(db, HIRE, hireBody());
     handlers = new Map();
@@ -259,6 +261,7 @@ describe('the channels', () => {
       updateRoutine: async (hireId, routineId) => (imported.push([hireId, `routine-update:${routineId}`]), { ok: true }),
       deleteRoutine: async (hireId, routineId) => (imported.push([hireId, `routine-delete:${routineId}`]), { ok: true }),
       defaultTimezone: () => 'Europe/London',
+      products: () => catalog,
       now: () => NOW,
     });
   });
@@ -281,12 +284,15 @@ describe('the channels', () => {
       'crew:letGo',
       'crew:listCards',
       'crew:listHires',
+      'crew:listProducts',
       'crew:listRoles',
       'crew:makeHome',
       'crew:officeEmployees',
       'crew:openCard',
       'crew:pinSkillBundle',
       'crew:setDailyCap',
+      'crew:setLead',
+      'crew:setProducts',
       'crew:setRepos',
       'crew:unlink',
       'crew:updateRoutine',
@@ -328,6 +334,47 @@ describe('the channels', () => {
     expect((call('crew:setRepos', HIRE, ['acme/bodhi-care', '']) as { ok: boolean }).ok).toBe(false);
     expect((call('crew:setRepos', HIRE, 'acme/bodhi-care') as { ok: boolean }).ok).toBe(false);
     expect(edits).toHaveLength(2);
+  });
+
+  test('a hire holds at most 500 repos', () => {
+    const many = Array.from({ length: 501 }, (_, i) => `acme/r${i}`);
+    putHire(db, HIRE, hireBody({ repos: many }));
+    expect(call('crew:setRepos', HIRE, many)).toEqual({ ok: false, error: 'A hire holds at most 500 repos.' });
+    expect(call('crew:setRepos', HIRE, many.slice(0, 500))).toEqual({ ok: true });
+    expect(edits).toHaveLength(1);
+  });
+
+  test('products are checked against the catalog, Everything alone, and refused with no catalog', () => {
+    expect(call('crew:setProducts', HIRE, ['care', 'fresh'])).toEqual({ ok: true });
+    expect(call('crew:setProducts', HIRE, ['all'])).toEqual({ ok: true });
+    for (const bad of [[], ['all', 'care'], ['nope'], 'care']) expect((call('crew:setProducts', HIRE, bad) as { ok: boolean }).ok).toBe(false);
+    catalog = null;
+    expect((call('crew:setProducts', HIRE, ['care']) as { ok: boolean }).ok).toBe(false);
+    expect(edits.map((e) => e.fields)).toEqual([{ products: ['care', 'fresh'] }, { products: ['all'] }]);
+  });
+
+  test('a lead is one of the choices or null, and with no catalog it cannot change', () => {
+    putHire(db, HIRE_B, hireBody({ name: 'Ada' }));
+    expect(call('crew:setLead', HIRE, HIRE_B)).toEqual({ ok: true });
+    expect(call('crew:setLead', HIRE, null)).toEqual({ ok: true });
+    expect((call('crew:setLead', HIRE, HIRE) as { ok: boolean }).ok).toBe(false);
+    expect((call('crew:setLead', HIRE, 'unknown') as { ok: boolean }).ok).toBe(false);
+    catalog = null;
+    expect((call('crew:setLead', HIRE, HIRE_B) as { ok: boolean }).ok).toBe(false);
+    expect(edits.map((e) => e.fields)).toEqual([{ leadHireId: HIRE_B }, { leadHireId: null }]);
+  });
+
+  test('the hire carries its products, lead choices and reports, and a let-go lead reads as none', () => {
+    putHire(db, HIRE_B, hireBody({ name: 'Ada', leadHireId: HIRE, products: ['care'] }));
+    putHire(db, HIRE, hireBody({ products: ['all'] }));
+    const lead = call('crew:getHire', HIRE) as { products: string[]; reports: unknown[]; leadChoices: unknown[] };
+    expect(lead.products).toEqual(['all']);
+    expect(lead.reports).toEqual([{ hireId: HIRE_B, name: 'Ada' }]);
+    expect(lead.leadChoices).toEqual([]);
+    const report = call('crew:getHire', HIRE_B) as { leadHireId: string | null };
+    expect(report.leadHireId).toBe(HIRE);
+    putHire(db, HIRE, hireBody({ state: 'let_go' }));
+    expect((call('crew:getHire', HIRE_B) as { leadHireId: string | null }).leadHireId).toBeNull();
   });
 
   test('a bundle pin names a synced hire and a bundle id', async () => {
