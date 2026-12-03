@@ -14,7 +14,7 @@ import log from 'electron-log';
 import { writeAudit } from '../audit';
 import { GH_WRITE_DETAIL_KEYS, GH_WRITE_DETAIL_MAX, MAX_TOKEN_REPOS, type GithubAccess, type TokenFrame } from '../protocol';
 import { tokenMatches } from '../run/sockets';
-import { isTainted, markTainted, wrapUntrusted } from '../taint';
+import { clonesTainted, isTainted, markTainted, wrapUntrusted } from '../taint';
 import { argumentRepo, defaultRepo, endpointRepo, flagName, flagValues, inScope, positionals, REPO_FLAGS, scopeOf, targetsOf, type RepoScope } from './argv';
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
 import { planWrite } from './write-plan';
@@ -266,7 +266,7 @@ export class GithubGateway {
   /** The Hub may grant fewer repos than asked; the token is kept under the ones it covers. */
   async grantFor(run: GatewayRun, repos: string[], access: GithubAccess): Promise<GrantAnswer> {
     const key = this.key(run, repos, access);
-    const tainted = isTainted(this.deps.db, run.hireId, run.threadKey);
+    const tainted = isTainted(this.deps.db, run.hireId, run.threadKey) || (access === 'write' && clonesTainted(this.deps.db, run.hireId));
     const cached = access === 'write' && tainted ? undefined : this.cache.get(key);
     if (cached && this.now() - cached.mintedAt < TOKEN_REUSE_MS) return { token: cached.token, repos: cached.repos, access: cached.access };
     this.cache.delete(key);

@@ -14,7 +14,24 @@ export function markTainted(db: Database.Database, hireId: string, threadKey: st
     `INSERT INTO crew_taint (hire_id, thread_key, source) VALUES (?, ?, ?)
      ON CONFLICT(hire_id, thread_key) DO UPDATE SET source = excluded.source, tainted_at = CURRENT_TIMESTAMP`,
   ).run(hireId, threadKey, source);
+  db.prepare(`INSERT OR IGNORE INTO crew_taint (hire_id, thread_key, source) VALUES (?, ?, ?)`).run(hireId, CLONES_KEY, threadKey);
   writeAudit(db, hireId, 'tainted', { threadKey, source });
+}
+
+/** The hire's clones outlive a session, so a taint marks them too, until they are re-made. */
+export const CLONES_KEY = '#clones';
+
+export function clonesTainted(db: Database.Database, hireId: string): boolean {
+  return isTainted(db, hireId, CLONES_KEY);
+}
+
+/** Due when the clones are tainted and this run does not resume the tainted session (a card on a tainted thread does). */
+export function cloneRemakeDue(db: Database.Database, hireId: string, threadKey: string, resumesSession: boolean): boolean {
+  return clonesTainted(db, hireId) && !(resumesSession && isTainted(db, hireId, threadKey));
+}
+
+export function clearCloneTaint(db: Database.Database, hireId: string): void {
+  consumeTaint(db, hireId, CLONES_KEY);
 }
 
 export function isTainted(db: Database.Database, hireId: string, threadKey: string): boolean {

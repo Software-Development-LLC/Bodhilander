@@ -13,7 +13,7 @@ import type { CrewSignIn } from '../crew-token';
 import { holdState, type Holds } from '../holds';
 import { SteeringUnavailable } from '../handbook';
 import { writeAudit } from '../audit';
-import { consumeTaint, isTainted, markTainted } from '../taint';
+import { clearCloneTaint, cloneRemakeDue, consumeTaint, isTainted, markTainted } from '../taint';
 import { runArgs, runEnv } from './env';
 import type { CrewJob, Prepared } from './loop';
 import { buildRunSettings, settingsForRun, type SandboxInput } from './sandbox-settings';
@@ -156,6 +156,19 @@ function forgetTaintedSession(db: Database.Database, hireId: string, threadKey: 
   })();
 }
 
+/** Clones a tainted session wrote to are set aside and re-made empty, unless this run resumes that session. */
+export function remakeTaintedClones(db: Database.Database, job: CrewJob, threadKey: string, repos: string, now: number): void {
+  if (!cloneRemakeDue(db, job.hireId, threadKey, job.kind === 'card')) return;
+  if (fs.existsSync(repos)) {
+    const aside = `${repos}.tainted-${now}`;
+    fs.renameSync(repos, aside);
+    fs.rmSync(aside, { recursive: true, force: true });
+  }
+  fs.mkdirSync(repos, { recursive: true });
+  clearCloneTaint(db, job.hireId);
+  writeAudit(db, job.hireId, 'clones-remade', { threadKey });
+}
+
 /** The thread's session resumed, or a fresh one carrying the last turns when it can't be. A card decision resumes a tainted session, mark and all. */
 export function chooseSession(db: Database.Database, job: CrewJob, threadKey: string, now: number, timeZone: string | null, accountId: string): { sessionId: string | null; input: string } {
   const chosen = pickSession(db, job, threadKey, now, timeZone, accountId);
@@ -222,6 +235,7 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
     if (err instanceof SocketRootError || err instanceof ServicesNotReady) return { hold: HOLD_SETUP };
     throw err;
   }
+  remakeTaintedClones(deps.db, job, threadKey, paths.repos, now);
   const cwd = cwdFor(paths, job.scope);
   if (!steer(deps, job.hireId, paths, cwd)) return { hold: HOLD_SETUP };
   const settingsPath = settingsPathFor(paths, job.scope);

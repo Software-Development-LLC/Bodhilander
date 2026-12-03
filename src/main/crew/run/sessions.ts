@@ -3,7 +3,6 @@
  * input that carries its last turns into the new session.
  */
 import { capDay } from '../holds';
-import { wrapUntrusted } from '../taint';
 
 export const CONTEXT_LIMIT_TOKENS = 120_000;
 
@@ -57,12 +56,11 @@ const WHY: Record<FreshReason, string> = {
 };
 
 export function freshSessionInput(reason: FreshReason, turns: Turn[], input: string): string {
-  const lines = turnLines(turns);
-  const carried = reason === 'tainted' && lines.length ? [wrapUntrusted('earlier-turns', lines.join('\n'))] : lines;
+  const lines = reason === 'tainted' ? [] : turnLines(turns);
   return [
     WHY[reason],
     'Your notes and skills are current. Anything you believed earlier in this thread may be stale: re-check a fact before repeating it.',
-    ...(lines.length ? ['', 'The last turns were:', '', ...carried] : []),
+    ...(lines.length ? ['', 'The last turns were:', '', ...lines] : []),
     '',
     'The new message:',
     '',

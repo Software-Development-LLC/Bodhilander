@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 const { GithubGateway, TAINTED_WRITE_MESSAGE, TOKEN_REUSE_MS, WINDOWS_PUSH_MESSAGE, WRITE_MESSAGE, planGh } = await import('../github-gateway');
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
-import { isTainted, wrapUntrusted } from '../../taint';
+import { clearCloneTaint, isTainted, markTainted, wrapUntrusted } from '../../taint';
 
 // Runs inside WSL2 on Windows, never natively, so native Windows CI skips it.
 const posixOnly = test.skipIf(process.platform === 'win32');
@@ -425,6 +425,7 @@ describe('GithubGateway', () => {
     test('a read token is never used for a write, and a write token is never reused across jobs', async () => {
       const t = setup('token', ['acme/app']);
       await t.gw.handle(writer(t, { threadKey: 'chat:other' }), { token: T, args: ['issue', 'list'] });
+      clearCloneTaint(t.db, HIRE);
       await t.gw.handle(writer(t), { token: T, args: ['issue', 'close', '7'] });
       await t.gw.handle(writer(t), { token: T, args: ['issue', 'close', '8'] });
       await t.gw.handle(writer(t, { jobId: uuid(2) }), { token: T, args: ['issue', 'close', '9'] });
@@ -442,6 +443,14 @@ describe('GithubGateway', () => {
       const out = await t.gw.handle(writer(t), { token: T, args: ['api', '-X', 'PATCH', 'repos/acme/app/issues/7', '-f', 'state=closed'] });
       expect(out.code).toBe(0);
       expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
+    });
+
+    test('while the clones are tainted, a write from a clean thread asks for its token as tainted', async () => {
+      const t = setup('token', ['acme/app']);
+      markTainted(t.db, HIRE, 'chat:other', 'issue-body');
+      void t.gw.grantFor(writer(t), ['acme/app'], 'write');
+      void t.gw.grantFor(writer(t), ['acme/app'], 'read');
+      expect(t.requests.map((r) => [r[4], r[5]])).toEqual([['write', true], ['read', false]]);
     });
 
     test('a token answered at the wrong access is refused', async () => {

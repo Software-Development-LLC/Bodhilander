@@ -13,8 +13,9 @@ const { prepareRun, HOLD_MISSING, HOLD_SIGNED_OUT, HOLD_SETUP } = await import('
 const { CrewSignIn } = await import('../../crew-token');
 const { SocketRootError } = await import('../sockets');
 const { ServicesNotReady } = await import('../services');
-const { markTainted, isTainted } = await import('../../taint');
+const { markTainted, isTainted, clonesTainted } = await import('../../taint');
 const { Holds } = await import('../../holds');
+const { hirePaths } = await import('../scope');
 const { HireDayUsage } = await import('../hire-usage');
 const { SteeringUnavailable } = await import('../../handbook');
 import type { AccountUsage, ClaudeAccount } from '../../../../shared/types';
@@ -151,7 +152,7 @@ describe('preparing a run', () => {
     expect(fs.existsSync(t.root)).toBe(false);
   });
 
-  test('a tainted thread starts a fresh session carrying its last turns, and the mark is spent', async () => {
+  test('a tainted thread starts a fresh session carrying none of its turns, and the mark is spent', async () => {
     const t = setup();
     t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 'old', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
     t.raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, state) VALUES (?, ?, 1, 'owner', ?, 'earlier ask', 'done')`).run(uuid(9), HIRE, PERSON);
@@ -161,10 +162,34 @@ describe('preparing a run', () => {
     expect(p.sessionId).toBeNull();
     expect(p.args).not.toContain('--resume');
     expect(p.input).toContain('untrusted content');
-    expect(p.input).toContain('earlier answer');
+    expect(p.input).not.toContain('earlier answer');
     expect(p.input.endsWith('do the thing')).toBe(true);
     expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
     expect(t.raw.query(`SELECT session_id FROM crew_thread`).get()).toEqual({ session_id: null });
+  });
+
+  test('clones a tainted session could write to are re-made empty before the next fresh run, and writes are clean again', async () => {
+    const t = setup();
+    const repos = hirePaths(t.deps.userData, HIRE).repos;
+    fs.mkdirSync(path.join(repos, 'app'), { recursive: true });
+    fs.writeFileSync(path.join(repos, 'app', 'planted'), 'x');
+    markTainted(t.db, HIRE, 'chat:other', 'issue-body');
+    expect(clonesTainted(t.db, HIRE)).toBe(true);
+    await prepareRun(t.deps, job(), 'chat:owner', 'run-1');
+    expect(fs.existsSync(path.join(repos, 'app'))).toBe(false);
+    expect(fs.existsSync(repos)).toBe(true);
+    expect(clonesTainted(t.db, HIRE)).toBe(false);
+  });
+
+  test('a card that resumes a tainted session keeps the clones and their mark', async () => {
+    const t = setup();
+    const repos = hirePaths(t.deps.userData, HIRE).repos;
+    fs.mkdirSync(path.join(repos, 'app'), { recursive: true });
+    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 'parked-sess', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
+    markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
+    await prepareRun(t.deps, job({ kind: 'card', text: 'carry on' }), 'chat:owner', 'run-1');
+    expect(fs.existsSync(path.join(repos, 'app'))).toBe(true);
+    expect(clonesTainted(t.db, HIRE)).toBe(true);
   });
 
   test('a card decision on a tainted thread resumes the parked session, and the thread stays tainted', async () => {

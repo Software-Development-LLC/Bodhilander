@@ -133,7 +133,7 @@ export async function defaultBranch(deps: GitDeps, mirror: string): Promise<stri
 export function pushRefusal(plan: { dst: string; lease: boolean }, existing: string | null, deflt: string | null, owned: boolean): string | null {
   const name = plan.dst.toLowerCase();
   if (PROTECTED_BRANCHES.includes(name) || (deflt !== null && deflt.toLowerCase() === name)) return `Hires never push to ${plan.dst}; push a branch and open a PR.`;
-  if (plan.lease && existing !== null && !owned) return `Only a branch this hire created can be force-pushed, and ${plan.dst} is not one.`;
+  if (existing !== null && !owned) return `Only a branch this hire created can be pushed to, and ${plan.dst} is not one; push a new branch.`;
   return null;
 }
 

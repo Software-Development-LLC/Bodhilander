@@ -27,6 +27,7 @@ import { CREW_HOME, type WslExec } from './wsl';
 import { RUN_GIT } from './gateway/git-relay';
 import { AgentVersionError, startAgent, wslLaunch, type AgentChild, type AgentSession } from './wsl-agent';
 import { CLAUDE_BIN, writeIntoDistro } from './wsl-setup';
+import { clearCloneTaint, cloneRemakeDue } from './taint';
 
 export const WSL_ACCOUNTS_DIR = `${WSL_CREW_DIR}/accounts`;
 export const WSL_MCP_RELAY = `${WSL_BIN_DIR}/crew-mcp.js`;
@@ -219,8 +220,10 @@ export class WslRuns {
     const gitConfig = posix.join(paths.git, 'gitconfig');
     const clones = job.scope === 'owner' ? [paths.repos] : [];
     const mk = [paths.owner, paths.circle, paths.run, paths.ghConfig, paths.shell, paths.git, ...clones, configDir].map(q).join(' ');
-    const regen = await d.sh(`umask 077 && mkdir -p ${mk} && ${wslSweepSteering(cwd)} && rm -rf ${q(paths.skills)} && mkdir -p ${q(paths.skills)}`);
+    const remake = cloneRemakeDue(d.db, job.hireId, threadKey, job.kind === 'card');
+    const regen = await d.sh(`umask 077 && ${remake ? `rm -rf ${q(paths.repos)} && ` : ''}mkdir -p ${mk} && ${wslSweepSteering(cwd)} && rm -rf ${q(paths.skills)} && mkdir -p ${q(paths.skills)}`);
     if (regen.code !== 0) throw new SocketRootError({ type: 'hire-folder', uid: null, mode: null });
+    if (remake) clearCloneTaint(d.db, job.hireId);
     await this.write(posix.join(cwd, 'CLAUDE.md'), handbook, '0644');
     await this.write(gitConfig, hireGitconfig(d.db, job.hireId), '0644');
     for (const s of skills) await this.write(s.target, s.content, '0644');

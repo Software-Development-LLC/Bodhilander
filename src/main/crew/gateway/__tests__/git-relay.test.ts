@@ -115,11 +115,13 @@ describe('pushRefusal', () => {
     expect(pushRefusal({ dst, lease: false }, null, 'trunk', true)).toContain('Hires never push to');
   });
 
-  test('force-with-lease needs an owned branch only when the branch exists', () => {
+  test('an existing branch takes a push, forced or not, only when this hire created it', () => {
     expect(pushRefusal({ dst: 'x', lease: true }, 'abc', 'trunk', false)).toContain('Only a branch this hire created');
     expect(pushRefusal({ dst: 'x', lease: true }, 'abc', 'trunk', true)).toBeNull();
     expect(pushRefusal({ dst: 'x', lease: true }, null, 'trunk', false)).toBeNull();
-    expect(pushRefusal({ dst: 'x', lease: false }, 'abc', 'trunk', false)).toBeNull();
+    expect(pushRefusal({ dst: 'x', lease: false }, 'abc', 'trunk', false)).toContain('Only a branch this hire created');
+    expect(pushRefusal({ dst: 'x', lease: false }, 'abc', 'trunk', true)).toBeNull();
+    expect(pushRefusal({ dst: 'x', lease: false }, null, 'trunk', false)).toBeNull();
   });
 });
 
@@ -225,10 +227,13 @@ describe('push', () => {
     expect(raw.query(`SELECT COUNT(*) AS n FROM crew_hire_branch`).get()).toEqual({ n: 1 });
   });
 
-  test('a push to an existing branch someone else made does not claim it', async () => {
+  test('a push to an existing branch someone else made is refused and does not claim it', async () => {
     const { db } = crewDb();
     const owners = branchOwners(db);
-    expect((await push(fakeGit({ existing: 'abc' }).deps, owners, ctx(['origin', 'feat/y']))).code).toBe(0);
+    const { deps, calls } = fakeGit({ existing: 'abc' });
+    const out = await push(deps, owners, ctx(['origin', 'feat/y']));
+    expect(out.refusedWhy).toContain('Only a branch this hire created');
+    expect(calls.some((c) => c.args.includes('push'))).toBe(false);
     expect(owners.owns(HIRE, 'acme/app', 'feat/y')).toBe(false);
   });
 

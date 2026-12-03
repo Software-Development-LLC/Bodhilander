@@ -331,7 +331,7 @@ function attach(hub: HubClient): CrewRuntime {
     home: crewHomeDeps(hub, signIn),
   });
   const onToken = (frame: TokenFrame) => gateway?.onToken(frame);
-  const onRefused = (frame: RefusedFrame) => gateway?.onRefused(frame.id, frame.why);
+  const onRefused = (frame: RefusedFrame) => gateway?.onRefused(frame.id, frame.reason === 'denied' ? 'tainted' : frame.why);
   hub.on('token', onToken);
   hub.on('refused', onRefused);
   detachHub = () => {
