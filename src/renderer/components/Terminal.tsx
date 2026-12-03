@@ -545,7 +545,7 @@ const Terminal: React.FC<TerminalProps> = ({ sessionId, cwd, launchClaude = true
       linkHandler: {
         // xterm activates links on any button; right-click is the context menu.
         activate: (event, uri) => {
-          if (event.button === 0) window.electronAPI.openExternal(uri);
+          if (event.button === 0 && !term.hasSelection()) window.electronAPI.openExternal(uri);
         },
       },
     });

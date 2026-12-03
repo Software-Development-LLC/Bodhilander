@@ -9,6 +9,7 @@ import type { ITerminalOptions } from '@xterm/xterm';
 
 const noop = () => {};
 let options: ITerminalOptions | undefined;
+let selected = false;
 
 class FakeTerm {
   cols = 120;
@@ -21,6 +22,7 @@ class FakeTerm {
   scrollToBottom = noop;
   resize = noop;
   getSelection = () => '';
+  hasSelection = () => selected;
   attachCustomKeyEventHandler = noop;
   onData = noop;
   dispose = noop;
@@ -38,6 +40,7 @@ let opened: string[] = [];
 beforeEach(() => {
   opened = [];
   options = undefined;
+  selected = false;
   (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
     observe = noop;
     disconnect = noop;
@@ -79,6 +82,12 @@ test('a left click opens the link in the default browser', () => {
 
 test.each([1, 2])('mouse button %d does not open the link', (button) => {
   click(button);
+  expect(opened).toEqual([]);
+});
+
+test('a click that leaves text selected does not open the link', () => {
+  selected = true;
+  click(0);
   expect(opened).toEqual([]);
 });
 
