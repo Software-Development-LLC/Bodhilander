@@ -1,5 +1,5 @@
 interface LinkLogger {
-  warn(message: string, url: string): void;
+  warn(message: string, url: string, err?: unknown): void;
 }
 
 /** The slice of a BrowserWindow this needs, so it can be tested without Electron. */
@@ -16,7 +16,7 @@ export function openWebLink(url: string, openExternal: (url: string) => unknown,
     log.warn('[Main] Blocked opening a non-HTTP URL:', url);
     return;
   }
-  openExternal(url);
+  Promise.resolve(openExternal(url)).catch((err) => log.warn('[Main] openExternal failed:', url, err));
 }
 
 /** Sends anything that would open a new Electron window to the default browser instead. */

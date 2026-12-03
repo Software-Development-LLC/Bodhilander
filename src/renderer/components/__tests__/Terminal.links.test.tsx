@@ -70,12 +70,46 @@ afterEach(() => {
   delete (window as unknown as { electronAPI?: unknown }).electronAPI;
 });
 
-function click(button: number) {
-  const range = { start: { x: 1, y: 1 }, end: { x: 5, y: 1 } };
+const range = { start: { x: 1, y: 1 }, end: { x: 5, y: 1 } };
+const tooltip = () => document.querySelector<HTMLElement>('.terminal-container')!.title;
+
+function hover(uri = 'https://example.com/') {
+  options!.linkHandler!.hover!(new MouseEvent('mousemove'), uri, range);
+}
+
+function leave() {
+  options!.linkHandler!.leave!(new MouseEvent('mousemove'), 'https://example.com/', range);
+}
+
+function activate(button: number) {
   options!.linkHandler!.activate(new MouseEvent('mouseup', { button }), 'https://example.com/', range);
 }
 
+function click(button: number) {
+  hover();
+  activate(button);
+}
+
 test('a left click opens the link in the default browser', () => {
+  click(0);
+  expect(opened).toEqual(['https://example.com/']);
+});
+
+test("a link's real address shows while the pointer is on it", () => {
+  hover();
+  expect(tooltip()).toBe('https://example.com/');
+  leave();
+  expect(tooltip()).toBe('');
+});
+
+test('a link whose text differs from its address does not open until that address is shown', () => {
+  activate(0);
+  hover('https://example.org/');
+  activate(0);
+  hover();
+  leave();
+  activate(0);
+  expect(opened).toEqual([]);
   click(0);
   expect(opened).toEqual(['https://example.com/']);
 });

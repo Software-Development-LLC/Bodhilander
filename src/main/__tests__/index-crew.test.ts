@@ -5,10 +5,14 @@ import * as os from 'os';
 import * as path from 'path';
 
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'index-spec-'));
-afterAll(() => fs.rmSync(userData, { recursive: true, force: true }));
-// Startup edits ~/.claude, so it gets a home of its own.
-const fakeOs = { ...os, homedir: () => userData };
+const realOs = { ...os };
+// Startup edits ~/.claude, so it gets a home of its own until every test here is done.
+const fakeOs = { ...realOs, homedir: () => userData };
 mock.module('os', () => ({ ...fakeOs, default: fakeOs }));
+afterAll(() => {
+  mock.module('os', () => ({ ...realOs, default: realOs }));
+  fs.rmSync(userData, { recursive: true, force: true });
+});
 const handlers: Record<string, ((...args: unknown[]) => void)[]> = {};
 const calls: string[] = [];
 const stub: unknown = new Proxy(function () {}, {

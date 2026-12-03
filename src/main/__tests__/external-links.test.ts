@@ -31,6 +31,14 @@ describe('openWebLink', () => {
   });
 });
 
+test('logs a web link the default browser could not open', async () => {
+  const warned: unknown[][] = [];
+  const failure = new Error('no browser');
+  openWebLink('https://example.com/', () => Promise.reject(failure), { warn: (...args) => void warned.push(args) });
+  await new Promise((r) => setTimeout(r, 0));
+  expect(warned).toEqual([[expect.any(String), 'https://example.com/', failure]]);
+});
+
 describe('openNewWindowsInBrowser', () => {
   function requestWindow(url: string) {
     const r = recorder();
