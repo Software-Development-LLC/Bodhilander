@@ -22,7 +22,7 @@ import {
   PROTOCOL_VERSION,
   authMessage,
   type HubFeature,
-  type ProductOption,
+  type Product,
   type AuditFrame,
   type AuthFrame,
   type CardDecisionFrame,
@@ -90,10 +90,10 @@ export function advertisedFeatures(raw: unknown): HubFeature[] {
 }
 
 /** welcome.products as sent, or null when the Hub sent no usable catalog. */
-export function productCatalog(raw: unknown): ProductOption[] | null {
+export function productCatalog(raw: unknown): Product[] | null {
   if (!Array.isArray(raw) || raw.length === 0) return null;
   const ok = raw.every((p) => typeof p === 'object' && p !== null && typeof p.id === 'string' && p.id !== '' && typeof p.label === 'string');
-  return ok ? raw.map((p: ProductOption) => ({ id: p.id, label: p.label })) : null;
+  return ok ? raw.map((p: Product) => ({ id: p.id, label: p.label })) : null;
 }
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -232,7 +232,7 @@ export class HubClient extends EventEmitter {
   private ownerName: string | null = null;
   private ownerUpn: string | null = null;
   private features: HubFeature[] = [];
-  private catalog: ProductOption[] | null = null;
+  private catalog: Product[] | null = null;
   private files: { id: string; chunks: Iterator<string>; last: number; sent: (sentAt: number, ms: number) => void }[] = [];
   private filePump: unknown = null;
   private readonly fileWaiters = new Map<string, (answer: FileAnswer) => void>();
@@ -266,7 +266,7 @@ export class HubClient extends EventEmitter {
   }
 
   /** The Hub's product catalog from the latest welcome; null when the Hub sent none. */
-  products(): ProductOption[] | null {
+  products(): Product[] | null {
     return this.catalog;
   }
 

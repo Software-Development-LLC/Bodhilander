@@ -12,7 +12,7 @@ import type { Duplex } from 'stream';
 import type Database from 'better-sqlite3';
 import log from 'electron-log';
 import { writeAudit } from '../audit';
-import type { GithubAccess, TokenFrame } from '../protocol';
+import { GH_WRITE_DETAIL_KEYS, type GithubAccess, type TokenFrame } from '../protocol';
 import { tokenMatches } from '../run/sockets';
 import { markTainted, wrapUntrusted } from '../taint';
 import { argumentRepo, defaultRepo, endpointRepo, flagName, flagValues, inScope, positionals, REPO_FLAGS, scopeOf, targetsOf, type RepoScope } from './argv';
@@ -277,10 +277,13 @@ export class GithubGateway {
   }
 
   private audit(run: GatewayRun, event: 'gh.write' | 'gh.write-refused', detail: Record<string, unknown>): void {
-    const full = { jobId: run.jobId, ...detail };
+    const full: Record<string, unknown> = { jobId: run.jobId, ...detail };
     writeAudit(this.deps.db, run.hireId, event, full);
+    // The Hub takes only its detail keys, and needs the repo; a refusal before a repo is known stays local.
+    if (typeof full.repo !== 'string') return;
+    const wire = Object.fromEntries(GH_WRITE_DETAIL_KEYS.filter((k) => full[k] !== undefined).map((k) => [k, full[k]]));
     try {
-      this.deps.sendAudit?.(event, full, run.hireId);
+      this.deps.sendAudit?.(event, wire, run.hireId);
     } catch (err) {
       log.warn('[Crew] could not ship a GitHub write audit', err);
     }

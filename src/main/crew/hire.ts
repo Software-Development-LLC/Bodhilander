@@ -8,13 +8,12 @@ import type Database from 'better-sqlite3';
 import log from 'electron-log';
 import type { ClaudeAccount, CrewHireAccount, CrewHireResult } from '../../shared/types';
 import type { ClaudeAccountRef } from './account-ref';
-import type { EditResultFrame } from './protocol';
+import { ALL_PRODUCTS, MAX_HIRE_REPOS, type EditResultFrame } from './protocol';
 import type { EditInput } from './sync';
 import { leadChoices, teamHires } from './team';
 
 export const MAX_HIRE_NAME = 64;
-export const MAX_HIRE_REPOS = 500;
-export const EVERYTHING = 'all';
+export { MAX_HIRE_REPOS };
 export const NO_CATALOG = 'Crew Hub needs an update before you can hire.';
 const PRINTABLE = /^[^\p{Cc}\p{Cf}]+$/u;
 
@@ -155,7 +154,7 @@ export function productsProblem(products: unknown, catalog: string[]): string | 
   if (!Array.isArray(products) || products.length === 0) return 'Pick at least one product.';
   if (!products.every((p) => typeof p === 'string' && catalog.includes(p))) return 'Pick products from the list.';
   if (new Set(products).size !== products.length) return 'Each product once.';
-  if (products.includes(EVERYTHING) && products.length > 1) return 'Everything already covers every product.';
+  if (products.includes(ALL_PRODUCTS) && products.length > 1) return 'Everything already covers every product.';
   return null;
 }
 

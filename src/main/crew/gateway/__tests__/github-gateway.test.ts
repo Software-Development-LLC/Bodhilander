@@ -270,7 +270,16 @@ describe('GithubGateway', () => {
       expect(out.stderr).toContain('Hires never merge');
       expect(t.ran).toEqual([]);
       expect(t.requests).toEqual([]);
-      expect(t.shipped.map(([e]) => e)).toEqual(['gh.write-refused']);
+      expect(t.shipped).toEqual([]);
+      expect(t.raw.query(`SELECT detail FROM crew_audit WHERE event = 'gh.write-refused'`).all()).toHaveLength(1);
+    });
+
+    test('a refusal that names a repo reaches the Hub with only its detail keys, never the reason', async () => {
+      const t = setup('token', ['acme/app']);
+      const gw = t.gw as unknown as { audit(run: unknown, event: string, detail: Record<string, unknown>): void };
+      gw.audit(writer(t), 'gh.write-refused', { repo: 'acme/app', command: 'git push', branch: 'main', reason: 'Hires never push to main' });
+      expect(t.shipped).toEqual([['gh.write-refused', { jobId: uuid(1), repo: 'acme/app', command: 'git push', branch: 'main' }, HIRE]]);
+      expect(String((t.raw.query(`SELECT detail FROM crew_audit`).get() as { detail: string }).detail)).toContain('Hires never push to main');
     });
 
     test('a read token is never used for a write, and a write token is never reused across jobs', async () => {

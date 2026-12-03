@@ -16,6 +16,7 @@ import { getUsage, setUsage } from '../usage-store';
 import { CrewSignIn, type Reminder } from './crew-token';
 import { startCrewRuntime, type CrewRuntime } from './crew-runtime';
 import { hostGit } from './gateway/git-exec';
+import { wslGit } from './gateway/wsl-git';
 import { GithubGateway, runGh, type GatewayRun } from './gateway/github-gateway';
 import { handbookFor, pinnedSkills, restoreSkills, roleFetchHosts } from './handbook';
 import { Holds, hireTimeZone } from './holds';
@@ -39,7 +40,7 @@ import { socketRoot, sweepRunDirs } from './run/sockets';
 import { RunSlots } from './run/slots';
 import { crewTools } from './tools/server';
 import { writeAudit } from './audit';
-import { createWindowsCrew, type WindowsCrew } from './wsl-runtime';
+import { createWindowsCrew, realWslExec, type WindowsCrew } from './wsl-runtime';
 import { windowsSetupDeps } from './wsl-main';
 import { takeLeftoverRuns, type LeftoverRun } from './wsl-reap';
 
@@ -134,7 +135,7 @@ function ensureServices(): RunServiceManager {
     db,
     requestToken: (jobId, id, requestedBy, repos, access) => runtimeHub?.sendTokenRequest(jobId, id, requestedBy, repos, access) ?? false,
     run: runGh(ghPath()),
-    git: process.platform === 'win32' ? undefined : hostGit(app.getPath('userData')),
+    git: process.platform === 'win32' ? wslGit(realWslExec()) : hostGit(app.getPath('userData')),
     sendAudit: (event, detail, hireId) => {
       runtimeHub?.sendAudit(event, detail, hireId);
     },

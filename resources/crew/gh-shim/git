@@ -1,6 +1,28 @@
 #!/bin/sh
 # A Crew run's git: push, fetch and pull go through the run's GitHub gateway; everything else is local.
-case "$1" in
-  push|fetch|pull) ELECTRON_RUN_AS_NODE=1 exec "$CREW_NODE" "$CREW_GH_SHIM_JS" --git "$@" ;;
+# The verb is the first word after git's global options, so `git -C dir push` is routed too.
+verb=
+n=0
+value=
+for a in "$@"; do
+  n=$((n + 1))
+  if [ -n "$value" ]; then value=; continue; fi
+  case "$a" in
+    -C|-c|--git-dir|--work-tree|--namespace|--config-env|--super-prefix) value=1 ;;
+    -*) ;;
+    *) verb=$a; break ;;
+  esac
+done
+case "$verb" in
+  push|fetch|pull)
+    while [ "$n" -gt 1 ]; do
+      case "$1" in
+        -C) cd -- "$2" || exit 128; shift 2; n=$((n - 2)) ;;
+        --git-dir|--git-dir=*|--work-tree|--work-tree=*) echo "git $verb through Crew takes -C <dir>, not $1." >&2; exit 128 ;;
+        -c|--namespace|--config-env|--super-prefix) shift 2; n=$((n - 2)) ;;
+        *) shift; n=$((n - 1)) ;;
+      esac
+    done
+    ELECTRON_RUN_AS_NODE=1 exec "$CREW_NODE" "$CREW_GH_SHIM_JS" --git "$@" ;;
 esac
 exec "${CREW_REAL_GIT:-/usr/bin/git}" "$@"

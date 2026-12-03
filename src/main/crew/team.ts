@@ -1,6 +1,6 @@
 /** A hire's lead and direct reports, from the synced hires of its owner. */
 import type Database from 'better-sqlite3';
-import { MAX_LEAD_DEPTH } from './protocol';
+import { MAX_LEAD_CHAIN } from './protocol';
 
 export interface TeamMate {
   hireId: string;
@@ -80,6 +80,6 @@ export function leadChoices(hires: TeamHire[], hireId: string | null): TeamHire[
   return hires
     .filter((h) => onTeam(h.state) && h.hireId !== hireId)
     .filter((h) => !hireId || !chainAbove(hires, h.hireId).some((a) => a.hireId === hireId))
-    .filter((h) => chainAbove(hires, h.hireId).length + 1 + height <= MAX_LEAD_DEPTH)
+    .filter((h) => chainAbove(hires, h.hireId).length + 1 + height <= MAX_LEAD_CHAIN)
     .sort((a, b) => a.name.localeCompare(b.name));
 }
