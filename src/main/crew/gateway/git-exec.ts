@@ -53,7 +53,7 @@ export function takeDropFile(from: string, held: string, max = MAX_BUNDLE_BYTES)
 }
 
 /** `secretsDir` sits in userData beside `crew`, where no run can read. */
-export function hostGit(userData: string, gitPath = 'git'): GitDeps {
+export function hostGit(userData: string, gitPath: string): GitDeps {
   const secretsDir = path.join(userData, 'crew-secrets');
   fs.mkdirSync(secretsDir, { recursive: true, mode: 0o700 });
   return {

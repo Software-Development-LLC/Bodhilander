@@ -63,7 +63,7 @@ describe.skipIf(process.platform === 'win32')('taking a bundle from the drop fol
 
   test("the host git takes from the hire's drop folder into a private copy, removed on release", async () => {
     const userData = path.join(root, 'ud');
-    const git = hostGit(userData);
+    const git = hostGit(userData, spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim());
     const dropDir = hirePaths(userData, 'h1').drop;
     fs.mkdirSync(dropDir, { recursive: true });
     fs.writeFileSync(path.join(dropDir, 'a.bundle'), 'b');

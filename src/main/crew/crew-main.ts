@@ -100,6 +100,11 @@ export function crewResourcePaths(): { relayScript: string; shimDir: string } {
   };
 }
 
+/** A Hub refusal reaches the gateway with its reason, which decides whether it is the taint refusal. */
+export function forwardRefused(gw: Pick<GithubGateway, 'onRefused'>, frame: RefusedFrame): void {
+  gw.onRefused(frame.id, frame.why, frame.reason);
+}
+
 /** The gateway's token request, sent on whichever Hub is live, carrying the thread's taint as given. */
 export function tokenRequester(hub: () => Pick<HubClient, 'sendTokenRequest'> | null): ConstructorParameters<typeof GithubGateway>[0]['requestToken'] {
   return (jobId, id, requestedBy, repos, access, tainted) => hub()?.sendTokenRequest(jobId, id, requestedBy, repos, access, tainted) ?? false;
@@ -140,7 +145,7 @@ function ensureServices(): RunServiceManager {
     db,
     requestToken: tokenRequester(() => runtimeHub),
     run: runGh(ghPath()),
-    git: process.platform === 'win32' ? wslGit(realWslExec()) : hostGit(app.getPath('userData')),
+    git: process.platform === 'win32' ? wslGit(realWslExec()) : hostGit(app.getPath('userData'), runGit(process.env.PATH, [crewResourcePaths().shimDir, os.homedir()])),
     pushOff: process.platform === 'win32' ? WINDOWS_PUSH_MESSAGE : undefined,
     sendAudit: (event, detail, hireId) => {
       runtimeHub?.sendAudit(event, detail, hireId);
@@ -331,7 +336,7 @@ function attach(hub: HubClient): CrewRuntime {
     home: crewHomeDeps(hub, signIn),
   });
   const onToken = (frame: TokenFrame) => gateway?.onToken(frame);
-  const onRefused = (frame: RefusedFrame) => gateway?.onRefused(frame.id, frame.reason === 'denied' ? 'tainted' : frame.why);
+  const onRefused = (frame: RefusedFrame) => gateway && forwardRefused(gateway, frame);
   hub.on('token', onToken);
   hub.on('refused', onRefused);
   detachHub = () => {

@@ -105,6 +105,13 @@ export const CREW_TABLES_SQL = `
       PRIMARY KEY (hire_id, thread_key)
     );
 
+    CREATE TABLE IF NOT EXISTS crew_taint_cutoff (
+      hire_id TEXT NOT NULL,
+      thread_key TEXT NOT NULL,
+      run_rowid INTEGER NOT NULL,
+      PRIMARY KEY (hire_id, thread_key)
+    );
+
     CREATE TABLE IF NOT EXISTS crew_hire_branch (
       hire_id TEXT NOT NULL,
       repo TEXT NOT NULL,

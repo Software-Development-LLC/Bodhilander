@@ -8,6 +8,8 @@ const { WslRuns, wslAccountDir, wslIdentity, WSL_MCP_RELAY } = await import('../
 const { CrewSignIn } = await import('../crew-token');
 const { HOLD_SETUP, HOLD_SIGNED_OUT } = await import('../run/prepare');
 const { SteeringUnavailable } = await import('../handbook');
+const { markTainted, clonesTainted } = await import('../taint');
+const { CLONES_REMADE } = await import('../run/prepare');
 import type { SkillFile } from '../protocol';
 import type { ClaudeAccount } from '../../../shared/types';
 import type { CrewJob, PreparedRun } from '../run/loop';
@@ -43,7 +45,7 @@ class FakeAgent implements AgentChild {
   emit(f: Record<string, unknown>) { for (const cb of this.lines) cb(JSON.stringify(f)); }
 }
 
-function setup(opts: { mode?: 'login' | 'token'; parent?: string; agentVersion?: string; broker?: boolean; agentAnswer?: 'ready' | 'socket-root'; signedIn?: boolean; timeZone?: (hireId: string) => string | null; skills?: () => SkillFile[]; handbook?: (hireId: string) => string } = {}) {
+function setup(opts: { mode?: 'login' | 'token'; parent?: string; agentVersion?: string; broker?: boolean; agentAnswer?: 'ready' | 'socket-root'; signedIn?: boolean; timeZone?: (hireId: string) => string | null; skills?: () => SkillFile[]; handbook?: (hireId: string) => string; regenFails?: boolean } = {}) {
   const { raw, db } = crewDb();
   raw.query(`INSERT INTO claude_accounts (id, label, config_dir, email) VALUES ('a1', 'Work Max', 'C:\\\\acct\\\\a1', 'b@x.com')`).run();
   raw.query(`INSERT INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(HIRE, JSON.stringify({ accountRef: { accountUuid: 'u-a1', email: 'b@x.com', label: 'Work Max' } }));
@@ -64,6 +66,7 @@ function setup(opts: { mode?: 'login' | 'token'; parent?: string; agentVersion?:
   };
   const sh = async (script: string) => {
     scripts.push(script);
+    if (opts.regenFails && script.startsWith('umask 077 && ')) return { code: 1, stdout: '', stderr: '' };
     if (script.startsWith('p=/tmp/crt-1000')) return { code: 0, stdout: `PARENT ${opts.parent ?? 'directory|1000|300'}\nMADE\n`, stderr: '' };
     if (script.startsWith('test -s')) return { code: opts.signedIn === false ? 1 : 0, stdout: '', stderr: '' };
     if (script.includes('printf')) return { code: 0, stdout: '/home/crew\n/home/other\n/home/crew/.bodhilander\n/home/crew/.bodhilander/crew\n/home/crew/.bodhilander/crew/hires\n', stderr: '' };
@@ -98,7 +101,7 @@ function setup(opts: { mode?: 'login' | 'token'; parent?: string; agentVersion?:
     timeZone: opts.timeZone ?? (() => 'UTC'),
     now: () => NOW,
   });
-  return { raw, runs, scripts, writes, rootRuns, recorded, agents, gatewayConns, hostConns, registered, unregistered, lost, reinstalls };
+  return { raw, db, runs, scripts, writes, rootRuns, recorded, agents, gatewayConns, hostConns, registered, unregistered, lost, reinstalls };
 }
 
 describe('a run prepared inside BodhiCrew', () => {
@@ -254,6 +257,39 @@ describe('a run prepared inside BodhiCrew', () => {
     };
     expect(await resumed('UTC')).toBe('s-1');
     expect(await resumed('America/Los_Angeles')).toBeNull();
+  });
+
+  test('tainted clones are removed inside BodhiCrew before the run, the mark cleared, and the hire told', async () => {
+    const t = setup();
+    const repos = `/home/crew/.bodhilander/crew/hires/${HIRE}/repos`;
+    markTainted(t.db, HIRE, 'chat:x', 'issue-body');
+    const p = (await t.runs.prepare(job(), 'chat:owner', 'run-1')) as PreparedRun;
+    expect(t.scripts.some((s) => s.startsWith(`umask 077 && rm -rf '${repos}' && mkdir -p`))).toBe(true);
+    expect(clonesTainted(t.db, HIRE)).toBe(false);
+    expect(p.input).toContain(CLONES_REMADE);
+  });
+
+  test('clean clones are never removed, and the hire is told nothing', async () => {
+    const t = setup();
+    const p = (await t.runs.prepare(job(), 'chat:owner', 'run-1')) as PreparedRun;
+    expect(t.scripts.some((s) => s.includes(`rm -rf '/home/crew/.bodhilander/crew/hires/${HIRE}/repos'`))).toBe(false);
+    expect(p.input).not.toContain(CLONES_REMADE);
+  });
+
+  test('a failed folder setup keeps the clone mark, so the next run removes them', async () => {
+    const t = setup({ regenFails: true });
+    markTainted(t.db, HIRE, 'chat:x', 'issue-body');
+    await t.runs.prepare(job(), 'chat:owner', 'run-1');
+    expect(clonesTainted(t.db, HIRE)).toBe(true);
+  });
+
+  test('a card resuming a tainted session inside BodhiCrew keeps the clones and re-marks them', async () => {
+    const t = setup();
+    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 's-1', 'a1', '2026-11-27 11:59:00')`).run(HIRE);
+    markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
+    await t.runs.prepare(job({ kind: 'card', text: 'carry on' }), 'chat:owner', 'run-1');
+    expect(t.scripts.some((s) => s.includes(`rm -rf '/home/crew/.bodhilander/crew/hires/${HIRE}/repos'`))).toBe(false);
+    expect(clonesTainted(t.db, HIRE)).toBe(true);
   });
 
   test('a session made under another account is not resumed inside BodhiCrew either', async () => {

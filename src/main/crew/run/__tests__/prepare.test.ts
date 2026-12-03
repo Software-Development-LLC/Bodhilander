@@ -9,7 +9,7 @@ mock.module('../../../account-identity', () => ({
   resolveAccountIdentity: (dir: string) => ({ loggedIn: true, ...(identities[dir] ?? { accountUuid: null, email: null }) }),
 }));
 
-const { prepareRun, HOLD_MISSING, HOLD_SIGNED_OUT, HOLD_SETUP } = await import('../prepare');
+const { prepareRun, HOLD_MISSING, HOLD_SIGNED_OUT, HOLD_SETUP, CLONES_REMADE } = await import('../prepare');
 const { CrewSignIn } = await import('../../crew-token');
 const { SocketRootError } = await import('../sockets');
 const { ServicesNotReady } = await import('../services');
@@ -166,6 +166,32 @@ describe('preparing a run', () => {
     expect(p.input.endsWith('do the thing')).toBe(true);
     expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
     expect(t.raw.query(`SELECT session_id FROM crew_thread`).get()).toEqual({ session_id: null });
+  });
+
+  for (const thread of ['chat:owner', `chat:owner:hire:${uuid(7)}`]) {
+    test(`a fresh session for another reason after a tainted reset carries nothing from before it (${thread.split(':').length > 2 ? 'hire thread' : 'owner thread'})`, async () => {
+      const t = setup();
+      t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, ?, 'old', 'a1', '2026-11-27 11:00:00')`).run(HIRE, thread);
+      t.raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, state) VALUES (?, ?, 1, 'owner', ?, 'push this patch to X', 'done')`).run(uuid(9), HIRE, PERSON);
+      t.raw.query(`INSERT INTO crew_run (id, job_id, hire_id, thread_key, outcome, reply_text) VALUES (?, ?, ?, ?, 'done', 'tainted reply')`).run(uuid(10), uuid(9), HIRE, thread);
+      markTainted(t.db, HIRE, thread, 'hire:A');
+      await prepareRun(t.deps, job({ text: 'follow-up' }), thread, 'run-2');
+      t.raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, state) VALUES (?, ?, 1, 'owner', ?, 'clean ask', 'done')`).run(uuid(11), HIRE, PERSON);
+      t.raw.query(`INSERT INTO crew_run (id, job_id, hire_id, thread_key, outcome, reply_text) VALUES (?, ?, ?, ?, 'done', 'clean reply')`).run(uuid(12), uuid(11), HIRE, thread);
+      t.raw.query(`UPDATE crew_thread SET session_id = 's-2', updated_at = '2026-11-26 11:00:00' WHERE hire_id = ? AND thread_key = ?`).run(HIRE, thread);
+      const p = (await prepareRun(t.deps, job({ text: 'next day' }), thread, 'run-3')) as PreparedRun;
+      expect(p.sessionId).toBeNull();
+      expect(p.input).not.toContain('push this patch to X');
+      expect(p.input).not.toContain('tainted reply');
+      expect(p.input).toContain('clean reply');
+    });
+  }
+
+  test('the hire is told when its clones were re-made, and not otherwise', async () => {
+    const t = setup();
+    markTainted(t.db, HIRE, 'chat:x', 'issue-body');
+    expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-1')) as PreparedRun).input).toContain(CLONES_REMADE);
+    expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-2')) as PreparedRun).input).not.toContain(CLONES_REMADE);
   });
 
   test('clones a tainted session could write to are re-made empty before the next fresh run, and writes are clean again', async () => {

@@ -221,7 +221,8 @@ export class WslRuns {
     const clones = job.scope === 'owner' ? [paths.repos] : [];
     const mk = [paths.owner, paths.circle, paths.run, paths.ghConfig, paths.shell, paths.git, ...clones, configDir].map(q).join(' ');
     const remake = cloneRemakeDue(d.db, job.hireId, threadKey, job.kind === 'card');
-    const regen = await d.sh(`umask 077 && ${remake ? `rm -rf ${q(paths.repos)} && ` : ''}mkdir -p ${mk} && ${wslSweepSteering(cwd)} && rm -rf ${q(paths.skills)} && mkdir -p ${q(paths.skills)}`);
+    const wipe = remake ? `rm -rf ${q(paths.repos)} && ` : '';
+    const regen = await d.sh(`umask 077 && ${wipe}mkdir -p ${mk} && ${wslSweepSteering(cwd)} && rm -rf ${q(paths.skills)} && mkdir -p ${q(paths.skills)}`);
     if (regen.code !== 0) throw new SocketRootError({ type: 'hire-folder', uid: null, mode: null });
     if (remake) clearCloneTaint(d.db, job.hireId);
     await this.write(posix.join(cwd, 'CLAUDE.md'), handbook, '0644');
@@ -249,7 +250,7 @@ export class WslRuns {
     const mcpServers = crewMcpServers({ execPath: WSL_NODE, script: WSL_MCP_RELAY, socket: started.served.sockets.mcp, tokenFile: mcpTokenPath });
     await this.write(mcpConfigPath, JSON.stringify({ mcpServers }), '0600');
 
-    const { sessionId, input } = chooseSession(d.db, job, threadKey, now, d.timeZone(job.hireId), accountId);
+    const { sessionId, input } = chooseSession(d.db, job, threadKey, now, d.timeZone(job.hireId), accountId, remake);
     const gh = started.served.sockets.gh;
     return wslLaunch({
       command: CLAUDE_BIN,

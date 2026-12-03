@@ -209,6 +209,7 @@ type GrantAnswer = Grant | Refusal | null;
 interface Pending {
   resolve(grant: GrantAnswer): void;
   timer: NodeJS.Timeout;
+  tainted: boolean;
 }
 
 const runScope = (run: GatewayRun): RepoScope => ({ repos: run.repos.map((r) => r.toLowerCase()), open: (run.products?.length ?? 0) > 0 });
@@ -250,12 +251,14 @@ export class GithubGateway {
     pending.resolve({ token: frame.token, repos: frame.repos.map((r) => r.toLowerCase()), access: frame.access ?? 'read' });
   }
 
-  onRefused(id: string, why?: string): void {
+  /** A 'denied' answer to a request sent as tainted is the taint refusal, whatever its wording; any other keeps its why. */
+  onRefused(id: string, why?: string, reason?: string): void {
     const pending = this.pending.get(id);
     if (!pending) return;
     this.pending.delete(id);
     clearTimeout(pending.timer);
-    pending.resolve(why ? { refused: why } : null);
+    const refused = reason === 'denied' && pending.tainted ? 'tainted' : why;
+    pending.resolve(refused ? { refused } : null);
   }
 
   async tokenFor(run: GatewayRun, repos: string[] = run.repos, access: GithubAccess = 'read'): Promise<string | null> {
@@ -276,7 +279,7 @@ export class GithubGateway {
         this.pending.delete(id);
         resolve(null);
       }, this.deps.tokenWaitMs ?? TOKEN_WAIT_MS);
-      this.pending.set(id, { resolve, timer });
+      this.pending.set(id, { resolve, timer, tainted });
       if (!this.deps.requestToken(run.jobId, id, run.requestedBy, repos, access, tainted)) this.onRefused(id);
     });
     if (grant === null || 'refused' in grant) return grant;

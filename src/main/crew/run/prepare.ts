@@ -103,9 +103,11 @@ function lastTurns(db: Database.Database, hireId: string, threadKey: string): Tu
   const rows = db
     .prepare(
       `SELECT j.text AS input, r.reply_text AS reply FROM crew_run r JOIN crew_job j ON j.id = r.job_id
-       WHERE r.hire_id = ? AND r.thread_key = ? AND r.outcome = 'done' ORDER BY r.rowid DESC LIMIT 4`,
+       WHERE r.hire_id = ? AND r.thread_key = ? AND r.outcome = 'done'
+         AND r.rowid > COALESCE((SELECT run_rowid FROM crew_taint_cutoff WHERE hire_id = ? AND thread_key = ?), 0)
+       ORDER BY r.rowid DESC LIMIT 4`,
     )
-    .all(hireId, threadKey) as Turn[];
+    .all(hireId, threadKey, hireId, threadKey) as Turn[];
   return rows.reverse();
 }
 
@@ -148,17 +150,22 @@ function steer(deps: PrepareDeps, hireId: string, paths: HirePaths, cwd: string)
   }
 }
 
-/** The tainted session is dropped with its mark, so no later run can resume it. */
+/** The tainted session is dropped with its mark, and no later fresh session carries a turn from before this point. */
 function forgetTaintedSession(db: Database.Database, hireId: string, threadKey: string): void {
   db.transaction(() => {
     db.prepare(`UPDATE crew_thread SET session_id = NULL WHERE hire_id = ? AND thread_key = ?`).run(hireId, threadKey);
+    db.prepare(
+      `INSERT INTO crew_taint_cutoff (hire_id, thread_key, run_rowid)
+       VALUES (?, ?, (SELECT COALESCE(MAX(rowid), 0) FROM crew_run WHERE hire_id = ? AND thread_key = ?))
+       ON CONFLICT(hire_id, thread_key) DO UPDATE SET run_rowid = excluded.run_rowid`,
+    ).run(hireId, threadKey, hireId, threadKey);
     consumeTaint(db, hireId, threadKey);
   })();
 }
 
 /** Clones a tainted session wrote to are set aside and re-made empty, unless this run resumes that session. */
-export function remakeTaintedClones(db: Database.Database, job: CrewJob, threadKey: string, repos: string, now: number): void {
-  if (!cloneRemakeDue(db, job.hireId, threadKey, job.kind === 'card')) return;
+export function remakeTaintedClones(db: Database.Database, job: CrewJob, threadKey: string, repos: string, now: number): boolean {
+  if (!cloneRemakeDue(db, job.hireId, threadKey, job.kind === 'card')) return false;
   if (fs.existsSync(repos)) {
     const aside = `${repos}.tainted-${now}`;
     fs.renameSync(repos, aside);
@@ -167,14 +174,18 @@ export function remakeTaintedClones(db: Database.Database, job: CrewJob, threadK
   fs.mkdirSync(repos, { recursive: true });
   clearCloneTaint(db, job.hireId);
   writeAudit(db, job.hireId, 'clones-remade', { threadKey });
+  return true;
 }
 
 /** The thread's session resumed, or a fresh one carrying the last turns when it can't be. A card decision resumes a tainted session, mark and all. */
-export function chooseSession(db: Database.Database, job: CrewJob, threadKey: string, now: number, timeZone: string | null, accountId: string): { sessionId: string | null; input: string } {
+export function chooseSession(db: Database.Database, job: CrewJob, threadKey: string, now: number, timeZone: string | null, accountId: string, clonesRemade = false): { sessionId: string | null; input: string } {
   const chosen = pickSession(db, job, threadKey, now, timeZone, accountId);
   if (job.tainted) markTainted(db, job.hireId, threadKey, `hire:${job.fromHireId ?? 'unknown'}`);
-  return chosen;
+  return clonesRemade ? { ...chosen, input: `${CLONES_REMADE}\n\n${chosen.input}` } : chosen;
 }
+
+export const CLONES_REMADE =
+  'Your repo clones were re-made empty because an earlier session read untrusted content. Local commits that were not pushed are gone: clone again, and tell your owner if work was lost.';
 
 function pickSession(db: Database.Database, job: CrewJob, threadKey: string, now: number, timeZone: string | null, accountId: string): { sessionId: string | null; input: string } {
   const thread = db.prepare(`SELECT session_id, account_id, updated_at FROM crew_thread WHERE hire_id = ? AND thread_key = ?`).get(job.hireId, threadKey) as
@@ -235,7 +246,7 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
     if (err instanceof SocketRootError || err instanceof ServicesNotReady) return { hold: HOLD_SETUP };
     throw err;
   }
-  remakeTaintedClones(deps.db, job, threadKey, paths.repos, now);
+  const clonesRemade = remakeTaintedClones(deps.db, job, threadKey, paths.repos, now);
   const cwd = cwdFor(paths, job.scope);
   if (!steer(deps, job.hireId, paths, cwd)) return { hold: HOLD_SETUP };
   const settingsPath = settingsPathFor(paths, job.scope);
@@ -249,7 +260,7 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
   fs.writeFileSync(mcpTokenPath, services.mcpToken, { mode: 0o600 });
   fs.writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: services.mcpServers(mcpTokenPath) }), { mode: 0o600 });
 
-  const { sessionId, input } = chooseSession(deps.db, job, threadKey, now, deps.timeZone(job.hireId), account.id);
+  const { sessionId, input } = chooseSession(deps.db, job, threadKey, now, deps.timeZone(job.hireId), account.id, clonesRemade);
   return {
     command: deps.claudePath,
     args: runArgs({ sessionId, settingsPath, mcpConfigPath, model: deps.model?.(job.hireId) }),

@@ -453,6 +453,18 @@ describe('GithubGateway', () => {
       expect(t.requests.map((r) => [r[4], r[5]])).toEqual([['write', true], ['read', false]]);
     });
 
+    test('a denied answer is the taint refusal only for a request sent as tainted; otherwise its why is kept', async () => {
+      const t = setup('token', ['acme/app']);
+      markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
+      const tainted = t.gw.grantFor(writer(t), ['acme/app'], 'write');
+      t.gw.onRefused(t.requests[0][1], 'reworded', 'denied');
+      expect(await tainted).toEqual({ refused: 'tainted' });
+      const u = setup('token', ['acme/app']);
+      const clean = u.gw.grantFor(writer(u), ['acme/app'], 'write');
+      u.gw.onRefused(u.requests[0][1], 'write grant revoked', 'denied');
+      expect(await clean).toEqual({ refused: 'write grant revoked' });
+    });
+
     test('a token answered at the wrong access is refused', async () => {
       const t = setup('token', ['acme/app']);
       const run = writer(t);
