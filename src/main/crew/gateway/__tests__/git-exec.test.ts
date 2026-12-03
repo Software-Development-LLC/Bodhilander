@@ -78,7 +78,7 @@ describe.skipIf(process.platform === 'win32')('taking a bundle from the drop fol
   });
 });
 
-describe('the host git credential', () => {
+describe.skipIf(process.platform === 'win32')('the host git credential', () => {
   test("a token reaches git's credential helper even when the user data path holds a quote", async () => {
     const userData = path.join(root, "o'brien", 'ud');
     const fake = path.join(root, 'git-fill');
