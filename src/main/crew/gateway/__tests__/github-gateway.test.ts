@@ -435,6 +435,15 @@ describe('GithubGateway', () => {
       ]);
     });
 
+    test('a gh api write taints the thread, since GitHub answers with the whole object; a CLI write does not', async () => {
+      const t = setup('token', ['acme/app']);
+      await t.gw.handle(writer(t), { token: T, args: ['issue', 'close', '7'] });
+      expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
+      const out = await t.gw.handle(writer(t), { token: T, args: ['api', '-X', 'PATCH', 'repos/acme/app/issues/7', '-f', 'state=closed'] });
+      expect(out.code).toBe(0);
+      expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
+    });
+
     test('a token answered at the wrong access is refused', async () => {
       const t = setup('token', ['acme/app']);
       const run = writer(t);

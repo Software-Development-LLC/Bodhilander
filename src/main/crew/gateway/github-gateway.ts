@@ -371,7 +371,7 @@ export class GithubGateway {
     }
     const result = await this.runGh(plan.args, token);
     this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });
-    return wrapped(result);
+    return plan.args[0] === 'api' ? this.untrusted(run, result) : wrapped(result);
   }
 
   /** A hire's mirror work runs one at a time, so two runs never fetch into the same bare repo at once. */
