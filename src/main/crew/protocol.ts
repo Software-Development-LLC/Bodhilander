@@ -1,4 +1,4 @@
-// Copied verbatim from bodhi-service-crew src/protocol.ts at b2070a0 (branch feat/CREW-40-service-crew, head 1802521c20e0f278ba27b23016656967bba40c5c).
+// Copied verbatim from bodhi-service-crew src/protocol.ts at b2070a0 (branch feat/CREW-40-service-crew, head 09940e467e6be0ece9bc43a33967a32210dafedb).
 // The machine protocol between the Crew Hub and Bodhilander, which keeps a verbatim copy at
 // src/main/crew/protocol.ts. Frame changes are additive, new keys only, and never bump
 // PROTOCOL_VERSION: both sides compare it exactly, so a bump disconnects every older Bodhilander.
