@@ -217,9 +217,11 @@ describe('the channels', () => {
   let hired: unknown[];
   let imported: [string, string][];
   let catalog: { id: string; label: string }[] | null;
+  let productEdits: boolean;
 
   beforeEach(() => {
     catalog = [{ id: 'all', label: 'Everything' }, { id: 'care', label: 'Care' }, { id: 'fresh', label: 'Fresh' }];
+    productEdits = true;
     db = crewDb().db;
     putHire(db, HIRE, hireBody());
     handlers = new Map();
@@ -262,6 +264,7 @@ describe('the channels', () => {
       deleteRoutine: async (hireId, routineId) => (imported.push([hireId, `routine-delete:${routineId}`]), { ok: true }),
       defaultTimezone: () => 'Europe/London',
       products: () => catalog,
+      productEdits: () => productEdits,
       now: () => NOW,
     });
   });
@@ -351,6 +354,12 @@ describe('the channels', () => {
     catalog = null;
     expect((call('crew:setProducts', HIRE, ['care']) as { ok: boolean }).ok).toBe(false);
     expect(edits.map((e) => e.fields)).toEqual([{ products: ['care', 'fresh'] }, { products: ['all'] }]);
+  });
+
+  test('products cannot change on a Hub that does not take them on a hire edit', () => {
+    productEdits = false;
+    expect(call('crew:setProducts', HIRE, ['care'])).toEqual({ ok: false, error: 'Crew Hub needs an update before products can change.' });
+    expect(edits).toHaveLength(0);
   });
 
   test('a lead is one of the choices or null, and with no catalog it cannot change', () => {

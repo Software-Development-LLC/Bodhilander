@@ -1,4 +1,4 @@
-// Copied verbatim from bodhi-service-crew src/protocol.ts at 3439e4c994842edbb674c2ac4f76a7222306b3fd.
+// Copied verbatim from bodhi-service-crew src/protocol.ts at 849cdf9e6a6ab310006ddc1b629e498f2dd53dbf, with 'products' added to HUB_FEATURES.
 // The machine protocol between the Crew Hub and Bodhilander, which keeps a verbatim copy at
 // src/main/crew/protocol.ts. Frame changes are additive, new keys only, and never bump
 // PROTOCOL_VERSION: both sides compare it exactly, so a bump disconnects every older Bodhilander.
@@ -148,7 +148,7 @@ export const GITHUB_ACCESS = ['read', 'write'] as const;
 export type GithubAccess = (typeof GITHUB_ACCESS)[number];
 
 // What a Hub advertises on `challenge`; a machine echoes on `auth` the ones it understands.
-export const HUB_FEATURES = ['hire-send'] as const;
+export const HUB_FEATURES = ['hire-send', 'token-taint', 'products'] as const;
 export type HubFeature = (typeof HUB_FEATURES)[number];
 export const MAX_FEATURES = 16;
 

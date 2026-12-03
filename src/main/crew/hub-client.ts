@@ -90,6 +90,10 @@ export function advertisedFeatures(raw: unknown): HubFeature[] {
   return HUB_FEATURES.filter((f) => raw.includes(f));
 }
 
+function withoutProducts(fields: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(fields).filter(([key]) => key !== 'products'));
+}
+
 /** welcome.products as sent, or null when the Hub sent no usable catalog. */
 export function productCatalog(raw: unknown): Product[] | null {
   if (!Array.isArray(raw) || raw.length === 0) return null;
@@ -274,6 +278,11 @@ export class HubClient extends EventEmitter {
   /** Whether the connected Hub advertised hire-to-hire sends on its challenge. */
   hireSend(): boolean {
     return this.features.includes('hire-send');
+  }
+
+  /** Whether the connected Hub advertised that hire edits may carry products. */
+  hireProducts(): boolean {
+    return this.features.includes('products');
   }
 
   /** Signed Hub minus local wall time, from the latest challenge or renew. */
@@ -714,7 +723,8 @@ export class HubClient extends EventEmitter {
   /** Queue an edit against the cached rev; a hire's edit carries its newest known epoch. Returns the edit id. */
   sendEdit(input: EditInput): string {
     const epoch = input.epoch ?? (input.hireId === undefined ? undefined : (this.fence.known(input.hireId) ?? undefined));
-    const frame = this.sync.buildEdit({ ...input, epoch });
+    const fields = input.kind === 'hire' && !this.hireProducts() ? withoutProducts(input.fields) : input.fields;
+    const frame = this.sync.buildEdit({ ...input, fields, epoch });
     this.queue(frame, { hireId: frame.hireId, epoch: frame.epoch });
     return frame.id;
   }
@@ -824,7 +834,7 @@ export class HubClient extends EventEmitter {
   sendTokenRequest(jobId: string, id: string, requestedBy: string, repos: string[], access: GithubAccess = 'read', tainted = true): boolean {
     const stamp = this.fence.stampFor(jobId);
     if (!stamp || this.phase !== 'open') return false;
-    const frame: TokenRequestFrame = { type: 'token_request', id, hireId: stamp.hireId, epoch: stamp.epoch, requestedBy, repos, ...(access === 'write' ? { access } : {}), tainted };
+    const frame: TokenRequestFrame = { type: 'token_request', id, hireId: stamp.hireId, epoch: stamp.epoch, requestedBy, repos, ...(access === 'write' ? { access } : {}), ...(this.features.includes('token-taint') ? { tainted } : {}) };
     this.send(frame);
     return true;
   }

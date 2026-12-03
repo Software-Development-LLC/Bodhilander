@@ -48,6 +48,7 @@ const hub = Object.assign(new EventEmitter(), {
   getStatus: () => 'online',
   owner: () => null,
   products: () => [{ id: 'all', label: 'Everything' }, { id: 'care', label: 'Care' }],
+  productEdits: () => true,
   fence: { known: () => null },
   sendEdit(input: EditInput) {
     sent.push(input);

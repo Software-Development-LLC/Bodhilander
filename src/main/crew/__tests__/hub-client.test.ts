@@ -1170,14 +1170,43 @@ describe('HubClient features and products', () => {
     }
   });
 
-  test('every token request carries the run taint, tainted unless the caller says otherwise', () => {
+  test('auth echoes every feature this machine knows of those advertised', () => {
     const t = setup();
-    t.online();
+    connect(t, { features: ['products', 'something-else', 'token-taint', 'hire-send'] });
+    expect(t.sock().sent[0]).toEqual({ type: 'auth', version: 2, machineId: MACHINE, sig, features: ['hire-send', 'token-taint', 'products'] });
+    expect(t.client.hireProducts()).toBe(true);
+  });
+
+  test('a Hub that advertised token-taint gets the run taint on every token request, tainted unless the caller says otherwise', () => {
+    const t = setup();
+    connect(t, { features: ['token-taint'] });
     t.sock().hub(deliver(1, 1));
     expect(t.client.sendTokenRequest(uuid(1), uuid(21), PERSON, ['o/r'])).toBe(true);
     expect(t.client.sendTokenRequest(uuid(1), uuid(22), PERSON, ['o/r'], 'write', false)).toBe(true);
     const sent = t.sock().sent.filter((f) => f.type === 'token_request');
     expect(sent.map((f) => [f.access, f.tainted])).toEqual([[undefined, true], ['write', false]]);
+  });
+
+  test('a Hub that did not advertise token-taint gets token requests with no tainted key', () => {
+    const t = setup();
+    connect(t, { features: ['hire-send'] });
+    t.sock().hub(deliver(1, 1));
+    expect(t.client.sendTokenRequest(uuid(1), uuid(21), PERSON, ['o/r'], 'write', false)).toBe(true);
+    expect(t.sock().sent.filter((f) => f.type === 'token_request').map((f) => 'tainted' in f)).toEqual([false]);
+  });
+
+  test('a hire edit carries products only to a Hub that advertised them, and other kinds keep theirs', () => {
+    const fields = { name: 'PO', products: ['care'] };
+    const on = setup();
+    connect(on, { features: ['products'] });
+    on.client.sendEdit({ op: 'create', kind: 'hire', objectId: HIRE, fields });
+    expect(on.sock().sent.filter((f) => f.type === 'edit').map((f) => f.fields)).toEqual([fields]);
+    const off = setup();
+    connect(off, { features: ['hire-send', 'token-taint'] });
+    off.client.sendEdit({ op: 'create', kind: 'hire', objectId: HIRE, fields });
+    off.client.sendEdit({ op: 'create', kind: 'routine', fields: { cron: 'x', products: ['care'] } });
+    expect(off.sock().sent.filter((f) => f.type === 'edit').map((f) => f.fields)).toEqual([{ name: 'PO' }, { cron: 'x', products: ['care'] }]);
+    expect(off.client.hireProducts()).toBe(false);
   });
 
   test('a send to a hire is queued only while the Hub takes them', () => {

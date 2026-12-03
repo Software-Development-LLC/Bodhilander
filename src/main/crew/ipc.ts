@@ -287,6 +287,8 @@ export interface CrewIpcDeps extends UsageReadPort {
   deleteRoutine(hireId: string, routineId: string): Promise<CrewEditResult>;
   /** The Hub's product catalog; null when it sent none. */
   products(): CrewProduct[] | null;
+  /** Whether the Hub takes products on a hire edit. */
+  productEdits(): boolean;
   /** The zone a new routine of this hire starts in. */
   defaultTimezone?(hireId: string): string | null;
   now(): number;
@@ -334,7 +336,7 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
   deps.handle('crew:setProducts', (hireId, products) => {
     if (!known(hireId)) return refuse('This hire has not synced to this machine yet.');
     const catalog = deps.products();
-    if (!catalog) return refuse('Crew Hub needs an update before products can change.');
+    if (!catalog || !deps.productEdits()) return refuse('Crew Hub needs an update before products can change.');
     const problem = productsProblem(products, catalog.map((p) => p.id));
     return problem ? refuse(problem) : edit(hireId, { products });
   });
