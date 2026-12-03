@@ -63,9 +63,11 @@ export type UsageInput = Omit<UsageRecordFrame, 'type' | 'id' | 'hireId' | 'epoc
 /** A send_file item, as the tool read it: the bytes travel, never the path. */
 export type FileInput = { id: string; name: string; size: number; sha256: string; tainted: boolean; bytes: Uint8Array; inboundId?: string; recipient?: string };
 /** The Hub's one answer per file, or `pending` while it is still being sent or re-sent. */
-export type FileAnswer = { state: 'ack' } | { state: 'refused'; reason: string } | { state: 'pending' } | { state: 'not-queued' };
+export type FileAnswer = { state: 'ack' } | { state: 'refused'; reason: string; why?: string } | { state: 'pending' } | { state: 'not-queued' };
+export type SendAnswer = FileAnswer;
 
 export const FILE_ANSWER_WAIT_MS = 120_000;
+export const SEND_ANSWER_WAIT_MS = 10_000;
 /** How often a paced file send looks again while the socket still holds the last chunk. */
 export const FILE_PACE_MS = 10;
 
@@ -235,7 +237,7 @@ export class HubClient extends EventEmitter {
   private catalog: Product[] | null = null;
   private files: { id: string; chunks: Iterator<string>; last: number; sent: (sentAt: number, ms: number) => void }[] = [];
   private filePump: unknown = null;
-  private readonly fileWaiters = new Map<string, (answer: FileAnswer) => void>();
+  private readonly answerWaiters = new Map<string, (answer: FileAnswer) => void>();
 
   constructor(private readonly deps: HubClientDeps) {
     super();
@@ -612,7 +614,7 @@ export class HubClient extends EventEmitter {
   }
 
   private onAck(id: string): void {
-    this.fileWaiters.get(id)?.({ state: 'ack' });
+    this.answerWaiters.get(id)?.({ state: 'ack' });
     if (!this.outbox.onAck(id)) log.info(`[Crew] ack for ${id} matched no outbox item`);
     markCardAcked(this.deps.db, id);
   }
@@ -632,7 +634,7 @@ export class HubClient extends EventEmitter {
 
   private onRefused(frame: RefusedFrame): void {
     const result = this.outbox.onRefused(frame.id, frame.reason);
-    this.fileWaiters.get(frame.id)?.({ state: 'refused', reason: frame.reason });
+    this.answerWaiters.get(frame.id)?.({ state: 'refused', reason: frame.reason, ...(frame.why ? { why: frame.why } : {}) });
     const usageWaiter = this.usageWaiters.get(frame.id);
     if (usageWaiter) return usageWaiter(null);
     if (!result) {
@@ -783,6 +785,20 @@ export class HubClient extends EventEmitter {
     return this.queue(frame, { hireId: stamp.hireId, epoch: stamp.epoch, jobId });
   }
 
+  /** The Hub's answer to a queued send; `pending` at once when the connection is down, or after `waitMs`. */
+  sendAnswer(id: string, waitMs = SEND_ANSWER_WAIT_MS): Promise<SendAnswer> {
+    if (this.phase !== 'open' || this.answerWaiters.has(id)) return Promise.resolve({ state: 'pending' });
+    return new Promise((resolve) => {
+      const settle = (answer: SendAnswer) => {
+        this.timers.clearTimeout(timer);
+        this.answerWaiters.delete(id);
+        resolve(answer);
+      };
+      const timer = this.timers.setTimeout(() => settle({ state: 'pending' }), waitMs);
+      this.answerWaiters.set(id, settle);
+    });
+  }
+
   /** Queue one file as one item, chunked as it is sent; resolves with the Hub's answer, or `pending` after `waitMs`. */
   sendFile(jobId: string, file: FileInput, waitMs = FILE_ANSWER_WAIT_MS): Promise<FileAnswer> {
     const stamp = this.fence.stampFor(jobId);
@@ -792,11 +808,11 @@ export class HubClient extends EventEmitter {
     return new Promise((resolve) => {
       const settle = (answer: FileAnswer) => {
         this.timers.clearTimeout(timer);
-        this.fileWaiters.delete(file.id);
+        this.answerWaiters.delete(file.id);
         resolve(answer);
       };
       const timer = this.timers.setTimeout(() => settle({ state: 'pending' }), waitMs);
-      this.fileWaiters.set(file.id, settle);
+      this.answerWaiters.set(file.id, settle);
       if (!this.outbox.enqueueFile(frame, bytes, { hireId: stamp.hireId, epoch: stamp.epoch, jobId })) return settle({ state: 'not-queued' });
       if (this.phase === 'open') this.outbox.sendNow(frame.id, this.sender, this.clocks.wall());
     });

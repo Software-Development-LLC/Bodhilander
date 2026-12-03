@@ -24,6 +24,7 @@ const ACTIONS: Record<RefusedReason, RefusalAction> = {
   closed: 'drop-job',
   scope: 'fail-call',
   paused: 'fail-call',
+  'rate-limited': 'fail-call',
   malformed: 'dead-job',
 };
 

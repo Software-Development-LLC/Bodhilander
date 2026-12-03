@@ -9,7 +9,7 @@ import { writeAudit } from '../audit';
 import { textResult, type McpServerHandler, type McpTool } from '../mcp/host';
 import { NOTE_MAX_CHARS, cachedNote, parseNotePath, snapshotShared } from '../notes';
 import { MAX_FRAME_BYTES, MAX_SKILL_BYTES, MAX_TEXT, type CardRaiseFrame, type NoteWriteFrame, type RunScope, type SendFrame, type SkillFile, type Unstamped } from '../protocol';
-import type { FileAnswer, FileInput } from '../hub-client';
+import type { FileAnswer, FileInput, SendAnswer } from '../hub-client';
 import { isTainted, markTainted, wrapUntrusted } from '../taint';
 import { findTeammate, teamHires, teamOf } from '../team';
 import { checkAndRead, type FileAccess, type FileCheckHooks } from './send-file';
@@ -29,6 +29,8 @@ export interface ToolsDeps {
   db: Database.Database;
   raiseCard(jobId: string, raise: Unstamped<CardRaiseFrame>): boolean;
   sendMessage(jobId: string, send: Unstamped<SendFrame>): boolean;
+  /** The Hub's answer to a queued send, so a refusal reaches the run that sent it. */
+  sendAnswer?(id: string): Promise<SendAnswer>;
   /** Whether the Hub takes sends to another hire. */
   hireSend?(): boolean;
   writeNote(jobId: string, write: Unstamped<NoteWriteFrame>): boolean;
@@ -121,6 +123,13 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
     return row?.kind === 'message' ? { inboundId: job.id } : {};
   };
 
+  const queueSend = async (send: Unstamped<SendFrame>, sent: string) => {
+    if (!deps.sendMessage(job.id, send)) return textResult('The message could not be queued.', true);
+    const answer = (await deps.sendAnswer?.(send.id)) ?? { state: 'pending' };
+    if (answer.state === 'refused') return textResult(answer.why ?? `The Hub refused the message (${answer.reason}).`, true);
+    return textResult(sent);
+  };
+
   const sendToHire = (args: Record<string, unknown>, text: string) => {
     const wanted = typeof args.hire === 'string' ? args.hire.trim() : '';
     if (!wanted || args.recipient !== undefined) return textResult('Name one hire, and no recipient with it.', true);
@@ -132,8 +141,7 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
       const names = team.map((m) => m.name).join(', ');
       return textResult(names ? `You can message only your lead and your direct reports: ${names}.` : 'You have no lead or direct reports to message.', true);
     }
-    const ok = deps.sendMessage(job.id, { id: newId(), text, tainted: tainted(), toHireId: mate.hireId });
-    return ok ? textResult(`Queued for ${mate.name}.`) : textResult('The message could not be queued.', true);
+    return queueSend({ id: newId(), text, tainted: tainted(), toHireId: mate.hireId }, `Queued for ${mate.name}.`);
   };
 
   const send = (args: Record<string, unknown>) => {
@@ -149,10 +157,10 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
     const { inboundId } = inbound();
     if (!recipient && !inboundId) return textResult('This run has no conversation to answer; name a recipient.', true);
     const target = recipient ? { recipient } : { inboundId };
-    const ok = deps.sendMessage(job.id, { id: newId(), text, tainted: tainted(), ...target });
-    return ok
-      ? textResult('Queued. People outside the circle, or any send from a run that read untrusted content, get it after the owner approves.')
-      : textResult('The message could not be queued.', true);
+    return queueSend(
+      { id: newId(), text, tainted: tainted(), ...target },
+      'Queued. People outside the circle, or any send from a run that read untrusted content, get it after the owner approves.',
+    );
   };
 
   const target = (args: Record<string, unknown>): { inboundId?: string; recipient?: string } | string => {
@@ -178,7 +186,7 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
     const answer = await deps.sendFile(job.id, { id: newId(), name: file.name, size: file.size, sha256: file.sha256, bytes: file.bytes, tainted: tainted(), ...to });
     if (answer.state === 'ack') return textResult(`Sent ${file.name}. People outside the circle, or any file from a run that read untrusted content, get it after the owner approves.`);
     if (answer.state === 'pending') return textResult(`${file.name} is queued; the Hub has not answered yet, and it is sent again until it does.`);
-    if (answer.state === 'refused') return textResult(`The Hub refused ${file.name} (${answer.reason}).`, true);
+    if (answer.state === 'refused') return textResult(answer.why ?? `The Hub refused ${file.name} (${answer.reason}).`, true);
     return textResult('The file could not be queued.', true);
   };
 

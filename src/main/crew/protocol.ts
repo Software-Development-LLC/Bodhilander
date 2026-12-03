@@ -1,4 +1,4 @@
-// Copied verbatim from bodhi-service-crew src/protocol.ts at 2c30e046c3585c816fb868654be0221c6bed1088.
+// Copied verbatim from bodhi-service-crew src/protocol.ts at 5b88b6275f6fe07f0c612eaa8e7a4552142689d4.
 // The machine protocol between the Crew Hub and Bodhilander, which keeps a verbatim copy at
 // src/main/crew/protocol.ts. Frame changes are additive, new keys only, and never bump
 // PROTOCOL_VERSION: both sides compare it exactly, so a bump disconnects every older Bodhilander.
@@ -80,6 +80,7 @@ export const REFUSED_REASONS = [
   'scope',
   'paused',
   'malformed',
+  'rate-limited',
 ] as const;
 export type RefusedReason = (typeof REFUSED_REASONS)[number];
 
@@ -391,7 +392,8 @@ export type DeliverFrame = {
 };
 export type Lease = { hireId: string; epoch: number };
 export type RenewFrame = { type: 'renew'; seq: number; hubTime: number; leases: Lease[] };
-export type RefusedFrame = { type: 'refused'; id: string; reason: RefusedReason };
+// `why`, when set, is plain text for the hire, such as what a rate limit was.
+export type RefusedFrame = { type: 'refused'; id: string; reason: RefusedReason; why?: string };
 export type LeaseRevokeFrame = { type: 'lease_revoke'; hireId: string; mode: LeaseMode };
 export type ErrorFrame = { type: 'error'; reason: ErrorReason };
 // Something changed for this machine's owner: pull from your last sequence.

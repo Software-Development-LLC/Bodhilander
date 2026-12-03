@@ -174,6 +174,7 @@ describe('send_file tool', () => {
 
   test('a refusal and a missing answer are reported as such', async () => {
     expect((await tool('circle', { state: 'refused', reason: 'scope' }).call({ path: 'report.md' })).content[0].text).toContain('refused');
+    expect((await tool('circle', { state: 'refused', reason: 'scope', why: 'Too many files today.' }).call({ path: 'report.md' })).content[0].text).toBe('Too many files today.');
     expect((await tool('circle', { state: 'pending' }).call({ path: 'report.md' })).content[0].text).toContain('queued');
   });
 

@@ -1183,6 +1183,25 @@ describe('HubClient features and products', () => {
     expect(off.client.sendMessage(uuid(1), { id: uuid(32), text: 'hi', tainted: false, recipient: 'a@b.c' })).toBe(true);
   });
 
+  test('a refused send reaches its waiter with the why the Hub gave, and a send offline does not wait', async () => {
+    const t = setup();
+    connect(t, { features: ['hire-send'] });
+    t.sock().hub(deliver(1, 1));
+    expect(t.client.sendMessage(uuid(1), { id: uuid(30), text: 'hi', tainted: false, toHireId: uuid(50) })).toBe(true);
+    const capped = t.client.sendAnswer(uuid(30));
+    t.sock().hub({ type: 'refused', id: uuid(30), reason: 'rate-limited', why: 'Wait an hour.' });
+    expect(await capped).toEqual({ state: 'refused', reason: 'rate-limited', why: 'Wait an hour.' });
+    expect(t.client.sendMessage(uuid(1), { id: uuid(31), text: 'hi', tainted: false, toHireId: uuid(50) })).toBe(true);
+    const plain = t.client.sendAnswer(uuid(31));
+    t.sock().hub({ type: 'refused', id: uuid(31), reason: 'scope' });
+    expect(await plain).toEqual({ state: 'refused', reason: 'scope' });
+    const acked = t.client.sendAnswer(uuid(32));
+    t.sock().hub({ type: 'ack', id: uuid(32) });
+    expect(await acked).toEqual({ state: 'ack' });
+    t.sock().drop(1006);
+    expect(await t.client.sendAnswer(uuid(33))).toEqual({ state: 'pending' });
+  });
+
   test('a reconnect forgets what the last Hub advertised', () => {
     const t = setup();
     connect(t, { features: ['hire-send'] });

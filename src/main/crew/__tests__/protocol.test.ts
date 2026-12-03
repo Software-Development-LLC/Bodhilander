@@ -63,7 +63,7 @@ describe('the copied protocol', () => {
       'challenge', 'welcome', 'deliver', 'ack', 'renew', 'refused', 'lease_revoke', 'error', 'change',
       'sync_page', 'edit_result', 'card_decision', 'usage', 'token', 'artifact',
     ]);
-    expect([...REFUSED_REASONS]).toEqual(['stale-epoch', 'not-home', 'unknown', 'wrong-hire', 'closed', 'scope', 'paused', 'malformed']);
+    expect([...REFUSED_REASONS]).toEqual(['stale-epoch', 'not-home', 'unknown', 'wrong-hire', 'closed', 'scope', 'paused', 'malformed', 'rate-limited']);
     expect([...ERROR_REASONS]).toEqual(['protocol-version', 'bad-auth', 'pending', 'unlinked', 'auth-timeout', 'replaced']);
     expect([...LINK_ERRORS]).toEqual(['bad-request', 'bad-signature', 'clock-skew', 'replayed', 'already-linked']);
   });
@@ -209,6 +209,14 @@ describe('parseHubFrame', () => {
 
   test('an unknown refused reason still parses, so its id can be resolved', () => {
     expect(parseHubFrame(JSON.stringify({ type: 'refused', id: uuid(2), reason: 'brand-new' })).ok).toBe(true);
+  });
+
+  test('a refused why is optional text no longer than MAX_TEXT', () => {
+    const refused = (why: unknown) => parseHubFrame(JSON.stringify({ type: 'refused', id: uuid(2), reason: 'rate-limited', why })).ok;
+    expect(refused('Wait an hour.')).toBe(true);
+    expect(refused('x'.repeat(MAX_TEXT))).toBe(true);
+    expect(refused('x'.repeat(MAX_TEXT + 1))).toBe(false);
+    expect(refused(7)).toBe(false);
   });
 
   test('isUuidV4 takes lowercase v4 only', () => {
