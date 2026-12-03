@@ -86,8 +86,8 @@ export const SignInWaiting: React.FC<SignInWaitingProps> = ({ label, onCancel, s
     if (value) await sendCode(value);
   };
   return (
-    <div className="crew-sign-in-wait" role="status">
-      <p>Finishing sign-in for {label} in your browser…</p>
+    <div className="crew-sign-in-wait">
+      <output>Finishing sign-in for {label} in your browser…</output>
       <button type="button" onClick={onCancel}>
         Cancel
       </button>

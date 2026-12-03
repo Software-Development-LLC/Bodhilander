@@ -340,10 +340,6 @@
   font-size: var(--font-size-sm);
 }
 
-.crew-sign-in-wait p {
-  margin: 0;
-}
-
 .crew-sign-in-wait details {
   flex-basis: 100%;
   color: var(--color-text-muted);
