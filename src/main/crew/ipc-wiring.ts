@@ -9,6 +9,9 @@ import { getPreference } from '../repositories/preferences';
 import { accountRefFor, resolveAccountRef } from './account-ref';
 import { listCards } from './card-log';
 import { crewHomeDeps, crewRuntime, crewWindowsIdentity, crewWindowsLoggedIn } from './crew-main';
+import { runGh } from './gateway/github-gateway';
+import { listHireRepos } from './hire-repos';
+import { ghPath } from '../run-engine/machine-config';
 import { cachedHire, makeHomeHere, unlinkHere } from './home';
 import { MACHINE_ID_PREF, type HubClient } from './hub-client';
 import type { LinkFlow } from './hub-link';
@@ -105,6 +108,7 @@ export async function hireFromHere(input: CrewHireInput): Promise<CrewHireResult
       ...(await accountChecks(input.accountId)),
       db: getDatabase(),
       online: () => hub.getStatus() === 'online',
+      listRepos: () => listHireRepos((args) => runGh(ghPath())(args, { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' } as Record<string, string>)),
       sendEdit: (edit) => hub.sendEdit(edit),
       editResult: (id) => editResultFrom(hub, id, HIRE_ANSWER_MS),
     },

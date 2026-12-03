@@ -23,6 +23,7 @@ function setup(answer: EditResultFrame['result'] | null = 'applied', over: Parti
     refFor: (a) => ({ accountUuid: 'u-a1', email: 'b@x.com', label: a.label }),
     signedIn: () => true,
     mode: () => 'login',
+    listRepos: async () => ['software-development-llc/bodhilander'],
     sendEdit: (input) => (sent.push(input), 'e1'),
     editResult: async (id) => (answer === null ? null : { type: 'edit_result', id, result: answer, why: 'roleId is not a known role' }),
     newId: () => uuid(9),
@@ -34,12 +35,28 @@ function setup(answer: EditResultFrame['result'] | null = 'applied', over: Parti
 const INPUT = { name: ' Fresh PO ', roleId: 'fresh-po', accountId: 'a1' };
 
 describe('hiring', () => {
-  test('a valid hire is sent as a create with its id, trimmed name and the account by reference, and no repos', async () => {
+  test('a valid hire is sent as a create with its id, trimmed name, the account by reference and the listed repos', async () => {
     const t = setup();
     expect(await createHire(t.deps, INPUT)).toEqual({ ok: true, hireId: uuid(9) });
     expect(t.sent).toEqual([
-      { op: 'create', kind: 'hire', objectId: uuid(9), fields: { name: 'Fresh PO', roleId: 'fresh-po', accountRef: { accountUuid: 'u-a1', email: 'b@x.com', label: 'Work Max' } } },
+      {
+        op: 'create',
+        kind: 'hire',
+        objectId: uuid(9),
+        fields: {
+          name: 'Fresh PO',
+          roleId: 'fresh-po',
+          accountRef: { accountUuid: 'u-a1', email: 'b@x.com', label: 'Work Max' },
+          repos: ['software-development-llc/bodhilander'],
+        },
+      },
     ]);
+  });
+
+  test('a hire whose repos could not be listed is still created, with none', async () => {
+    const t = setup('applied', { listRepos: async () => [] });
+    expect(await createHire(t.deps, INPUT)).toEqual({ ok: true, hireId: uuid(9) });
+    expect(t.sent[0].fields.repos).toEqual([]);
   });
 
   test('the account is required, and one that has not signed in cannot be named', async () => {

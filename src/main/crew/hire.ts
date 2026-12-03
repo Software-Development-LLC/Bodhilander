@@ -1,5 +1,5 @@
 /**
- * Hiring from this machine: a role, a name and a signed-in account,
+ * Hiring from this machine: a role, a name, a signed-in account and the owner's recent repos,
  * checked here as the Hub checks them, then sent as a hire create. The Hub
  * homes the hire on this machine and it syncs back in `provisioning`.
  */
@@ -28,6 +28,8 @@ export interface HireDeps {
   /** Whether Crew could start a run on the account now. */
   signedIn(account: ClaudeAccount): boolean;
   mode(): 'token' | 'login';
+  /** Never rejects; an empty list when gh cannot say. */
+  listRepos(): Promise<string[]>;
   sendEdit(input: EditInput): string;
   editResult(id: string): Promise<EditResultFrame | null>;
   newId?(): string;
@@ -160,10 +162,11 @@ export async function createHire(deps: HireDeps, input: HireInput): Promise<Hire
   if (!deps.online()) return refuse("Crew Hub isn't connected, so the hire can't be made now.");
   const checked = hireFields(deps, input);
   if ('error' in checked) return refuse(checked.error);
+  const repos = await deps.listRepos();
   const hireId = (deps.newId ?? randomUUID)();
   let id: string;
   try {
-    id = deps.sendEdit({ op: 'create', kind: 'hire', objectId: hireId, fields: checked.fields });
+    id = deps.sendEdit({ op: 'create', kind: 'hire', objectId: hireId, fields: { ...checked.fields, repos } });
   } catch (err) {
     log.warn('[Crew] could not queue a hire', err);
     return refuse("The hire couldn't be queued.");
