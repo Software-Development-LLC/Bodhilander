@@ -17,7 +17,7 @@ describe('the repos a new hire starts with', () => {
   });
 
   test('keeps the push order, lowercased and distinct, and only repos in the org', async () => {
-    const rows = [row('Software-Development-LLC/Bodhilander'), row('someone/fork'), row('software-development-llc/bodhilander'), row('software-development-llc/bodhi-code'), { name: 'x' }];
+    const rows = [row('Software-Development-LLC/Bodhilander'), row('someone/fork'), row('software-development-llc/bodhilander'), row('Software-Development-LLC/Bodhi-Code'), { name: 'x' }];
     expect(await listHireRepos(ok(rows))).toEqual(['software-development-llc/bodhilander', 'software-development-llc/bodhi-code']);
   });
 
