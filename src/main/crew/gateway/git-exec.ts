@@ -36,7 +36,8 @@ export function hostGit(userData: string, gitPath = 'git'): GitDeps {
         }
         return await new Promise<GitResult>((resolve) => {
           execFile(gitPath, [...auth, ...args], { env: gitEnv(scratch), cwd: scratch, maxBuffer: MAX_OUTPUT, timeout: 300_000 }, (err, stdout, stderr) => {
-            const code = err ? (typeof (err as { code?: unknown }).code === 'number' ? ((err as { code: number }).code) : 1) : 0;
+            const failed = (err as { code?: unknown } | null)?.code;
+            const code = typeof failed === 'number' ? failed : Number(!!err);
             resolve({ code, stdout: String(stdout), stderr: String(stderr) });
           });
         });

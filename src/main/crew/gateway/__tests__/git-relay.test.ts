@@ -10,6 +10,8 @@ const SCOPE: RepoScope = { repos: ['acme/app'], open: false };
 const HIRE = 'hire-1';
 
 interface FakeOpts {
+  gitDir?: string;
+  present?: string[];
   existing?: string | null;
   deflt?: string;
   pushCode?: number;
@@ -21,12 +23,13 @@ function fakeGit(o: FakeOpts = {}) {
   const deps: GitDeps = {
     mirror: (h, r) => `/m/${h}/${r}.git`,
     clonesRoot: (h) => `/c/${h}`,
-    resolve: async (p) => p.replace(/\/+$/, ''),
+    resolve: async (p) => (/(commondir|alternates)$/.test(p) && !(o.present ?? []).some((x) => p.endsWith(x)) ? null : p.replace(/\/+$/, '')),
     exec: async (args, opts) => {
       calls.push({ args, token: opts?.token });
       const a = args.slice(SAFE_GIT.length);
       const ok = (stdout = ''): GitResult => ({ code: 0, stdout, stderr: '' });
       if (a.includes('--is-bare-repository')) return ok('true\n');
+      if (a.includes('--absolute-git-dir')) return ok(`${o.gitDir ?? `${a[a.indexOf('-C') + 1]}/.git`}\n`);
       if (a.includes('symbolic-ref')) return ok(`${o.deflt ?? 'trunk'}\n`);
       if (a.includes('--verify')) return o.existing ? ok(`${o.existing}\n`) : { code: 1, stdout: '', stderr: '' };
       if (a.includes('push')) return { code: o.pushCode ?? 0, stdout: '', stderr: o.pushErr ?? '' };
@@ -90,6 +93,30 @@ describe('pushRefusal', () => {
 });
 
 describe('push', () => {
+  test('two pushes take different refs in the mirror, and each is deleted after', async () => {
+    const { db } = crewDb();
+    const { deps, calls } = fakeGit();
+    await push(deps, branchOwners(db), ctx(['origin', 'feat/x']));
+    await push(deps, branchOwners(db), ctx(['origin', 'feat/y']));
+    const refs = calls.filter((c) => c.args.some((a) => a.startsWith('file://'))).map((c) => c.args.at(-1)?.split(':')[1]);
+    expect(new Set(refs).size).toBe(2);
+    const deleted = calls.filter((c) => c.args.includes('-d')).map((c) => c.args.at(-1));
+    expect(deleted).toEqual(refs);
+  });
+
+  test.each([
+    ['a gitfile or a .git symlink', { gitDir: '/Users/me/secret/.git' }],
+    ['alternates', { present: ['objects/info/alternates'] }],
+    ['a commondir', { present: ['commondir'] }],
+  ])('a clone whose .git leads elsewhere through %s is refused before anything is fetched from it', async (_name, o) => {
+    const { db } = crewDb();
+    const { deps, calls } = fakeGit(o);
+    const out = await push(deps, branchOwners(db), ctx(['origin', 'feat/x']));
+    expect(out.refusedWhy).toContain('plain clone');
+    expect(calls.some((c) => c.args.some((a) => a.startsWith('file://')))).toBe(false);
+    expect(calls.some((c) => c.args.includes('push'))).toBe(false);
+  });
+
   test('a new branch goes mirror-first, records ownership, and the token never reaches argv', async () => {
     const { raw, db } = crewDb();
     const { deps, calls } = fakeGit();
@@ -97,10 +124,13 @@ describe('push', () => {
     const out = await push(deps, owners, ctx(['-u', 'origin', 'feat/x']));
     expect(out).toMatchObject({ code: 0, repo: 'acme/app', branch: 'feat/x' });
     const fetchClone = calls.find((c) => c.args.some((a) => a.startsWith('file://')));
-    expect(fetchClone?.args.slice(-2)).toEqual([`file:///c/${HIRE}/acme/app`, `+feat/x:${OUTGOING}`]);
+    const ref = fetchClone?.args.at(-1)?.split(':')[1] ?? '';
+    expect(ref.startsWith(`${OUTGOING}/`)).toBe(true);
+    expect(fetchClone?.args.slice(-2)).toEqual([`file:///c/${HIRE}/acme/app`, `+feat/x:${ref}`]);
     expect(fetchClone?.token).toBeUndefined();
     const sent = calls.find((c) => c.args.includes('push'));
-    expect(sent?.args.slice(-2)).toEqual(['https://github.com/acme/app.git', `${OUTGOING}:refs/heads/feat/x`]);
+    expect(sent?.args.slice(-2)).toEqual(['https://github.com/acme/app.git', `${ref}:refs/heads/feat/x`]);
+    expect(calls.at(-1)?.args.slice(-3)).toEqual(['update-ref', '-d', ref]);
     expect(sent?.token).toBe('ghs_WRITE');
     for (const c of calls) expect(c.args.join(' ')).not.toContain('ghs_');
     for (const c of calls) expect(c.args.slice(0, SAFE_GIT.length)).toEqual(SAFE_GIT);

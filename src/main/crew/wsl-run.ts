@@ -216,7 +216,8 @@ export class WslRuns {
     const cwd = cwdFor(paths, job.scope);
     const configDir = wslAccountDir(accountId);
     const gitConfig = posix.join(paths.git, 'gitconfig');
-    const mk = [paths.owner, paths.circle, paths.run, paths.ghConfig, paths.shell, paths.git, configDir].map(q).join(' ');
+    const clones = job.scope === 'owner' ? [paths.repos] : [];
+    const mk = [paths.owner, paths.circle, paths.run, paths.ghConfig, paths.shell, paths.git, ...clones, configDir].map(q).join(' ');
     const regen = await d.sh(`umask 077 && mkdir -p ${mk} && ${wslSweepSteering(cwd)} && rm -rf ${q(paths.skills)} && mkdir -p ${q(paths.skills)}`);
     if (regen.code !== 0) throw new SocketRootError({ type: 'hire-folder', uid: null, mode: null });
     await this.write(posix.join(cwd, 'CLAUDE.md'), handbook, '0644');
@@ -230,7 +231,7 @@ export class WslRuns {
       uid: CREW_UID,
       configDir,
       accountDirs: [WSL_ACCOUNTS_DIR],
-      clones: [],
+      clones,
       runDir: started.served.dir,
       tmpDir,
       levels,

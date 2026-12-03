@@ -118,7 +118,7 @@ export function hireGitconfig(db: Database.Database, hireId: string): string {
   let name = 'Crew hire';
   try {
     const raw = (JSON.parse(row?.data ?? '{}') as { name?: unknown }).name;
-    if (typeof raw === 'string' && raw.trim() !== '') name = raw.replace(/[\x00-\x1f"\\<>]/g, '').trim().slice(0, 80);
+    if (typeof raw === 'string' && raw.trim() !== '') name = [...raw].filter((c) => c.charCodeAt(0) >= 0x20 && !'"\\<>'.includes(c)).join('').trim().slice(0, 80);
   } catch {
     // An unreadable cache keeps the generic name.
   }

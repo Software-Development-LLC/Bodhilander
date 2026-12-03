@@ -24,7 +24,7 @@ export function toggleProduct(selected: string[], id: string): string[] {
 /** Everything when the catalog offers it, else nothing until the owner picks. */
 export const defaultProducts = (catalog: CrewProduct[] | null | undefined): string[] => (catalog?.some((p) => p.id === EVERYTHING) ? [EVERYTHING] : []);
 
-export function ProductPicker({ catalog, selected, onChange, disabled }: { catalog: CrewProduct[]; selected: string[]; onChange: (next: string[]) => void; disabled?: boolean }) {
+export function ProductPicker({ catalog, selected, onChange, disabled }: Readonly<{ catalog: CrewProduct[]; selected: string[]; onChange: (next: string[]) => void; disabled?: boolean }>) {
   return (
     <fieldset className="crew-products" disabled={disabled}>
       <legend>Products</legend>

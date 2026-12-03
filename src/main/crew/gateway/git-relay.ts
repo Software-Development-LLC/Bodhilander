@@ -3,6 +3,7 @@
  * The run clones and fetches from the mirror locally; a push is fetched from the run's clone into the
  * mirror and pushed from there, so no GitHub token and no git network access ever reach the sandbox.
  */
+import { randomUUID } from 'crypto';
 import type Database from 'better-sqlite3';
 import { inScope, type RepoScope } from './argv';
 
@@ -23,7 +24,8 @@ export interface GitDeps {
 
 export const PROTECTED_BRANCHES = ['development', 'production', 'main'];
 export const SAFE_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=', '-c', 'protocol.file.allow=always', '-c', 'safe.directory=*'];
-export const OUTGOING = 'refs/crew/outgoing';
+/** Each push takes its own ref under here, so two runs pushing at once never send each other's commits. */
+export const OUTGOING = 'refs/crew/push';
 
 const BRANCH = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*\.lock$)(?!.*\/$)(?!.*@\{)[A-Za-z0-9._/-]{1,200}$/;
 const PUSH_FLAGS = new Set(['-u', '--set-upstream', '-q', '--quiet', '-v', '--verbose', '--force-with-lease', '--no-verify']);
@@ -121,6 +123,16 @@ export type PushOutcome = GitResult & { repo?: string; branch?: string; refusedW
 
 const fail = (why: string, repo?: string, branch?: string): PushOutcome => ({ code: 1, stdout: '', stderr: `${why}\n`, refusedWhy: why, repo, branch });
 
+/** A clone the gateway may fetch from: its own .git directory, with no gitfile, symlink, commondir or alternates leading elsewhere. */
+export async function plainClone(deps: GitDeps, dir: string): Promise<boolean> {
+  const gitDir = `${dir}/.git`;
+  const named = await git(deps, ['-C', dir, 'rev-parse', '--absolute-git-dir']);
+  if (named.code !== 0 || named.stdout.trim() !== gitDir) return false;
+  if ((await deps.resolve(gitDir)) !== gitDir || (await deps.resolve(`${gitDir}/objects`)) !== `${gitDir}/objects`) return false;
+  for (const elsewhere of ['commondir', 'objects/info/alternates']) if ((await deps.resolve(`${gitDir}/${elsewhere}`)) !== null) return false;
+  return true;
+}
+
 export async function push(deps: GitDeps, owners: BranchOwners, ctx: PushContext): Promise<PushOutcome> {
   const plan = planPush(ctx.args);
   if (plan.kind === 'refused') return fail(plan.why);
@@ -136,16 +148,32 @@ export async function push(deps: GitDeps, owners: BranchOwners, ctx: PushContext
   const existing = await branchSha(deps, mirror, plan.dst);
   const why = pushRefusal(plan, existing, await defaultBranch(deps, mirror), owners.owns(ctx.hireId, repo, plan.dst));
   if (why) return fail(why, repo, plan.dst);
-  const taken = await git(deps, ['-C', mirror, 'fetch', '--quiet', '--no-tags', `file://${clone.dir}`, `+${plan.src}:${OUTGOING}`]);
-  if (taken.code !== 0) return fail(`Could not read ${plan.src} from the clone.`, repo, plan.dst);
+  if (!(await plainClone(deps, clone.dir))) return fail('Push from a plain clone made with gh repo clone: its .git cannot point elsewhere.', repo, plan.dst);
+  const outgoing = `${OUTGOING}/${randomUUID()}`;
+  try {
+    return await pushVia(deps, owners, ctx, { ...plan, repo, mirror, existing, clone: clone.dir, outgoing, read });
+  } finally {
+    await git(deps, ['-C', mirror, 'update-ref', '-d', outgoing]);
+  }
+}
+
+async function pushVia(
+  deps: GitDeps,
+  owners: BranchOwners,
+  ctx: PushContext,
+  p: { src: string; dst: string; lease: boolean; repo: string; mirror: string; existing: string | null; clone: string; outgoing: string; read: string },
+): Promise<PushOutcome> {
+  const { repo, mirror, existing, outgoing, read } = p;
+  const taken = await git(deps, ['-C', mirror, 'fetch', '--quiet', '--no-tags', `file://${p.clone}`, `+${p.src}:${outgoing}`]);
+  if (taken.code !== 0) return fail(`Could not read ${p.src} from the clone.`, repo, p.dst);
   const write = await ctx.token(repo, 'write');
-  if (!write) return fail(`No GitHub write access for ${repo} right now.`, repo, plan.dst);
-  const lease = plan.lease && existing !== null ? [`--force-with-lease=refs/heads/${plan.dst}:${existing}`] : [];
-  const pushed = await git(deps, ['-C', mirror, 'push', ...lease, githubUrl(repo), `${OUTGOING}:refs/heads/${plan.dst}`], write);
+  if (!write) return fail(`No GitHub write access for ${repo} right now.`, repo, p.dst);
+  const lease = p.lease && existing !== null ? [`--force-with-lease=refs/heads/${p.dst}:${existing}`] : [];
+  const pushed = await git(deps, ['-C', mirror, 'push', ...lease, githubUrl(repo), `${outgoing}:refs/heads/${p.dst}`], write);
   const scrub = (s: string) => s.split(write).join('***').split(read).join('***');
   if (pushed.code === 0) {
-    await git(deps, ['-C', mirror, 'update-ref', `refs/heads/${plan.dst}`, OUTGOING]);
-    if (existing === null) owners.record(ctx.hireId, repo, plan.dst);
+    await git(deps, ['-C', mirror, 'update-ref', `refs/heads/${p.dst}`, outgoing]);
+    if (existing === null) owners.record(ctx.hireId, repo, p.dst);
   }
-  return { code: pushed.code, stdout: scrub(pushed.stdout), stderr: scrub(pushed.stderr), repo, branch: plan.dst };
+  return { code: pushed.code, stdout: scrub(pushed.stdout), stderr: scrub(pushed.stderr), repo, branch: p.dst };
 }

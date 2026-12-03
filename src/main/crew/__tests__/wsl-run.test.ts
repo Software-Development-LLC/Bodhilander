@@ -127,6 +127,9 @@ describe('a run prepared inside BodhiCrew', () => {
     const header = JSON.parse(p.input.split('\n')[1]) as { argv: string[] };
     const settingsPath = header.argv[header.argv.indexOf('--settings') + 1];
     const settings = JSON.parse(t.writes.get(settingsPath) as string);
+    const repos = `/home/crew/.bodhilander/crew/hires/${HIRE}/repos`;
+    expect(settings.sandbox.filesystem.allowWrite).toContain(repos);
+    expect(t.scripts.some((s) => s.includes(`mkdir -p`) && s.includes(`'${repos}'`))).toBe(true);
     expect(settings.sandbox.filesystem.denyRead).toContain('/home');
     expect(settings.sandbox.filesystem.allowRead.some((x: string) => x.startsWith('/tmp/cr-1000/'))).toBe(true);
     expect(settings.sandbox.filesystem.allowRead.some((x: string) => x.includes('/p-'))).toBe(false);
