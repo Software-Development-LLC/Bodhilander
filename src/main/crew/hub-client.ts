@@ -120,6 +120,8 @@ export const CLOSE_CODES: Record<number, ErrorReason> = {
 
 export const BACKOFF_FIRST_MS = 1000;
 export const BACKOFF_CAP_MS = 30_000;
+/** While the owner is approving the link, the approval should be noticed within seconds. */
+export const BACKOFF_PENDING_CAP_MS = 3000;
 export const SKEW_LIMIT_MS = 2 * 60_000;
 export const USAGE_READ_TIMEOUT_MS = 10_000;
 /** Heartbeats left unrenewed before the socket is treated as dead: the Hub's own offline window. */
@@ -901,15 +903,15 @@ export class HubClient extends EventEmitter {
     this.setStatus(status);
   }
 
-  /** 1 s doubling to 30 s, up to 20% jitter below that, reset by welcome. */
-  backoffMs(attempt: number): number {
-    const base = Math.min(BACKOFF_FIRST_MS * 2 ** attempt, BACKOFF_CAP_MS);
+  /** 1 s doubling to the cap (30 s, or 3 s while the link is pending), up to 20% jitter below that, reset by welcome. */
+  backoffMs(attempt: number, cap = BACKOFF_CAP_MS): number {
+    const base = Math.min(BACKOFF_FIRST_MS * 2 ** attempt, cap);
     return base - base * 0.2 * this.random();
   }
 
   private scheduleReconnect(status: HubStatus): void {
     this.setStatus(status);
-    const delay = this.backoffMs(this.attempt);
+    const delay = this.backoffMs(this.attempt, status === 'pending' ? BACKOFF_PENDING_CAP_MS : BACKOFF_CAP_MS);
     this.attempt += 1;
     this.reconnectTimer = this.timers.setTimeout(() => {
       this.reconnectTimer = null;
