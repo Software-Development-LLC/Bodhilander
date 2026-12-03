@@ -17,9 +17,9 @@ export interface HirePaths {
   git: string;
   /** The run's clones, one folder per owner/name. */
   repos: string;
-  /** The gateway's bare mirrors, which runs read and never write. */
+  /** The gateway's bare mirrors, filled with the owner's token: owner runs read them, and nothing in a run writes them. */
   mirrors: string;
-  /** Where a run leaves a push's git bundle for the gateway: writable by the run, never readable. */
+  /** Where a run leaves a push's git bundle for the gateway: writable by an owner run, and denied to its reads. */
   drop: string;
 }
 

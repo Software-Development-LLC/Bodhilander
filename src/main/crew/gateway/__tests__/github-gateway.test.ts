@@ -282,6 +282,24 @@ describe('GithubGateway', () => {
       expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
     });
 
+    test("one hire's mirror work runs one at a time", async () => {
+      const { git } = fakeGit();
+      let running = 0;
+      let most = 0;
+      const exec = git.exec;
+      git.exec = async (args, o) => {
+        running += 1;
+        most = Math.max(most, running);
+        await new Promise((r) => setTimeout(r, 5));
+        running -= 1;
+        return exec(args, o);
+      };
+      const t = setup('token', ['acme/app'], undefined, git);
+      const outs = await Promise.all([call(t, { args: ['repo', 'clone', 'acme/app'] }), call(t, { git: ['fetch'], cwd: '/hire/repos/acme/app' })]);
+      expect(outs.map((o) => o.code)).toEqual([0, 0]);
+      expect(most).toBe(1);
+    });
+
     test('a clone outside scope, of a malformed name, or with extra arguments is refused before any git', async () => {
       const { git, calls } = fakeGit();
       const t = setup('token', ['acme/app'], undefined, git);

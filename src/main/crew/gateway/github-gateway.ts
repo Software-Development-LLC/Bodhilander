@@ -215,6 +215,7 @@ export class GithubGateway {
   private readonly cache = new Map<string, Cached>();
   private readonly pending = new Map<string, Pending>();
   private readonly servers = new Map<string, { server: net.Server; conns: Set<net.Socket> }>();
+  private readonly mirrorTurns = new Map<string, Promise<unknown>>();
   private readonly now: () => number;
   private readonly newId: () => string;
 
@@ -352,6 +353,22 @@ export class GithubGateway {
     return this.untrusted(run, result);
   }
 
+  /** A hire's mirror work runs one at a time, so two runs never fetch into the same bare repo at once. */
+  private inTurn<T>(hireId: string, work: () => Promise<T>): Promise<T> {
+    const before = this.mirrorTurns.get(hireId) ?? Promise.resolve();
+    let settled: Promise<unknown> | undefined;
+    const turn = before.then(async () => {
+      try {
+        return await work();
+      } finally {
+        if (this.mirrorTurns.get(hireId) === settled) this.mirrorTurns.delete(hireId);
+      }
+    });
+    settled = turn.catch(() => undefined);
+    this.mirrorTurns.set(hireId, settled);
+    return turn;
+  }
+
   private async handleClone(run: GatewayRun, rest: string[]): Promise<GhResult> {
     const git = this.deps.git;
     if (!git) return refusedResult('Cloning is not set up on this machine.');
@@ -361,7 +378,7 @@ export class GithubGateway {
     if (!/^[a-z0-9-]{1,39}\/[a-z0-9_.-]{1,100}$/.test(lower) || !inScope(runScope(run), lower)) return refusedResult(`${repo} is not one of this hire's repos.`);
     const token = await this.repoToken(run, lower, 'read');
     if (token === null) return refusedResult(`No GitHub read access for ${lower} right now.`);
-    const fresh = await refreshMirror(git, run.hireId, lower, token);
+    const fresh = await this.inTurn(run.hireId, () => refreshMirror(git, run.hireId, lower, token));
     if (fresh.code !== 0) return refusedResult(`Could not fetch ${lower} from GitHub.`);
     markTainted(this.deps.db, run.hireId, run.threadKey, 'github');
     return { code: 0, stdout: '', stderr: '', then: ['clone', '--quiet', '--no-hardlinks', git.mirror(run.hireId, lower), `${git.clonesRoot(run.hireId)}/${lower}`] };
@@ -378,7 +395,7 @@ export class GithubGateway {
     if (!git) return refusedResult(`git ${sub} is not set up on this machine.`);
     const scope = runScope(run);
     if (sub === 'push') {
-      const out = await push(git, branchOwners(this.deps.db), { hireId: run.hireId, scope, cwd, args: args.slice(1), bundle, token: (repo, access) => this.repoToken(run, repo, access) });
+      const out = await this.inTurn(run.hireId, () => push(git, branchOwners(this.deps.db), { hireId: run.hireId, scope, cwd, args: args.slice(1), bundle, token: (repo, access) => this.repoToken(run, repo, access) }));
       const detail = { command: 'git push', ...(out.repo ? { repo: out.repo } : {}), ...(out.branch ? { branch: out.branch } : {}) };
       this.audit(run, out.code === 0 ? 'gh.write' : 'gh.write-refused', out.code === 0 ? detail : { ...detail, reason: out.refusedWhy ?? `git exit ${out.code}` });
       if (out.refusedWhy) return refusedResult(out.refusedWhy);
@@ -389,7 +406,7 @@ export class GithubGateway {
     if (!inScope(scope, clone.repo)) return refusedResult(`${clone.repo} is not one of this hire's repos.`);
     const token = await this.repoToken(run, clone.repo, 'read');
     if (token === null) return refusedResult(`No GitHub read access for ${clone.repo} right now.`);
-    const fresh = await refreshMirror(git, run.hireId, clone.repo, token);
+    const fresh = await this.inTurn(run.hireId, () => refreshMirror(git, run.hireId, clone.repo, token));
     if (fresh.code !== 0) return refusedResult(`Could not fetch ${clone.repo} from GitHub.`);
     markTainted(this.deps.db, run.hireId, run.threadKey, 'github');
     return { code: 0, stdout: '', stderr: '', then: args };

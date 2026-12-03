@@ -52,6 +52,13 @@ describe('WSL2 run settings', () => {
     expect(fs.denyRead).toContain(`${H}/owner`);
   });
 
+  test("a circle run never reads the mirrors, which hold the owner's repos", () => {
+    const s = buildWslRunSettings(input({ scope: 'circle' }));
+    expect(s.sandbox.filesystem.allowRead).not.toContain(`${H}/mirrors`);
+    expect(s.sandbox.filesystem.denyRead).toContain(`${H}/mirrors`);
+    expect(s.permissions.deny).toContain(`Read(/${H}/mirrors/**)`);
+  });
+
   test('the TMPDIR is writable and never under a denyRead', () => {
     const fs = buildWslRunSettings(input()).sandbox.filesystem;
     expect(fs.allowWrite).toContain('/tmp/crt-1000/0123456789abcdef0123456789abcdef');
