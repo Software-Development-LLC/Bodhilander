@@ -100,6 +100,11 @@ export function crewResourcePaths(): { relayScript: string; shimDir: string } {
   };
 }
 
+/** The gateway's token request, sent on whichever Hub is live, carrying the thread's taint as given. */
+export function tokenRequester(hub: () => Pick<HubClient, 'sendTokenRequest'> | null): ConstructorParameters<typeof GithubGateway>[0]['requestToken'] {
+  return (jobId, id, requestedBy, repos, access, tainted) => hub()?.sendTokenRequest(jobId, id, requestedBy, repos, access, tainted) ?? false;
+}
+
 function hireRepos(hireId: string): string[] {
   const row = getDatabase().prepare(`SELECT data FROM crew_hire_cache WHERE hire_id = ?`).get(hireId) as { data: string } | undefined;
   try {
@@ -133,7 +138,7 @@ function ensureServices(): RunServiceManager {
   host ??= new McpHost(db, hostSocketPath(app.getPath('userData')));
   gateway ??= new GithubGateway({
     db,
-    requestToken: (jobId, id, requestedBy, repos, access, tainted) => runtimeHub?.sendTokenRequest(jobId, id, requestedBy, repos, access, tainted) ?? false,
+    requestToken: tokenRequester(() => runtimeHub),
     run: runGh(ghPath()),
     git: process.platform === 'win32' ? wslGit(realWslExec()) : hostGit(app.getPath('userData')),
     pushOff: process.platform === 'win32' ? WINDOWS_PUSH_MESSAGE : undefined,
