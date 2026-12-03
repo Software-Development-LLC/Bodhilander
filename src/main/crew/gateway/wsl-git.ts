@@ -12,7 +12,7 @@ const HELPER = `credential.helper=!f() { test "$1" = get && echo username=x-acce
 export function wslGitScript(args: string[], withToken: boolean): string {
   const auth = withToken ? ['-c', 'credential.helper=', '-c', HELPER] : ['-c', 'credential.helper='];
   return [
-    'd=$(mktemp -d) || exit 1',
+    'd=$(mktemp -d "${TMPDIR:-/tmp}/crew-git.XXXXXX") || exit 1',
     `trap 'rm -rf "$d"' EXIT`,
     `(umask 077; IFS= read -r t; printf '%s' "$t" > "$d/token")`,
     'cd "$d" || exit 1',
