@@ -208,6 +208,9 @@ const runScope = (run: GatewayRun): RepoScope => ({ repos: run.repos.map((r) => 
 const refusedResult = (why: string): GhResult => ({ code: 1, stdout: '', stderr: `${why}\n` });
 const GIT_NETWORK = new Set(['push', 'fetch', 'pull']);
 
+/** On WSL root owns the mirror and the run is another user, so the run's git must be told the mirror is safe to read. */
+const trustMirror = (mirror: string): string[] => ['-c', `safe.directory=${mirror}`];
+
 /** The Hub refuses an empty or over-long detail value, so run-controlled text is cut to fit. */
 const wireText = (v: unknown): unknown => (typeof v === 'string' ? v.slice(0, GH_WRITE_DETAIL_MAX) || '-' : v);
 
@@ -381,7 +384,7 @@ export class GithubGateway {
     const fresh = await this.inTurn(run.hireId, () => refreshMirror(git, run.hireId, lower, token));
     if (fresh.code !== 0) return refusedResult(`Could not fetch ${lower} from GitHub.`);
     markTainted(this.deps.db, run.hireId, run.threadKey, 'github');
-    return { code: 0, stdout: '', stderr: '', then: ['clone', '--quiet', '--no-hardlinks', git.mirror(run.hireId, lower), `${git.clonesRoot(run.hireId)}/${lower}`] };
+    return { code: 0, stdout: '', stderr: '', then: [...trustMirror(git.mirror(run.hireId, lower)), 'clone', '--quiet', '--no-hardlinks', git.mirror(run.hireId, lower), `${git.clonesRoot(run.hireId)}/${lower}`] };
   }
 
   private async handleGit(run: GatewayRun, args: string[], cwd: string, bundle?: string): Promise<GhResult> {
@@ -409,7 +412,7 @@ export class GithubGateway {
     const fresh = await this.inTurn(run.hireId, () => refreshMirror(git, run.hireId, clone.repo, token));
     if (fresh.code !== 0) return refusedResult(`Could not fetch ${clone.repo} from GitHub.`);
     markTainted(this.deps.db, run.hireId, run.threadKey, 'github');
-    return { code: 0, stdout: '', stderr: '', then: args };
+    return { code: 0, stdout: '', stderr: '', then: [...trustMirror(git.mirror(run.hireId, clone.repo)), ...args] };
   }
 
   /** One listener per run, on its 0600 socket. */

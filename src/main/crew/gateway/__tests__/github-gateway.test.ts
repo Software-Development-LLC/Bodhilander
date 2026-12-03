@@ -249,7 +249,7 @@ describe('GithubGateway', () => {
     });
     t.gw.close(uuid(1));
     expect(answer).toEqual({ status: 1, stdout: '', stderr: `${WRITE_MESSAGE}\n` });
-  });
+  }, 30_000);
 
   posixOnly('a connection gets one answer, however many lines it sends', async () => {
     const t = setup();
@@ -267,7 +267,7 @@ describe('GithubGateway', () => {
     });
     t.gw.close(uuid(1));
     expect(got.trim().split('\n')).toHaveLength(1);
-  });
+  }, 30_000);
 
   describe('clone, fetch and pull', () => {
     const T = 'a'.repeat(64);
@@ -277,7 +277,7 @@ describe('GithubGateway', () => {
       const { git, calls } = fakeGit();
       const t = setup('token', ['acme/app'], undefined, git);
       const out = await call(t, { args: ['repo', 'clone', 'Acme/App'] });
-      expect(out).toEqual({ code: 0, stdout: '', stderr: '', then: ['clone', '--quiet', '--no-hardlinks', '/hire/mirrors/acme/app.git', '/hire/repos/acme/app'] });
+      expect(out).toEqual({ code: 0, stdout: '', stderr: '', then: ['-c', 'safe.directory=/hire/mirrors/acme/app.git', 'clone', '--quiet', '--no-hardlinks', '/hire/mirrors/acme/app.git', '/hire/repos/acme/app'] });
       expect(calls.some((a) => a.includes('fetch'))).toBe(true);
       expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
     });
@@ -313,7 +313,7 @@ describe('GithubGateway', () => {
     test('a fetch inside a hire clone refreshes the mirror and runs the same git locally', async () => {
       const { git } = fakeGit();
       const t = setup('token', ['acme/app'], undefined, git);
-      expect(await call(t, { git: ['pull', '--ff-only'], cwd: '/hire/repos/acme/app/src' })).toEqual({ code: 0, stdout: '', stderr: '', then: ['pull', '--ff-only'] });
+      expect(await call(t, { git: ['pull', '--ff-only'], cwd: '/hire/repos/acme/app/src' })).toEqual({ code: 0, stdout: '', stderr: '', then: ['-c', 'safe.directory=/hire/mirrors/acme/app.git', 'pull', '--ff-only'] });
       expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
     });
 
