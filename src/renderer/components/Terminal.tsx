@@ -518,7 +518,8 @@ const Terminal: React.FC<TerminalProps> = ({ sessionId, cwd, launchClaude = true
   }, [contextMenu.visible]);
 
   useEffect(() => {
-    if (!terminalRef.current || !isRunning) return;
+    const container = terminalRef.current;
+    if (!container || !isRunning) return;
 
     let mounted = true;
 
@@ -542,12 +543,23 @@ const Terminal: React.FC<TerminalProps> = ({ sessionId, cwd, launchClaude = true
       // BDHLNDR-13: xterm.js defaults to 1000 lines, which fills up quickly
       // during Claude Code sessions. 10k lines ≈ 2MB/terminal — negligible.
       scrollback: 10000,
+      linkHandler: {
+        // Link text can differ from the address it opens, so the tooltip shows the address.
+        hover: (_event, uri) => { container.title = uri; },
+        leave: () => { container.title = ''; },
+        // xterm activates links on any button; right-click is the context menu.
+        activate: (event, uri) => {
+          if (event.button === 0 && !term.hasSelection() && container.title === uri) {
+            window.electronAPI.openExternal(uri);
+          }
+        },
+      },
     });
 
     const fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
 
-    term.open(terminalRef.current);
+    term.open(container);
     fitAddon.fit();
 
     // Load WebGL renderer after terminal is fully rendered for better performance.
@@ -739,6 +751,7 @@ const Terminal: React.FC<TerminalProps> = ({ sessionId, cwd, launchClaude = true
 
     return () => {
       mounted = false;
+      container.title = '';
       if (scrollRafId) cancelAnimationFrame(scrollRafId);
       // BDHLNDR-43: cancel the ResizeObserver's deferred resize so it can't
       // fire handleResize into the disposed terminal after this cleanup.

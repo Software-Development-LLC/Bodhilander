@@ -60,6 +60,7 @@ import { credentialStoreFor } from './credential-store';
 import { saveHeldRotations } from './token-refresh';
 import { QUIT_CLEANUP_BUDGET_MS, runQuitCleanup } from './quit-cleanup';
 import { restoreMainWindowBounds, watchMainWindowLoad } from './window-bounds';
+import { openNewWindowsInBrowser, openWebLink } from './external-links';
 import { sinkLaunchFor } from './statusline-sink';
 import { routeNewSessionByUsage, sessionTokenRefreshSettled, setSessionRoutedListener } from './session-routing';
 import { createUsageService, UsageService } from './usage-service';
@@ -590,6 +591,7 @@ function createWindow(): void {
   const win = new BrowserWindow(windowOptions);
   mainWindow = win;
   watchMainWindowLoad(win, log);
+  openNewWindowsInBrowser(win, (url) => shell.openExternal(url), log);
 
   // maximize() can show the window, so it comes after the watcher that settles on 'show'.
   if (placement.maximize) {
@@ -1356,16 +1358,7 @@ safeHandle('app:is-prerelease-build', () => {
 
 // Open external URL
 ipcMain.handle('shell:openExternal', (_, url: string) => {
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      log.warn('[Main] Blocked shell:openExternal for non-HTTP URL:', url);
-      return;
-    }
-    shell.openExternal(url);
-  } catch {
-    log.warn('[Main] Invalid URL passed to shell:openExternal:', url);
-  }
+  openWebLink(url, (u) => shell.openExternal(u), log);
 });
 
 // ============================================================================
