@@ -45,7 +45,7 @@ class FakeAgent implements AgentChild {
   emit(f: Record<string, unknown>) { for (const cb of this.lines) cb(JSON.stringify(f)); }
 }
 
-function setup(opts: { mode?: 'login' | 'token'; parent?: string; agentVersion?: string; broker?: boolean; agentAnswer?: 'ready' | 'socket-root'; signedIn?: boolean; timeZone?: (hireId: string) => string | null; skills?: () => SkillFile[]; handbook?: (hireId: string) => string; regenFails?: boolean } = {}) {
+function setup(opts: { mode?: 'login' | 'token'; parent?: string; agentVersion?: string; broker?: boolean; agentAnswer?: 'ready' | 'socket-root'; signedIn?: boolean; timeZone?: (hireId: string) => string | null; skills?: () => SkillFile[]; handbook?: (hireId: string) => string; regenFails?: boolean; writeFailsOnce?: boolean } = {}) {
   const { raw, db } = crewDb();
   raw.query(`INSERT INTO claude_accounts (id, label, config_dir, email) VALUES ('a1', 'Work Max', 'C:\\\\acct\\\\a1', 'b@x.com')`).run();
   raw.query(`INSERT INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(HIRE, JSON.stringify({ accountRef: { accountUuid: 'u-a1', email: 'b@x.com', label: 'Work Max' } }));
@@ -61,6 +61,7 @@ function setup(opts: { mode?: 'login' | 'token'; parent?: string; agentVersion?:
     if (args[3] === 'root') rootRuns.push(args);
     const script = String(args[args.length - 1]);
     const dest = /mv -f \S+ (\S+)$/.exec(script)?.[1];
+    if (dest && opts.writeFailsOnce && dest.endsWith('/CLAUDE.md') && !writes.has('#failed')) { writes.set('#failed', ''); throw new Error('write failed'); }
     if (dest) writes.set(dest, String(o?.input ?? ''));
     return { code: 0, stdout: '', stderr: '' };
   };
@@ -274,6 +275,14 @@ describe('a run prepared inside BodhiCrew', () => {
     const p = (await t.runs.prepare(job(), 'chat:owner', 'run-1')) as PreparedRun;
     expect(t.scripts.some((s) => s.includes(`rm -rf '/home/crew/.bodhilander/crew/hires/${HIRE}/repos'`))).toBe(false);
     expect(p.input).not.toContain(CLONES_REMADE);
+  });
+
+  test('a run that fails after the clones were removed leaves the notice for the next session', async () => {
+    const t = setup({ writeFailsOnce: true });
+    markTainted(t.db, HIRE, 'chat:x', 'issue-body');
+    await expect(t.runs.prepare(job(), 'chat:owner', 'run-1')).rejects.toThrow();
+    expect(clonesTainted(t.db, HIRE)).toBe(false);
+    expect(((await t.runs.prepare(job(), 'chat:owner', 'run-2')) as PreparedRun).input).toContain(CLONES_REMADE);
   });
 
   test('a failed folder setup keeps the clone mark, so the next run removes them', async () => {

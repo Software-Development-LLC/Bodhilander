@@ -34,8 +34,19 @@ export function cloneRemakeDue(db: Database.Database, hireId: string, threadKey:
   return clonesTainted(db, hireId);
 }
 
+/** Clears the clone mark and leaves a notice for the hire's next session, so a run that holds after the wipe cannot lose it. */
 export function clearCloneTaint(db: Database.Database, hireId: string): void {
-  consumeTaint(db, hireId, CLONES_KEY);
+  db.transaction(() => {
+    consumeTaint(db, hireId, CLONES_KEY);
+    db.prepare(`INSERT OR IGNORE INTO crew_taint (hire_id, thread_key, source) VALUES (?, ?, 'clones-remade')`).run(hireId, REMADE_KEY);
+  })();
+}
+
+export const REMADE_KEY = '#remade';
+
+/** True once after the clones were re-made: the notice is used up by the session that carries it. */
+export function takeRemadeNotice(db: Database.Database, hireId: string): boolean {
+  return consumeTaint(db, hireId, REMADE_KEY);
 }
 
 export function isTainted(db: Database.Database, hireId: string, threadKey: string): boolean {

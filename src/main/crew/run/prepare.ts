@@ -13,7 +13,7 @@ import type { CrewSignIn } from '../crew-token';
 import { holdState, type Holds } from '../holds';
 import { SteeringUnavailable } from '../handbook';
 import { writeAudit } from '../audit';
-import { clearCloneTaint, cloneRemakeDue, consumeTaint, isTainted, markTainted } from '../taint';
+import { clearCloneTaint, cloneRemakeDue, consumeTaint, isTainted, markTainted, takeRemadeNotice } from '../taint';
 import { runArgs, runEnv } from './env';
 import type { CrewJob, Prepared } from './loop';
 import { buildRunSettings, settingsForRun, type SandboxInput } from './sandbox-settings';
@@ -178,10 +178,10 @@ export function remakeTaintedClones(db: Database.Database, job: CrewJob, threadK
 }
 
 /** The thread's session resumed, or a fresh one carrying the last turns when it can't be. A card decision resumes a tainted session, mark and all. */
-export function chooseSession(db: Database.Database, job: CrewJob, threadKey: string, now: number, timeZone: string | null, accountId: string, clonesRemade = false): { sessionId: string | null; input: string } {
+export function chooseSession(db: Database.Database, job: CrewJob, threadKey: string, now: number, timeZone: string | null, accountId: string): { sessionId: string | null; input: string } {
   const chosen = pickSession(db, job, threadKey, now, timeZone, accountId);
   if (job.tainted) markTainted(db, job.hireId, threadKey, `hire:${job.fromHireId ?? 'unknown'}`);
-  return clonesRemade ? { ...chosen, input: `${CLONES_REMADE}\n\n${chosen.input}` } : chosen;
+  return takeRemadeNotice(db, job.hireId) ? { ...chosen, input: `${CLONES_REMADE}\n\n${chosen.input}` } : chosen;
 }
 
 export const CLONES_REMADE =
@@ -246,7 +246,7 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
     if (err instanceof SocketRootError || err instanceof ServicesNotReady) return { hold: HOLD_SETUP };
     throw err;
   }
-  const clonesRemade = remakeTaintedClones(deps.db, job, threadKey, paths.repos, now);
+  remakeTaintedClones(deps.db, job, threadKey, paths.repos, now);
   const cwd = cwdFor(paths, job.scope);
   if (!steer(deps, job.hireId, paths, cwd)) return { hold: HOLD_SETUP };
   const settingsPath = settingsPathFor(paths, job.scope);
@@ -260,7 +260,7 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
   fs.writeFileSync(mcpTokenPath, services.mcpToken, { mode: 0o600 });
   fs.writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: services.mcpServers(mcpTokenPath) }), { mode: 0o600 });
 
-  const { sessionId, input } = chooseSession(deps.db, job, threadKey, now, deps.timeZone(job.hireId), account.id, clonesRemade);
+  const { sessionId, input } = chooseSession(deps.db, job, threadKey, now, deps.timeZone(job.hireId), account.id);
   return {
     command: deps.claudePath,
     args: runArgs({ sessionId, settingsPath, mcpConfigPath, model: deps.model?.(job.hireId) }),

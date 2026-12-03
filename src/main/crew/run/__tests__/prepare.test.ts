@@ -203,6 +203,16 @@ describe('preparing a run', () => {
     expect(p.input).not.toContain('tainted reply');
   });
 
+  test('a run that holds after the clones were re-made leaves the notice for the next session', async () => {
+    const t = setup();
+    markTainted(t.db, HIRE, 'chat:x', 'issue-body');
+    const held = { ...t.deps, handbook: () => { throw new SteeringUnavailable('the role has not synced'); } };
+    expect(await prepareRun(held, job(), 'chat:owner', 'run-1')).toEqual({ hold: HOLD_SETUP });
+    expect(clonesTainted(t.db, HIRE)).toBe(false);
+    expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-2')) as PreparedRun).input).toContain(CLONES_REMADE);
+    expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-3')) as PreparedRun).input).not.toContain(CLONES_REMADE);
+  });
+
   test('the hire is told when its clones were re-made, and not otherwise', async () => {
     const t = setup();
     markTainted(t.db, HIRE, 'chat:x', 'issue-body');
