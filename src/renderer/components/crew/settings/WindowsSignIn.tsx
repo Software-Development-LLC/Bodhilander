@@ -30,13 +30,16 @@ export const SIGN_IN_REPAIR = "Sign-in could not start because Crew's Windows se
 export const BUSY_RETRIES = 3;
 export const BUSY_WAIT_MS = 300;
 
-/** A Windows sign-in that is cancelled when its screen goes away, and that ends a leftover one rather than reporting it busy. */
+/** Sign-ins whose screen has gone and cancelled them, still winding down. Another screen's live sign-in is never in here. */
+const leftovers = new Set<Promise<unknown>>();
+
+/** A Windows sign-in that is cancelled when its screen goes away; a new one waits out such a leftover rather than reporting it busy. */
 export function useWindowsSignIn({ start, sendCode, cancel }: SignInSeams = {}) {
   const doStart = start ?? ((id: string) => window.electronAPI.crewWindowsSignIn(id));
   const doSend = sendCode ?? ((c: string) => window.electronAPI.crewWindowsSignInCode(c));
   const doCancel = cancel ?? (() => window.electronAPI.crewWindowsSignInCancel());
   const [waiting, setWaiting] = useState(false);
-  const live = useRef(false);
+  const live = useRef<Promise<unknown> | null>(null);
   const gone = useRef(false);
   const cancelNow = useRef(doCancel);
   cancelNow.current = doCancel;
@@ -45,28 +48,37 @@ export function useWindowsSignIn({ start, sendCode, cancel }: SignInSeams = {}) 
     gone.current = false;
     return () => {
       gone.current = true;
-      if (live.current) void cancelNow.current();
+      const mine = live.current;
+      if (!mine) return;
+      leftovers.add(mine);
+      void mine.finally(() => leftovers.delete(mine));
+      void cancelNow.current();
     };
   }, []);
 
   const run = useCallback(
     async (accountId: string): Promise<CrewWindowsSignInResult> => {
-      live.current = true;
       setWaiting(true);
+      const attempt = () => {
+        const p = doStart(accountId);
+        live.current = p;
+        return p;
+      };
       try {
-        let r = await doStart(accountId);
-        for (let i = 0; !r.ok && r.reason === 'busy' && i < BUSY_RETRIES && !gone.current; i += 1) {
-          await doCancel();
-          await new Promise((res) => setTimeout(res, BUSY_WAIT_MS));
-          r = await doStart(accountId);
+        let r = await attempt();
+        for (let i = 0; !r.ok && r.reason === 'busy' && leftovers.size > 0 && i < BUSY_RETRIES && !gone.current; i += 1) {
+          const wait = new Promise((res) => setTimeout(res, BUSY_WAIT_MS));
+          await Promise.race([Promise.allSettled([...leftovers]), wait]);
+          await wait;
+          r = await attempt();
         }
         return r;
       } finally {
-        live.current = false;
+        live.current = null;
         if (!gone.current) setWaiting(false);
       }
     },
-    [doStart, doCancel],
+    [doStart],
   );
 
   return { waiting, run, sendCode: doSend, cancel: doCancel, gone };

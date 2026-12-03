@@ -226,7 +226,7 @@ export interface HireDetailProps {
   LoginTerminal?: React.FC<{ ptyId: string }>;
 }
 
-const NO_REPOS = "This assistant can't see any GitHub repos. Sign in to GitHub in Bodhilander before hiring.";
+const NO_REPOS = 'This assistant has no GitHub repos yet.';
 const CAP_REFUSED = 'A daily cap is a whole number of tokens above 0, or empty for off.';
 
 /** One hire: its account and usage, repos, routines, cap and skill bundle. Shows no cost. */

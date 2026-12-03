@@ -18,6 +18,8 @@ const windowApi = (): HireModalApi => ({
 const needsNote = (account: CrewHireAccount): string =>
   account.needs === 'crew-token' ? `Set up Crew sign-in for ${account.label} first.` : `Sign in to ${account.label} on this machine first.`;
 
+export const WINDOWS_SIGN_IN_NOTE = 'Windows needs its own sign-in for this account. Hire opens your browser for it.';
+
 export const stillSignedOut = (label: string): string => `${label} still isn't signed in for Crew. Press Hire to try again.`;
 
 const FOCUSABLE = 'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
@@ -35,7 +37,7 @@ export const HireModal: React.FC<HireModalProps> = ({ api: injected, platform = 
   const [api] = useState(() => injected ?? windowApi());
   const signIn = useWindowsSignIn(seams);
   const [roles, setRoles] = useState<CrewRole[] | null>(null);
-  const [accounts, setAccounts] = useState<CrewHireAccount[]>([]);
+  const [accounts, setAccounts] = useState<CrewHireAccount[] | null>(null);
   const [roleId, setRoleId] = useState('');
   const [name, setName] = useState('');
   const [accountId, setAccountId] = useState('');
@@ -48,7 +50,7 @@ export const HireModal: React.FC<HireModalProps> = ({ api: injected, platform = 
   }, [api]);
 
   const onWindows = platform === 'win32';
-  const account = accounts.find((a) => a.id === accountId) ?? null;
+  const account = accounts?.find((a) => a.id === accountId) ?? null;
   const ready = roleId !== '' && name.trim() !== '' && account !== null && (account.needs === null || onWindows) && !busy;
 
   /** On Windows an account that still needs Crew's sign-in is signed in first; false when it did not finish. */
@@ -156,14 +158,14 @@ export const HireModal: React.FC<HireModalProps> = ({ api: injected, platform = 
           <div className="crew-hire-modal__field">
             <label htmlFor="crew-hire-account">Claude account</label>
             <select id="crew-hire-account" value={accountId} onChange={(e) => setAccountId(e.target.value)}>
-              <option value="">Pick an account</option>
-              {accounts.map((a) => (
+              <option value="">{accounts ? 'Pick an account' : 'Checking accounts…'}</option>
+              {(accounts ?? []).map((a) => (
                 <option key={a.id} value={a.id}>
                   {a.label}
                 </option>
               ))}
             </select>
-            {account?.needs && !onWindows && <p className="crew-hire-modal__hint">{needsNote(account)}</p>}
+            {account?.needs && <p className="crew-hire-modal__hint">{onWindows ? WINDOWS_SIGN_IN_NOTE : needsNote(account)}</p>}
           </div>
           {error && (
             <p className="crew-hire-modal__error" role="alert">
@@ -178,7 +180,7 @@ export const HireModal: React.FC<HireModalProps> = ({ api: injected, platform = 
                 Cancel
               </button>
               <button type="submit" className="confirm-btn" disabled={!ready}>
-                Hire
+                {busy ? 'Hiring…' : 'Hire'}
               </button>
             </div>
           )}

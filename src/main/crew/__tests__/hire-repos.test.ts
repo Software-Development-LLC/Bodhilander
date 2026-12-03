@@ -9,10 +9,10 @@ const row = (full_name: string) => ({ full_name });
 const ok = (rows: unknown) => async () => ({ code: 0, stdout: JSON.stringify(rows) });
 
 describe('the repos a new hire starts with', () => {
-  test('asks gh once for the most recently pushed repos', async () => {
+  test("asks gh once for the org's most recently pushed repos", async () => {
     const asked: string[][] = [];
     await listHireRepos(async (args) => (asked.push(args), { code: 0, stdout: '[]' }));
-    expect(asked).toEqual([['api', 'user/repos?sort=pushed&per_page=50&affiliation=owner,collaborator,organization_member']]);
+    expect(asked).toEqual([['api', 'orgs/Software-Development-LLC/repos?sort=pushed&per_page=50']]);
     expect(HIRE_REPOS_ARGS).not.toContain('repo');
   });
 

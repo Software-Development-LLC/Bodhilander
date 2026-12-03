@@ -128,15 +128,15 @@ describe('the rest of the hire page', () => {
     await screen.findByText('Morning standup');
     expect(screen.getByRole('list', { name: 'Repos' }).textContent).toContain('acme/bodhi-fresh');
     expect(screen.queryByRole('textbox', { name: 'Repos' })).toBe(null);
-    expect(screen.queryByText(/can't see any GitHub repos/)).toBe(null);
+    expect(screen.queryByText(/no GitHub repos/)).toBe(null);
     expect(screen.getByText(/abcdef012345/)).toBeTruthy();
     expect((screen.getByLabelText('Daily token cap') as HTMLInputElement).value).toBe('');
     expect(screen.getByText('Off')).toBeTruthy();
   });
 
-  test('a hire with no repos says to sign in to GitHub before hiring, and offers no button for it', async () => {
+  test('a hire with no repos says so plainly, and offers no button for it', async () => {
     render(<HireDetail hireId="h1" api={api({ getHire: async () => detail({ repos: [] }) })} now={() => NOW} />);
-    await screen.findByText("This assistant can't see any GitHub repos. Sign in to GitHub in Bodhilander before hiring.");
+    await screen.findByText('This assistant has no GitHub repos yet.');
     expect(screen.queryByRole('list', { name: 'Repos' })).toBe(null);
     expect(screen.queryByRole('button', { name: /refresh/i })).toBe(null);
   });

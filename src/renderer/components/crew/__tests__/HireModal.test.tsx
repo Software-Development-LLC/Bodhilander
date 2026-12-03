@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
-import { HireModal, stillSignedOut, type HireModalApi } from '../HireModal';
+import { HireModal, WINDOWS_SIGN_IN_NOTE, stillSignedOut, type HireModalApi } from '../HireModal';
 import { SIGN_IN_REPAIR } from '../settings/WindowsSignIn';
 import type { CrewHireAccount, CrewHireInput, CrewHireResult, CrewWindowsSignInResult } from '../../../../shared/types';
 
@@ -53,6 +53,27 @@ describe('the Hire form', () => {
     await screen.findByRole('option', { name: 'fresh-po' });
     expect(screen.queryByLabelText('Repos')).toBeNull();
     expect(screen.queryByText(/repo/i)).toBeNull();
+  });
+
+  test('the account list says it is checking until the accounts arrive', async () => {
+    let give: (a: CrewHireAccount[]) => void = () => {};
+    render(<HireModal api={api(undefined, { hireAccounts: () => new Promise((r) => (give = r)) })} onHired={() => {}} onClose={() => {}} />);
+    expect(await screen.findByRole('option', { name: 'Checking accounts…' })).toBeTruthy();
+    await act(async () => give(accounts));
+    expect(await screen.findByRole('option', { name: 'Pick an account' })).toBeTruthy();
+    expect(screen.queryByRole('option', { name: 'Checking accounts…' })).toBeNull();
+  });
+
+  test('between Hire and the answer the button says Hiring… and is off', async () => {
+    let answer: (r: CrewHireResult) => void = () => {};
+    const a = api(undefined, { createHire: () => new Promise((r) => (answer = r)) });
+    render(<HireModal api={a} onHired={() => {}} onClose={() => {}} />);
+    await fill();
+    fireEvent.click(hireButton());
+    const busy = (await screen.findByRole('button', { name: 'Hiring…' })) as HTMLButtonElement;
+    expect(busy.disabled).toBe(true);
+    await act(async () => answer({ ok: false, error: 'nope' }));
+    expect(hireButton().disabled).toBe(false);
   });
 
   test('Hire stays off until a role, a name and an account are picked', async () => {
@@ -243,26 +264,59 @@ describe('the Hire form on Windows', () => {
     expect(a.sent).toEqual([]);
   });
 
-  test('reopened while an old sign-in still runs, Hire ends it and signs in again rather than saying busy', async () => {
+  test('reopened while its own old sign-in winds down, Hire waits it out and signs in again, cancelling nothing more', async () => {
     let list = accounts;
-    const answers: CrewWindowsSignInResult[] = [{ ok: false, reason: 'busy' }, { ok: true, accountUuid: 'u' }];
     let cancels = 0;
+    let endOld: (r: CrewWindowsSignInResult) => void = () => {};
+    const starts: Array<() => Promise<CrewWindowsSignInResult>> = [
+      () => new Promise((r) => (endOld = r)),
+      async () => ({ ok: false, reason: 'busy' }),
+      async () => ((list = accounts.map((x) => ({ ...x, needs: null }))), { ok: true, accountUuid: 'u' }),
+    ];
+    const seams = { start: () => starts.shift()!(), sendCode: async () => true, cancel: async () => void (cancels += 1) };
     const a = api(undefined, { hireAccounts: async () => list });
+    const first = render(<HireModal api={a} platform="win32" signIn={seams} onHired={() => {}} onClose={() => {}} />);
+    await fill('acc-3');
+    fireEvent.click(hireButton());
+    await screen.findByText(/Finishing sign-in/);
+    first.unmount();
+    expect(cancels).toBe(1);
+
     const hired: string[] = [];
-    const seams = {
-      start: async () => {
-        const r = answers.shift()!;
-        if (r.ok) list = accounts.map((x) => ({ ...x, needs: null }));
-        return r;
-      },
-      sendCode: async () => true,
-      cancel: async () => void (cancels += 1),
-    };
     render(<HireModal api={a} platform="win32" signIn={seams} onHired={(id) => hired.push(id)} onClose={() => {}} />);
     await fill('acc-3');
     fireEvent.click(hireButton());
+    await waitFor(() => expect(starts).toHaveLength(1));
+    await act(async () => endOld({ ok: false, reason: 'cancelled' }));
     await waitFor(() => expect(hired).toEqual(['h-new']), { timeout: 2000 });
     expect(cancels).toBe(1);
     expect(screen.queryByText(/already running/)).toBeNull();
+  });
+
+  test("a sign-in another screen is running is reported busy and left alone", async () => {
+    let cancels = 0;
+    let starts = 0;
+    const seams = {
+      start: async (): Promise<CrewWindowsSignInResult> => (starts++, { ok: false, reason: 'busy' }),
+      sendCode: async () => true,
+      cancel: async () => void (cancels += 1),
+    };
+    const a = api();
+    render(<HireModal api={a} platform="win32" signIn={seams} onHired={() => {}} onClose={() => {}} />);
+    await fill('acc-3');
+    fireEvent.click(hireButton());
+    expect((await screen.findByRole('alert')).textContent).toBe('Another sign-in is already running.');
+    expect(cancels).toBe(0);
+    expect(starts).toBe(1);
+    expect(a.sent).toEqual([]);
+  });
+
+  test('a chosen account that needs it says Windows signs it in, on one line; a signed-in one says nothing', async () => {
+    render(<HireModal api={api()} platform="win32" onHired={() => {}} onClose={() => {}} />);
+    await fill('acc-3');
+    expect(screen.getByText(WINDOWS_SIGN_IN_NOTE)).toBeTruthy();
+    expect(WINDOWS_SIGN_IN_NOTE).toBe('Windows needs its own sign-in for this account. Hire opens your browser for it.');
+    fireEvent.change(screen.getByLabelText('Claude account'), { target: { value: 'acc-1' } });
+    expect(screen.queryByText(WINDOWS_SIGN_IN_NOTE)).toBeNull();
   });
 });

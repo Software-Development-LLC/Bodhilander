@@ -1,10 +1,10 @@
-/** The repos a new hire starts with: those in the Hub's org the owner pushed to most recently, as this machine's gh login sees them. */
+/** The repos a new hire starts with: the Hub org's most recently pushed, as this machine's gh login sees them. */
 import log from 'electron-log';
 
 export const HIRE_REPO_ORG = 'software-development-llc';
 export const MAX_HIRE_REPOS = 50;
 export const HIRE_REPOS_TIMEOUT_MS = 10_000;
-export const HIRE_REPOS_ARGS = ['api', 'user/repos?sort=pushed&per_page=50&affiliation=owner,collaborator,organization_member'];
+export const HIRE_REPOS_ARGS = ['api', 'orgs/Software-Development-LLC/repos?sort=pushed&per_page=50'];
 const REPO = /^[a-z0-9-]{1,39}\/[a-z0-9_.-]{1,100}$/;
 
 export type GhList = (args: string[]) => Promise<{ code: number; stdout: string }>;
