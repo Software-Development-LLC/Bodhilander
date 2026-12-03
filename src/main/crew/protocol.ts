@@ -1,4 +1,4 @@
-// Copied verbatim from bodhi-service-crew src/protocol.ts at 849cdf9e6a6ab310006ddc1b629e498f2dd53dbf, with 'products' added to HUB_FEATURES.
+// Copied verbatim from bodhi-service-crew src/protocol.ts at 84cebb416c3c5a301250dbd3171633717e30387b.
 // The machine protocol between the Crew Hub and Bodhilander, which keeps a verbatim copy at
 // src/main/crew/protocol.ts. Frame changes are additive, new keys only, and never bump
 // PROTOCOL_VERSION: both sides compare it exactly, so a bump disconnects every older Bodhilander.

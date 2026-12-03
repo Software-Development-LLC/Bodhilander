@@ -77,3 +77,16 @@ describe('taking a bundle from the drop folder', () => {
     expect(fs.readdirSync(path.join(userData, 'crew-secrets'))).toEqual([]);
   });
 });
+
+describe('the host git credential', () => {
+  test("a token reaches git's credential helper even when the user data path holds a quote", async () => {
+    const userData = path.join(root, "o'brien", 'ud');
+    const fake = path.join(root, 'git-fill');
+    fs.writeFileSync(fake, '#!/bin/sh\nprintf "protocol=https\\nhost=github.com\\n\\n" | git "$@"\n', { mode: 0o755 });
+    const out = await hostGit(userData, fake).exec(['credential', 'fill'], { token: 'tok-1' });
+    expect(out).toMatchObject({ code: 0 });
+    expect(out.stdout).toContain('password=tok-1');
+    expect(out.stdout).toContain('username=x-access-token');
+    expect(fs.readdirSync(path.join(userData, 'crew-secrets'))).toEqual([]);
+  });
+});

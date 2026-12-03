@@ -275,13 +275,13 @@ describe('GithubGateway', () => {
     const T = 'a'.repeat(64);
     const call = (t: ReturnType<typeof setup>, req: Record<string, unknown>) => t.gw.handle(t.run(), { token: T, ...req });
 
-    test('a clone of a hire repo refreshes its mirror, taints the thread, and hands back a clone that shares no files', async () => {
+    test('a clone of a hire repo refreshes its mirror, leaves the thread untainted, and hands back a clone that shares no files', async () => {
       const { git, calls } = fakeGit();
       const t = setup('token', ['acme/app'], undefined, git);
       const out = await call(t, { args: ['repo', 'clone', 'Acme/App'] });
       expect(out).toEqual({ code: 0, stdout: '', stderr: '', then: ['-c', 'safe.directory=/hire/mirrors/acme/app.git', 'clone', '--quiet', '--no-hardlinks', '/hire/mirrors/acme/app.git', '/hire/repos/acme/app'] });
       expect(calls.some((a) => a.includes('fetch'))).toBe(true);
-      expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
+      expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
     });
 
     test("one hire's mirror work runs one at a time", async () => {
@@ -312,11 +312,11 @@ describe('GithubGateway', () => {
       expect(t.requests).toEqual([]);
     });
 
-    test('a fetch inside a hire clone refreshes the mirror and runs the same git locally', async () => {
+    test('a fetch inside a hire clone refreshes the mirror, runs the same git locally, and leaves the thread untainted', async () => {
       const { git } = fakeGit();
       const t = setup('token', ['acme/app'], undefined, git);
       expect(await call(t, { git: ['pull', '--ff-only'], cwd: '/hire/repos/acme/app/src' })).toEqual({ code: 0, stdout: '', stderr: '', then: ['-c', 'safe.directory=/hire/mirrors/acme/app.git', 'pull', '--ff-only'] });
-      expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
+      expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
     });
 
     test('a fetch outside the clones, from an out-of-scope clone, or with a failed refresh runs nothing locally', async () => {
@@ -519,7 +519,7 @@ describe('GithubGateway', () => {
       expect(t.requests).toEqual([]);
     });
 
-    posixOnly('git push from a clone travels as a bundle through the drop folder, with real git end to end', async () => {
+    posixOnly('git push from a clone made through the gateway in the same session travels as a bundle, with real git end to end', async () => {
       const dir = fs.realpathSync(fs.mkdtempSync('/tmp/crg-'));
       dirs.push(dir);
       const sh = (cwd: string, ...args: string[]) => {
@@ -533,17 +533,22 @@ describe('GithubGateway', () => {
       const paths = hirePaths(ud, HIRE);
       const host = hostGit(ud, spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim());
       const git: GitDeps = { ...host, exec: (args, o) => host.exec(args.map((a) => (a === 'https://github.com/acme/app.git' ? upstream : a)), o) };
+      const seed = path.join(dir, 'seed');
+      sh(dir, 'clone', '--quiet', upstream, seed);
+      sh(seed, 'commit', '--quiet', '--allow-empty', '-m', 'one');
+      sh(seed, 'push', '--quiet', 'origin', 'HEAD:main');
+      const t = setup('token', ['acme/app'], undefined, git);
+      const run = writer(t);
+      const cloned = await t.gw.handle(run, { token: T, args: ['repo', 'clone', 'acme/app'] });
+      expect(cloned.code).toBe(0);
+      fs.mkdirSync(paths.repos, { recursive: true });
+      sh(dir, ...(cloned.then ?? []));
       const clone = path.join(paths.repos, 'acme', 'app');
-      sh(dir, 'clone', '--quiet', upstream, clone);
-      sh(clone, 'commit', '--quiet', '--allow-empty', '-m', 'one');
-      sh(clone, 'push', '--quiet', 'origin', 'HEAD:main');
-      sh(clone, 'fetch', '--quiet');
+      expect(isTainted(t.db, HIRE, run.threadKey)).toBe(false);
       sh(clone, 'checkout', '--quiet', '-b', 'feat/x');
       sh(clone, 'commit', '--quiet', '--allow-empty', '-m', 'two');
       fs.mkdirSync(paths.drop, { recursive: true });
-      const t = setup('token', ['acme/app'], undefined, git);
       const sock = path.join(dir, 'gh.sock');
-      const run = writer(t);
       await t.gw.listen(sock, run);
       const env = { PATH: process.env.PATH ?? '', CREW_NODE: 'node', CREW_GH_SHIM_JS: path.join(SHIM_DIR, 'gh-shim.js'), CREW_GH_SOCKET: sock, CREW_GH_TOKEN: T, CREW_GIT_DROP: paths.drop, CREW_REAL_GIT: 'git' };
       const gitPush = (...args: string[]) => new Promise<{ status: number | null; stderr: string }>((resolve) => {

@@ -7,14 +7,11 @@ import { BUNDLE_TOO_BIG, MAX_BUNDLE_BYTES, NO_BUNDLE, type GitDeps, type GitResu
 
 const MAX_OUTPUT = 4 * 1024 * 1024;
 
-/** The helper reads the token from a file, so it is never in argv or in the environment `ps` can show. */
-export function credentialArgs(file: string): string[] {
-  if (file.includes("'")) throw new Error('the token file path cannot hold a quote');
-  return ['-c', 'credential.helper=', '-c', `credential.helper=!f() { test "$1" = get && echo username=x-access-token && printf 'password=%s\\n' "$(cat '${file}')"; }; f`];
-}
+/** The helper reads the token from the file CREW_TOKEN_FILE names, so neither is ever in argv. */
+export const CREDENTIAL_ARGS = ['-c', 'credential.helper=', '-c', `credential.helper=!f() { test "$1" = get && echo username=x-access-token && printf 'password=%s\\n' "$(cat "$CREW_TOKEN_FILE")"; }; f`];
 
-export function gitEnv(home: string): Record<string, string> {
-  return { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' };
+export function gitEnv(home: string, tokenFile?: string): Record<string, string> {
+  return { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C', ...(tokenFile ? { CREW_TOKEN_FILE: tokenFile } : {}) };
 }
 
 /**
@@ -77,13 +74,14 @@ export function hostGit(userData: string, gitPath = 'git'): GitDeps {
       const scratch = fs.mkdtempSync(path.join(secretsDir, 'git-'));
       try {
         let auth: string[] = ['-c', 'credential.helper='];
+        let file: string | undefined;
         if (opts?.token !== undefined) {
-          const file = path.join(scratch, 'token');
+          file = path.join(scratch, 'token');
           fs.writeFileSync(file, opts.token, { mode: 0o600 });
-          auth = credentialArgs(file);
+          auth = CREDENTIAL_ARGS;
         }
         return await new Promise<GitResult>((resolve) => {
-          execFile(gitPath, [...auth, ...args], { env: gitEnv(scratch), cwd: scratch, maxBuffer: MAX_OUTPUT, timeout: 300_000 }, (err, stdout, stderr) => {
+          execFile(gitPath, [...auth, ...args], { env: gitEnv(scratch, file), cwd: scratch, maxBuffer: MAX_OUTPUT, timeout: 300_000 }, (err, stdout, stderr) => {
             const failed = (err as { code?: unknown } | null)?.code;
             const code = typeof failed === 'number' ? failed : Number(!!err);
             resolve({ code, stdout: String(stdout), stderr: String(stderr) });

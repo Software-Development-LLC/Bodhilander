@@ -132,6 +132,7 @@ describe('the handbook on products, writes and the team', () => {
   test('a write role may push and open pull requests, and is told the hard lines', () => {
     const md = generateHandbook({ ...base, githubAccess: 'write' });
     expect(md).toContain('you can push branches, open pull requests and comment');
+    expect(md).toContain('Cloning and fetching your repos never stops that; reading issues, pull requests, comments or anything outside the org does');
     expect(md).toContain('Never approve a PR');
     expect(md).not.toContain('answers reads only');
   });

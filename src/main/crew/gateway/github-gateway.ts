@@ -401,7 +401,6 @@ export class GithubGateway {
     if (token === null) return refusedResult(`No GitHub read access for ${lower} right now.`);
     const fresh = await this.inTurn(run.hireId, () => refreshMirror(git, run.hireId, lower, token));
     if (fresh.code !== 0) return refusedResult(`Could not fetch ${lower} from GitHub.`);
-    markTainted(this.deps.db, run.hireId, run.threadKey, 'github');
     return { code: 0, stdout: '', stderr: '', then: [...trustMirror(git.mirror(run.hireId, lower)), 'clone', '--quiet', '--no-hardlinks', git.mirror(run.hireId, lower), `${git.clonesRoot(run.hireId)}/${lower}`] };
   }
 
@@ -419,7 +418,6 @@ export class GithubGateway {
     if (token === null) return refusedResult(`No GitHub read access for ${clone.repo} right now.`);
     const fresh = await this.inTurn(run.hireId, () => refreshMirror(git, run.hireId, clone.repo, token));
     if (fresh.code !== 0) return refusedResult(`Could not fetch ${clone.repo} from GitHub.`);
-    markTainted(this.deps.db, run.hireId, run.threadKey, 'github');
     return { code: 0, stdout: '', stderr: '', then: [...trustMirror(git.mirror(run.hireId, clone.repo)), ...args] };
   }
 
