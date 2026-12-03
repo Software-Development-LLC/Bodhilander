@@ -9,9 +9,6 @@ import { getPreference } from '../repositories/preferences';
 import { accountRefFor, resolveAccountRef } from './account-ref';
 import { listCards } from './card-log';
 import { crewHomeDeps, crewRuntime, crewWindowsIdentity, crewWindowsLoggedIn } from './crew-main';
-import { runGh } from './gateway/github-gateway';
-import { listHireRepos } from './hire-repos';
-import { ghPath } from '../run-engine/machine-config';
 import { cachedHire, makeHomeHere, unlinkHere } from './home';
 import { MACHINE_ID_PREF, type HubClient } from './hub-client';
 import type { LinkFlow } from './hub-link';
@@ -108,7 +105,7 @@ export async function hireFromHere(input: CrewHireInput): Promise<CrewHireResult
       ...(await accountChecks(input.accountId)),
       db: getDatabase(),
       online: () => hub.getStatus() === 'online',
-      listRepos: () => listHireRepos((args) => runGh(ghPath())(args, { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' } as Record<string, string>)),
+      listRepos: listReposHere,
       sendEdit: (edit) => hub.sendEdit(edit),
       editResult: (id) => editResultFrom(hub, id, HIRE_ANSWER_MS),
     },
@@ -242,6 +239,12 @@ const ACCOUNT_REFUSALS: Record<string, string> = {
   'hire-not-synced': 'This hire has not synced to this machine yet.',
   'send-failed': "The change couldn't be queued.",
 };
+
+/** Loaded on first hire, not at startup: the gh gateway and machine config are a heavy cold import. */
+async function listReposHere(): Promise<string[]> {
+  const [{ runGh }, { listHireRepos }, { ghPath }] = await Promise.all([import('./gateway/github-gateway'), import('./hire-repos'), import('../run-engine/machine-config')]);
+  return listHireRepos((args) => runGh(ghPath())(args, { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' } as Record<string, string>));
+}
 
 export function wireCrewIpc(handle: (channel: string, handler: (...args: unknown[]) => unknown) => void, notify: () => void): void {
   let watched: HubClient | null = null;
