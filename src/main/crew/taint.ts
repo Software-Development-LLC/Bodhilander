@@ -25,9 +25,13 @@ export function clonesTainted(db: Database.Database, hireId: string): boolean {
   return isTainted(db, hireId, CLONES_KEY);
 }
 
-/** Due when the clones are tainted and this run does not resume the tainted session (a card on a tainted thread does). */
+/** A run that resumes a tainted session re-marks the clones; otherwise the clones are due a re-make when marked. */
 export function cloneRemakeDue(db: Database.Database, hireId: string, threadKey: string, resumesSession: boolean): boolean {
-  return clonesTainted(db, hireId) && !(resumesSession && isTainted(db, hireId, threadKey));
+  if (resumesSession && isTainted(db, hireId, threadKey)) {
+    db.prepare(`INSERT OR IGNORE INTO crew_taint (hire_id, thread_key, source) VALUES (?, ?, ?)`).run(hireId, CLONES_KEY, threadKey);
+    return false;
+  }
+  return clonesTainted(db, hireId);
 }
 
 export function clearCloneTaint(db: Database.Database, hireId: string): void {

@@ -192,6 +192,16 @@ describe('preparing a run', () => {
     expect(clonesTainted(t.db, HIRE)).toBe(true);
   });
 
+  test('a card resuming a tainted session after the clones were re-made marks them again', async () => {
+    const t = setup();
+    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:x', 'parked-sess', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
+    markTainted(t.db, HIRE, 'chat:x', 'issue-body');
+    await prepareRun(t.deps, job(), 'chat:owner', 'run-1');
+    expect(clonesTainted(t.db, HIRE)).toBe(false);
+    await prepareRun(t.deps, job({ kind: 'card', text: 'carry on' }), 'chat:x', 'run-2');
+    expect(clonesTainted(t.db, HIRE)).toBe(true);
+  });
+
   test('a card decision on a tainted thread resumes the parked session, and the thread stays tainted', async () => {
     const t = setup();
     t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 'parked-sess', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
