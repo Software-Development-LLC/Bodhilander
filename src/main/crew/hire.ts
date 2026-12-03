@@ -158,20 +158,37 @@ export function hireFields(deps: Pick<HireDeps, 'db' | 'accounts'> & AccountDeps
   return { fields: { name, roleId: input.roleId, accountRef: { accountUuid: ref.accountUuid, email: ref.email, label: ref.label } } };
 }
 
+/** The Hub's refusals of a create over its starting repos, word for word. */
+const REPO_REFUSALS = [
+  /^repos is up to 50 distinct owner\/name repositories$/,
+  /^[\w.-]+\/[\w.-]+ is not in [\w.-]+$/,
+  /^repos can't be checked: /,
+  /^the owner has no verified GitHub id, so no repo can be checked$/,
+  /^the owner can't read /,
+];
+export const refusedOverRepos = (why: string | undefined): boolean => !!why && REPO_REFUSALS.some((re) => re.test(why));
+
 export async function createHire(deps: HireDeps, input: HireInput): Promise<HireResult> {
   if (!deps.online()) return refuse("Crew Hub isn't connected, so the hire can't be made now.");
   const checked = hireFields(deps, input);
   if ('error' in checked) return refuse(checked.error);
-  const repos = await deps.listRepos();
   const hireId = (deps.newId ?? randomUUID)();
-  let id: string;
-  try {
-    id = deps.sendEdit({ op: 'create', kind: 'hire', objectId: hireId, fields: { ...checked.fields, repos } });
-  } catch (err) {
-    log.warn('[Crew] could not queue a hire', err);
-    return refuse("The hire couldn't be queued.");
+  const send = async (repos: string[]) => {
+    try {
+      return { answer: await deps.editResult(deps.sendEdit({ op: 'create', kind: 'hire', objectId: hireId, fields: { ...checked.fields, repos } })) };
+    } catch (err) {
+      log.warn('[Crew] could not queue a hire', err);
+      return null;
+    }
+  };
+  const repos = await deps.listRepos();
+  let sent = await send(repos);
+  if (repos.length && sent?.answer?.result === 'refused' && refusedOverRepos(sent.answer.why)) {
+    log.warn(`[Crew] Crew Hub refused the starting repos (${sent.answer.why}); hiring with none`);
+    sent = await send([]);
   }
-  const answer = await deps.editResult(id);
+  if (!sent) return refuse("The hire couldn't be queued.");
+  const { answer } = sent;
   if (!answer) return { ok: false, hireId, error: "Crew Hub hasn't answered yet. If it makes the hire, it shows up here as provisioning." };
   if (answer.result !== 'applied') return refuse(answer.why ?? 'Crew Hub refused the hire.');
   return { ok: true, hireId };

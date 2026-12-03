@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { CrewHireAccount, CrewHireInput, CrewHireResult, CrewRole } from '../../../shared/types';
-import { SignInWaiting, signInRefusal, useWindowsSignIn, type SignInSeams } from './settings/WindowsSignIn';
+import { SIGN_IN_REPAIR, SignInWaiting, signInRefusal, useWindowsSignIn, type SignInSeams } from './settings/WindowsSignIn';
 import './Crew.css';
 
 export interface HireModalApi {
@@ -54,7 +54,13 @@ export const HireModal: React.FC<HireModalProps> = ({ api: injected, platform = 
   /** On Windows an account that still needs Crew's sign-in is signed in first; false when it did not finish. */
   const signedInFirst = async (chosen: CrewHireAccount): Promise<boolean> => {
     if (chosen.needs === null) return true;
-    const r = await signIn.run(chosen.id);
+    let r: Awaited<ReturnType<typeof signIn.run>>;
+    try {
+      r = await signIn.run(chosen.id);
+    } catch {
+      if (!signIn.gone.current) setError(SIGN_IN_REPAIR);
+      return false;
+    }
     if (signIn.gone.current) return false;
     if (!r.ok) {
       if (r.reason !== 'cancelled') setError(signInRefusal(r.reason));

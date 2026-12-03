@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { HireModal, stillSignedOut, type HireModalApi } from '../HireModal';
+import { SIGN_IN_REPAIR } from '../settings/WindowsSignIn';
 import type { CrewHireAccount, CrewHireInput, CrewHireResult, CrewWindowsSignInResult } from '../../../../shared/types';
 
 afterEach(cleanup);
@@ -203,6 +204,16 @@ describe('the Hire form on Windows', () => {
     await screen.findByText(/Finishing sign-in/);
     await t.end({ ok: false, reason: 'wrong-account' });
     expect((await screen.findByRole('alert')).textContent).toContain('a different Claude account');
+    expect(a.sent).toEqual([]);
+  });
+
+  test('a sign-in that cannot start says Windows setup needs repair, not the raw error, and sends nothing', async () => {
+    const a = api();
+    const seams = { start: async () => Promise.reject(new Error('wsl.exe exited 4294967295')), sendCode: async () => true, cancel: async () => {} };
+    render(<HireModal api={a} platform="win32" signIn={seams} onHired={() => {}} onClose={() => {}} />);
+    await fill('acc-3');
+    fireEvent.click(hireButton());
+    expect((await screen.findByRole('alert')).textContent).toBe(SIGN_IN_REPAIR);
     expect(a.sent).toEqual([]);
   });
 

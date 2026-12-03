@@ -53,6 +53,43 @@ describe('hiring', () => {
     ]);
   });
 
+  test('a create the Hub refuses over its starting repos is sent once more with none, and made', async () => {
+    const whys = [
+      'repos is up to 50 distinct owner/name repositories',
+      'someone/fork is not in Software-Development-LLC',
+      "repos can't be checked: GitHub tokens are not set up on this Hub",
+      'the owner has no verified GitHub id, so no repo can be checked',
+      "the owner can't read software-development-llc/bodhilander",
+    ];
+    for (const why of whys) {
+      const sent: EditInput[] = [];
+      const t = setup('applied', {
+        sendEdit: (input) => (sent.push(input), `e${sent.length}`),
+        editResult: async (id) => (id === 'e1' ? { type: 'edit_result', id, result: 'refused', why } : { type: 'edit_result', id, result: 'applied' }),
+      });
+      expect(await createHire(t.deps, INPUT)).toEqual({ ok: true, hireId: uuid(9) });
+      expect(sent.map((e) => e.fields.repos)).toEqual([['software-development-llc/bodhilander'], []]);
+      expect(sent[1].objectId).toBe(uuid(9));
+    }
+  });
+
+  test('any other refusal, or a repo refusal of a hire that already has none, is not retried', async () => {
+    for (const [why, listed] of [
+      ['roleId is not a known role', ['software-development-llc/bodhilander']],
+      ['name is 1 to 64 printable characters', ['software-development-llc/bodhilander']],
+      ["the owner can't read x/y", []],
+    ] as const) {
+      const sent: EditInput[] = [];
+      const t = setup('applied', {
+        listRepos: async () => [...listed],
+        sendEdit: (input) => (sent.push(input), 'e1'),
+        editResult: async (id) => ({ type: 'edit_result', id, result: 'refused', why }),
+      });
+      expect(await createHire(t.deps, INPUT)).toEqual({ ok: false, error: why });
+      expect(sent).toHaveLength(1);
+    }
+  });
+
   test('a hire whose repos could not be listed is still created, with none', async () => {
     const t = setup('applied', { listRepos: async () => [] });
     expect(await createHire(t.deps, INPUT)).toEqual({ ok: true, hireId: uuid(9) });
