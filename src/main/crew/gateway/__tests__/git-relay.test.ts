@@ -21,7 +21,7 @@ function fakeGit(o: FakeOpts = {}) {
   const deps: GitDeps = {
     mirror: (h, r) => `/m/${h}/${r}.git`,
     clonesRoot: (h) => `/c/${h}`,
-    resolve: async (p) => (p.startsWith('/c/') ? p.replace(/\/+$/, '') : null),
+    resolve: async (p) => p.replace(/\/+$/, ''),
     exec: async (args, opts) => {
       calls.push({ args, token: opts?.token });
       const a = args.slice(SAFE_GIT.length);
@@ -145,6 +145,7 @@ describe('push', () => {
     expect((await push(fakeGit().deps, branchOwners(db), ctx(['origin', 'x'], '/elsewhere/acme/app'))).refusedWhy).toBe('Push from inside a clone made with gh repo clone.');
     expect((await push(fakeGit().deps, branchOwners(db), ctx(['origin', 'x'], `/c/${HIRE}/other/repo`))).refusedWhy).toBe("other/repo is not one of this hire's repos.");
     expect((await push(fakeGit().deps, branchOwners(db), ctx(['origin', 'x'], `/c/${HIRE}/acme`))).refusedWhy).toBe('Push from inside a clone made with gh repo clone.');
+    expect((await push(fakeGit().deps, branchOwners(db), ctx(['origin', 'x'], `/c/${HIRE}x/acme/app`))).refusedWhy).toBe('Push from inside a clone made with gh repo clone.');
   });
 
   test('without a write grant nothing is pushed', async () => {
