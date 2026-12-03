@@ -457,6 +457,9 @@ describe('GithubGateway', () => {
       expect((await t.gw.handle(run, { token: T, args: ['issue', 'list', '-R', 'software-development-llc/bodhi-x'] })).code).toBe(0);
       expect((await t.gw.handle(run, { token: T, args: ['issue', 'list', '-R', 'acme/app'] })).stderr).toBe("acme/app is not one of this hire's repos.\n");
       expect((await t.gw.handle(run, { token: T, args: ['issue', 'list'] })).stderr).toBe('Name the repo with -R.\n');
+      for (const dots of ['.', '..']) {
+        expect((await t.gw.handle(run, { token: T, args: ['issue', 'list', '-R', `software-development-llc/${dots}`] })).stderr).toBe(`software-development-llc/${dots} is not one of this hire's repos.\n`);
+      }
       expect(t.requests.map(([, , , repos]) => repos)).toEqual([['software-development-llc/bodhi-x']]);
     });
 

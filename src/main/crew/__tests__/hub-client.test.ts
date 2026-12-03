@@ -1170,19 +1170,14 @@ describe('HubClient features and products', () => {
     }
   });
 
-  test('a token request carries the run taint only to a Hub that advertised token-taint', () => {
-    const on = setup();
-    connect(on, { features: ['token-taint'] });
-    on.sock().hub(deliver(1, 1));
-    expect(on.client.sendTokenRequest(uuid(1), uuid(21), PERSON, ['o/r'])).toBe(true);
-    expect(on.client.sendTokenRequest(uuid(1), uuid(22), PERSON, ['o/r'], 'write', false)).toBe(true);
-    const sent = on.sock().sent.filter((f) => f.type === 'token_request');
+  test('every token request carries the run taint, tainted unless the caller says otherwise', () => {
+    const t = setup();
+    t.online();
+    t.sock().hub(deliver(1, 1));
+    expect(t.client.sendTokenRequest(uuid(1), uuid(21), PERSON, ['o/r'])).toBe(true);
+    expect(t.client.sendTokenRequest(uuid(1), uuid(22), PERSON, ['o/r'], 'write', false)).toBe(true);
+    const sent = t.sock().sent.filter((f) => f.type === 'token_request');
     expect(sent.map((f) => [f.access, f.tainted])).toEqual([[undefined, true], ['write', false]]);
-    const old = setup();
-    connect(old, {});
-    old.sock().hub(deliver(1, 1));
-    expect(old.client.sendTokenRequest(uuid(1), uuid(23), PERSON, ['o/r'], 'write', true)).toBe(true);
-    expect(old.sock().sent.find((f) => f.type === 'token_request')).not.toHaveProperty('tainted');
   });
 
   test('a send to a hire is queued only while the Hub takes them', () => {

@@ -63,7 +63,7 @@ describe('the copied protocol', () => {
       'challenge', 'welcome', 'deliver', 'ack', 'renew', 'refused', 'lease_revoke', 'error', 'change',
       'sync_page', 'edit_result', 'card_decision', 'usage', 'token', 'artifact',
     ]);
-    expect([...REFUSED_REASONS]).toEqual(['stale-epoch', 'not-home', 'unknown', 'wrong-hire', 'closed', 'scope', 'paused', 'malformed', 'rate-limited']);
+    expect([...REFUSED_REASONS]).toEqual(['stale-epoch', 'not-home', 'unknown', 'wrong-hire', 'closed', 'scope', 'paused', 'malformed', 'rate-limited', 'denied']);
     expect([...ERROR_REASONS]).toEqual(['protocol-version', 'bad-auth', 'pending', 'unlinked', 'auth-timeout', 'replaced']);
     expect([...LINK_ERRORS]).toEqual(['bad-request', 'bad-signature', 'clock-skew', 'replayed', 'already-linked']);
   });
@@ -217,6 +217,11 @@ describe('parseHubFrame', () => {
     expect(refused('x'.repeat(MAX_TEXT))).toBe(true);
     expect(refused('x'.repeat(MAX_TEXT + 1))).toBe(false);
     expect(refused(7)).toBe(false);
+  });
+
+  test("the Hub's refusal of a tainted write parses with its why", () => {
+    const frame = parseHubFrame(JSON.stringify({ type: 'refused', id: uuid(2), reason: 'denied', why: 'tainted' }));
+    expect(frame).toEqual({ ok: true, frame: { type: 'refused', id: uuid(2), reason: 'denied', why: 'tainted' } });
   });
 
   test('isUuidV4 takes lowercase v4 only', () => {

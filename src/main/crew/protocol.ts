@@ -1,4 +1,4 @@
-// Copied verbatim from bodhi-service-crew src/protocol.ts at 5b88b6275f6fe07f0c612eaa8e7a4552142689d4.
+// Copied verbatim from bodhi-service-crew src/protocol.ts at 3439e4c994842edbb674c2ac4f76a7222306b3fd.
 // The machine protocol between the Crew Hub and Bodhilander, which keeps a verbatim copy at
 // src/main/crew/protocol.ts. Frame changes are additive, new keys only, and never bump
 // PROTOCOL_VERSION: both sides compare it exactly, so a bump disconnects every older Bodhilander.
@@ -81,6 +81,7 @@ export const REFUSED_REASONS = [
   'paused',
   'malformed',
   'rate-limited',
+  'denied',
 ] as const;
 export type RefusedReason = (typeof REFUSED_REASONS)[number];
 
@@ -147,7 +148,7 @@ export const GITHUB_ACCESS = ['read', 'write'] as const;
 export type GithubAccess = (typeof GITHUB_ACCESS)[number];
 
 // What a Hub advertises on `challenge`; a machine echoes on `auth` the ones it understands.
-export const HUB_FEATURES = ['hire-send', 'token-taint'] as const;
+export const HUB_FEATURES = ['hire-send'] as const;
 export type HubFeature = (typeof HUB_FEATURES)[number];
 export const MAX_FEATURES = 16;
 
@@ -335,7 +336,7 @@ export type TokenRequestFrame = {
   repos: string[];
   // Absent means read. A write names one repo.
   access?: GithubAccess;
-  // The run has read untrusted content; sent only to a Hub that advertised token-taint.
+  // A write is minted only when this is present and false: a run that read untrusted content gets none.
   tainted?: boolean;
 };
 // Local audit shipped to the Hub. Event `hold` with detail.state reports an automatic hold or its release.

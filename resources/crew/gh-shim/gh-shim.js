@@ -18,6 +18,13 @@ function pushedRef(args) {
   return src === 'HEAD' ? 'HEAD' : `refs/heads/${src}`;
 }
 
+// A sandbox that denies reads in the drop folder can refuse the removal; a leftover never fails the push.
+function forget(file) {
+  try {
+    fs.rmSync(file, { force: true });
+  } catch {}
+}
+
 // Only what the mirror lacks goes in; a branch already there carries just its tip.
 function bundle(ref, excluding) {
   const name = `${crypto.randomBytes(16).toString('hex')}.bundle`;
@@ -27,7 +34,7 @@ function bundle(ref, excluding) {
   const made = spawnSync(realGit, ['bundle', 'create', '--quiet', '-', ref, '--not', ...excluding], { stdio: ['ignore', fd, 'pipe'] });
   fs.closeSync(fd);
   if (made.status === 0) return { name, file };
-  fs.rmSync(file, { force: true });
+  forget(file);
   return null;
 }
 
@@ -53,7 +60,7 @@ conn.setEncoding('utf8');
 const argv = process.argv.slice(2);
 const dropped = argv[0] === '--git' && argv[1] === 'push' ? pushBundle(argv.slice(2)) : null;
 const request = argv[0] === '--git' ? { token, git: argv.slice(1), cwd: process.cwd(), ...(dropped ? { bundle: dropped.name } : {}) } : { token, args: argv };
-const discard = () => dropped && fs.rmSync(dropped.file, { force: true });
+const discard = () => dropped && forget(dropped.file);
 process.on('exit', discard);
 conn.on('connect', () => conn.write(`${JSON.stringify(request)}\n`));
 conn.on('data', (chunk) => { buffered += chunk; });

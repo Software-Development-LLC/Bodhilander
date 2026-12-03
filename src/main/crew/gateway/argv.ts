@@ -8,7 +8,7 @@ export interface RepoScope {
   open: boolean;
 }
 
-const ORG_REPO = /^[a-z0-9-]{1,39}\/[a-z0-9_.-]{1,100}$/;
+const ORG_REPO = /^[a-z0-9-]{1,39}\/(?!\.{1,2}$)[a-z0-9_.-]{1,100}$/;
 
 export const scopeOf = (scope: readonly string[] | RepoScope): RepoScope => (Array.isArray(scope) ? { repos: scope as readonly string[], open: false } : (scope as RepoScope));
 
