@@ -105,7 +105,18 @@ export async function refreshMirror(deps: GitDeps, hireId: string, repo: string,
   const mirror = deps.mirror(hireId, repo);
   const exists = await inMirror(deps, mirror, ['rev-parse', '--is-bare-repository']);
   if (exists.code !== 0 || exists.stdout.trim() !== 'true') return git(deps, ['clone', '--bare', '--quiet', githubUrl(repo), mirror], token);
-  return inMirror(deps, mirror, ['fetch', '--quiet', '--prune', githubUrl(repo), '+refs/heads/*:refs/heads/*'], token);
+  const fetched = await inMirror(deps, mirror, ['fetch', '--quiet', '--prune', githubUrl(repo), '+refs/heads/*:refs/heads/*'], token);
+  return fetched.code === 0 ? followHead(deps, mirror, repo, token, fetched) : fetched;
+}
+
+const REMOTE_HEAD = /^ref: refs\/heads\/(\S+)\tHEAD$/m;
+
+/** Moves the mirror's HEAD to GitHub's default branch; a repo with no branches keeps the one it has. */
+async function followHead(deps: GitDeps, mirror: string, repo: string, token: string, fetched: GitResult): Promise<GitResult> {
+  const remote = await git(deps, ['ls-remote', '--symref', githubUrl(repo), 'HEAD'], token);
+  if (remote.code !== 0) return remote;
+  const head = REMOTE_HEAD.exec(remote.stdout)?.[1];
+  return head ? inMirror(deps, mirror, ['symbolic-ref', 'HEAD', `refs/heads/${head}`]) : fetched;
 }
 
 export async function branchSha(deps: GitDeps, mirror: string, branch: string): Promise<string | null> {

@@ -59,6 +59,13 @@ describe('WSL2 run settings', () => {
     expect(s.permissions.deny).toContain(`Read(/${H}/mirrors/**)`);
   });
 
+  test("a circle run's file tools and Bash never read the owner's clones", () => {
+    const s = buildWslRunSettings(input({ scope: 'circle' }));
+    expect(s.sandbox.filesystem.denyRead).toContain(`${H}/repos`);
+    expect(s.permissions.deny).toContain(`Read(/${H}/repos/**)`);
+    expect(buildWslRunSettings(input({ scope: 'owner' })).permissions.deny).not.toContain(`Read(/${H}/repos/**)`);
+  });
+
   test('the TMPDIR is writable and never under a denyRead', () => {
     const fs = buildWslRunSettings(input()).sandbox.filesystem;
     expect(fs.allowWrite).toContain('/tmp/crt-1000/0123456789abcdef0123456789abcdef');

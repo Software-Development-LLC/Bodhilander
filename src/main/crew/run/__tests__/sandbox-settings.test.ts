@@ -110,6 +110,13 @@ describe('reads denied by default on macOS', () => {
     expect(buildRunSettings(input('owner')).sandbox.filesystem.denyRead).not.toContain(paths.mirrors);
   });
 
+  test("a circle run's file tools and Bash never read the owner's clones", () => {
+    const s = buildRunSettings(input('circle'));
+    expect(s.sandbox.filesystem.denyRead).toContain(paths.repos);
+    expect(s.permissions.deny).toContain(`Read(/${paths.repos}/**)`);
+    expect(buildRunSettings(input('owner')).permissions.deny).not.toContain(`Read(/${paths.repos}/**)`);
+  });
+
   test('the app bundle and claude are re-opened only where a default deny covers them', () => {
     const s = buildRunSettings({ ...input('owner'), reopen: ['/Applications/Bodhilander.app', '/Users/b/.local/share/claude/versions', '/Volumes/Dev/Bodhilander/resources/crew/gh-shim'] });
     expect(s.sandbox.filesystem.allowRead).toEqual(expect.arrayContaining(['/Users/b/.local/share/claude/versions', '/Volumes/Dev/Bodhilander/resources/crew/gh-shim']));

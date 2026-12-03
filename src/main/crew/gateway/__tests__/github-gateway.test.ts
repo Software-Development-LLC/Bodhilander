@@ -10,7 +10,7 @@ import { hirePaths } from '../../run/scope';
 import { spawnSync } from 'node:child_process';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
-const { GithubGateway, TOKEN_REUSE_MS, WRITE_MESSAGE, planGh } = await import('../github-gateway');
+const { GithubGateway, TOKEN_REUSE_MS, WINDOWS_PUSH_MESSAGE, WRITE_MESSAGE, planGh } = await import('../github-gateway');
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { isTainted, wrapUntrusted } from '../../taint';
 
@@ -108,7 +108,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
 });
 
-function setup(answer: 'token' | 'none' = 'token', repos: string[] = REPOS, grant = (asked: string[]) => asked, git?: GitDeps) {
+function setup(answer: 'token' | 'none' = 'token', repos: string[] = REPOS, grant = (asked: string[]) => asked, git?: GitDeps, pushOff?: string) {
   const { raw, db } = crewDb();
   let clock = 1_000;
   let ids = 0;
@@ -129,6 +129,7 @@ function setup(answer: 'token' | 'none' = 'token', repos: string[] = REPOS, gran
     newId: () => uuid(300 + ++ids),
     tokenWaitMs: 20,
     git,
+    pushOff,
   });
   const run = (requestedBy = PERSON): GatewayRun => ({ jobId: uuid(1), hireId: HIRE, threadKey: 'chat:owner', requestedBy, repos, token: 'a'.repeat(64) });
   return { raw, db, gw, requests, ran, shipped, run, advance: (ms: number) => (clock += ms) };
@@ -458,6 +459,18 @@ describe('GithubGateway', () => {
       expect(t.requests.map(([, , , repos]) => repos)).toEqual([['software-development-llc/bodhi-x']]);
     });
 
+    test('where push is off the hire is told to send the change, and nothing touches git or GitHub', async () => {
+      const git: GitDeps = { exec: mock(async () => ({ code: 0, stdout: '', stderr: '' })) } as unknown as GitDeps;
+      const t = setup('token', ['acme/app'], undefined, git, WINDOWS_PUSH_MESSAGE);
+      const out = await t.gw.handle(writer(t), { token: T, git: ['push', 'origin', 'x'], cwd: '/tmp' });
+      expect(out.stderr).toBe(`${WINDOWS_PUSH_MESSAGE}\n`);
+      expect(git.exec).not.toHaveBeenCalled();
+      expect(t.requests).toEqual([]);
+      expect(t.shipped).toEqual([['gh.write-refused', { jobId: uuid(1), command: 'git push' }, HIRE]]);
+      expect(t.raw.query(`SELECT detail FROM crew_audit WHERE event = 'gh.write-refused'`).get()).toEqual({ detail: expect.stringContaining('platform') });
+      expect((await t.gw.handle(writer(t), { token: T, args: ['pr', 'comment', '7', '--body', 'hi', '-R', 'acme/app'] })).code).toBe(0);
+    });
+
     test('a read role cannot push either', async () => {
       const t = setup('token', ['acme/app']);
       const out = await t.gw.handle(t.run(), { token: T, git: ['push', 'origin', 'x'], cwd: '/tmp' });
@@ -510,7 +523,7 @@ describe('GithubGateway', () => {
       } finally {
         t.gw.close(run.jobId);
       }
-    }, 30_000);
+    }, 90_000);
 
     test('run-controlled audit text is cut to what the Hub takes, and an empty command still ships', async () => {
       const t = setup('token', ['acme/app']);

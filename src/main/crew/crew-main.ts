@@ -17,7 +17,7 @@ import { CrewSignIn, type Reminder } from './crew-token';
 import { startCrewRuntime, type CrewRuntime } from './crew-runtime';
 import { hostGit } from './gateway/git-exec';
 import { wslGit } from './gateway/wsl-git';
-import { GithubGateway, runGh, type GatewayRun } from './gateway/github-gateway';
+import { GithubGateway, runGh, WINDOWS_PUSH_MESSAGE, type GatewayRun } from './gateway/github-gateway';
 import { handbookFor, pinnedSkills, restoreSkills, roleFetchHosts } from './handbook';
 import { Holds, hireTimeZone } from './holds';
 import { MACHINE_ID_PREF, type HubClient } from './hub-client';
@@ -34,7 +34,7 @@ import { hireAccountRef, prepareRun, type PrepareDeps } from './run/prepare';
 import { sendFileAccess } from './run/sandbox-settings';
 import { hirePaths } from './run/scope';
 import { httpsTransport } from './tools/web-fetch';
-import { RunServiceManager, ServicesNotReady } from './run/services';
+import { RunServiceManager, runGit, ServicesNotReady } from './run/services';
 import { reapLeftoverRuns, systemReap } from './run/reap';
 import { socketRoot, sweepRunDirs } from './run/sockets';
 import { RunSlots } from './run/slots';
@@ -136,6 +136,7 @@ function ensureServices(): RunServiceManager {
     requestToken: (jobId, id, requestedBy, repos, access) => runtimeHub?.sendTokenRequest(jobId, id, requestedBy, repos, access) ?? false,
     run: runGh(ghPath()),
     git: process.platform === 'win32' ? wslGit(realWslExec()) : hostGit(app.getPath('userData')),
+    pushOff: process.platform === 'win32' ? WINDOWS_PUSH_MESSAGE : undefined,
     sendAudit: (event, detail, hireId) => {
       runtimeHub?.sendAudit(event, detail, hireId);
     },
@@ -152,6 +153,7 @@ function ensureServices(): RunServiceManager {
     uid,
     execPath: process.execPath,
     ...crewResourcePaths(),
+    realGit: runGit(process.env.PATH, [crewResourcePaths().shimDir, os.homedir()]),
   });
   return services;
 }

@@ -23,6 +23,7 @@ export const TOKEN_REUSE_MS = 5 * 60_000;
 export const TOKEN_WAIT_MS = 20_000;
 export const MAX_OUTPUT_BYTES = 5 * 1024 * 1024;
 export const WRITE_MESSAGE = "This hire's role reads GitHub only. This command was not run.";
+export const WINDOWS_PUSH_MESSAGE = "Pushing from Windows isn't ready yet. Send your owner the change: the issue, the files, the diff, and what you tested.";
 export { MAX_TOKEN_REPOS };
 
 const READS: Record<string, readonly string[]> = {
@@ -181,6 +182,8 @@ export interface GatewayDeps {
   /** Ships an audit event to the Hub. */
   sendAudit?(event: string, detail: Record<string, unknown>, hireId: string): void;
   git?: GitDeps;
+  /** Set where git push is not offered: the hire is told this instead. */
+  pushOff?: string;
   now?(): number;
   newId?(): string;
   tokenWaitMs?: number;
@@ -394,6 +397,10 @@ export class GithubGateway {
     if (sub === 'push' && run.access !== 'write') {
       this.audit(run, 'gh.write-refused', { command: 'git push', reason: 'role' });
       return refusedResult(WRITE_MESSAGE);
+    }
+    if (sub === 'push' && this.deps.pushOff) {
+      this.audit(run, 'gh.write-refused', { command: 'git push', reason: 'platform' });
+      return refusedResult(this.deps.pushOff);
     }
     if (!git) return refusedResult(`git ${sub} is not set up on this machine.`);
     const scope = runScope(run);

@@ -18,6 +18,8 @@ interface FakeOpts {
   take?: { refused: string };
   existing?: string | null;
   deflt?: string;
+  /** GitHub's default branch as ls-remote reports it; null makes ls-remote fail. */
+  remoteHead?: string | null;
   pushCode?: number;
   pushErr?: string;
 }
@@ -27,6 +29,7 @@ function fakeGit(o: FakeOpts = {}) {
   const resolved: string[] = [];
   const taken: string[] = [];
   let released = 0;
+  let head = o.deflt ?? 'trunk';
   const deps: GitDeps = {
     mirror: (h, r) => `/m/${h}/${r}.git`,
     clonesRoot: (h) => `/c/${h}`,
@@ -45,7 +48,12 @@ function fakeGit(o: FakeOpts = {}) {
         return ok(want);
       }
       if (a.includes('verify') && a.includes('bundle')) return { code: o.applies === false ? 1 : 0, stdout: '', stderr: '' };
-      if (a.includes('symbolic-ref')) return ok(`${o.deflt ?? 'trunk'}\n`);
+      if (a.includes('ls-remote')) {
+        if (o.remoteHead === null) return { code: 128, stdout: '', stderr: 'fatal: unreachable' };
+        return ok(o.remoteHead === undefined ? '' : `ref: refs/heads/${o.remoteHead}\tHEAD\nabc\tHEAD\n`);
+      }
+      if (a.includes('symbolic-ref') && a.includes('--short')) return ok(`${head}\n`);
+      if (a.includes('symbolic-ref')) return ((head = a.at(-1)!.replace('refs/heads/', '')), ok());
       if (a.includes('--verify')) return o.existing ? ok(`${o.existing}\n`) : { code: 1, stdout: '', stderr: '' };
       if (a.includes('push')) return { code: o.pushCode ?? 0, stdout: '', stderr: o.pushErr ?? '' };
       return ok();
@@ -246,6 +254,22 @@ describe('push', () => {
     const { db } = crewDb();
     const out = await push(fakeGit({ deflt: 'trunk' }).deps, branchOwners(db), ctx(['origin', 'HEAD:trunk']));
     expect(out.refusedWhy).toBe('Hires never push to trunk; push a branch and open a PR.');
+  });
+
+  test('a default branch changed on GitHub after the mirror was cloned is protected', async () => {
+    const { db } = crewDb();
+    const { deps, calls } = fakeGit({ deflt: 'trunk', remoteHead: 'stable' });
+    const out = await push(deps, branchOwners(db), ctx(['origin', 'HEAD:stable']));
+    expect(out.refusedWhy).toBe('Hires never push to stable; push a branch and open a PR.');
+    expect(calls.find((c) => c.args.includes('ls-remote'))?.token).toBe('ghs_READ');
+  });
+
+  test('when GitHub cannot say its default branch, the push is not made', async () => {
+    const { db } = crewDb();
+    const { deps, calls } = fakeGit({ remoteHead: null });
+    const out = await push(deps, branchOwners(db), ctx(['origin', 'feat/x']));
+    expect(out.refusedWhy).toBe('Could not fetch acme/app from GitHub.');
+    expect(calls.some((c) => c.args.includes('push'))).toBe(false);
   });
 
   test('a clone outside the hire, or of a repo out of scope, is refused', async () => {

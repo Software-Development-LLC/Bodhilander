@@ -138,7 +138,7 @@ export function buildRunSettings(input: SandboxInput): RunSettings {
   const allowRead = macAllowRead(input);
   const clash = named.find((d) => allowRead.some((a) => isUnder(d, a)));
   if (clash) throw new Error(`a named deny sits under a re-opened path: ${clash}`);
-  const ownerOnly = scope === 'circle' ? [paths.mirrors] : [];
+  const ownerOnly = scope === 'circle' ? [paths.mirrors, paths.repos] : [];
   const denyRead = [...new Set([...MAC_DEFAULT_DENY, ...named, paths.run, paths.drop, ...ownerOnly])];
   const crewDir = path.join(input.userData, 'crew');
   const otherHires = input.crewEntries.map((n) => path.join(crewDir, n)).filter((p) => p !== paths.root);
@@ -267,7 +267,7 @@ export function buildWslRunSettings(input: WslSandboxInput): WslRunSettings {
   const denyRead = [
     WSL_HOME_ROOT, '/mnt', ...WSL_HIDDEN, WSL_PROC_ENVIRON, sockRoot,
     '/tmp/cc-socks', `/tmp/cc-socks-${input.uid}`, posix.join(input.tmpDir, 'cc-socks'),
-    ...accounts, ...(input.scope === 'circle' ? [paths.owner, paths.mirrors, ...input.clones] : []),
+    ...accounts, ...(input.scope === 'circle' ? [paths.owner, paths.mirrors, paths.repos, ...input.clones] : []),
   ];
   for (const d of denyRead) if (isUnder(input.tmpDir, d)) throw new Error(`the run's TMPDIR sits under a denyRead: ${d}`);
   const drop = input.scope === 'circle' ? [] : [paths.drop];
@@ -275,7 +275,7 @@ export function buildWslRunSettings(input: WslSandboxInput): WslRunSettings {
   const allowRead = [...scoped, ...drop, paths.skills, paths.shell, paths.ghConfig, paths.git, ...mirrors, WSL_NODE_DIR, WSL_BIN_DIR, input.runDir];
   const steering = [paths.root, paths.owner, paths.circle].flatMap((d) => [posix.join(d, '.claude'), posix.join(d, 'CLAUDE.md')]).concat(paths.skills, paths.run, paths.shell, paths.ghConfig, paths.git, paths.mirrors);
   const denyWrite = [...new Set(['/mnt', '/run/WSL', '/init', WSL_NODE_DIR, WSL_BIN_DIR, sockRoot, ...accounts, ...steering])];
-  const fileDenies = [...new Set([...wslLevelDenies(paths.root, input.levels), '/mnt', ...WSL_HIDDEN, sockRoot, ...accounts, ...(input.scope === 'circle' ? [paths.owner, paths.mirrors] : []), paths.run, paths.drop])];
+  const fileDenies = [...new Set([...wslLevelDenies(paths.root, input.levels), '/mnt', ...WSL_HIDDEN, sockRoot, ...accounts, ...(input.scope === 'circle' ? [paths.owner, paths.mirrors, paths.repos] : []), paths.run, paths.drop])];
   return {
     autoMemoryEnabled: false,
     permissions: {
