@@ -542,6 +542,12 @@ const Terminal: React.FC<TerminalProps> = ({ sessionId, cwd, launchClaude = true
       // BDHLNDR-13: xterm.js defaults to 1000 lines, which fills up quickly
       // during Claude Code sessions. 10k lines ≈ 2MB/terminal — negligible.
       scrollback: 10000,
+      linkHandler: {
+        // xterm activates links on any button; right-click is the context menu.
+        activate: (event, uri) => {
+          if (event.button === 0) window.electronAPI.openExternal(uri);
+        },
+      },
     });
 
     const fitAddon = new FitAddon();
