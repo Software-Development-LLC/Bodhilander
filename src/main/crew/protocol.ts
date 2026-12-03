@@ -335,6 +335,8 @@ export type TokenRequestFrame = {
   repos: string[];
   // Absent means read. A write names one repo.
   access?: GithubAccess;
+  // The run has read untrusted content; the Hub grants no write then.
+  tainted: boolean;
 };
 // Local audit shipped to the Hub. Event `hold` with detail.state reports an automatic hold or its release.
 export type AuditFrame = {
@@ -575,7 +577,7 @@ const SPECS: Record<MachineFrameType, Spec> = {
     deleted: [bool],
   },
   routine_fired: { type: [bool], id: [uuid], ...hireFrame, routineId: [uuid], dueAt: [int], startedAt: [int] },
-  token_request: { type: [bool], id: [uuid], ...hireFrame, requestedBy: [uuid], repos: [list(repo, MAX_TOKEN_REPOS)], access: [oneOf(GITHUB_ACCESS), OPT] },
+  token_request: { type: [bool], id: [uuid], ...hireFrame, requestedBy: [uuid], repos: [list(repo, MAX_TOKEN_REPOS)], access: [oneOf(GITHUB_ACCESS), OPT], tainted: [bool] },
   audit: { type: [bool], id: [uuid], hireId: [uuid, OPT], epoch: [int, OPT], event: [nonEmpty(64)], at: [int], detail: [record] },
   unlink: { type: [bool], id: [uuid], machineId: [uuid] },
   artifact_request: { type: [bool], id: [uuid], name: [nonEmpty(200)] },

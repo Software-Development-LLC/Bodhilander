@@ -821,10 +821,10 @@ export class HubClient extends EventEmitter {
    * Ask for a read token for a job's requester; the answer arrives as a `token` or `refused` event with this id.
    * Sent only on an open connection and never queued: nobody is waiting for a token minted after a reconnect.
    */
-  sendTokenRequest(jobId: string, id: string, requestedBy: string, repos: string[], access: GithubAccess = 'read'): boolean {
+  sendTokenRequest(jobId: string, id: string, requestedBy: string, repos: string[], access: GithubAccess = 'read', tainted = true): boolean {
     const stamp = this.fence.stampFor(jobId);
     if (!stamp || this.phase !== 'open') return false;
-    const frame: TokenRequestFrame = { type: 'token_request', id, hireId: stamp.hireId, epoch: stamp.epoch, requestedBy, repos, ...(access === 'write' ? { access } : {}) };
+    const frame: TokenRequestFrame = { type: 'token_request', id, hireId: stamp.hireId, epoch: stamp.epoch, requestedBy, repos, ...(access === 'write' ? { access } : {}), tainted };
     this.send(frame);
     return true;
   }

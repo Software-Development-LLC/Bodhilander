@@ -133,7 +133,7 @@ function ensureServices(): RunServiceManager {
   host ??= new McpHost(db, hostSocketPath(app.getPath('userData')));
   gateway ??= new GithubGateway({
     db,
-    requestToken: (jobId, id, requestedBy, repos, access) => runtimeHub?.sendTokenRequest(jobId, id, requestedBy, repos, access) ?? false,
+    requestToken: (jobId, id, requestedBy, repos, access, tainted) => runtimeHub?.sendTokenRequest(jobId, id, requestedBy, repos, access, tainted) ?? false,
     run: runGh(ghPath()),
     git: process.platform === 'win32' ? wslGit(realWslExec()) : hostGit(app.getPath('userData')),
     pushOff: process.platform === 'win32' ? WINDOWS_PUSH_MESSAGE : undefined,
@@ -326,7 +326,7 @@ function attach(hub: HubClient): CrewRuntime {
     home: crewHomeDeps(hub, signIn),
   });
   const onToken = (frame: TokenFrame) => gateway?.onToken(frame);
-  const onRefused = (frame: RefusedFrame) => gateway?.onRefused(frame.id);
+  const onRefused = (frame: RefusedFrame) => gateway?.onRefused(frame.id, frame.why);
   hub.on('token', onToken);
   hub.on('refused', onRefused);
   detachHub = () => {

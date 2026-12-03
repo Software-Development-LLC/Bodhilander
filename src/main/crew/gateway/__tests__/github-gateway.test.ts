@@ -10,7 +10,7 @@ import { hirePaths } from '../../run/scope';
 import { spawnSync } from 'node:child_process';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
-const { GithubGateway, TOKEN_REUSE_MS, WINDOWS_PUSH_MESSAGE, WRITE_MESSAGE, planGh } = await import('../github-gateway');
+const { GithubGateway, TAINTED_WRITE_MESSAGE, TOKEN_REUSE_MS, WINDOWS_PUSH_MESSAGE, WRITE_MESSAGE, planGh } = await import('../github-gateway');
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { isTainted, wrapUntrusted } from '../../taint';
 
@@ -112,15 +112,16 @@ function setup(answer: 'token' | 'none' = 'token', repos: string[] = REPOS, gran
   const { raw, db } = crewDb();
   let clock = 1_000;
   let ids = 0;
-  const requests: [string, string, string, string[], string][] = [];
+  const requests: [string, string, string, string[], string, boolean][] = [];
   const ran: [string[], Record<string, string>][] = [];
   const shipped: [string, Record<string, unknown>, string][] = [];
   const gw: GithubGateway = new GithubGateway({
     db,
-    requestToken: (jobId, id, requestedBy, repos, access) => {
-      requests.push([jobId, id, requestedBy, repos, access]);
+    requestToken: (jobId, id, requestedBy, repos, access, tainted) => {
+      requests.push([jobId, id, requestedBy, repos, access, tainted]);
       const n = requests.length;
-      if (answer === 'token') queueMicrotask(() => gw.onToken({ type: 'token', id, token: `tok-${n}`, expiresAt: 0, repos: grant(repos), ...(access === 'write' ? { access } : {}) }));
+      if (answer === 'token' && access === 'write' && tainted) queueMicrotask(() => gw.onRefused(id, 'tainted'));
+      else if (answer === 'token') queueMicrotask(() => gw.onToken({ type: 'token', id, token: `tok-${n}`, expiresAt: 0, repos: grant(repos), ...(access === 'write' ? { access } : {}) }));
       return true;
     },
     sendAudit: (event, detail, hireId) => shipped.push([event, detail, hireId]),
@@ -423,7 +424,7 @@ describe('GithubGateway', () => {
 
     test('a read token is never used for a write, and a write token is never reused across jobs', async () => {
       const t = setup('token', ['acme/app']);
-      await t.gw.handle(writer(t), { token: T, args: ['issue', 'list'] });
+      await t.gw.handle(writer(t, { threadKey: 'chat:other' }), { token: T, args: ['issue', 'list'] });
       await t.gw.handle(writer(t), { token: T, args: ['issue', 'close', '7'] });
       await t.gw.handle(writer(t), { token: T, args: ['issue', 'close', '8'] });
       await t.gw.handle(writer(t, { jobId: uuid(2) }), { token: T, args: ['issue', 'close', '9'] });
@@ -469,6 +470,32 @@ describe('GithubGateway', () => {
       expect(t.shipped).toEqual([['gh.write-refused', { jobId: uuid(1), command: 'git push' }, HIRE]]);
       expect(t.raw.query(`SELECT detail FROM crew_audit WHERE event = 'gh.write-refused'`).get()).toEqual({ detail: expect.stringContaining('platform') });
       expect((await t.gw.handle(writer(t), { token: T, args: ['pr', 'comment', '7', '--body', 'hi', '-R', 'acme/app'] })).code).toBe(0);
+    });
+
+    test('every token request says whether the run has read outside content', async () => {
+      const t = setup('token', ['acme/app']);
+      await t.gw.handle(writer(t), { token: T, args: ['issue', 'list', '-R', 'acme/app'] });
+      t.advance(TOKEN_REUSE_MS);
+      await t.gw.handle(writer(t), { token: T, args: ['issue', 'list', '-R', 'acme/app'] });
+      expect(t.requests.map(([, , , , access, tainted]) => [access, tainted])).toEqual([['read', false], ['read', true]]);
+    });
+
+    test('a write the Hub refuses because the run read outside content tells the hire to send the change', async () => {
+      const t = setup('token', ['acme/app']);
+      await t.gw.handle(writer(t), { token: T, args: ['issue', 'list', '-R', 'acme/app'] });
+      const out = await t.gw.handle(writer(t), { token: T, args: ['pr', 'comment', '7', '--body', 'hi'] });
+      expect(out.stderr).toBe(`${TAINTED_WRITE_MESSAGE}\n`);
+      expect(t.requests.at(-1)?.slice(4)).toEqual(['write', true]);
+      expect(t.ran).toHaveLength(1);
+      expect(t.raw.query(`SELECT detail FROM crew_audit WHERE event = 'gh.write-refused'`).get()).toEqual({ detail: expect.stringContaining('tainted') });
+    });
+
+    test('a write refused for another reason keeps the plain message', async () => {
+      const t = setup('token', ['acme/app']);
+      const run = writer(t);
+      const pending = t.gw.grantFor(run, ['acme/app'], 'write');
+      t.gw.onRefused(t.requests[0][1], 'rate-limited');
+      expect(await pending).toEqual({ refused: 'rate-limited' });
     });
 
     test('a read role cannot push either', async () => {

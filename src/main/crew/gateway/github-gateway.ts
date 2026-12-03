@@ -14,7 +14,7 @@ import log from 'electron-log';
 import { writeAudit } from '../audit';
 import { GH_WRITE_DETAIL_KEYS, GH_WRITE_DETAIL_MAX, MAX_TOKEN_REPOS, type GithubAccess, type TokenFrame } from '../protocol';
 import { tokenMatches } from '../run/sockets';
-import { markTainted, wrapUntrusted } from '../taint';
+import { isTainted, markTainted, wrapUntrusted } from '../taint';
 import { argumentRepo, defaultRepo, endpointRepo, flagName, flagValues, inScope, positionals, REPO_FLAGS, scopeOf, targetsOf, type RepoScope } from './argv';
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
 import { planWrite } from './write-plan';
@@ -23,6 +23,7 @@ export const TOKEN_REUSE_MS = 5 * 60_000;
 export const TOKEN_WAIT_MS = 20_000;
 export const MAX_OUTPUT_BYTES = 5 * 1024 * 1024;
 export const WRITE_MESSAGE = "This hire's role reads GitHub only. This command was not run.";
+export const TAINTED_WRITE_MESSAGE = "This run read outside content, so it can't write to GitHub. Send your owner the change instead: the issue, the files, the diff, and what you tested.";
 export const WINDOWS_PUSH_MESSAGE = "Pushing from Windows isn't ready yet. Send your owner the change: the issue, the files, the diff, and what you tested.";
 export { MAX_TOKEN_REPOS };
 
@@ -177,7 +178,7 @@ export interface GhResult {
 
 export interface GatewayDeps {
   db: Database.Database;
-  requestToken(jobId: string, id: string, requestedBy: string, repos: string[], access: GithubAccess): boolean;
+  requestToken(jobId: string, id: string, requestedBy: string, repos: string[], access: GithubAccess, tainted: boolean): boolean;
   run(args: string[], env: Record<string, string>): Promise<GhResult>;
   /** Ships an audit event to the Hub. */
   sendAudit?(event: string, detail: Record<string, unknown>, hireId: string): void;
@@ -202,8 +203,10 @@ export interface Grant {
   access: GithubAccess;
 }
 
+type Refusal = { refused: string };
+
 interface Pending {
-  resolve(grant: Grant | null): void;
+  resolve(grant: Grant | Refusal | null): void;
   timer: NodeJS.Timeout;
 }
 
@@ -244,34 +247,35 @@ export class GithubGateway {
     pending.resolve({ token: frame.token, repos: frame.repos.map((r) => r.toLowerCase()), access: frame.access ?? 'read' });
   }
 
-  onRefused(id: string): void {
+  onRefused(id: string, why?: string): void {
     const pending = this.pending.get(id);
     if (!pending) return;
     this.pending.delete(id);
     clearTimeout(pending.timer);
-    pending.resolve(null);
+    pending.resolve(why ? { refused: why } : null);
   }
 
   async tokenFor(run: GatewayRun, repos: string[] = run.repos, access: GithubAccess = 'read'): Promise<string | null> {
-    return (await this.grantFor(run, repos, access))?.token ?? null;
+    const grant = await this.grantFor(run, repos, access);
+    return grant && 'token' in grant ? grant.token : null;
   }
 
   /** The Hub may grant fewer repos than asked; the token is kept under the ones it covers. */
-  async grantFor(run: GatewayRun, repos: string[], access: GithubAccess): Promise<Grant | null> {
+  async grantFor(run: GatewayRun, repos: string[], access: GithubAccess): Promise<Grant | Refusal | null> {
     const key = this.key(run, repos, access);
     const cached = this.cache.get(key);
     if (cached && this.now() - cached.mintedAt < TOKEN_REUSE_MS) return { token: cached.token, repos: cached.repos, access: cached.access };
     this.cache.delete(key);
     const id = this.newId();
-    const grant = await new Promise<Grant | null>((resolve) => {
+    const grant = await new Promise<Grant | Refusal | null>((resolve) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         resolve(null);
       }, this.deps.tokenWaitMs ?? TOKEN_WAIT_MS);
       this.pending.set(id, { resolve, timer });
-      if (!this.deps.requestToken(run.jobId, id, run.requestedBy, repos, access)) this.onRefused(id);
+      if (!this.deps.requestToken(run.jobId, id, run.requestedBy, repos, access, isTainted(this.deps.db, run.hireId, run.threadKey))) this.onRefused(id);
     });
-    if (grant === null) return null;
+    if (grant === null || 'refused' in grant) return grant;
     if (grant.access !== access) return null;
     const asked = new Set(repos.map((r) => r.toLowerCase()));
     const entry: Cached = { token: grant.token, mintedAt: this.now(), repos: grant.repos.filter((r) => asked.has(r)), access };
@@ -283,7 +287,14 @@ export class GithubGateway {
   /** A token for exactly one repo at `access`, or null. */
   private async repoToken(run: GatewayRun, repo: string, access: GithubAccess): Promise<string | null> {
     const grant = await this.grantFor(run, [repo], access);
-    return grant?.repos.includes(repo.toLowerCase()) ? grant.token : null;
+    return grant && 'token' in grant && grant.repos.includes(repo.toLowerCase()) ? grant.token : null;
+  }
+
+  /** A write token for one repo, or what to tell the hire instead. */
+  private async writeToken(run: GatewayRun, repo: string): Promise<string | { why: string }> {
+    const grant = await this.grantFor(run, [repo], 'write');
+    if (grant && 'refused' in grant && grant.refused === 'tainted') return { why: TAINTED_WRITE_MESSAGE };
+    return grant && 'token' in grant && grant.repos.includes(repo.toLowerCase()) ? grant.token : { why: `No GitHub write access for ${repo} right now.` };
   }
 
   private audit(run: GatewayRun, event: 'gh.write' | 'gh.write-refused', detail: Record<string, unknown>): void {
@@ -331,7 +342,7 @@ export class GithubGateway {
     const targets = targetsOf(plan.args);
     if (targets.length === 0 || targets.length > MAX_TOKEN_REPOS) return refusedResult(`Name up to ${MAX_TOKEN_REPOS} repos.`);
     const grant = await this.grantFor(run, targets, 'read');
-    if (grant === null) return refusedResult('No GitHub read access for this request right now.');
+    if (grant === null || 'refused' in grant) return refusedResult('No GitHub read access for this request right now.');
     const granted = grantedPlan(args, plan, targets, grant.repos);
     if (granted.kind !== 'read') return refusedResult(granted.why);
     return this.untrusted(run, await this.runGh(granted.args, grant.token));
@@ -349,10 +360,10 @@ export class GithubGateway {
       return refusedResult(plan.why);
     }
     const detail = { repo: plan.repo, command: plan.command, ...(plan.pr === undefined ? {} : { pr: plan.pr }) };
-    const token = await this.repoToken(run, plan.repo, 'write');
-    if (token === null) {
-      this.audit(run, 'gh.write-refused', { ...detail, reason: 'no write grant' });
-      return refusedResult(`No GitHub write access for ${plan.repo} right now.`);
+    const token = await this.writeToken(run, plan.repo);
+    if (typeof token !== 'string') {
+      this.audit(run, 'gh.write-refused', { ...detail, reason: token.why === TAINTED_WRITE_MESSAGE ? 'tainted' : 'no write grant' });
+      return refusedResult(token.why);
     }
     const result = await this.runGh(plan.args, token);
     this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });
@@ -405,7 +416,7 @@ export class GithubGateway {
     if (!git) return refusedResult(`git ${sub} is not set up on this machine.`);
     const scope = runScope(run);
     if (sub === 'push') {
-      const out = await this.inTurn(run.hireId, () => push(git, branchOwners(this.deps.db), { hireId: run.hireId, scope, cwd, args: args.slice(1), bundle, token: (repo, access) => this.repoToken(run, repo, access) }));
+      const out = await this.inTurn(run.hireId, () => push(git, branchOwners(this.deps.db), { hireId: run.hireId, scope, cwd, args: args.slice(1), bundle, token: (repo) => this.repoToken(run, repo, 'read'), writeToken: (repo) => this.writeToken(run, repo) }));
       const detail = { command: 'git push', ...(out.repo ? { repo: out.repo } : {}), ...(out.branch ? { branch: out.branch } : {}) };
       this.audit(run, out.code === 0 ? 'gh.write' : 'gh.write-refused', out.code === 0 ? detail : { ...detail, reason: out.refusedWhy ?? `git exit ${out.code}` });
       if (out.refusedWhy) return refusedResult(out.refusedWhy);

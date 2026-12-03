@@ -999,6 +999,9 @@ describe('HubClient cards and tokens', () => {
     expect(t.client.sendTokenRequest(uuid(1), uuid(21), PERSON, ['o/r'])).toBe(true);
     const sent = t.sock().sent.filter((f) => f.type === 'card_raise' || f.type === 'token_request');
     expect(sent.map((f) => [f.type, f.hireId, f.epoch])).toEqual([['card_raise', HIRE, 1], ['token_request', HIRE, 1]]);
+    expect(sent.at(-1)).toMatchObject({ tainted: true });
+    expect(t.client.sendTokenRequest(uuid(1), uuid(23), PERSON, ['o/r'], 'write', false)).toBe(true);
+    expect(t.sock().sent.at(-1)).toMatchObject({ type: 'token_request', access: 'write', tainted: false });
     expect(t.client.sendCard(uuid(99), { id: uuid(22), kind: 'permission', tainted: false, payload: { tool: 'Bash', summary: 's' } })).toBe(false);
   });
 

@@ -144,7 +144,9 @@ export interface PushContext {
   args: string[];
   /** The file name the run's git gave its bundle in the drop folder. */
   bundle?: string;
-  token(repo: string, access: 'read' | 'write'): Promise<string | null>;
+  token(repo: string): Promise<string | null>;
+  /** A write token, or what to tell the hire instead. */
+  writeToken(repo: string): Promise<string | { why: string }>;
 }
 
 export type PushOutcome = GitResult & { repo?: string; branch?: string; refusedWhy?: string };
@@ -174,7 +176,7 @@ async function pushBundle(deps: GitDeps, owners: BranchOwners, ctx: PushContext,
   if (!clone) return fail('Push from inside a clone made with gh repo clone.');
   const { repo } = clone;
   if (!inScope(ctx.scope, repo)) return fail(`${repo} is not one of this hire's repos.`, repo);
-  const read = await ctx.token(repo, 'read');
+  const read = await ctx.token(repo);
   if (!read) return fail(`No GitHub read access for ${repo} right now.`, repo, plan.dst);
   const mirror = deps.mirror(ctx.hireId, repo);
   const fresh = await refreshMirror(deps, ctx.hireId, repo, read);
@@ -205,8 +207,8 @@ async function pushVia(
   const { repo, mirror, existing, outgoing, read } = p;
   const taken = await inMirror(deps, mirror, ['fetch', '--quiet', '--no-tags', p.bundle, `+${p.ref}:${outgoing}`]);
   if (taken.code !== 0) return fail(`Could not read ${p.src} from the push.`, repo, p.dst);
-  const write = await ctx.token(repo, 'write');
-  if (!write) return fail(`No GitHub write access for ${repo} right now.`, repo, p.dst);
+  const write = await ctx.writeToken(repo);
+  if (typeof write !== 'string') return fail(write.why, repo, p.dst);
   const lease = p.lease && existing !== null ? [`--force-with-lease=refs/heads/${p.dst}:${existing}`] : [];
   const pushed = await inMirror(deps, mirror, ['push', ...lease, githubUrl(repo), `${outgoing}:refs/heads/${p.dst}`], write);
   const scrub = (s: string) => s.split(write).join('***').split(read).join('***');

@@ -64,12 +64,13 @@ function fakeGit(o: FakeOpts = {}) {
 
 let lastBranch = '';
 
-const tokens = async (_repo: string, access: 'read' | 'write') => (access === 'write' ? 'ghs_WRITE' : 'ghs_READ');
+const tokens = async (_repo: string) => 'ghs_READ';
+const writeTokens = async (_repo: string): Promise<string | { why: string }> => 'ghs_WRITE';
 
 function ctx(args: string[], cwd = `/c/${HIRE}/acme/app`, bundle: string | null = BUNDLE) {
   const src = args.filter((a) => !a.startsWith('-'))[1]?.split(':')[0] ?? '';
   lastBranch = src;
-  return { hireId: HIRE, scope: SCOPE, cwd, args, bundle: bundle ?? undefined, token: tokens };
+  return { hireId: HIRE, scope: SCOPE, cwd, args, bundle: bundle ?? undefined, token: tokens, writeToken: writeTokens };
 }
 const isFetch = (c: { args: string[] }) => c.args.includes('fetch') && c.args.includes(HELD);
 
@@ -283,8 +284,8 @@ describe('push', () => {
   test('without a write grant nothing is pushed', async () => {
     const { db } = crewDb();
     const { deps, calls } = fakeGit();
-    const out = await push(deps, branchOwners(db), { ...ctx(['origin', 'x']), token: async (_r, a) => (a === 'read' ? 'ghs_READ' : null) });
-    expect(out.refusedWhy).toBe('No GitHub write access for acme/app right now.');
+    const out = await push(deps, branchOwners(db), { ...ctx(['origin', 'x']), writeToken: async () => ({ why: 'Not now.' }) });
+    expect(out.refusedWhy).toBe('Not now.');
     expect(calls.some((c) => c.args.includes('push'))).toBe(false);
   });
 
