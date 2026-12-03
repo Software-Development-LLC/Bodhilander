@@ -19,6 +19,8 @@ export interface HirePaths {
   repos: string;
   /** The gateway's bare mirrors, which runs read and never write. */
   mirrors: string;
+  /** Where a run leaves a push's git bundle for the gateway: writable by the run, never readable. */
+  drop: string;
 }
 
 export function hirePaths(userData: string, hireId: string): HirePaths {
@@ -34,6 +36,7 @@ export function hirePaths(userData: string, hireId: string): HirePaths {
     git: path.join(root, 'git'),
     repos: path.join(root, 'repos'),
     mirrors: path.join(root, 'mirrors'),
+    drop: path.join(root, 'git-drop'),
   };
 }
 

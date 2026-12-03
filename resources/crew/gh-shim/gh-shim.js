@@ -1,8 +1,45 @@
 'use strict';
 // The run's gh, in node: argv to the gateway socket with the run token, the answer back as gh's own.
 // With --git first it is the run's git push, fetch or pull, and `then` is local git the gateway asks for.
+// A push leaves a bundle of its one ref in the drop folder; the gateway never reads the clone.
+const crypto = require('crypto');
+const fs = require('fs');
 const net = require('net');
+const path = require('path');
 const { spawnSync } = require('child_process');
+
+const realGit = process.env.CREW_REAL_GIT || '/usr/bin/git';
+
+function pushedRef(args) {
+  const named = args.filter((a) => !a.startsWith('-'));
+  if (named.length !== 2) return null;
+  const src = named[1].split(':')[0];
+  if (src === '' || src.startsWith('+')) return null;
+  return src === 'HEAD' ? 'HEAD' : `refs/heads/${src}`;
+}
+
+// Only what the mirror lacks goes in; a branch already there carries just its tip.
+function bundle(ref, excluding) {
+  const name = `${crypto.randomBytes(16).toString('hex')}.bundle`;
+  const file = path.join(process.env.CREW_GIT_DROP, name);
+  const c = fs.constants;
+  const fd = fs.openSync(file, c.O_WRONLY | c.O_CREAT | c.O_EXCL | c.O_NOFOLLOW, 0o600);
+  const made = spawnSync(realGit, ['bundle', 'create', '--quiet', '-', ref, '--not', ...excluding], { stdio: ['ignore', fd, 'pipe'] });
+  fs.closeSync(fd);
+  if (made.status === 0) return { name, file };
+  fs.rmSync(file, { force: true });
+  return null;
+}
+
+function pushBundle(args) {
+  const ref = pushedRef(args);
+  if (!ref || !process.env.CREW_GIT_DROP) return null;
+  try {
+    return bundle(ref, ['--remotes=origin']) || bundle(ref, [`${ref}^@`]);
+  } catch {
+    return null;
+  }
+}
 
 const socketPath = process.env.CREW_GH_SOCKET;
 const token = process.env.CREW_GH_TOKEN;
@@ -14,7 +51,10 @@ const conn = net.createConnection(socketPath);
 let buffered = '';
 conn.setEncoding('utf8');
 const argv = process.argv.slice(2);
-const request = argv[0] === '--git' ? { token, git: argv.slice(1), cwd: process.cwd() } : { token, args: argv };
+const dropped = argv[0] === '--git' && argv[1] === 'push' ? pushBundle(argv.slice(2)) : null;
+const request = argv[0] === '--git' ? { token, git: argv.slice(1), cwd: process.cwd(), ...(dropped ? { bundle: dropped.name } : {}) } : { token, args: argv };
+const discard = () => dropped && fs.rmSync(dropped.file, { force: true });
+process.on('exit', discard);
 conn.on('connect', () => conn.write(`${JSON.stringify(request)}\n`));
 conn.on('data', (chunk) => { buffered += chunk; });
 conn.on('end', () => {
@@ -29,7 +69,7 @@ conn.on('end', () => {
   process.stderr.write(answer.stderr || '');
   process.exitCode = typeof answer.code === 'number' ? answer.code : 1;
   if (process.exitCode === 0 && Array.isArray(answer.then)) {
-    const ran = spawnSync(process.env.CREW_REAL_GIT || '/usr/bin/git', answer.then.map(String), { stdio: 'inherit' });
+    const ran = spawnSync(realGit, answer.then.map(String), { stdio: 'inherit' });
     process.exitCode = typeof ran.status === 'number' ? ran.status : 1;
   }
 });

@@ -3,7 +3,8 @@ import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { wslGit, wslGitScript } from '../wsl-git';
+import { wslDropScript, wslGit, wslGitScript, wslTakeScript } from '../wsl-git';
+import { BUNDLE_TOO_BIG, NO_BUNDLE } from '../git-relay';
 import type { WslExec } from '../../wsl';
 
 const TOKEN = 'ghs_secretTOKEN123';
@@ -75,5 +76,90 @@ describe('git inside BodhiCrew for the gateway', () => {
 
   test('wsl.exe that could not start is a failed git', async () => {
     expect((await wslGit(recorder({ code: null, stdout: '', stderr: 'gone' }).exec).exec(['status'])).code).toBe(1);
+  });
+
+  describe('taking a push bundle, run here with sh', () => {
+    function hire(body?: string | ((drop: string) => void)) {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wsl-take-'));
+      const drop = path.join(root, 'git-drop');
+      fs.mkdirSync(drop);
+      if (typeof body === 'string') fs.writeFileSync(path.join(drop, 'b.bundle'), body);
+      else body?.(drop);
+      const take = (max = 100) => spawnSync('sh', ['-c', wslTakeScript(drop, 'b.bundle', root, max)], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } });
+      return { root, drop, take, done: () => fs.rmSync(root, { recursive: true, force: true }) };
+    }
+
+    test('a file within the cap lands in a private folder beside the drop, and the drop file is gone', () => {
+      const h = hire('bundle bytes');
+      try {
+        const r = h.take();
+        expect(r.status).toBe(0);
+        const held = r.stdout.trim();
+        expect(path.dirname(path.dirname(held))).toBe(h.root);
+        expect(fs.readFileSync(held, 'utf8')).toBe('bundle bytes');
+        expect(fs.statSync(path.dirname(held)).mode & 0o777).toBe(0o700);
+        expect(fs.readdirSync(h.drop)).toEqual([]);
+        expect(fs.readdirSync(path.dirname(held))).toEqual(['push.bundle']);
+      } finally {
+        h.done();
+      }
+    });
+
+    test('over the cap exits 4 and leaves nothing behind', () => {
+      const h = hire('x'.repeat(101));
+      try {
+        expect(h.take().status).toBe(4);
+        expect(fs.readdirSync(h.root)).toEqual(['git-drop']);
+        expect(fs.readdirSync(h.drop)).toEqual([]);
+      } finally {
+        h.done();
+      }
+    });
+
+    test('a symlink or a missing file exits 3 and its target is untouched', () => {
+      const h = hire((drop) => fs.symlinkSync('/etc/hosts', path.join(drop, 'b.bundle')));
+      try {
+        expect(h.take().status).toBe(3);
+        expect(fs.readdirSync(h.root)).toEqual(['git-drop']);
+        expect(h.take().status).toBe(3);
+        expect(fs.existsSync('/etc/hosts')).toBe(true);
+      } finally {
+        h.done();
+      }
+    });
+
+    test('the answer is refused unless it is a held bundle under this hire', async () => {
+      const at = (stdout: string, code = 0) => wslGit(recorder({ code, stdout, stderr: '' }).exec).takeBundle('h1', 'b.bundle');
+      const root = '/home/crew/.bodhilander/crew/hires/h1';
+      const ok = await at(`${root}/.bundle.Ab12Cd/push.bundle\n`);
+      expect('path' in ok && ok.path).toBe(`${root}/.bundle.Ab12Cd/push.bundle`);
+      expect(await at('/home/crew/.bodhilander/crew/hires/h2/.bundle.Ab12Cd/push.bundle\n')).toEqual({ refused: NO_BUNDLE });
+      expect(await at('/etc/passwd\n')).toEqual({ refused: NO_BUNDLE });
+      expect(await at('', 4)).toEqual({ refused: BUNDLE_TOO_BIG });
+    });
+
+    test('release removes the held folder as root', async () => {
+      const r = recorder({ code: 0, stdout: '/home/crew/.bodhilander/crew/hires/h1/.bundle.Ab12Cd/push.bundle\n', stderr: '' });
+      const held = await wslGit(r.exec).takeBundle('h1', 'b.bundle');
+      if ('refused' in held) throw new Error(held.refused);
+      await held.release();
+      expect(r.calls.at(-1)?.args).toEqual([...PREFIX, 'rm', '-rf', '--', '/home/crew/.bodhilander/crew/hires/h1/.bundle.Ab12Cd']);
+    });
+
+    test('the drop folder is root-owned 1733, and a symlink in its place is removed first', () => {
+      const s = wslDropScript('/h/git-drop');
+      expect(s).toContain("chmod 1733 -- '/h/git-drop'");
+      expect(s).toContain("chown root:root -- '/h/git-drop'");
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wsl-drop-'));
+      try {
+        const target = path.join(dir, 'target');
+        fs.mkdirSync(target);
+        fs.symlinkSync(target, path.join(dir, 'git-drop'));
+        spawnSync('sh', ['-c', s.replace(/ && chown.*$/, '').replaceAll('/h/git-drop', path.join(dir, 'git-drop'))]);
+        expect(fs.lstatSync(path.join(dir, 'git-drop')).isDirectory()).toBe(true);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
   });
 });

@@ -1,4 +1,4 @@
-// Copied verbatim from bodhi-service-crew src/protocol.ts at b2070a0 (branch feat/CREW-40-service-crew, head 09940e467e6be0ece9bc43a33967a32210dafedb).
+// Copied verbatim from bodhi-service-crew src/protocol.ts at 2c30e046c3585c816fb868654be0221c6bed1088.
 // The machine protocol between the Crew Hub and Bodhilander, which keeps a verbatim copy at
 // src/main/crew/protocol.ts. Frame changes are additive, new keys only, and never bump
 // PROTOCOL_VERSION: both sides compare it exactly, so a bump disconnects every older Bodhilander.
@@ -610,7 +610,7 @@ export function parseMachineFrame(raw: string): Parsed {
   if (o.type === 'card_raise' && !fits(o.payload as Record<string, unknown>, PAYLOADS[o.kind as MachineCardKind])) return malformed;
   if (o.type === 'file' && !fileChunkFits(o)) return malformed;
   if (o.type === 'send' && [o.inboundId, o.recipient, o.toHireId].filter(t => t !== undefined).length !== 1) return malformed;
-  if (o.type === 'audit' && (GH_WRITE_EVENTS as readonly unknown[]).includes(o.event) && !ghWriteDetailFits(o.detail as Record<string, unknown>)) return malformed;
+  if (o.type === 'audit' && (GH_WRITE_EVENTS as readonly unknown[]).includes(o.event) && !ghWriteDetailFits(o.event, o.detail as Record<string, unknown>)) return malformed;
   if (o.type === 'edit' && o.op !== 'create' && (o.objectId === undefined || o.rev === undefined)) return malformed;
   return { ok: true, frame: o as unknown as MachineFrame };
 }
@@ -626,6 +626,7 @@ function hasNul(v: unknown): boolean {
 }
 
 // A GitHub write's audit names the job, repo, command and branch or PR: never argv, a body or a token.
+// A refusal made before any repo is known (a read-only role, a hard-line command) has no repo.
 const ghText: Check = nonEmpty(GH_WRITE_DETAIL_MAX);
 const GH_WRITE_DETAIL: Spec = {
   jobId: [ghText],
@@ -634,8 +635,9 @@ const GH_WRITE_DETAIL: Spec = {
   branch: [ghText, OPT],
   pr: [v => int(v) || ghText(v), OPT],
 };
-function ghWriteDetailFits(d: Record<string, unknown>): boolean {
-  return fits(d, GH_WRITE_DETAIL);
+const GH_WRITE_REFUSED_DETAIL: Spec = { ...GH_WRITE_DETAIL, repo: [ghText, OPT] };
+function ghWriteDetailFits(event: unknown, d: Record<string, unknown>): boolean {
+  return fits(d, event === 'gh.write-refused' ? GH_WRITE_REFUSED_DETAIL : GH_WRITE_DETAIL);
 }
 
 // index 0 carries name, size, sha256, tainted and exactly one target; later chunks carry none of them.

@@ -279,8 +279,8 @@ export class GithubGateway {
   private audit(run: GatewayRun, event: 'gh.write' | 'gh.write-refused', detail: Record<string, unknown>): void {
     const full: Record<string, unknown> = { jobId: run.jobId, ...detail };
     writeAudit(this.deps.db, run.hireId, event, full);
-    // The Hub takes only its detail keys, and needs the repo; a refusal before a repo is known stays local.
-    if (typeof full.repo !== 'string') return;
+    // The Hub takes only its detail keys; a write it can attribute needs the repo, a refusal goes without one.
+    if (event === 'gh.write' && typeof full.repo !== 'string') return;
     const wire = Object.fromEntries(GH_WRITE_DETAIL_KEYS.filter((k) => full[k] !== undefined).map((k) => [k, full[k]]));
     try {
       this.deps.sendAudit?.(event, wire, run.hireId);
@@ -304,14 +304,14 @@ export class GithubGateway {
     }
   }
 
-  async handle(run: GatewayRun, request: { token?: unknown; args?: unknown; git?: unknown; cwd?: unknown }): Promise<GhResult> {
+  async handle(run: GatewayRun, request: { token?: unknown; args?: unknown; git?: unknown; cwd?: unknown; bundle?: unknown }): Promise<GhResult> {
     if (typeof request.token !== 'string' || !tokenMatches(request.token, run.token)) {
       writeAudit(this.deps.db, run.hireId, 'gateway-refused', { jobId: run.jobId, reason: 'token' });
       return { code: 1, stdout: '', stderr: 'refused\n' };
     }
     const strings = (raw: unknown): string[] | null => (Array.isArray(raw) && raw.every((a): a is string => typeof a === 'string') ? raw : null);
     const git = strings(request.git);
-    if (git !== null) return this.handleGit(run, git, typeof request.cwd === 'string' ? request.cwd : '');
+    if (git !== null) return this.handleGit(run, git, typeof request.cwd === 'string' ? request.cwd : '', typeof request.bundle === 'string' ? request.bundle : undefined);
     const args = strings(request.args) ?? [];
     if (args[0] === 'repo' && args[1] === 'clone') return this.handleClone(run, args.slice(2));
     const scope = runScope(run);
@@ -364,7 +364,7 @@ export class GithubGateway {
     return { code: 0, stdout: '', stderr: '', then: ['clone', '--quiet', git.mirror(run.hireId, lower), `${git.clonesRoot(run.hireId)}/${lower}`] };
   }
 
-  private async handleGit(run: GatewayRun, args: string[], cwd: string): Promise<GhResult> {
+  private async handleGit(run: GatewayRun, args: string[], cwd: string, bundle?: string): Promise<GhResult> {
     const git = this.deps.git;
     const sub = args[0] ?? '';
     if (!GIT_NETWORK.has(sub)) return refusedResult(`git ${sub} runs locally, not through the gateway.`);
@@ -375,7 +375,7 @@ export class GithubGateway {
     if (!git) return refusedResult(`git ${sub} is not set up on this machine.`);
     const scope = runScope(run);
     if (sub === 'push') {
-      const out = await push(git, branchOwners(this.deps.db), { hireId: run.hireId, scope, cwd, args: args.slice(1), token: (repo, access) => this.repoToken(run, repo, access) });
+      const out = await push(git, branchOwners(this.deps.db), { hireId: run.hireId, scope, cwd, args: args.slice(1), bundle, token: (repo, access) => this.repoToken(run, repo, access) });
       const detail = { command: 'git push', ...(out.repo ? { repo: out.repo } : {}), ...(out.branch ? { branch: out.branch } : {}) };
       this.audit(run, out.code === 0 ? 'gh.write' : 'gh.write-refused', out.code === 0 ? detail : { ...detail, reason: out.refusedWhy ?? `git exit ${out.code}` });
       if (out.refusedWhy) return refusedResult(out.refusedWhy);

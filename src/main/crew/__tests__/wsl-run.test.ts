@@ -54,7 +54,9 @@ function setup(opts: { mode?: 'login' | 'token'; parent?: string; agentVersion?:
   const accounts = [{ id: 'a1', label: 'Work Max', configDir: 'C:\\acct\\a1', email: 'b@x.com' } as ClaudeAccount];
   const scripts: string[] = [];
   const writes = new Map<string, string>();
+  const rootRuns: string[][] = [];
   const exec: WslExec = async (args, o) => {
+    if (args[3] === 'root') rootRuns.push(args);
     const script = String(args[args.length - 1]);
     const dest = /mv -f \S+ (\S+)$/.exec(script)?.[1];
     if (dest) writes.set(dest, String(o?.input ?? ''));
@@ -96,7 +98,7 @@ function setup(opts: { mode?: 'login' | 'token'; parent?: string; agentVersion?:
     timeZone: opts.timeZone ?? (() => 'UTC'),
     now: () => NOW,
   });
-  return { raw, runs, scripts, writes, recorded, agents, gatewayConns, hostConns, registered, unregistered, lost, reinstalls };
+  return { raw, runs, scripts, writes, rootRuns, recorded, agents, gatewayConns, hostConns, registered, unregistered, lost, reinstalls };
 }
 
 describe('a run prepared inside BodhiCrew', () => {
@@ -119,6 +121,9 @@ describe('a run prepared inside BodhiCrew', () => {
     expect(t.recorded.has(run.env.TMPDIR.split('/').pop() as string)).toBe(true);
     expect(JSON.stringify({ args: p.args, env: p.env, header })).not.toContain(TOKEN);
     expect(Object.keys(p.env)).not.toContain('WSLENV');
+    expect(run.env.CREW_GIT_DROP).toBe(`/home/crew/.bodhilander/crew/hires/${HIRE}/git-drop`);
+    expect(run.env.CREW_REAL_GIT).toBe('/usr/bin/git');
+    expect(t.rootRuns.map((a) => a.at(-1))).toContainEqual(expect.stringContaining(`chmod 1733 -- '/home/crew/.bodhilander/crew/hires/${HIRE}/git-drop'`));
   });
 
   test('writes the WSL2 settings and an MCP config whose relay reaches the private mcp socket', async () => {

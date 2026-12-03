@@ -4,6 +4,10 @@ import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { GatewayRun } from '../github-gateway';
+import type { GitDeps } from '../git-relay';
+import { hostGit } from '../git-exec';
+import { hirePaths } from '../../run/scope';
+import { spawnSync } from 'node:child_process';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 const { GithubGateway, TOKEN_REUSE_MS, WRITE_MESSAGE, planGh } = await import('../github-gateway');
@@ -104,7 +108,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
 });
 
-function setup(answer: 'token' | 'none' = 'token', repos: string[] = REPOS, grant = (asked: string[]) => asked) {
+function setup(answer: 'token' | 'none' = 'token', repos: string[] = REPOS, grant = (asked: string[]) => asked, git?: GitDeps) {
   const { raw, db } = crewDb();
   let clock = 1_000;
   let ids = 0;
@@ -124,6 +128,7 @@ function setup(answer: 'token' | 'none' = 'token', repos: string[] = REPOS, gran
     now: () => clock,
     newId: () => uuid(300 + ++ids),
     tokenWaitMs: 20,
+    git,
   });
   const run = (requestedBy = PERSON): GatewayRun => ({ jobId: uuid(1), hireId: HIRE, threadKey: 'chat:owner', requestedBy, repos, token: 'a'.repeat(64) });
   return { raw, db, gw, requests, ran, shipped, run, advance: (ms: number) => (clock += ms) };
@@ -270,8 +275,17 @@ describe('GithubGateway', () => {
       expect(out.stderr).toContain('Hires never merge');
       expect(t.ran).toEqual([]);
       expect(t.requests).toEqual([]);
-      expect(t.shipped).toEqual([]);
+      expect(t.shipped).toEqual([['gh.write-refused', { jobId: uuid(1), command: 'pr merge' }, HIRE]]);
       expect(t.raw.query(`SELECT detail FROM crew_audit WHERE event = 'gh.write-refused'`).all()).toHaveLength(1);
+    });
+
+    test('a refusal with no repo known reaches the Hub without one; a write with no repo stays local', async () => {
+      const t = setup('token', ['acme/app']);
+      const gw = t.gw as unknown as { audit(run: unknown, event: string, detail: Record<string, unknown>): void };
+      gw.audit(writer(t), 'gh.write-refused', { command: 'git push', reason: 'Push one branch' });
+      gw.audit(writer(t), 'gh.write', { command: 'git push' });
+      expect(t.shipped).toEqual([['gh.write-refused', { jobId: uuid(1), command: 'git push' }, HIRE]]);
+      expect(t.raw.query(`SELECT event FROM crew_audit`).all()).toHaveLength(2);
     });
 
     test('a refusal that names a repo reaches the Hub with only its detail keys, never the reason', async () => {
@@ -326,6 +340,53 @@ describe('GithubGateway', () => {
       expect(out.stderr).toBe(`${WRITE_MESSAGE}\n`);
       expect(t.requests).toEqual([]);
     });
+
+    posixOnly('git push from a clone travels as a bundle through the drop folder, with real git end to end', async () => {
+      const dir = fs.realpathSync(fs.mkdtempSync('/tmp/crg-'));
+      dirs.push(dir);
+      const sh = (cwd: string, ...args: string[]) => {
+        const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' });
+        if (r.status !== 0) throw new Error(r.stderr);
+        return r.stdout.trim();
+      };
+      const upstream = path.join(dir, 'upstream.git');
+      sh(dir, 'init', '--quiet', '--bare', '-b', 'main', upstream);
+      const ud = path.join(dir, 'ud');
+      const paths = hirePaths(ud, HIRE);
+      const host = hostGit(ud, spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim());
+      const git: GitDeps = { ...host, exec: (args, o) => host.exec(args.map((a) => (a === 'https://github.com/acme/app.git' ? upstream : a)), o) };
+      const clone = path.join(paths.repos, 'acme', 'app');
+      sh(dir, 'clone', '--quiet', upstream, clone);
+      sh(clone, 'commit', '--quiet', '--allow-empty', '-m', 'one');
+      sh(clone, 'push', '--quiet', 'origin', 'HEAD:main');
+      sh(clone, 'fetch', '--quiet');
+      sh(clone, 'checkout', '--quiet', '-b', 'feat/x');
+      sh(clone, 'commit', '--quiet', '--allow-empty', '-m', 'two');
+      fs.mkdirSync(paths.drop, { recursive: true });
+      const t = setup('token', ['acme/app'], undefined, git);
+      const sock = path.join(dir, 'gh.sock');
+      const run = writer(t);
+      await t.gw.listen(sock, run);
+      const env = { PATH: process.env.PATH ?? '', CREW_NODE: 'node', CREW_GH_SHIM_JS: path.join(SHIM_DIR, 'gh-shim.js'), CREW_GH_SOCKET: sock, CREW_GH_TOKEN: T, CREW_GIT_DROP: paths.drop, CREW_REAL_GIT: 'git' };
+      const gitPush = (...args: string[]) => new Promise<{ status: number | null; stderr: string }>((resolve) => {
+        const child = spawn('sh', [path.join(SHIM_DIR, 'git'), 'push', ...args], { cwd: clone, env });
+        let stderr = '';
+        child.stderr.on('data', (c) => (stderr += c));
+        child.on('close', (status) => resolve({ status, stderr }));
+      });
+      try {
+        expect((await gitPush('origin', 'feat/x')).status).toBe(0);
+        expect(sh(upstream, 'rev-parse', 'refs/heads/feat/x')).toBe(sh(clone, 'rev-parse', 'HEAD'));
+        expect((await gitPush('origin', 'main:feat/y')).status).toBe(0);
+        expect(sh(upstream, 'rev-parse', 'refs/heads/feat/y')).toBe(sh(clone, 'rev-parse', 'main'));
+        expect((await gitPush('origin', 'feat/x:main')).stderr).toContain('Hires never push to main');
+        expect(fs.readdirSync(paths.drop)).toEqual([]);
+        expect(fs.readdirSync(path.join(ud, 'crew-secrets'))).toEqual([]);
+        expect(sh(git.mirror(HIRE, 'acme/app'), 'for-each-ref', 'refs/crew')).toBe('');
+      } finally {
+        t.gw.close(run.jobId);
+      }
+    }, 30_000);
 
     test('local git verbs never reach the gateway', async () => {
       const t = setup('token', ['acme/app']);

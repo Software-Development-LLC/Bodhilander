@@ -66,7 +66,7 @@ describe('run services', () => {
     expect(approve.env.CREW_MCP_SOCKET).toBe(t.host.socketPath);
     expect(s.mcpToken).toMatch(/^[0-9a-f]{64}$/);
     expect(JSON.stringify(approve)).not.toContain(s.mcpToken);
-    expect(s.env).toMatchObject({ CREW_GH_SOCKET: s.sockets[0], CREW_NODE: '/app/electron', CREW_GH_SHIM_JS: '/app/gh-shim/gh-shim.js' });
+    expect(s.env).toMatchObject({ CREW_GH_SOCKET: s.sockets[0], CREW_NODE: '/app/electron', CREW_GH_SHIM_JS: '/app/gh-shim/gh-shim.js', CREW_REAL_GIT: '/usr/bin/git' });
     expect(s.env.CREW_GH_TOKEN).toMatch(/^[0-9a-f]{64}$/);
     expect(s.env.CREW_GH_TOKEN).not.toBe(s.mcpToken);
     expect(t.host.registered(job.id)).toBe(true);

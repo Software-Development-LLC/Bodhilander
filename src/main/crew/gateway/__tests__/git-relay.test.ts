@@ -3,15 +3,19 @@ import { describe, expect, mock, test } from 'bun:test';
 mock.module('electron-log', () => ({ default: { info() {}, warn() {}, error() {} } }));
 
 import { crewDb } from '../../__tests__/crew-db';
-import { branchOwners, OUTGOING, planPush, push, pushRefusal, SAFE_GIT, type GitDeps, type GitResult } from '../git-relay';
+import { branchOwners, BUNDLE_TOO_BIG, NO_BUNDLE, OUTGOING, planPush, push, pushRefusal, SAFE_GIT, type GitDeps, type GitResult } from '../git-relay';
 import type { RepoScope } from '../argv';
 
 const SCOPE: RepoScope = { repos: ['acme/app'], open: false };
 const HIRE = 'hire-1';
 
+const BUNDLE = 'ab'.repeat(16) + '.bundle';
+const HELD = '/secrets/push.bundle';
+
 interface FakeOpts {
-  gitDir?: string;
-  present?: string[];
+  heads?: string;
+  applies?: boolean;
+  take?: { refused: string };
   existing?: string | null;
   deflt?: string;
   pushCode?: number;
@@ -20,30 +24,46 @@ interface FakeOpts {
 
 function fakeGit(o: FakeOpts = {}) {
   const calls: { args: string[]; token?: string }[] = [];
+  const resolved: string[] = [];
+  const taken: string[] = [];
+  let released = 0;
   const deps: GitDeps = {
     mirror: (h, r) => `/m/${h}/${r}.git`,
     clonesRoot: (h) => `/c/${h}`,
-    resolve: async (p) => (/(commondir|alternates)$/.test(p) && !(o.present ?? []).some((x) => p.endsWith(x)) ? null : p.replace(/\/+$/, '')),
+    resolve: async (p) => (resolved.push(p), p.replace(/\/+$/, '')),
+    takeBundle: async (_h, name) => {
+      taken.push(name);
+      return o.take ?? { path: HELD, release: async () => void released++ };
+    },
     exec: async (args, opts) => {
       calls.push({ args, token: opts?.token });
       const a = args.slice(SAFE_GIT.length);
       const ok = (stdout = ''): GitResult => ({ code: 0, stdout, stderr: '' });
       if (a.includes('--is-bare-repository')) return ok('true\n');
-      if (a.includes('--absolute-git-dir')) return ok(`${o.gitDir ?? `${a[a.indexOf('-C') + 1]}/.git`}\n`);
+      if (a.includes('list-heads')) {
+        const want = a.at(-1) === HELD ? (o.heads ?? `abc refs/heads/${lastBranch}\n`) : '';
+        return ok(want);
+      }
+      if (a.includes('verify') && a.includes('bundle')) return { code: o.applies === false ? 1 : 0, stdout: '', stderr: '' };
       if (a.includes('symbolic-ref')) return ok(`${o.deflt ?? 'trunk'}\n`);
       if (a.includes('--verify')) return o.existing ? ok(`${o.existing}\n`) : { code: 1, stdout: '', stderr: '' };
       if (a.includes('push')) return { code: o.pushCode ?? 0, stdout: '', stderr: o.pushErr ?? '' };
       return ok();
     },
   };
-  return { deps, calls };
+  return { deps, calls, resolved, taken, released: () => released };
 }
+
+let lastBranch = '';
 
 const tokens = async (_repo: string, access: 'read' | 'write') => (access === 'write' ? 'ghs_WRITE' : 'ghs_READ');
 
-function ctx(args: string[], cwd = `/c/${HIRE}/acme/app`) {
-  return { hireId: HIRE, scope: SCOPE, cwd, args, token: tokens };
+function ctx(args: string[], cwd = `/c/${HIRE}/acme/app`, bundle: string | null = BUNDLE) {
+  const src = args.filter((a) => !a.startsWith('-'))[1]?.split(':')[0] ?? '';
+  lastBranch = src;
+  return { hireId: HIRE, scope: SCOPE, cwd, args, bundle: bundle ?? undefined, token: tokens };
 }
+const isFetch = (c: { args: string[] }) => c.args.includes('fetch') && c.args.includes(HELD);
 
 describe('planPush', () => {
   test.each([
@@ -100,23 +120,79 @@ describe('push', () => {
     const { deps, calls } = fakeGit();
     await push(deps, branchOwners(db), ctx(['origin', 'feat/x']));
     await push(deps, branchOwners(db), ctx(['origin', 'feat/y']));
-    const refs = calls.filter((c) => c.args.some((a) => a.startsWith('file://'))).map((c) => c.args.at(-1)?.split(':')[1]);
+    const refs = calls.filter(isFetch).map((c) => c.args.at(-1)?.split(':')[1]);
     expect(new Set(refs).size).toBe(2);
     const deleted = calls.filter((c) => c.args.includes('-d')).map((c) => c.args.at(-1));
     expect(deleted).toEqual(refs);
   });
 
-  test.each([
-    ['a gitfile or a .git symlink', { gitDir: '/Users/me/secret/.git' }],
-    ['alternates', { present: ['objects/info/alternates'] }],
-    ['a commondir', { present: ['commondir'] }],
-  ])('a clone whose .git leads elsewhere through %s is refused before anything is fetched from it', async (_name, o) => {
+  test('the bundle must carry exactly the branch pushed: an extra ref or another branch is refused before anything is fetched', async () => {
+    for (const heads of ['abc refs/heads/feat/x\ndef refs/heads/main\n', 'abc refs/heads/main\n', 'abc HEAD\n', '']) {
+      const { db } = crewDb();
+      const { deps, calls, released } = fakeGit({ heads });
+      const out = await push(deps, branchOwners(db), ctx(['origin', 'feat/x']));
+      expect(out.refusedWhy).toBe('The push must carry refs/heads/feat/x and nothing else.');
+      expect(calls.some(isFetch)).toBe(false);
+      expect(calls.some((c) => c.args.includes('push'))).toBe(false);
+      expect(released()).toBe(1);
+    }
+  });
+
+  test('HEAD:<branch> carries HEAD', async () => {
     const { db } = crewDb();
-    const { deps, calls } = fakeGit(o);
+    const { deps, calls } = fakeGit({ heads: 'abc HEAD\n' });
+    expect((await push(deps, branchOwners(db), ctx(['origin', 'HEAD:feat/x']))).code).toBe(0);
+    expect(calls.find(isFetch)?.args.at(-1)?.startsWith('+HEAD:')).toBe(true);
+  });
+
+  test('a bundle that does not apply to the mirror is refused', async () => {
+    const { db } = crewDb();
+    const { deps, calls } = fakeGit({ applies: false });
     const out = await push(deps, branchOwners(db), ctx(['origin', 'feat/x']));
-    expect(out.refusedWhy).toContain('plain clone');
-    expect(calls.some((c) => c.args.some((a) => a.startsWith('file://')))).toBe(false);
-    expect(calls.some((c) => c.args.includes('push'))).toBe(false);
+    expect(out.refusedWhy).toContain('builds on commits acme/app does not have');
+    expect(calls.some(isFetch)).toBe(false);
+  });
+
+  test("the drop folder's refusal, such as an oversize bundle, is the answer and nothing runs", async () => {
+    const { db } = crewDb();
+    const { deps, calls } = fakeGit({ take: { refused: BUNDLE_TOO_BIG } });
+    expect((await push(deps, branchOwners(db), ctx(['origin', 'feat/x']))).refusedWhy).toBe(BUNDLE_TOO_BIG);
+    expect(calls).toEqual([]);
+  });
+
+  test('a push with no bundle, or a name that is not one, takes nothing from the drop folder', async () => {
+    const { db } = crewDb();
+    for (const bundle of [null, '../x.bundle', 'AB'.repeat(16) + '.bundle']) {
+      const { deps, calls, taken } = fakeGit();
+      expect((await push(deps, branchOwners(db), ctx(['origin', 'feat/x'], undefined, bundle))).refusedWhy).toBe(NO_BUNDLE);
+      expect((await push(deps, branchOwners(db), ctx(['-f', 'origin', 'feat/x'], undefined, bundle))).refusedWhy).toContain('not something a hire does');
+      expect(taken).toEqual([]);
+      expect(calls).toEqual([]);
+    }
+  });
+
+  test('a refused push still releases its bundle', async () => {
+    const { db } = crewDb();
+    const { deps, released } = fakeGit();
+    expect((await push(deps, branchOwners(db), ctx(['-f', 'origin', 'feat/x']))).refusedWhy).toContain('not something a hire does');
+    expect((await push(deps, branchOwners(db), ctx(['origin', 'main']))).refusedWhy).toContain('Hires never push to main');
+    expect(released()).toBe(2);
+  });
+
+  test("the gateway never opens the run's clone, and trusts only the mirror", async () => {
+    const { db } = crewDb();
+    const cwd = `/c/${HIRE}/acme/app`;
+    const { deps, calls, resolved } = fakeGit();
+    expect((await push(deps, branchOwners(db), ctx(['origin', 'feat/x'], `${cwd}/src`))).code).toBe(0);
+    expect(resolved).toEqual([`/c/${HIRE}`]);
+    for (const c of calls) expect(c.args.join(' ')).not.toContain(cwd);
+    for (const c of calls) expect(c.args.filter((a) => a.startsWith('safe.directory='))).toEqual(c.args.includes('-C') ? [`safe.directory=/m/${HIRE}/acme/app.git`] : []);
+  });
+
+  test('a cwd that climbs out with .. is not a clone', async () => {
+    const { db } = crewDb();
+    const out = await push(fakeGit().deps, branchOwners(db), ctx(['origin', 'feat/x'], `/c/${HIRE}/acme/app/../../../../etc/x`));
+    expect(out.refusedWhy).toBe('Push from inside a clone made with gh repo clone.');
   });
 
   test('a new branch goes mirror-first, records ownership, and the token never reaches argv', async () => {
@@ -125,10 +201,10 @@ describe('push', () => {
     const owners = branchOwners(db);
     const out = await push(deps, owners, ctx(['-u', 'origin', 'feat/x']));
     expect(out).toMatchObject({ code: 0, repo: 'acme/app', branch: 'feat/x' });
-    const fetchClone = calls.find((c) => c.args.some((a) => a.startsWith('file://')));
+    const fetchClone = calls.find(isFetch);
     const ref = fetchClone?.args.at(-1)?.split(':')[1] ?? '';
     expect(ref.startsWith(`${OUTGOING}/`)).toBe(true);
-    expect(fetchClone?.args.slice(-2)).toEqual([`file:///c/${HIRE}/acme/app`, `+feat/x:${ref}`]);
+    expect(fetchClone?.args.slice(-2)).toEqual([HELD, `+refs/heads/feat/x:${ref}`]);
     expect(fetchClone?.token).toBeUndefined();
     const sent = calls.find((c) => c.args.includes('push'));
     expect(sent?.args.slice(-2)).toEqual(['https://github.com/acme/app.git', `${ref}:refs/heads/feat/x`]);

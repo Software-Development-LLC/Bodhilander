@@ -148,6 +148,7 @@ function ensureServices(): RunServiceManager {
     gateway: gw,
     repos: hireRepos,
     github: hireGithub,
+    drop: (hireId) => hirePaths(app.getPath('userData'), hireId).drop,
     uid,
     execPath: process.execPath,
     ...crewResourcePaths(),

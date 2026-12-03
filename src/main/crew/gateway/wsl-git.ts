@@ -2,7 +2,7 @@
 import { posix } from 'path';
 import { asRoot, type WslExec } from '../wsl';
 import { wslHirePaths } from '../run/sandbox-settings';
-import type { GitDeps } from './git-relay';
+import { BUNDLE_TOO_BIG, MAX_BUNDLE_BYTES, NO_BUNDLE, type GitDeps } from './git-relay';
 
 const quote = (s: string): string => "'" + s.replaceAll("'", String.raw`'\''`) + "'";
 
@@ -20,6 +20,26 @@ export function wslGitScript(args: string[], withToken: boolean): string {
   ].join('\n');
 }
 
+/** The drop file is renamed into a root-only folder beside it before it is checked or read, so the run cannot swap it. */
+export function wslTakeScript(drop: string, name: string, hireRoot: string, max = MAX_BUNDLE_BYTES): string {
+  return [
+    `d=$(mktemp -d ${quote(`${hireRoot}/.bundle.XXXXXX`)}) || exit 1`,
+    `mv -f -- ${quote(`${drop}/${name}`)} "$d/in" 2>/dev/null || { rm -rf "$d"; exit 3; }`,
+    `if [ -L "$d/in" ] || [ ! -f "$d/in" ]; then rm -rf "$d"; exit 3; fi`,
+    `(umask 077; head -c ${max + 1} < "$d/in" > "$d/push.bundle") && rm -f "$d/in" || { rm -rf "$d"; exit 3; }`,
+    `[ "$(wc -c < "$d/push.bundle")" -le ${max} ] || { rm -rf "$d"; exit 4; }`,
+    `printf '%s\n' "$d/push.bundle"`,
+  ].join('\n');
+}
+
+/** Root-owned and 1733: a run creates its bundle there but cannot list, read or remove anyone's. */
+export function wslDropScript(drop: string): string {
+  const d = quote(drop);
+  return `if [ -L ${d} ] || { [ -e ${d} ] && [ ! -d ${d} ]; }; then rm -f -- ${d}; fi; mkdir -p -- ${d} && chown root:root -- ${d} && chmod 1733 -- ${d}`;
+}
+
+const HELD = /^(\/.+)\/\.bundle\.[A-Za-z0-9]{6}\/push\.bundle$/;
+
 export function wslGit(exec: WslExec): GitDeps {
   return {
     mirror: (hireId, repo) => posix.join(wslHirePaths(hireId).mirrors, ...repo.split('/')) + '.git',
@@ -27,6 +47,14 @@ export function wslGit(exec: WslExec): GitDeps {
     resolve: async (p) => {
       const r = await exec(asRoot('realpath', '-e', '--', p), { timeoutMs: 30_000 });
       return r.code === 0 && r.stdout.trim() !== '' ? r.stdout.trim() : null;
+    },
+    takeBundle: async (hireId, name) => {
+      const paths = wslHirePaths(hireId);
+      const r = await exec(asRoot('sh', '-c', wslTakeScript(paths.drop, name, paths.root)), { timeoutMs: 120_000 });
+      const held = r.stdout.trim();
+      const m = HELD.exec(held);
+      if (r.code !== 0 || !m || m[1] !== paths.root) return { refused: r.code === 4 ? BUNDLE_TOO_BIG : NO_BUNDLE };
+      return { path: held, release: async () => void (await exec(asRoot('rm', '-rf', '--', posix.dirname(held)), { timeoutMs: 30_000 })) };
     },
     exec: async (args, opts) => {
       const r = await exec(asRoot('sh', '-c', wslGitScript(args, opts?.token !== undefined)), { input: opts?.token === undefined ? '' : `${opts.token}\n`, timeoutMs: 300_000 });

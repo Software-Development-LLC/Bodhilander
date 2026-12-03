@@ -17,7 +17,9 @@ describe('run settings', () => {
     const s = buildRunSettings(input('owner'));
     expect(s.autoMemoryEnabled).toBe(false);
     expect(s.sandbox.allowUnsandboxedCommands).toBe(false);
-    expect(s.sandbox.filesystem.allowWrite).toEqual(['/ud/crew/h1/owner', '/ud/crew/h1/circle']);
+    expect(s.sandbox.filesystem.allowWrite).toEqual(['/ud/crew/h1/owner', '/ud/crew/h1/circle', '/ud/crew/h1/git-drop']);
+    expect(s.sandbox.filesystem.allowRead).not.toContain('/ud/crew/h1/git-drop');
+    expect(s.permissions.deny).toContain('Read(//ud/crew/h1/git-drop/**)');
     expect(s.sandbox.filesystem.denyRead).toEqual(expect.arrayContaining(['/acct/a1', '/acct/a2', '/Users/b/Library/Keychains', '/ud/crew/h2', '/ud/bodhilander.db', '/ud/claude-accounts']));
     expect(s.sandbox.filesystem.denyRead).not.toContain('/ud/crew/h1');
     expect(s.sandbox.filesystem.denyWrite).toEqual(expect.arrayContaining(['/ud/crew/h1/.claude', '/ud/crew/h1/CLAUDE.md', paths.skills, '/tmp/cr-501']));
@@ -87,7 +89,7 @@ describe('reads denied by default on macOS', () => {
     const s = buildRunSettings({ ...input('owner'), clones: ['/ud/crew/h1/owner/repos/app'] });
     expect(s.sandbox.filesystem.allowRead).toEqual([paths.owner, paths.circle, '/ud/crew/h1/owner/repos/app', paths.skills, paths.shell, paths.ghConfig, paths.git, paths.mirrors]);
     expect(s.sandbox.filesystem.allowRead).not.toContain(paths.run);
-    expect(s.sandbox.filesystem.allowWrite).toEqual([paths.owner, paths.circle, '/ud/crew/h1/owner/repos/app']);
+    expect(s.sandbox.filesystem.allowWrite).toEqual([paths.owner, paths.circle, '/ud/crew/h1/owner/repos/app', paths.drop]);
     expect(s.sandbox.filesystem.denyWrite).toContain(paths.git);
     expect(s.sandbox.filesystem.denyWrite).toContain(paths.mirrors);
   });

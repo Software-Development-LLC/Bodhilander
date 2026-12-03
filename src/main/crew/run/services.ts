@@ -5,6 +5,7 @@
  */
 import * as path from 'path';
 import type { ApproveBroker } from '../approve/broker';
+import { RUN_GIT } from '../gateway/git-relay';
 import type { GatewayRun, GithubGateway } from '../gateway/github-gateway';
 import type { McpHost, McpServerHandler } from '../mcp/host';
 import { crewMcpServers } from './mcp-config';
@@ -30,6 +31,8 @@ export interface RunServicesDeps {
   gateway: GithubGateway;
   repos(hireId: string): string[];
   github?(hireId: string): Pick<GatewayRun, 'products' | 'access'>;
+  /** The hire's folder for push bundles. */
+  drop?(hireId: string): string;
   uid: number;
   execPath: string;
   relayScript: string;
@@ -76,6 +79,8 @@ export class RunServiceManager {
           CREW_GH_TOKEN: gatewayToken,
           CREW_NODE: this.deps.execPath,
           CREW_GH_SHIM_JS: path.join(this.deps.shimDir, 'gh-shim.js'),
+          CREW_REAL_GIT: RUN_GIT,
+          ...(this.deps.drop ? { CREW_GIT_DROP: this.deps.drop(job.hireId) } : {}),
         },
       };
     } catch (err) {

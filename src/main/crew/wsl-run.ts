@@ -23,7 +23,9 @@ import { buildWslRunSettings, settingsForRun, WSL_BIN_DIR, WSL_CREW_DIR, WSL_HIR
 import { cwdFor, type HirePaths } from './run/scope';
 import { bundlePath } from './tools/server';
 import { makeWslTmpDir, newRunToken, removeWslTmpDir, runDirName, SocketRootError, type DistroSh, type TmpRecords } from './run/sockets';
-import { CREW_HOME, type WslExec } from './wsl';
+import { asRoot, CREW_HOME, type WslExec } from './wsl';
+import { RUN_GIT } from './gateway/git-relay';
+import { wslDropScript } from './gateway/wsl-git';
 import { AgentVersionError, startAgent, wslLaunch, type AgentChild, type AgentSession } from './wsl-agent';
 import { CLAUDE_BIN, writeIntoDistro } from './wsl-setup';
 
@@ -220,6 +222,9 @@ export class WslRuns {
     const mk = [paths.owner, paths.circle, paths.run, paths.ghConfig, paths.shell, paths.git, ...clones, configDir].map(q).join(' ');
     const regen = await d.sh(`umask 077 && mkdir -p ${mk} && ${wslSweepSteering(cwd)} && rm -rf ${q(paths.skills)} && mkdir -p ${q(paths.skills)}`);
     if (regen.code !== 0) throw new SocketRootError({ type: 'hire-folder', uid: null, mode: null });
+    if (clones.length > 0 && (await this.deps.exec(asRoot('sh', '-c', wslDropScript(paths.drop)), { timeoutMs: 30_000 })).code !== 0) {
+      throw new SocketRootError({ type: 'hire-folder', uid: null, mode: null });
+    }
     await this.write(posix.join(cwd, 'CLAUDE.md'), handbook, '0644');
     await this.write(gitConfig, hireGitconfig(d.db, job.hireId), '0644');
     for (const s of skills) await this.write(s.target, s.content, '0644');
@@ -258,7 +263,7 @@ export class WslRuns {
         gitConfig,
         tokenOnFd: token !== null,
         pathFirst: WSL_GH_SHIM_DIR,
-        extra: { CREW_GH_SOCKET: gh, CREW_GH_TOKEN: gatewayToken, CREW_NODE: WSL_NODE, CREW_GH_SHIM_JS: `${WSL_GH_SHIM_DIR}/gh-shim.js` },
+        extra: { CREW_GH_SOCKET: gh, CREW_GH_TOKEN: gatewayToken, CREW_NODE: WSL_NODE, CREW_GH_SHIM_JS: `${WSL_GH_SHIM_DIR}/gh-shim.js`, CREW_GIT_DROP: paths.drop, CREW_REAL_GIT: RUN_GIT },
         tmpDir,
         home: CREW_HOME,
         user: 'crew',
