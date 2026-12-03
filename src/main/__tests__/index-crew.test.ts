@@ -6,6 +6,9 @@ import * as path from 'path';
 
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'index-spec-'));
 afterAll(() => fs.rmSync(userData, { recursive: true, force: true }));
+// Startup edits ~/.claude, so it gets a home of its own.
+const fakeOs = { ...os, homedir: () => userData };
+mock.module('os', () => ({ ...fakeOs, default: fakeOs }));
 const handlers: Record<string, ((...args: unknown[]) => void)[]> = {};
 const calls: string[] = [];
 const stub: unknown = new Proxy(function () {}, {
@@ -31,7 +34,17 @@ const ipc: Record<string, (...args: unknown[]) => unknown> = {};
 const ipcMain = new Proxy({ handle: (channel: string, fn: (...args: unknown[]) => unknown) => void (ipc[channel] = fn) } as Record<string | symbol, unknown>, {
   get: (t, key) => (key in t ? t[key] : stub),
 });
-const electron: Record<string, unknown> = { app, ...Object.fromEntries(ELECTRON.map((k) => [k, stub])), ipcMain };
+let windowOpen: ((details: { url: string }) => unknown) | null = null;
+const webContents = new Proxy({ setWindowOpenHandler: (fn: typeof windowOpen) => void (windowOpen = fn) } as Record<string | symbol, unknown>, {
+  get: (t, key) => (key in t ? t[key] : stub),
+});
+const BrowserWindow = new Proxy(function () {}, {
+  get: () => stub,
+  construct: () => new Proxy({}, { get: (_t, key) => (key === 'webContents' ? webContents : stub) }),
+});
+const opened: string[] = [];
+const shell = { openExternal: async (url: string) => void opened.push(url) };
+const electron: Record<string, unknown> = { app, ...Object.fromEntries(ELECTRON.map((k) => [k, stub])), ipcMain, BrowserWindow, shell };
 mock.module('electron', () => ({ ...electron, default: electron }));
 mock.module('electron-log', () => ({ default: stub }));
 mock.module('node-pty', () => ({ spawn: stub }));
@@ -66,6 +79,22 @@ describe('the main process', () => {
     for (const fn of handlers['before-quit'] ?? []) fn({ preventDefault: () => {} });
     for (let i = 0; i < 100 && !calls.includes('stop'); i++) await new Promise((r) => setTimeout(r, 10));
     expect(calls).toEqual(['start', 'stop']);
+  });
+
+  test('window.open in the main window never creates an Electron window', async () => {
+    await import('../index');
+    if (!windowOpen) ready?.();
+    opened.length = 0;
+    expect(windowOpen?.({ url: 'https://example.com/' })).toEqual({ action: 'deny' });
+    expect(windowOpen?.({ url: 'about:blank' })).toEqual({ action: 'deny' });
+    expect(opened).toEqual(['https://example.com/']);
+  });
+
+  test('shell:openExternal opens web links and nothing else', async () => {
+    await import('../index');
+    opened.length = 0;
+    for (const url of ['https://example.com/', 'file:///etc/passwd']) await ipc['shell:openExternal']({}, url);
+    expect(opened).toEqual(['https://example.com/']);
   });
 
   test('prefs:set refuses every crew.* key', async () => {
