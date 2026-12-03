@@ -331,7 +331,6 @@ export function wireCrewIpc(handle: (channel: string, handler: (...args: unknown
     updateRoutine: (hireId, routineId, input) => routineHere({ op: 'update', hireId, routineId, input }).finally(notify),
     deleteRoutine: (hireId, routineId) => routineHere({ op: 'delete', hireId, routineId }).finally(notify),
     products: () => hub()?.products() ?? null,
-    productEdits: () => hub()?.hireProducts() ?? false,
     defaultTimezone: (hireId) => hireTimeZone(cachedHire(getDatabase(), hireId)),
     confirmLinkOwner: (isMe) => {
       const confirmed = link?.confirmOwner(isMe) ?? false;

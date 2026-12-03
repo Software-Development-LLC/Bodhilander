@@ -1251,13 +1251,19 @@ describe('HubClient features and products', () => {
   test('welcome.products is held as the catalog; absent or malformed is no catalog', () => {
     const products = [{ id: 'all', label: 'Everything' }, { id: 'care', label: 'Care' }];
     const t = setup();
-    connect(t, {}, { products });
+    connect(t, { features: ['products'] }, { products });
     expect(t.client.products()).toEqual(products);
     for (const bad of [undefined, [], [{ id: '', label: 'x' }], [{ id: 'care' }], 'care']) {
       const old = setup();
-      connect(old, {}, bad === undefined ? {} : { products: bad });
+      connect(old, { features: ['products'] }, bad === undefined ? {} : { products: bad });
       expect(old.client.products()).toBeNull();
     }
+  });
+
+  test('a catalog from a Hub that does not take products on a hire edit is no catalog, so nothing can hire or change products', () => {
+    const t = setup();
+    connect(t, { features: ['hire-send', 'token-taint'] }, { products: [{ id: 'care', label: 'Care' }] });
+    expect(t.client.products()).toBeNull();
   });
 
   test('a deliver from another hire stores who sent it and its taint', () => {

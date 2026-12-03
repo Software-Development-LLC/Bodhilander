@@ -549,7 +549,7 @@ describe('GithubGateway', () => {
       const gitPush = (...args: string[]) => new Promise<{ status: number | null; stderr: string }>((resolve) => {
         const child = spawn('sh', [path.join(SHIM_DIR, 'git'), 'push', ...args], { cwd: clone, env });
         let stderr = '';
-        const stuck = setTimeout(() => child.kill('SIGKILL'), 40_000);
+        const stuck = setTimeout(() => (child.kill('SIGKILL'), resolve({ status: null, stderr: `${stderr}[stuck: push ${args.join(' ')}]` })), 40_000);
         child.stderr.on('data', (c) => (stderr += c));
         child.on('close', (status) => (clearTimeout(stuck), resolve({ status, stderr })));
       });

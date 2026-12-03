@@ -270,9 +270,9 @@ export class HubClient extends EventEmitter {
     return this.ownerName === null ? null : { name: this.ownerName, upn: this.ownerUpn ?? '' };
   }
 
-  /** The Hub's product catalog from the latest welcome; null when the Hub sent none. */
+  /** The Hub's product catalog from the latest welcome; null when it sent none or does not take products on a hire edit. */
   products(): Product[] | null {
-    return this.catalog;
+    return this.hireProducts() ? this.catalog : null;
   }
 
   /** Whether the connected Hub advertised hire-to-hire sends on its challenge. */
