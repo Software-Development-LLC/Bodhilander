@@ -824,7 +824,7 @@ export class HubClient extends EventEmitter {
   sendTokenRequest(jobId: string, id: string, requestedBy: string, repos: string[], access: GithubAccess = 'read', tainted = true): boolean {
     const stamp = this.fence.stampFor(jobId);
     if (!stamp || this.phase !== 'open') return false;
-    const frame: TokenRequestFrame = { type: 'token_request', id, hireId: stamp.hireId, epoch: stamp.epoch, requestedBy, repos, ...(access === 'write' ? { access } : {}), tainted };
+    const frame: TokenRequestFrame = { type: 'token_request', id, hireId: stamp.hireId, epoch: stamp.epoch, requestedBy, repos, ...(access === 'write' ? { access } : {}), ...(this.features.includes('token-taint') ? { tainted } : {}) };
     this.send(frame);
     return true;
   }

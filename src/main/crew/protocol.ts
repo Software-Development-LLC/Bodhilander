@@ -147,7 +147,7 @@ export const GITHUB_ACCESS = ['read', 'write'] as const;
 export type GithubAccess = (typeof GITHUB_ACCESS)[number];
 
 // What a Hub advertises on `challenge`; a machine echoes on `auth` the ones it understands.
-export const HUB_FEATURES = ['hire-send'] as const;
+export const HUB_FEATURES = ['hire-send', 'token-taint'] as const;
 export type HubFeature = (typeof HUB_FEATURES)[number];
 export const MAX_FEATURES = 16;
 
@@ -335,8 +335,8 @@ export type TokenRequestFrame = {
   repos: string[];
   // Absent means read. A write names one repo.
   access?: GithubAccess;
-  // The run has read untrusted content; the Hub grants no write then.
-  tainted: boolean;
+  // The run has read untrusted content; sent only to a Hub that advertised token-taint.
+  tainted?: boolean;
 };
 // Local audit shipped to the Hub. Event `hold` with detail.state reports an automatic hold or its release.
 export type AuditFrame = {
@@ -577,7 +577,7 @@ const SPECS: Record<MachineFrameType, Spec> = {
     deleted: [bool],
   },
   routine_fired: { type: [bool], id: [uuid], ...hireFrame, routineId: [uuid], dueAt: [int], startedAt: [int] },
-  token_request: { type: [bool], id: [uuid], ...hireFrame, requestedBy: [uuid], repos: [list(repo, MAX_TOKEN_REPOS)], access: [oneOf(GITHUB_ACCESS), OPT], tainted: [bool] },
+  token_request: { type: [bool], id: [uuid], ...hireFrame, requestedBy: [uuid], repos: [list(repo, MAX_TOKEN_REPOS)], access: [oneOf(GITHUB_ACCESS), OPT], tainted: [bool, OPT] },
   audit: { type: [bool], id: [uuid], hireId: [uuid, OPT], epoch: [int, OPT], event: [nonEmpty(64)], at: [int], detail: [record] },
   unlink: { type: [bool], id: [uuid], machineId: [uuid] },
   artifact_request: { type: [bool], id: [uuid], name: [nonEmpty(200)] },

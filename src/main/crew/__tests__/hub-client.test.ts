@@ -999,9 +999,6 @@ describe('HubClient cards and tokens', () => {
     expect(t.client.sendTokenRequest(uuid(1), uuid(21), PERSON, ['o/r'])).toBe(true);
     const sent = t.sock().sent.filter((f) => f.type === 'card_raise' || f.type === 'token_request');
     expect(sent.map((f) => [f.type, f.hireId, f.epoch])).toEqual([['card_raise', HIRE, 1], ['token_request', HIRE, 1]]);
-    expect(sent.at(-1)).toMatchObject({ tainted: true });
-    expect(t.client.sendTokenRequest(uuid(1), uuid(23), PERSON, ['o/r'], 'write', false)).toBe(true);
-    expect(t.sock().sent.at(-1)).toMatchObject({ type: 'token_request', access: 'write', tainted: false });
     expect(t.client.sendCard(uuid(99), { id: uuid(22), kind: 'permission', tainted: false, payload: { tool: 'Bash', summary: 's' } })).toBe(false);
   });
 
@@ -1171,6 +1168,21 @@ describe('HubClient features and products', () => {
       expect(t.sock().sent[0]).toEqual({ type: 'auth', version: 2, machineId: MACHINE, sig });
       expect(t.client.hireSend()).toBe(false);
     }
+  });
+
+  test('a token request carries the run taint only to a Hub that advertised token-taint', () => {
+    const on = setup();
+    connect(on, { features: ['token-taint'] });
+    on.sock().hub(deliver(1, 1));
+    expect(on.client.sendTokenRequest(uuid(1), uuid(21), PERSON, ['o/r'])).toBe(true);
+    expect(on.client.sendTokenRequest(uuid(1), uuid(22), PERSON, ['o/r'], 'write', false)).toBe(true);
+    const sent = on.sock().sent.filter((f) => f.type === 'token_request');
+    expect(sent.map((f) => [f.access, f.tainted])).toEqual([[undefined, true], ['write', false]]);
+    const old = setup();
+    connect(old, {});
+    old.sock().hub(deliver(1, 1));
+    expect(old.client.sendTokenRequest(uuid(1), uuid(23), PERSON, ['o/r'], 'write', true)).toBe(true);
+    expect(old.sock().sent.find((f) => f.type === 'token_request')).not.toHaveProperty('tainted');
   });
 
   test('a send to a hire is queued only while the Hub takes them', () => {

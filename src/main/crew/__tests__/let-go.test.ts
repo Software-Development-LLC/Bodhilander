@@ -72,6 +72,12 @@ describe('letting a hire go', () => {
     expect(offline.calls).toEqual([]);
   });
 
+  test('a refusal shows the plain sentence for its code, else the why', async () => {
+    const coded = deps('refused', { editResult: async (id) => ({ type: 'edit_result', id, result: 'refused', code: 'lead-cycle', why: 'that lead would make a cycle' }) });
+    expect(await letGoHire(coded.d, HIRE)).toEqual({ ok: false, error: 'That lead would put the hire under itself.' });
+    expect(await letGoHire(deps('refused').d, HIRE)).toEqual({ ok: false, error: 'not the owner' });
+  });
+
   test('the folder moves to crew/.let-go and is deleted after 30 days', () => {
     const root = userData();
     fs.mkdirSync(path.join(root, 'crew', HIRE, 'work'), { recursive: true });

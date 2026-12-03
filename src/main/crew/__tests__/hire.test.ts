@@ -70,6 +70,13 @@ describe('hiring', () => {
     expect(sent).toHaveLength(1);
   });
 
+  test('a refusal with a code is told to the owner in a plain sentence', async () => {
+    const t = setup('applied', {
+      editResult: async (id) => ({ type: 'edit_result', id, result: 'refused', code: 'scope-empty', why: 'a hire needs a product or a repo' }),
+    });
+    expect(await createHire(t.deps, INPUT)).toEqual({ ok: false, error: 'Give the hire at least one product or repo.' });
+  });
+
   test('with no catalog from the Hub nothing is sent and the owner is told the Hub needs an update', async () => {
     const t = setup('applied', { productIds: () => null });
     expect(await createHire(t.deps, INPUT)).toEqual({ ok: false, error: NO_CATALOG });

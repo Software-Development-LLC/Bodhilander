@@ -8,6 +8,7 @@ import type Database from 'better-sqlite3';
 import log from 'electron-log';
 import type { ClaudeAccount, CrewHireAccount, CrewHireResult } from '../../shared/types';
 import type { ClaudeAccountRef } from './account-ref';
+import { editRefusalText } from './edit-refusal';
 import { ALL_PRODUCTS, MAX_HIRE_REPOS, type EditResultFrame } from './protocol';
 import type { EditInput } from './sync';
 import { leadChoices, teamHires } from './team';
@@ -191,6 +192,6 @@ export async function createHire(deps: HireDeps, input: HireInput): Promise<Hire
     return refuse("The hire couldn't be queued.");
   }
   if (!answer) return { ok: false, hireId, error: "Crew Hub hasn't answered yet. If it makes the hire, it shows up here as provisioning." };
-  if (answer.result !== 'applied') return refuse(answer.why ?? 'Crew Hub refused the hire.');
+  if (answer.result !== 'applied') return refuse(editRefusalText(answer, 'Crew Hub refused the hire.'));
   return { ok: true, hireId };
 }

@@ -204,9 +204,10 @@ export interface Grant {
 }
 
 type Refusal = { refused: string };
+type GrantAnswer = Grant | Refusal | null;
 
 interface Pending {
-  resolve(grant: Grant | Refusal | null): void;
+  resolve(grant: GrantAnswer): void;
   timer: NodeJS.Timeout;
 }
 
@@ -261,13 +262,13 @@ export class GithubGateway {
   }
 
   /** The Hub may grant fewer repos than asked; the token is kept under the ones it covers. */
-  async grantFor(run: GatewayRun, repos: string[], access: GithubAccess): Promise<Grant | Refusal | null> {
+  async grantFor(run: GatewayRun, repos: string[], access: GithubAccess): Promise<GrantAnswer> {
     const key = this.key(run, repos, access);
     const cached = this.cache.get(key);
     if (cached && this.now() - cached.mintedAt < TOKEN_REUSE_MS) return { token: cached.token, repos: cached.repos, access: cached.access };
     this.cache.delete(key);
     const id = this.newId();
-    const grant = await new Promise<Grant | Refusal | null>((resolve) => {
+    const grant = await new Promise<GrantAnswer>((resolve) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         resolve(null);
@@ -405,23 +406,9 @@ export class GithubGateway {
     const git = this.deps.git;
     const sub = args[0] ?? '';
     if (!GIT_NETWORK.has(sub)) return refusedResult(`git ${sub} runs locally, not through the gateway.`);
-    if (sub === 'push' && run.access !== 'write') {
-      this.audit(run, 'gh.write-refused', { command: 'git push', reason: 'role' });
-      return refusedResult(WRITE_MESSAGE);
-    }
-    if (sub === 'push' && this.deps.pushOff) {
-      this.audit(run, 'gh.write-refused', { command: 'git push', reason: 'platform' });
-      return refusedResult(this.deps.pushOff);
-    }
+    if (sub === 'push') return this.handlePush(run, args, cwd, bundle);
     if (!git) return refusedResult(`git ${sub} is not set up on this machine.`);
     const scope = runScope(run);
-    if (sub === 'push') {
-      const out = await this.inTurn(run.hireId, () => push(git, branchOwners(this.deps.db), { hireId: run.hireId, scope, cwd, args: args.slice(1), bundle, token: (repo) => this.repoToken(run, repo, 'read'), writeToken: (repo) => this.writeToken(run, repo) }));
-      const detail = { command: 'git push', ...(out.repo ? { repo: out.repo } : {}), ...(out.branch ? { branch: out.branch } : {}) };
-      this.audit(run, out.code === 0 ? 'gh.write' : 'gh.write-refused', out.code === 0 ? detail : { ...detail, reason: out.refusedWhy ?? `git exit ${out.code}` });
-      if (out.refusedWhy) return refusedResult(out.refusedWhy);
-      return this.untrusted(run, { code: out.code, stdout: out.stdout, stderr: out.stderr });
-    }
     const clone = await cloneRepo(git, run.hireId, cwd);
     if (!clone) return refusedResult(`Run git ${sub} inside a clone made with gh repo clone.`);
     if (!inScope(scope, clone.repo)) return refusedResult(`${clone.repo} is not one of this hire's repos.`);
@@ -431,6 +418,24 @@ export class GithubGateway {
     if (fresh.code !== 0) return refusedResult(`Could not fetch ${clone.repo} from GitHub.`);
     markTainted(this.deps.db, run.hireId, run.threadKey, 'github');
     return { code: 0, stdout: '', stderr: '', then: [...trustMirror(git.mirror(run.hireId, clone.repo)), ...args] };
+  }
+
+  private async handlePush(run: GatewayRun, args: string[], cwd: string, bundle?: string): Promise<GhResult> {
+    const git = this.deps.git;
+    if (run.access !== 'write') {
+      this.audit(run, 'gh.write-refused', { command: 'git push', reason: 'role' });
+      return refusedResult(WRITE_MESSAGE);
+    }
+    if (this.deps.pushOff) {
+      this.audit(run, 'gh.write-refused', { command: 'git push', reason: 'platform' });
+      return refusedResult(this.deps.pushOff);
+    }
+    if (!git) return refusedResult('git push is not set up on this machine.');
+    const out = await this.inTurn(run.hireId, () => push(git, branchOwners(this.deps.db), { hireId: run.hireId, scope: runScope(run), cwd, args: args.slice(1), bundle, token: (repo) => this.repoToken(run, repo, 'read'), writeToken: (repo) => this.writeToken(run, repo) }));
+    const detail = { command: 'git push', ...(out.repo ? { repo: out.repo } : {}), ...(out.branch ? { branch: out.branch } : {}) };
+    this.audit(run, out.code === 0 ? 'gh.write' : 'gh.write-refused', out.code === 0 ? detail : { ...detail, reason: out.refusedWhy ?? `git exit ${out.code}` });
+    if (out.refusedWhy) return refusedResult(out.refusedWhy);
+    return this.untrusted(run, { code: out.code, stdout: out.stdout, stderr: out.stderr });
   }
 
   /** One listener per run, on its 0600 socket. */

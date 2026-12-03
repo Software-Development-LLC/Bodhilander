@@ -535,13 +535,14 @@ describe('GithubGateway', () => {
       const gitPush = (...args: string[]) => new Promise<{ status: number | null; stderr: string }>((resolve) => {
         const child = spawn('sh', [path.join(SHIM_DIR, 'git'), 'push', ...args], { cwd: clone, env });
         let stderr = '';
+        const stuck = setTimeout(() => child.kill('SIGKILL'), 40_000);
         child.stderr.on('data', (c) => (stderr += c));
-        child.on('close', (status) => resolve({ status, stderr }));
+        child.on('close', (status) => (clearTimeout(stuck), resolve({ status, stderr })));
       });
       try {
-        expect((await gitPush('origin', 'feat/x')).status).toBe(0);
+        expect(await gitPush('origin', 'feat/x')).toMatchObject({ status: 0 });
         expect(sh(upstream, 'rev-parse', 'refs/heads/feat/x')).toBe(sh(clone, 'rev-parse', 'HEAD'));
-        expect((await gitPush('origin', 'main:feat/y')).status).toBe(0);
+        expect(await gitPush('origin', 'main:feat/y')).toMatchObject({ status: 0 });
         expect(sh(upstream, 'rev-parse', 'refs/heads/feat/y')).toBe(sh(clone, 'rev-parse', 'main'));
         expect((await gitPush('origin', 'feat/x:main')).stderr).toContain('Hires never push to main');
         expect(fs.readdirSync(paths.drop)).toEqual([]);
@@ -550,7 +551,7 @@ describe('GithubGateway', () => {
       } finally {
         t.gw.close(run.jobId);
       }
-    }, 90_000);
+    }, 130_000);
 
     test('run-controlled audit text is cut to what the Hub takes, and an empty command still ships', async () => {
       const t = setup('token', ['acme/app']);

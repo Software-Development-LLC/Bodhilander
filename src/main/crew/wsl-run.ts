@@ -23,7 +23,7 @@ import { buildWslRunSettings, settingsForRun, WSL_BIN_DIR, WSL_CREW_DIR, WSL_HIR
 import { cwdFor, type HirePaths } from './run/scope';
 import { bundlePath } from './tools/server';
 import { makeWslTmpDir, newRunToken, removeWslTmpDir, runDirName, SocketRootError, type DistroSh, type TmpRecords } from './run/sockets';
-import { asRoot, CREW_HOME, type WslExec } from './wsl';
+import { CREW_HOME, type WslExec } from './wsl';
 import { RUN_GIT } from './gateway/git-relay';
 import { AgentVersionError, startAgent, wslLaunch, type AgentChild, type AgentSession } from './wsl-agent';
 import { CLAUDE_BIN, writeIntoDistro } from './wsl-setup';
