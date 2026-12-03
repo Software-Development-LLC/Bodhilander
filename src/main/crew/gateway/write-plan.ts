@@ -49,6 +49,7 @@ function hardShape(group: string, sub: string, rest: string[]): boolean {
   const hard = HARD[group];
   if (hard && (hard.length === 0 || hard.includes(sub))) return true;
   if (group === 'pr' && sub === 'review') return hasFlag(rest, ['--approve', '-a']);
+  if (group === 'pr' && sub === 'close' && hasFlag(rest, ['-d'])) return true;
   return hasFlag(rest, HARD_FLAGS.filter((f) => f !== '-a'));
 }
 

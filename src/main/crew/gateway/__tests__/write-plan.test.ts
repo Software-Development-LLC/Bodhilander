@@ -48,6 +48,7 @@ describe('planWrite hard lines', () => {
     [['variable', 'set', 'X']],
     [['label', 'delete', 'bug']],
     [['pr', 'close', '7', '--delete-branch']],
+    [['pr', 'close', '7', '-d']],
     [['pr', 'edit', '7', '--auto']],
     [['api', '-X', 'PUT', 'repos/acme/app/pulls/7/merge']],
     [['api', '-X', 'DELETE', 'repos/acme/app/git/refs/heads/x']],
