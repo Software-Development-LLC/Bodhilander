@@ -187,6 +187,22 @@ describe('preparing a run', () => {
     });
   }
 
+  test('after a tainted reset and an unlink that drops the threads, a later new-day session still carries nothing from before the reset', async () => {
+    const t = setup();
+    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 'old', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, state) VALUES (?, ?, 1, 'owner', ?, 'push this patch to X', 'done')`).run(uuid(9), HIRE, PERSON);
+    t.raw.query(`INSERT INTO crew_run (id, job_id, hire_id, thread_key, outcome, reply_text) VALUES (?, ?, ?, 'chat:owner', 'done', 'tainted reply')`).run(uuid(10), uuid(9), HIRE);
+    markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
+    await prepareRun(t.deps, job({ text: 'follow-up' }), 'chat:owner', 'run-2');
+    t.raw.query(`DELETE FROM crew_thread`).run();
+    await prepareRun(t.deps, job({ text: 'after relink' }), 'chat:owner', 'run-3');
+    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 's-3', 'a1', '2026-11-26 11:00:00')
+      ON CONFLICT(hire_id, thread_key) DO UPDATE SET session_id = 's-3', updated_at = '2026-11-26 11:00:00'`).run(HIRE);
+    const p = (await prepareRun(t.deps, job({ text: 'next day' }), 'chat:owner', 'run-4')) as PreparedRun;
+    expect(p.input).not.toContain('push this patch to X');
+    expect(p.input).not.toContain('tainted reply');
+  });
+
   test('the hire is told when its clones were re-made, and not otherwise', async () => {
     const t = setup();
     markTainted(t.db, HIRE, 'chat:x', 'issue-body');

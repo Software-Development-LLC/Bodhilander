@@ -942,7 +942,8 @@ export class HubClient extends EventEmitter {
     db.transaction(() => {
       db.prepare(`UPDATE crew_job SET state = 'dropped', updated_at = CURRENT_TIMESTAMP WHERE state IN ('queued', 'running', 'parked')`).run();
       this.outbox.dropAll();
-      for (const table of ['crew_hire_cache', 'crew_role_cache', 'crew_skill_cache', 'crew_routine_cache', 'crew_note', 'crew_sync_state', 'crew_thread', 'crew_taint', 'crew_taint_cutoff', 'crew_card', 'crew_card_log']) {
+      // Taint marks and cut-offs outlive the link: run history does, and a relink brings the same hires back.
+      for (const table of ['crew_hire_cache', 'crew_role_cache', 'crew_skill_cache', 'crew_routine_cache', 'crew_note', 'crew_sync_state', 'crew_thread', 'crew_card', 'crew_card_log']) {
         db.prepare(`DELETE FROM ${table}`).run();
       }
       writeAudit(db, null, 'unlinked', {});
