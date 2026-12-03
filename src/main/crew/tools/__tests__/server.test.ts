@@ -5,7 +5,7 @@ mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, 
 const { crewTools, bundlePath, BUILD_MESSAGE } = await import('../server');
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { markTainted } from '../../taint';
-import type { SendAnswer } from '../../hub-client';
+import type { HubAnswer } from '../../hub-client';
 
 const BUNDLE = 'a'.repeat(64);
 
@@ -155,7 +155,7 @@ describe('send to another hire', () => {
   const PEER = uuid(72);
   const GONE = uuid(73);
 
-  function team(hireSend = true, answer: SendAnswer = { state: 'ack' }) {
+  function team(hireSend = true, answer: HubAnswer = { state: 'ack' }) {
     const { raw, db } = crewDb();
     raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text) VALUES (?, ?, 1, 'owner', ?, 'hi')`).run(uuid(1), HIRE, PERSON);
     const put = (id: string, body: Record<string, unknown>) => raw.query(`INSERT INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(id, JSON.stringify(body));

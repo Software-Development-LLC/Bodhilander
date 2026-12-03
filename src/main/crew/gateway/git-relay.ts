@@ -1,8 +1,6 @@
 /**
- * Git's network half for a run, done by the gateway against a mirror the run can read and never write.
- * The run clones and fetches from the mirror locally; a push arrives as a git bundle the run leaves in
- * its drop folder, and is fetched from that into the mirror and pushed from there. The gateway never
- * reads the run's clone, and no GitHub token or git network access ever reaches the sandbox.
+ * Git's network half for a run, against a mirror the run can read and never write. A push arrives as a
+ * bundle in the run's drop folder; the gateway never reads the clone, and no token reaches the sandbox.
  */
 import { randomUUID } from 'crypto';
 import { posix } from 'path';

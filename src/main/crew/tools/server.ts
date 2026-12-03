@@ -9,7 +9,7 @@ import { writeAudit } from '../audit';
 import { textResult, type McpServerHandler, type McpTool } from '../mcp/host';
 import { NOTE_MAX_CHARS, cachedNote, parseNotePath, snapshotShared } from '../notes';
 import { MAX_FRAME_BYTES, MAX_SKILL_BYTES, MAX_TEXT, type CardRaiseFrame, type NoteWriteFrame, type RunScope, type SendFrame, type SkillFile, type Unstamped } from '../protocol';
-import type { FileAnswer, FileInput, SendAnswer } from '../hub-client';
+import type { HubAnswer, FileInput } from '../hub-client';
 import { isTainted, markTainted, wrapUntrusted } from '../taint';
 import { findTeammate, teamHires, teamOf } from '../team';
 import { checkAndRead, type FileAccess, type FileCheckHooks } from './send-file';
@@ -30,13 +30,13 @@ export interface ToolsDeps {
   raiseCard(jobId: string, raise: Unstamped<CardRaiseFrame>): boolean;
   sendMessage(jobId: string, send: Unstamped<SendFrame>): boolean;
   /** The Hub's answer to a queued send, so a refusal reaches the run that sent it. */
-  sendAnswer?(id: string): Promise<SendAnswer>;
+  sendAnswer?(id: string): Promise<HubAnswer>;
   /** Whether the Hub takes sends to another hire. */
   hireSend?(): boolean;
   writeNote(jobId: string, write: Unstamped<NoteWriteFrame>): boolean;
   /** Absent where the main process cannot see the run's files, so send_file is refused. */
   fileAccess?(job: ToolsJob): FileAccess | null;
-  sendFile?(jobId: string, file: FileInput): Promise<FileAnswer>;
+  sendFile?(jobId: string, file: FileInput): Promise<HubAnswer>;
   fetchTransport?: FetchTransport;
   fetchHosts?(hireId: string): string[];
   fileHooks?: FileCheckHooks;

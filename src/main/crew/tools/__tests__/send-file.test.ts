@@ -11,7 +11,7 @@ const { crewTools } = await import('../server');
 const { sendFileAccess } = await import('../../run/sandbox-settings');
 import { hirePaths } from '../../run/scope';
 import type { RunScope } from '../../protocol';
-import type { FileAnswer, FileInput } from '../../hub-client';
+import type { HubAnswer, FileInput } from '../../hub-client';
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { markTainted } from '../../taint';
 
@@ -123,7 +123,7 @@ describe('send_file paths', () => {
 });
 
 describe('send_file tool', () => {
-  function tool(scope: RunScope, answer: FileAnswer = { state: 'ack' }) {
+  function tool(scope: RunScope, answer: HubAnswer = { state: 'ack' }) {
     const m = machine(scope);
     const { raw, db } = crewDb();
     raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text) VALUES (?, ?, 1, ?, ?, 'hi')`).run(uuid(1), HIRE, scope, PERSON);

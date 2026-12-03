@@ -12,7 +12,7 @@ import type { Duplex } from 'stream';
 import type Database from 'better-sqlite3';
 import log from 'electron-log';
 import { writeAudit } from '../audit';
-import { GH_WRITE_DETAIL_KEYS, MAX_TOKEN_REPOS, type GithubAccess, type TokenFrame } from '../protocol';
+import { GH_WRITE_DETAIL_KEYS, GH_WRITE_DETAIL_MAX, MAX_TOKEN_REPOS, type GithubAccess, type TokenFrame } from '../protocol';
 import { tokenMatches } from '../run/sockets';
 import { markTainted, wrapUntrusted } from '../taint';
 import { argumentRepo, defaultRepo, endpointRepo, flagName, flagValues, inScope, positionals, REPO_FLAGS, scopeOf, targetsOf, type RepoScope } from './argv';
@@ -208,6 +208,9 @@ const runScope = (run: GatewayRun): RepoScope => ({ repos: run.repos.map((r) => 
 const refusedResult = (why: string): GhResult => ({ code: 1, stdout: '', stderr: `${why}\n` });
 const GIT_NETWORK = new Set(['push', 'fetch', 'pull']);
 
+/** The Hub refuses an empty or over-long detail value, so run-controlled text is cut to fit. */
+const wireText = (v: unknown): unknown => (typeof v === 'string' ? v.slice(0, GH_WRITE_DETAIL_MAX) || '-' : v);
+
 export class GithubGateway {
   private readonly cache = new Map<string, Cached>();
   private readonly pending = new Map<string, Pending>();
@@ -281,7 +284,7 @@ export class GithubGateway {
     writeAudit(this.deps.db, run.hireId, event, full);
     // The Hub takes only its detail keys; a write it can attribute needs the repo, a refusal goes without one.
     if (event === 'gh.write' && typeof full.repo !== 'string') return;
-    const wire = Object.fromEntries(GH_WRITE_DETAIL_KEYS.filter((k) => full[k] !== undefined).map((k) => [k, full[k]]));
+    const wire = Object.fromEntries(GH_WRITE_DETAIL_KEYS.filter((k) => full[k] !== undefined).map((k) => [k, wireText(full[k])]));
     try {
       this.deps.sendAudit?.(event, wire, run.hireId);
     } catch (err) {
@@ -361,7 +364,7 @@ export class GithubGateway {
     const fresh = await refreshMirror(git, run.hireId, lower, token);
     if (fresh.code !== 0) return refusedResult(`Could not fetch ${lower} from GitHub.`);
     markTainted(this.deps.db, run.hireId, run.threadKey, 'github');
-    return { code: 0, stdout: '', stderr: '', then: ['clone', '--quiet', git.mirror(run.hireId, lower), `${git.clonesRoot(run.hireId)}/${lower}`] };
+    return { code: 0, stdout: '', stderr: '', then: ['clone', '--quiet', '--no-hardlinks', git.mirror(run.hireId, lower), `${git.clonesRoot(run.hireId)}/${lower}`] };
   }
 
   private async handleGit(run: GatewayRun, args: string[], cwd: string, bundle?: string): Promise<GhResult> {

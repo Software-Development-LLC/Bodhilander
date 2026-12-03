@@ -134,6 +134,22 @@ function setup(answer: 'token' | 'none' = 'token', repos: string[] = REPOS, gran
   return { raw, db, gw, requests, ran, shipped, run, advance: (ms: number) => (clock += ms) };
 }
 
+function fakeGit(fetchCode = 0) {
+  const calls: string[][] = [];
+  const git: GitDeps = {
+    exec: async (args) => {
+      calls.push(args);
+      if (args.includes('rev-parse')) return { code: 0, stdout: 'true\n', stderr: '' };
+      return { code: args.includes('fetch') ? fetchCode : 0, stdout: '', stderr: '' };
+    },
+    mirror: (_hire, repo) => `/hire/mirrors/${repo}.git`,
+    clonesRoot: () => '/hire/repos',
+    resolve: async (p) => p,
+    takeBundle: async () => ({ refused: 'none' }),
+  };
+  return { git, calls };
+}
+
 describe('GithubGateway', () => {
   test("gh's stderr reaches the run wrapped as untrusted too", async () => {
     const t = setup();
@@ -251,6 +267,96 @@ describe('GithubGateway', () => {
     });
     t.gw.close(uuid(1));
     expect(got.trim().split('\n')).toHaveLength(1);
+  });
+
+  describe('clone, fetch and pull', () => {
+    const T = 'a'.repeat(64);
+    const call = (t: ReturnType<typeof setup>, req: Record<string, unknown>) => t.gw.handle(t.run(), { token: T, ...req });
+
+    test('a clone of a hire repo refreshes its mirror, taints the thread, and hands back a clone that shares no files', async () => {
+      const { git, calls } = fakeGit();
+      const t = setup('token', ['acme/app'], undefined, git);
+      const out = await call(t, { args: ['repo', 'clone', 'Acme/App'] });
+      expect(out).toEqual({ code: 0, stdout: '', stderr: '', then: ['clone', '--quiet', '--no-hardlinks', '/hire/mirrors/acme/app.git', '/hire/repos/acme/app'] });
+      expect(calls.some((a) => a.includes('fetch'))).toBe(true);
+      expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
+    });
+
+    test('a clone outside scope, of a malformed name, or with extra arguments is refused before any git', async () => {
+      const { git, calls } = fakeGit();
+      const t = setup('token', ['acme/app'], undefined, git);
+      for (const rest of [['acme/other'], ['acme/app/x'], ['acme/app', 'dir'], ['--depth=1'], []]) {
+        expect((await call(t, { args: ['repo', 'clone', ...rest] })).code).toBe(1);
+      }
+      expect(calls).toEqual([]);
+      expect(t.requests).toEqual([]);
+    });
+
+    test('a fetch inside a hire clone refreshes the mirror and runs the same git locally', async () => {
+      const { git } = fakeGit();
+      const t = setup('token', ['acme/app'], undefined, git);
+      expect(await call(t, { git: ['pull', '--ff-only'], cwd: '/hire/repos/acme/app/src' })).toEqual({ code: 0, stdout: '', stderr: '', then: ['pull', '--ff-only'] });
+      expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
+    });
+
+    test('a fetch outside the clones, from an out-of-scope clone, or with a failed refresh runs nothing locally', async () => {
+      const t = setup('token', ['acme/app'], undefined, fakeGit().git);
+      const outside = await call(t, { git: ['fetch'], cwd: '/hire/mirrors/acme/app.git' });
+      expect(outside.stderr).toContain('inside a clone made with gh repo clone');
+      const other = await call(t, { git: ['fetch'], cwd: '/hire/repos/acme/other' });
+      expect(other.stderr).toContain('acme/other is not one of');
+      const failing = setup('token', ['acme/app'], undefined, fakeGit(1).git);
+      const failed = await call(failing, { git: ['fetch'], cwd: '/hire/repos/acme/app' });
+      expect(failed.stderr).toContain('Could not fetch acme/app');
+      for (const r of [outside, other, failed]) expect(r.then).toBeUndefined();
+      expect(isTainted(failing.db, HIRE, 'chat:owner')).toBe(false);
+    });
+
+    posixOnly('gh repo clone then git fetch run through the shim with real git, and the clone shares no inode with the mirror', async () => {
+      const dir = fs.realpathSync(fs.mkdtempSync('/tmp/crc-'));
+      dirs.push(dir);
+      const sh = (cwd: string, ...args: string[]) => {
+        const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' });
+        if (r.status !== 0) throw new Error(r.stderr);
+        return r.stdout.trim();
+      };
+      const upstream = path.join(dir, 'upstream.git');
+      const seed = path.join(dir, 'seed');
+      sh(dir, 'init', '--quiet', '-b', 'main', seed);
+      sh(seed, 'commit', '--quiet', '--allow-empty', '-m', 'one');
+      sh(dir, 'clone', '--quiet', '--bare', seed, upstream);
+      sh(upstream, 'repack', '-a', '-d', '-q');
+      const ud = path.join(dir, 'ud');
+      const paths = hirePaths(ud, HIRE);
+      fs.mkdirSync(paths.repos, { recursive: true });
+      const host = hostGit(ud, spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim());
+      const git: GitDeps = { ...host, exec: (args, o) => host.exec(args.map((a) => (a === 'https://github.com/acme/app.git' ? upstream : a)), o) };
+      const t = setup('token', ['acme/app'], undefined, git);
+      const sock = path.join(dir, 'gh.sock');
+      const run = t.run();
+      await t.gw.listen(sock, run);
+      const env = { PATH: process.env.PATH ?? '', CREW_NODE: 'node', CREW_GH_SHIM_JS: path.join(SHIM_DIR, 'gh-shim.js'), CREW_GH_SOCKET: sock, CREW_GH_TOKEN: T, CREW_REAL_GIT: 'git' };
+      const shim = (cmd: string, cwd: string, ...args: string[]) => new Promise<number | null>((resolve) => {
+        spawn('sh', [path.join(SHIM_DIR, cmd), ...args], { cwd, env, stdio: 'ignore' }).on('close', resolve);
+      });
+      try {
+        expect(await shim('gh', dir, 'repo', 'clone', 'acme/app')).toBe(0);
+        const clone = path.join(paths.repos, 'acme', 'app');
+        expect(sh(clone, 'rev-parse', 'HEAD')).toBe(sh(upstream, 'rev-parse', 'main'));
+        const packs = (repo: string) => fs.readdirSync(path.join(repo, 'objects', 'pack')).map((f) => fs.statSync(path.join(repo, 'objects', 'pack', f)));
+        const mirrorInodes = new Set(packs(git.mirror(HIRE, 'acme/app')).map((st) => st.ino));
+        const clonePacks = packs(path.join(clone, '.git'));
+        expect(clonePacks.length).toBeGreaterThan(0);
+        for (const st of clonePacks) expect(mirrorInodes.has(st.ino)).toBe(false);
+        sh(seed, 'commit', '--quiet', '--allow-empty', '-m', 'two');
+        sh(seed, 'push', '--quiet', upstream, 'main');
+        expect(await shim('git', clone, 'fetch', '--quiet')).toBe(0);
+        expect(sh(clone, 'rev-parse', 'origin/main')).toBe(sh(upstream, 'rev-parse', 'main'));
+        expect(await shim('git', path.join(dir, 'seed'), 'fetch')).not.toBe(0);
+      } finally {
+        t.gw.close(run.jobId);
+      }
+    }, 30_000);
   });
 
   describe('writes', () => {
@@ -387,6 +493,13 @@ describe('GithubGateway', () => {
         t.gw.close(run.jobId);
       }
     }, 30_000);
+
+    test('run-controlled audit text is cut to what the Hub takes, and an empty command still ships', async () => {
+      const t = setup('token', ['acme/app']);
+      const gw = t.gw as unknown as { audit(run: unknown, event: string, detail: Record<string, unknown>): void };
+      gw.audit(writer(t), 'gh.write-refused', { repo: 'r'.repeat(400), command: '', branch: 'b'.repeat(301), reason: 'x' });
+      expect(t.shipped).toEqual([['gh.write-refused', { jobId: uuid(1), repo: 'r'.repeat(300), command: '-', branch: 'b'.repeat(300) }, HIRE]]);
+    });
 
     test('local git verbs never reach the gateway', async () => {
       const t = setup('token', ['acme/app']);

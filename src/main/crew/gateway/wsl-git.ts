@@ -22,9 +22,11 @@ export function wslGitScript(args: string[], withToken: boolean): string {
 
 /** The drop file is renamed into a root-only folder beside it before it is checked or read, so the run cannot swap it. */
 export function wslTakeScript(drop: string, name: string, hireRoot: string, max = MAX_BUNDLE_BYTES): string {
+  const template = quote(posix.join(hireRoot, '.bundle.XXXXXX'));
+  const dropped = quote(posix.join(drop, name));
   return [
-    `d=$(mktemp -d ${quote(`${hireRoot}/.bundle.XXXXXX`)}) || exit 1`,
-    `mv -f -- ${quote(`${drop}/${name}`)} "$d/in" 2>/dev/null || { rm -rf "$d"; exit 3; }`,
+    `d=$(mktemp -d ${template}) || exit 1`,
+    `mv -f -- ${dropped} "$d/in" 2>/dev/null || { rm -rf "$d"; exit 3; }`,
     `if [ -L "$d/in" ] || [ ! -f "$d/in" ]; then rm -rf "$d"; exit 3; fi`,
     `(umask 077; head -c ${max + 1} < "$d/in" > "$d/push.bundle") && rm -f "$d/in" || { rm -rf "$d"; exit 3; }`,
     `[ "$(wc -c < "$d/push.bundle")" -le ${max} ] || { rm -rf "$d"; exit 4; }`,
@@ -54,7 +56,10 @@ export function wslGit(exec: WslExec): GitDeps {
       const held = r.stdout.trim();
       const m = HELD.exec(held);
       if (r.code !== 0 || !m || m[1] !== paths.root) return { refused: r.code === 4 ? BUNDLE_TOO_BIG : NO_BUNDLE };
-      return { path: held, release: async () => void (await exec(asRoot('rm', '-rf', '--', posix.dirname(held)), { timeoutMs: 30_000 })) };
+      const release = async (): Promise<void> => {
+        await exec(asRoot('rm', '-rf', '--', posix.dirname(held)), { timeoutMs: 30_000 });
+      };
+      return { path: held, release };
     },
     exec: async (args, opts) => {
       const r = await exec(asRoot('sh', '-c', wslGitScript(args, opts?.token !== undefined)), { input: opts?.token === undefined ? '' : `${opts.token}\n`, timeoutMs: 300_000 });
