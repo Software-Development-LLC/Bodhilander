@@ -12,7 +12,7 @@ import { HOLD_SETUP, type PrepareDeps } from './run/prepare';
 import { removeTmpOrphans, sweepTmpParentScript, type DistroSh, type TmpRecords } from './run/sockets';
 import { asCrew, asRoot, checkWsl, decodeWslOutput, repairLock, repairWsl1, type WslExec } from './wsl';
 import { agentServeArgs, WSL_EXE, windowsEnv, type AgentChild } from './wsl-agent';
-import { WslRuns, WSL_GH_SHIM_DIR, WSL_MCP_RELAY, type WslRunDeps } from './wsl-run';
+import { WslRuns, wslIdentity, wslLoggedIn, WSL_GH_SHIM_DIR, WSL_MCP_RELAY, type WslRunDeps } from './wsl-run';
 import { stopLeftoverWslRuns, type LeftoverRun } from './wsl-reap';
 import { BUILD_NOT_READY, buildCanSetUp, installShipped, LINK_WAITING, repairUser, runSetup, WindowsGate, type ShippedFiles } from './wsl-setup';
 import { WindowsSetupService } from './wsl-setup-service';
@@ -187,6 +187,8 @@ export interface WindowsCrew {
   afterRepair(): Promise<void>;
   setup: WindowsSetupService;
   signIn: WslSignIn;
+  loggedIn(accountId: string): Promise<boolean>;
+  identity(accountId: string): Promise<{ accountUuid: string; email: string } | null>;
   end(jobId: string): void;
   endAll(): void;
 }
@@ -308,6 +310,8 @@ export function createWindowsCrew(deps: WindowsCrewDeps): WindowsCrew {
     start,
     afterRepair,
     setup,
+    loggedIn: (accountId) => wslLoggedIn(sh, accountId),
+    identity: (accountId) => wslIdentity(sh, accountId),
     signIn,
     end: (jobId) => runs.end(jobId),
     endAll: () => runs.endAll(),

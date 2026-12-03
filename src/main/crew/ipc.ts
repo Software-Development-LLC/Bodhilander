@@ -257,11 +257,11 @@ export interface CrewIpcDeps extends UsageReadPort {
   openCard(raiseId: string): boolean;
   letGo(hireId: string): Promise<CrewEditResult>;
   createHire(input: CrewHireInput): Promise<CrewHireResult>;
-  hireAccounts(): CrewHireAccount[];
+  hireAccounts(): Promise<CrewHireAccount[]>;
   beginLink(): Promise<CrewLinkView>;
   confirmLinkOwner(isMe: boolean): boolean;
   officeEmployees(): CrewOfficeEmployees;
-  makeHome(hireId: string): CrewEditResult;
+  makeHome(hireId: string): Promise<CrewEditResult>;
   unlink(): CrewEditResult;
   importFromOffice(hireId: string, handle: string): Promise<CrewOfficeImportResult>;
   pinSkillBundle(hireId: string, bundleId: string): Promise<CrewEditResult>;
@@ -320,8 +320,8 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
   deps.handle('crew:hireAccounts', () => deps.hireAccounts());
   deps.handle('crew:createHire', (input) => {
     if (!input || typeof input !== 'object' || Array.isArray(input)) return Promise.resolve(refuse('The hire form sent nothing.'));
-    const { name, roleId, repos, accountId } = input as CrewHireInput;
-    return deps.createHire({ name, roleId, repos, accountId });
+    const { name, roleId, accountId } = input as CrewHireInput;
+    return deps.createHire({ name, roleId, accountId });
   });
   deps.handle('crew:listCards', () => deps.cards());
   deps.handle('crew:openCard', (raiseId) => typeof raiseId === 'string' && deps.openCard(raiseId));

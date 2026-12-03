@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import type { CrewWindowsProgress, CrewWindowsRepairResult, CrewWindowsSetupResult, CrewWindowsState } from '../../../../shared/types';
+import type { CrewHireAccount, CrewWindowsProgress, CrewWindowsRepairResult, CrewWindowsSetupResult, CrewWindowsState } from '../../../../shared/types';
+import { SignInWaiting, signInRefusal, useWindowsSignIn, type SignInSeams } from './WindowsSignIn';
 import '../Crew.css';
 
 export interface WindowsSetupProps {
@@ -7,6 +8,15 @@ export interface WindowsSetupProps {
   setup?: () => Promise<CrewWindowsSetupResult>;
   repair?: (confirmed: boolean) => Promise<CrewWindowsRepairResult>;
   onProgress?: (cb: (p: CrewWindowsProgress) => void) => () => void;
+  defaultAccount?: () => Promise<CrewHireAccount | null>;
+  signIn?: SignInSeams;
+}
+
+/** The default account, as Hire sees it. */
+async function defaultHireAccount(): Promise<CrewHireAccount | null> {
+  const [all, hire] = await Promise.all([window.electronAPI.listAccounts(), window.electronAPI.crewHireAccounts()]);
+  const id = all.find((a) => a.isDefault)?.id;
+  return hire.find((a) => a.id === id) ?? null;
 }
 
 const STEP_TEXT: Record<string, string> = {
@@ -24,7 +34,7 @@ const STEP_TEXT: Record<string, string> = {
 const READY = "Crew's Windows setup is ready.";
 
 /** Crew → Windows setup: where it stands, Set up Crew on Windows, and Repair. Shows nothing off Windows. */
-export const WindowsSetup: React.FC<WindowsSetupProps> = ({ checkState, setup, repair, onProgress }) => {
+export const WindowsSetup: React.FC<WindowsSetupProps> = ({ checkState, setup, repair, onProgress, defaultAccount = defaultHireAccount, signIn: seams }) => {
   const api = () => window.electronAPI;
   const doCheck = checkState ?? (() => api().crewWindowsCheckState());
   const doSetup = setup ?? (() => api().crewWindowsSetup());
@@ -36,6 +46,23 @@ export const WindowsSetup: React.FC<WindowsSetupProps> = ({ checkState, setup, r
   const [step, setStep] = useState<CrewWindowsProgress | null>(null);
   const [result, setResult] = useState<CrewWindowsSetupResult | null>(null);
   const [prompt, setPrompt] = useState<string | null>(null);
+  const signIn = useWindowsSignIn(seams);
+  const [signingIn, setSigningIn] = useState<string | null>(null);
+  const [signInNote, setSignInNote] = useState<string | null>(null);
+
+  const signInDefault = async () => {
+    const account = await defaultAccount().catch(() => null);
+    if (!account?.needs || signIn.gone.current) return;
+    setSigningIn(account.label);
+    try {
+      const r = await signIn.run(account.id);
+      if (!signIn.gone.current && !r.ok && r.reason !== 'cancelled') setSignInNote(signInRefusal(r.reason));
+    } catch {
+      if (!signIn.gone.current) setSignInNote(signInRefusal('unavailable'));
+    } finally {
+      if (!signIn.gone.current) setSigningIn(null);
+    }
+  };
 
   const refresh = useCallback(() => {
     doCheck().then(setState, () => setState(null));
@@ -51,11 +78,14 @@ export const WindowsSetup: React.FC<WindowsSetupProps> = ({ checkState, setup, r
   const runSetup = async () => {
     setBusy(true);
     setResult(null);
+    let r: CrewWindowsSetupResult | null = null;
     try {
-      finished(await doSetup());
+      r = await doSetup();
+      finished(r);
     } finally {
       setBusy(false);
     }
+    if (r.ok) await signInDefault();
   };
   const runRepair = async (confirmed: boolean) => {
     setPrompt(null);
@@ -97,6 +127,8 @@ export const WindowsSetup: React.FC<WindowsSetupProps> = ({ checkState, setup, r
       )}
       {busy && step && <output>{step.message ?? STEP_TEXT[step.step] ?? step.step}</output>}
       {failed && <p role="alert">{failed.message}</p>}
+      {signingIn && signIn.waiting && <SignInWaiting label={signingIn} onCancel={() => void signIn.cancel()} sendCode={signIn.sendCode} />}
+      {signInNote && <output>{signInNote}</output>}
       {result?.ok && result.message && <output>{result.message}</output>}
     </section>
   );

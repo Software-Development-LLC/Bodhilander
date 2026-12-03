@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { CrewHireAccount, CrewHireInput, CrewHireResult, CrewRole } from '../../../shared/types';
-import { WindowsAccountsSignIn } from './settings/WindowsAccountSignIn';
+import { SIGN_IN_REPAIR, SignInWaiting, signInRefusal, useWindowsSignIn, type SignInSeams } from './settings/WindowsSignIn';
 import './Crew.css';
 
 export interface HireModalApi {
@@ -15,31 +15,31 @@ const windowApi = (): HireModalApi => ({
   createHire: (input) => window.electronAPI.crewCreateHire(input),
 });
 
-export const parseRepos = (text: string): string[] =>
-  text
-    .split(/[\n,]/)
-    .map((r) => r.trim())
-    .filter((r) => r !== '');
+const needsNote = (account: CrewHireAccount): string =>
+  account.needs === 'crew-token' ? `Set up Crew sign-in for ${account.label} first.` : `Sign in to ${account.label} on this machine first.`;
 
-const NEEDS: Record<NonNullable<CrewHireAccount['needs']>, string> = {
-  'sign-in': 'sign in first',
-  'crew-token': 'Set up Crew sign-in',
-};
+export const WINDOWS_SIGN_IN_NOTE = 'Windows needs its own sign-in for this account. Hire opens your browser for it.';
+
+export const stillSignedOut = (label: string): string => `${label} still isn't signed in for Crew. Press Hire to try again.`;
+
+const FOCUSABLE = 'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
 export interface HireModalProps {
   api?: HireModalApi;
+  platform?: string;
+  signIn?: SignInSeams;
   onHired: (hireId: string) => void;
   onClose: () => void;
 }
 
 /** Hire from this machine. The Hub makes the hire and it syncs back here as provisioning. */
-export const HireModal: React.FC<HireModalProps> = ({ api: injected, onHired, onClose }) => {
+export const HireModal: React.FC<HireModalProps> = ({ api: injected, platform = window.electronAPI?.platform, signIn: seams, onHired, onClose }) => {
   const [api] = useState(() => injected ?? windowApi());
+  const signIn = useWindowsSignIn(seams);
   const [roles, setRoles] = useState<CrewRole[] | null>(null);
-  const [accounts, setAccounts] = useState<CrewHireAccount[]>([]);
+  const [accounts, setAccounts] = useState<CrewHireAccount[] | null>(null);
   const [roleId, setRoleId] = useState('');
   const [name, setName] = useState('');
-  const [repos, setRepos] = useState('');
   const [accountId, setAccountId] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -49,66 +49,141 @@ export const HireModal: React.FC<HireModalProps> = ({ api: injected, onHired, on
     api.hireAccounts().then(setAccounts, () => setAccounts([]));
   }, [api]);
 
-  const ready = roleId !== '' && name.trim() !== '' && accountId !== '' && !busy;
+  const onWindows = platform === 'win32';
+  const account = accounts?.find((a) => a.id === accountId) ?? null;
+  const ready = roleId !== '' && name.trim() !== '' && account !== null && (account.needs === null || onWindows) && !busy;
+
+  /** On Windows an account that still needs Crew's sign-in is signed in first; false when it did not finish. */
+  const signedInFirst = async (chosen: CrewHireAccount): Promise<boolean> => {
+    if (chosen.needs === null) return true;
+    let r: Awaited<ReturnType<typeof signIn.run>>;
+    try {
+      r = await signIn.run(chosen.id);
+    } catch {
+      if (!signIn.gone.current) setError(SIGN_IN_REPAIR);
+      return false;
+    }
+    if (signIn.gone.current) return false;
+    if (!r.ok) {
+      if (r.reason !== 'cancelled') setError(signInRefusal(r.reason));
+      return false;
+    }
+    const fresh = await api.hireAccounts();
+    setAccounts(fresh);
+    if ((fresh.find((a) => a.id === chosen.id)?.needs ?? null) === null) return true;
+    setError(stillSignedOut(chosen.label));
+    return false;
+  };
 
   const submit = async (e: React.SyntheticEvent) => {
     e.preventDefault();
-    if (!ready) return;
+    if (!ready || !account) return;
     setBusy(true);
     setError(null);
     try {
-      const result = await api.createHire({ name: name.trim(), roleId, repos: parseRepos(repos), accountId });
+      if (!(await signedInFirst(account))) return;
+      const result = await api.createHire({ name: name.trim(), roleId, accountId });
       if (result.hireId) onHired(result.hireId);
       else if (!result.ok) setError(result.error);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (!signIn.gone.current) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      if (!signIn.gone.current) setBusy(false);
     }
   };
 
+  const overlay = useRef<HTMLDivElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const back = overlay.current;
+    const box = dialog.current;
+    if (!back || !box) return;
+    let pressedBack = false;
+    const onPress = (e: MouseEvent) => {
+      pressedBack = e.target === back;
+    };
+    const onBackdrop = (e: MouseEvent) => {
+      if (pressedBack && e.target === back) onClose();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      const focusable = box.querySelectorAll<HTMLElement>(FOCUSABLE);
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    back.addEventListener('mousedown', onPress);
+    back.addEventListener('click', onBackdrop);
+    box.addEventListener('keydown', onKey);
+    return () => {
+      back.removeEventListener('mousedown', onPress);
+      back.removeEventListener('click', onBackdrop);
+      box.removeEventListener('keydown', onKey);
+    };
+  }, [onClose]);
+
   return (
-    <div className="modal-overlay">
-      <dialog open className="crew-hire-modal" aria-modal="true" aria-labelledby="crew-hire-title">
+    <div className="modal-overlay" ref={overlay}>
+      <dialog open className="crew-hire-modal" aria-modal="true" aria-labelledby="crew-hire-title" ref={dialog}>
+        <h3 id="crew-hire-title">Hire an assistant</h3>
         <form onSubmit={(e) => void submit(e)}>
-          <h3 id="crew-hire-title">Hire</h3>
           {roles?.length === 0 && <p className="crew-hire-modal__empty">No roles have synced to this machine yet.</p>}
-          <label htmlFor="crew-hire-role">Role</label>
-          <select id="crew-hire-role" value={roleId} onChange={(e) => setRoleId(e.target.value)}>
-            <option value="">Pick a role</option>
-            {(roles ?? []).map((r) => (
-              <option key={r.roleId} value={r.roleId}>
-                {r.name}
-              </option>
-            ))}
-          </select>
-          <label htmlFor="crew-hire-name">Name</label>
-          <input id="crew-hire-name" value={name} maxLength={64} onChange={(e) => setName(e.target.value)} />
-          <label htmlFor="crew-hire-repos">Repos</label>
-          <textarea id="crew-hire-repos" value={repos} placeholder="owner/name, one per line" onChange={(e) => setRepos(e.target.value)} />
-          <label htmlFor="crew-hire-account">Claude account</label>
-          <select id="crew-hire-account" value={accountId} onChange={(e) => setAccountId(e.target.value)}>
-            <option value="">Pick an account</option>
-            {accounts.map((a) => (
-              <option key={a.id} value={a.id} disabled={a.needs !== null}>
-                {a.needs ? `${a.label} (${NEEDS[a.needs]})` : a.label}
-              </option>
-            ))}
-          </select>
-          <WindowsAccountsSignIn accounts={accounts} onSignedIn={() => void api.hireAccounts().then(setAccounts, () => {})} />
+          <div className="crew-hire-modal__field">
+            <label htmlFor="crew-hire-role">Role</label>
+            <select id="crew-hire-role" value={roleId} autoFocus onChange={(e) => setRoleId(e.target.value)}>
+              <option value="">Pick a role</option>
+              {(roles ?? []).map((r) => (
+                <option key={r.roleId} value={r.roleId}>
+                  {r.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="crew-hire-modal__field">
+            <label htmlFor="crew-hire-name">Name</label>
+            <input id="crew-hire-name" value={name} maxLength={64} placeholder="Fresh PO" onChange={(e) => setName(e.target.value)} />
+          </div>
+          <div className="crew-hire-modal__field">
+            <label htmlFor="crew-hire-account">Claude account</label>
+            <select id="crew-hire-account" value={accountId} onChange={(e) => setAccountId(e.target.value)}>
+              <option value="">{accounts ? 'Pick an account' : 'Checking accounts…'}</option>
+              {(accounts ?? []).map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.label}
+                </option>
+              ))}
+            </select>
+            {account?.needs && <p className="crew-hire-modal__hint">{onWindows ? WINDOWS_SIGN_IN_NOTE : needsNote(account)}</p>}
+          </div>
           {error && (
             <p className="crew-hire-modal__error" role="alert">
               {error}
             </p>
           )}
-          <div className="footer">
-            <button type="button" onClick={onClose}>
-              Cancel
-            </button>
-            <button type="submit" disabled={!ready}>
-              Hire
-            </button>
-          </div>
+          {signIn.waiting && account ? (
+            <SignInWaiting label={account.label} onCancel={() => void signIn.cancel()} sendCode={signIn.sendCode} />
+          ) : (
+            <div className="modal-buttons">
+              <button type="button" className="cancel-btn" onClick={onClose}>
+                Cancel
+              </button>
+              <button type="submit" className="confirm-btn" disabled={!ready}>
+                {busy ? 'Hiring…' : 'Hire'}
+              </button>
+            </div>
+          )}
         </form>
       </dialog>
     </div>

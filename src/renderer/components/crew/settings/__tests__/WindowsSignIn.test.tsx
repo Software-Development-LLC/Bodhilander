@@ -10,7 +10,7 @@ function mount(over: Partial<React.ComponentProps<typeof WindowsSignIn>> = {}) {
   let end: (r: CrewWindowsSignInResult) => void = () => {};
   const codes: string[] = [];
   let cancels = 0;
-  render(
+  const view = render(
     <WindowsSignIn
       accountId="a1"
       label="Work Max"
@@ -20,7 +20,7 @@ function mount(over: Partial<React.ComponentProps<typeof WindowsSignIn>> = {}) {
       {...over}
     />,
   );
-  return { end: (r: CrewWindowsSignInResult) => act(async () => end(r)), codes, cancels: () => cancels };
+  return { end: (r: CrewWindowsSignInResult) => act(async () => end(r)), codes, cancels: () => cancels, unmount: view.unmount };
 }
 
 describe('Sign in for Crew on Windows', () => {
@@ -59,6 +59,17 @@ describe('Sign in for Crew on Windows', () => {
     fireEvent.click(screen.getByText('Sign in for Crew'));
     await t.end({ ok: false, reason: 'wrong-account' });
     expect(screen.getByText(/a different Claude account/)).toBeTruthy();
+  });
+
+  test('leaving the screen mid sign-in cancels it; leaving when none runs cancels nothing', async () => {
+    const t = mount();
+    fireEvent.click(screen.getByText('Sign in for Crew'));
+    await screen.findByText(/Your browser opened/);
+    t.unmount();
+    expect(t.cancels()).toBe(1);
+    const idle = mount();
+    idle.unmount();
+    expect(idle.cancels()).toBe(0);
   });
 
   test('a sign-in that fails before claude starts says Windows setup needs repair, and can be tried again', async () => {

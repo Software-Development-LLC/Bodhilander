@@ -4,7 +4,7 @@ import type { Duplex } from 'stream';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 
-const { WslRuns, wslAccountDir, WSL_MCP_RELAY } = await import('../wsl-run');
+const { WslRuns, wslAccountDir, wslIdentity, WSL_MCP_RELAY } = await import('../wsl-run');
 const { CrewSignIn } = await import('../crew-token');
 const { HOLD_SETUP, HOLD_SIGNED_OUT } = await import('../run/prepare');
 const { SteeringUnavailable } = await import('../handbook');
@@ -265,5 +265,16 @@ describe('a run prepared inside BodhiCrew', () => {
 
   test('an account id that is not a plain id is never turned into a distro path', () => {
     expect(() => wslAccountDir('../root')).toThrow();
+  });
+});
+
+describe("the account a login inside BodhiCrew recorded", () => {
+  const reply = (code: number, stdout: string) => async (script: string) => (expect(script).toBe(`cat '/home/crew/.bodhilander/crew/accounts/a1/.claude.json'`), { code, stdout, stderr: '' });
+
+  test('is read from the account dir: uuid and email, or nothing', async () => {
+    expect(await wslIdentity(reply(0, JSON.stringify({ oauthAccount: { accountUuid: ' u-1 ', emailAddress: 'a@x.com' } })), 'a1')).toEqual({ accountUuid: 'u-1', email: 'a@x.com' });
+    for (const [code, out] of [[1, ''], [0, 'not json'], [0, '{}'], [0, JSON.stringify({ oauthAccount: { accountUuid: 'u-1' } })]] as const) {
+      expect(await wslIdentity(reply(code, out), 'a1')).toBeNull();
+    }
   });
 });

@@ -199,7 +199,10 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
   const onEditResult = (frame: EditResultFrame): void => guard('carrying sessions', () => changer.onEditResult(frame));
   /** Not guarded: a decision that throws reaches the Hub client, which leaves it unacked to come again. */
   const onCardDecision = (frame: CardDecisionFrame): void => {
-    if (deps.home && isMoveRaisedHere(deps.db, frame)) return moveDecided(deps.home, frame);
+    if (deps.home && isMoveRaisedHere(deps.db, frame)) {
+      moveDecided(deps.home, frame).catch((err) => log.error('[Crew] could not tell the owner about a move', err));
+      return;
+    }
     if (broker.decide(frame) === 'job') void tick();
   };
   const onCardRefused = (raiseId: string): void => guard('a refused card', () => broker.refused(raiseId));

@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from 'bun:test';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 
-const { createHire, hireAccounts } = await import('../hire');
+const { accountsToCheck, createHire, hireAccounts, loginEvidence, refsWithWsl, signedInHere } = await import('../hire');
 import type { HireDeps } from '../hire';
 import type { ClaudeAccount } from '../../../shared/types';
 import type { EditResultFrame } from '../protocol';
@@ -23,6 +23,7 @@ function setup(answer: EditResultFrame['result'] | null = 'applied', over: Parti
     refFor: (a) => ({ accountUuid: 'u-a1', email: 'b@x.com', label: a.label }),
     signedIn: () => true,
     mode: () => 'login',
+    listRepos: async () => ['software-development-llc/bodhilander'],
     sendEdit: (input) => (sent.push(input), 'e1'),
     editResult: async (id) => (answer === null ? null : { type: 'edit_result', id, result: answer, why: 'roleId is not a known role' }),
     newId: () => uuid(9),
@@ -31,15 +32,68 @@ function setup(answer: EditResultFrame['result'] | null = 'applied', over: Parti
   return { deps, sent };
 }
 
-const INPUT = { name: ' Fresh PO ', roleId: 'fresh-po', repos: ['Org/app', 'Org/app'], accountId: 'a1' };
+const INPUT = { name: ' Fresh PO ', roleId: 'fresh-po', accountId: 'a1' };
 
 describe('hiring', () => {
-  test('a valid hire is sent as a create with its id, trimmed name, distinct repos and the account by reference', async () => {
+  test('a valid hire is sent as a create with its id, trimmed name, the account by reference and the listed repos', async () => {
     const t = setup();
     expect(await createHire(t.deps, INPUT)).toEqual({ ok: true, hireId: uuid(9) });
     expect(t.sent).toEqual([
-      { op: 'create', kind: 'hire', objectId: uuid(9), fields: { name: 'Fresh PO', roleId: 'fresh-po', repos: ['Org/app'], accountRef: { accountUuid: 'u-a1', email: 'b@x.com', label: 'Work Max' } } },
+      {
+        op: 'create',
+        kind: 'hire',
+        objectId: uuid(9),
+        fields: {
+          name: 'Fresh PO',
+          roleId: 'fresh-po',
+          accountRef: { accountUuid: 'u-a1', email: 'b@x.com', label: 'Work Max' },
+          repos: ['software-development-llc/bodhilander'],
+        },
+      },
     ]);
+  });
+
+  test('a create the Hub refuses over its starting repos is sent once more with none, and made', async () => {
+    const whys = [
+      'repos is up to 50 distinct owner/name repositories',
+      'someone/fork is not in Software-Development-LLC',
+      "repos can't be checked: GitHub tokens are not set up on this Hub",
+      'the owner has no verified GitHub id, so no repo can be checked',
+      "the owner can't read software-development-llc/bodhilander",
+    ];
+    for (const why of whys) {
+      const sent: EditInput[] = [];
+      const t = setup('applied', {
+        sendEdit: (input) => (sent.push(input), `e${sent.length}`),
+        editResult: async (id) => (id === 'e1' ? { type: 'edit_result', id, result: 'refused', why } : { type: 'edit_result', id, result: 'applied' }),
+      });
+      expect(await createHire(t.deps, INPUT)).toEqual({ ok: true, hireId: uuid(9) });
+      expect(sent.map((e) => e.fields.repos)).toEqual([['software-development-llc/bodhilander'], []]);
+      expect(sent[1].objectId).toBe(uuid(9));
+    }
+  });
+
+  test('any other refusal, or a repo refusal of a hire that already has none, is not retried', async () => {
+    for (const [why, listed] of [
+      ['roleId is not a known role', ['software-development-llc/bodhilander']],
+      ['name is 1 to 64 printable characters', ['software-development-llc/bodhilander']],
+      ["the owner can't read x/y", []],
+    ] as const) {
+      const sent: EditInput[] = [];
+      const t = setup('applied', {
+        listRepos: async () => [...listed],
+        sendEdit: (input) => (sent.push(input), 'e1'),
+        editResult: async (id) => ({ type: 'edit_result', id, result: 'refused', why }),
+      });
+      expect(await createHire(t.deps, INPUT)).toEqual({ ok: false, error: why });
+      expect(sent).toHaveLength(1);
+    }
+  });
+
+  test('a hire whose repos could not be listed is still created, with none', async () => {
+    const t = setup('applied', { listRepos: async () => [] });
+    expect(await createHire(t.deps, INPUT)).toEqual({ ok: true, hireId: uuid(9) });
+    expect(t.sent[0].fields.repos).toEqual([]);
   });
 
   test('the account is required, and one that has not signed in cannot be named', async () => {
@@ -51,8 +105,8 @@ describe('hiring', () => {
     expect(unsigned.sent).toEqual([]);
   });
 
-  test('an unknown or deleted role, a bad name or a bad repo is refused here, before anything is sent', async () => {
-    for (const bad of [{ roleId: 'nope' }, { roleId: 'gone' }, { name: '' }, { name: 'x'.repeat(65) }, { repos: ['not a repo'] }, { repos: 'Org/app' }]) {
+  test('an unknown or deleted role or a bad name is refused here, before anything is sent', async () => {
+    for (const bad of [{ roleId: 'nope' }, { roleId: 'gone' }, { name: '' }, { name: 'x'.repeat(65) }]) {
       const t = setup();
       expect((await createHire(t.deps, { ...INPUT, ...bad })).ok).toBe(false);
       expect(t.sent).toEqual([]);
@@ -89,5 +143,119 @@ describe('hiring', () => {
     ]);
     const noToken = setup('applied', { signedIn: () => false, mode: () => 'token' });
     expect(hireAccounts(noToken.deps)).toEqual([{ id: 'a1', label: 'Work Max', needs: 'crew-token' }]);
+  });
+});
+
+describe('login evidence for the hire account list', () => {
+  const other = { id: 'a2', label: 'Personal', configDir: '/acct/a2', email: 'p@x.com' } as ClaudeAccount;
+
+  test("off Windows it is the account's own login", async () => {
+    const read = await loginEvidence([ACCOUNT], false, async () => true, (a) => (a.id === 'a1' ? false : undefined));
+    expect(read(ACCOUNT)).toBe(false);
+    expect(read(other)).toBeUndefined();
+  });
+
+  test('on Windows it is the login inside BodhiCrew, whatever the account says outside it', async () => {
+    const read = await loginEvidence([ACCOUNT, other], true, async (id) => id === 'a2', () => true);
+    expect(read(ACCOUNT)).toBe(false);
+    expect(read(other)).toBe(true);
+  });
+
+  test('on Windows, with Crew not started or the check failing, no account counts as signed in', async () => {
+    expect((await loginEvidence([ACCOUNT], true, null, () => true))(ACCOUNT)).toBe(false);
+    expect((await loginEvidence([ACCOUNT], true, () => Promise.reject(new Error('wsl')), () => true))(ACCOUNT)).toBe(false);
+  });
+
+  test('on Windows, a check that stalls counts as signed out instead of holding the list', async () => {
+    const read = await loginEvidence([ACCOUNT, other], true, (id) => (id === 'a1' ? new Promise<boolean>(() => {}) : Promise.resolve(true)), () => true, 10);
+    expect(read(ACCOUNT)).toBe(false);
+    expect(read(other)).toBe(true);
+  });
+
+  test('on Windows, one account whose check fails does not decide another', async () => {
+    const read = await loginEvidence([ACCOUNT, other], true, (id) => (id === 'a1' ? Promise.reject(new Error('wsl')) : Promise.resolve(true)), () => false);
+    expect(read(ACCOUNT)).toBe(false);
+    expect(read(other)).toBe(true);
+  });
+
+  test('a Windows account signed in inside BodhiCrew no longer needs sign-in', async () => {
+    const wslIn = new Set<string>();
+    const listed = async () => {
+      const read = await loginEvidence([ACCOUNT], true, async (id) => wslIn.has(id), () => true);
+      return hireAccounts(setup('applied', { signedIn: (a) => read(a) !== false }).deps);
+    };
+    expect(await listed()).toEqual([{ id: 'a1', label: 'Work Max', needs: 'sign-in' }]);
+    wslIn.add('a1');
+    expect(await listed()).toEqual([{ id: 'a1', label: 'Work Max', needs: null }]);
+  });
+});
+
+describe("one account's sign-in, for a submit and for Make this machine home", () => {
+  const other = { id: 'a2', label: 'Personal', configDir: '/acct/a2', email: 'p@x.com' } as ClaudeAccount;
+  const signIn = (mode: 'token' | 'login') => ({ mode: () => mode, signedIn: (_id: string, loggedIn: boolean | undefined) => loggedIn !== false });
+
+  test('a submit checks only the account it hires on', () => {
+    expect(accountsToCheck([ACCOUNT, other], 'a2')).toEqual([other]);
+    expect(accountsToCheck([ACCOUNT, other], 'gone')).toEqual([]);
+  });
+
+  test('on Windows the login inside BodhiCrew decides, for that account alone', async () => {
+    const asked: string[] = [];
+    const read = signedInHere(signIn('login'), true, () => async (id) => (asked.push(id), id === 'a2'), () => true);
+    expect(await read(ACCOUNT)).toBe(false);
+    expect(await read(other)).toBe(true);
+    expect(asked).toEqual(['a1', 'a2']);
+  });
+
+  test('on Windows a stalled check reads as signed out after the timeout', async () => {
+    const read = signedInHere(signIn('login'), true, () => () => new Promise<boolean>(() => {}), () => true, 10);
+    expect(await read(ACCOUNT)).toBe(false);
+  });
+
+  test('in token mode, and off Windows, the WSL login is never asked', async () => {
+    const asked: string[] = [];
+    const wsl = () => async (id: string) => (asked.push(id), false);
+    expect(await signedInHere(signIn('token'), true, wsl, () => true)(ACCOUNT)).toBe(true);
+    expect(await signedInHere(signIn('login'), false, wsl, () => false)(ACCOUNT)).toBe(false);
+    expect(await signedInHere(signIn('login'), false, wsl, () => true)(ACCOUNT)).toBe(true);
+    expect(asked).toEqual([]);
+  });
+});
+
+describe('the account a Windows hire names', () => {
+  const other = { id: 'a2', label: 'Personal', configDir: '/acct/a2', email: 'p@x.com' } as ClaudeAccount;
+  const hostless = (a: ClaudeAccount) => ({ accountUuid: null, email: null, label: a.label });
+  const inWsl = (ids: Set<string>) => async (id: string) => (ids.has(id) ? { accountUuid: `w-${id}`, email: `${id}@wsl.x` } : null);
+
+  test('an account with no host identity is named by its login inside BodhiCrew', async () => {
+    const ref = await refsWithWsl([ACCOUNT], inWsl(new Set(['a1'])), hostless);
+    expect(ref(ACCOUNT)).toEqual({ accountUuid: 'w-a1', email: 'a1@wsl.x', label: 'Work Max' });
+  });
+
+  test('a host identity wins, and the WSL side is not asked for it', async () => {
+    const asked: string[] = [];
+    const host = (a: ClaudeAccount) => (a.id === 'a1' ? { accountUuid: 'u-a1', email: 'b@x.com', label: a.label } : hostless(a));
+    const ref = await refsWithWsl([ACCOUNT, other], async (id) => (asked.push(id), { accountUuid: `w-${id}`, email: 'w@x' }), host);
+    expect(ref(ACCOUNT).accountUuid).toBe('u-a1');
+    expect(ref(other).accountUuid).toBe('w-a2');
+    expect(asked).toEqual(['a2']);
+  });
+
+  test('with no WSL login, Crew not started, a failing or a stalled check, the host reference stands', async () => {
+    for (const wsl of [inWsl(new Set()), null, () => Promise.reject(new Error('wsl')), () => new Promise<null>(() => {})]) {
+      const ref = await refsWithWsl([ACCOUNT], wsl, hostless, 10);
+      expect(ref(ACCOUNT)).toEqual(hostless(ACCOUNT));
+    }
+  });
+
+  test('a successful sign-in inside BodhiCrew turns Hire on for an account the host never signed in', async () => {
+    const wslIn = new Set<string>();
+    const listed = async () => {
+      const [read, refFor] = await Promise.all([loginEvidence([ACCOUNT], true, async (id) => wslIn.has(id), () => undefined), refsWithWsl([ACCOUNT], inWsl(wslIn), hostless)]);
+      return hireAccounts(setup('applied', { refFor, signedIn: (a) => read(a) !== false }).deps);
+    };
+    expect(await listed()).toEqual([{ id: 'a1', label: 'Work Max', needs: 'sign-in' }]);
+    wslIn.add('a1');
+    expect(await listed()).toEqual([{ id: 'a1', label: 'Work Max', needs: null }]);
   });
 });

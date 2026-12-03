@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 import type { CrewHireAccount, CrewWindowsSignInResult } from '../../../../../shared/types';
-import { WindowsAccountsSignIn, WindowsHireSignIn } from '../WindowsAccountSignIn';
+import { WindowsHireSignIn } from '../WindowsAccountSignIn';
 
 afterEach(cleanup);
 
@@ -43,28 +43,5 @@ describe("Sign in for Crew in the hire's account section", () => {
     list = accounts.map((a) => ({ ...a, needs: null }));
     await act(async () => end({ ok: true, accountUuid: 'u' }));
     expect(screen.queryByText('Sign in for Crew')).toBeNull();
-  });
-});
-
-describe('Sign in for Crew under the Hire account list', () => {
-  test('on Windows, each account that needs sign-in is listed with its own sign-in', () => {
-    render(<WindowsAccountsSignIn platform="win32" accounts={accounts} onSignedIn={() => {}} />);
-    expect(screen.getAllByText('Sign in for Crew')).toHaveLength(2);
-    expect(screen.getByText('Work Max')).toBeTruthy();
-    expect(screen.getByText('Spare')).toBeTruthy();
-    expect(screen.queryByText('Home Pro')).toBeNull();
-  });
-
-  test('a finished sign-in asks the modal to read the accounts again', async () => {
-    let reloads = 0;
-    render(<WindowsAccountsSignIn platform="win32" accounts={[accounts[0]]} onSignedIn={() => void reloads++} start={async () => ({ ok: true, accountUuid: 'u' })} />);
-    fireEvent.click(screen.getByText('Sign in for Crew'));
-    await act(async () => {});
-    expect(reloads).toBe(1);
-  });
-
-  test('off Windows, or with every account ready, nothing is mounted', () => {
-    expect(render(<WindowsAccountsSignIn platform="linux" accounts={accounts} onSignedIn={() => {}} />).container.textContent).toBe('');
-    expect(render(<WindowsAccountsSignIn platform="win32" accounts={[accounts[1]]} onSignedIn={() => {}} />).container.textContent).toBe('');
   });
 });

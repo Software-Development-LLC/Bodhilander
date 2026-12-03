@@ -13,7 +13,7 @@ export interface HomeDeps {
   machineId(): string | null;
   online(): boolean;
   resolve(ref: ClaudeAccountRef): ClaudeAccount | null;
-  signedIn(account: ClaudeAccount): boolean;
+  signedIn(account: ClaudeAccount): Promise<boolean>;
   /** The raise id, or null when it could not be queued. */
   raiseMove(hireId: string, payload: MovePayload): string | null;
   sendUnlink(machineId: string): boolean;
@@ -43,13 +43,13 @@ function refOf(body: Record<string, unknown>): ClaudeAccountRef | null {
   return { accountUuid: ref.accountUuid ?? null, email: ref.email ?? null, label: ref.label };
 }
 
-export function movePayload(deps: HomeDeps, ref: ClaudeAccountRef): MovePayload {
+export async function movePayload(deps: HomeDeps, ref: ClaudeAccountRef): Promise<MovePayload> {
   const account = deps.resolve(ref);
   if (!account) return { account: 'missing', accountLabel: ref.label };
-  return { account: deps.signedIn(account) ? 'signed-in' : 'signed-out', accountLabel: account.label };
+  return { account: (await deps.signedIn(account)) ? 'signed-in' : 'signed-out', accountLabel: account.label };
 }
 
-export function makeHomeHere(deps: HomeDeps, hireId: string): CrewEditResult {
+export async function makeHomeHere(deps: HomeDeps, hireId: string): Promise<CrewEditResult> {
   const mine = deps.machineId();
   if (!mine) return refuse("This machine isn't linked to Crew.");
   if (!deps.online()) return refuse('Crew is offline; try again once it reconnects.');
@@ -59,7 +59,7 @@ export function makeHomeHere(deps: HomeDeps, hireId: string): CrewEditResult {
   if (body.homeMachineId === mine) return refuse('This machine is already its home.');
   const ref = refOf(body);
   if (!ref) return refuse("This hire's account can't be read.");
-  const payload = movePayload(deps, ref);
+  const payload = await movePayload(deps, ref);
   const raiseId = deps.raiseMove(hireId, payload);
   if (!raiseId) return refuse("The move couldn't be queued.");
   writeAudit(deps.db, hireId, 'move-raised', { raiseId, account: payload.account });
@@ -72,21 +72,29 @@ export function isMoveRaisedHere(db: Database.Database, frame: CardDecisionFrame
     .get(frame.hireId, frame.raiseId);
 }
 
-/** A move card raised here was decided. The lease and the queued messages follow from the Hub. */
-export function moveDecided(deps: HomeDeps, frame: CardDecisionFrame): void {
+/**
+ * A move card raised here was decided. The lease and the queued messages follow from the Hub.
+ * The cache and the account are read before the first await, so a failed read still throws to the caller.
+ */
+export function moveDecided(deps: HomeDeps, frame: CardDecisionFrame): Promise<void> {
   const body = hireBody(deps.db, frame.hireId) ?? {};
   const name = typeof body.name === 'string' ? body.name : 'This hire';
   if (frame.decision !== 'approved') {
     deps.tellOwner(`${name} stays without a home machine.`);
-    return;
+    return Promise.resolve();
   }
+  const moving = `${name} is moving to this machine. Its queued messages run here once the old machine has stopped.`;
   const ref = refOf(body);
-  const found = ref ? movePayload(deps, ref) : null;
-  if (found && found.account !== 'signed-in') {
-    deps.tellOwner(`${name} is moving to this machine. Its Claude account ${found.accountLabel} isn't signed in here, so it will hold until it is.`);
-    return;
+  if (!ref) {
+    deps.tellOwner(moving);
+    return Promise.resolve();
   }
-  deps.tellOwner(`${name} is moving to this machine. Its queued messages run here once the old machine has stopped.`);
+  const account = deps.resolve(ref);
+  const signedIn = account ? deps.signedIn(account).catch(() => false) : Promise.resolve(false);
+  return signedIn.then((yes) => {
+    const label = account?.label ?? ref.label;
+    deps.tellOwner(yes ? moving : `${name} is moving to this machine. Its Claude account ${label} isn't signed in here, so it will hold until it is.`);
+  });
 }
 
 export function unlinkHere(deps: HomeDeps): CrewEditResult {

@@ -22,7 +22,6 @@
 }
 
 .crew-panel__cards,
-.crew-hire-modal button,
 .crew-link button,
 .crew-detail button,
 .crew-cards button {
@@ -260,30 +259,150 @@
 .crew-hire-modal {
   position: static;
   margin: 0;
-  min-width: 360px;
-  background: var(--color-surface-raised);
+  width: 440px;
+  max-width: 90vw;
+  max-height: 90vh;
+  overflow-y: auto;
+  padding: 20px 24px;
+  background: var(--color-surface);
   color: var(--color-text);
-  border: 1px solid var(--color-border-control);
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
 }
 
-.crew-hire-modal form {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.crew-hire-modal h3 {
+  margin: 0 0 4px;
+  font-size: var(--font-size-lg);
+  font-weight: 500;
+  color: #e0e0e0;
 }
 
-.crew-hire-modal label {
-  font-size: var(--font-size-xs);
-  margin-bottom: -6px;
+.crew-hire-modal__field {
+  margin-top: 16px;
 }
 
+.crew-hire-modal__field > label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.crew-hire-modal input:not([type='checkbox']),
+.crew-hire-modal select,
 .crew-hire-modal textarea {
-  min-height: 64px;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 10px 12px;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+  font-size: var(--font-size-lg);
+  font-family: inherit;
+  outline: none;
 }
 
-.crew-hire-modal .footer {
+.crew-hire-modal select {
+  cursor: pointer;
+}
+
+.crew-hire-modal select option {
+  background: var(--color-bg);
+  color: var(--color-text);
+}
+
+.crew-hire-modal input:focus,
+.crew-hire-modal select:focus,
+.crew-hire-modal textarea:focus {
+  border-color: #69adff;
+}
+
+.crew-hire-modal input::placeholder,
+.crew-hire-modal textarea::placeholder {
+  color: var(--color-text-dim);
+}
+
+.crew-hire-modal__hint {
+  margin: 6px 0 0;
+  font-size: var(--font-size-xs);
+  color: #999;
+}
+
+.crew-sign-in-wait {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 20px;
+  font-size: var(--font-size-sm);
+}
+
+.crew-sign-in-wait details {
+  flex-basis: 100%;
+  color: var(--color-text-muted);
+}
+
+.crew-sign-in-wait summary {
+  cursor: pointer;
+  font-size: var(--font-size-xs);
+}
+
+.crew-sign-in-wait details label {
+  display: block;
+  margin: 8px 0 4px;
+}
+
+.crew-sign-in-wait details button {
+  margin-top: 8px;
+}
+
+.crew-hire-modal__empty,
+.crew-hire-modal__error {
+  margin: 12px 0 0;
+  font-size: var(--font-size-sm);
+}
+
+.crew-hire-modal__error {
+  color: var(--color-danger);
+}
+
+.crew-hire-modal button {
+  padding: 8px 16px;
+  border: none;
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-md);
+  background: var(--color-border);
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.crew-hire-modal button:hover:not(:disabled) {
+  background: #4c4c4c;
+}
+
+.crew-hire-modal .modal-buttons {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+  margin-top: 20px;
+}
+
+.crew-hire-modal .confirm-btn {
+  background: linear-gradient(135deg, var(--color-accent) 0%, #69adff 100%);
+  color: var(--color-text-on-accent);
+  font-weight: 500;
+}
+
+.crew-hire-modal .confirm-btn:hover:not(:disabled) {
+  background: linear-gradient(135deg, var(--color-accent) 0%, #69adff 100%);
+  opacity: 0.9;
+}
+
+.crew-hire-modal .confirm-btn:disabled {
+  background: var(--color-border-control);
+  color: var(--color-text-muted);
+  cursor: not-allowed;
 }

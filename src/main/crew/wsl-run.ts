@@ -39,6 +39,26 @@ export function wslAccountDir(accountId: string): string {
   return posix.join(WSL_ACCOUNTS_DIR, accountId);
 }
 
+/** Whether the account's login inside BodhiCrew has left credentials; that login is what a Windows run uses. */
+export async function wslLoggedIn(sh: DistroSh, accountId: string): Promise<boolean> {
+  const r = await sh(`test -s ${shQuote(posix.join(wslAccountDir(accountId), '.credentials.json'))}`);
+  return r.code === 0;
+}
+
+/** The account the login inside BodhiCrew recorded, or null when it recorded none. */
+export async function wslIdentity(sh: DistroSh, accountId: string): Promise<{ accountUuid: string; email: string } | null> {
+  const r = await sh(`cat ${shQuote(posix.join(wslAccountDir(accountId), '.claude.json'))}`);
+  if (r.code !== 0) return null;
+  try {
+    const o = (JSON.parse(r.stdout) as { oauthAccount?: { accountUuid?: unknown; emailAddress?: unknown } }).oauthAccount;
+    const uuid = typeof o?.accountUuid === 'string' ? o.accountUuid.trim() : '';
+    const email = typeof o?.emailAddress === 'string' ? o.emailAddress.trim() : '';
+    return uuid && email ? { accountUuid: uuid, email } : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface WslRunDeps {
   db: Database.Database;
   signIn: CrewSignIn;
@@ -249,9 +269,8 @@ export class WslRuns {
   }
 
   /** The login fallback's credentials live in the account's dir inside BodhiCrew. */
-  private async loggedIn(accountId: string): Promise<boolean> {
-    const r = await this.deps.sh(`test -s ${q(posix.join(wslAccountDir(accountId), '.credentials.json'))}`);
-    return r.code === 0;
+  private loggedIn(accountId: string): Promise<boolean> {
+    return wslLoggedIn(this.deps.sh, accountId);
   }
 
   private async write(dest: string, body: string, mode: string): Promise<void> {

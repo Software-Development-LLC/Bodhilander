@@ -8,14 +8,14 @@ import { getAllAccounts } from '../repositories/accounts';
 import { getPreference } from '../repositories/preferences';
 import { accountRefFor, resolveAccountRef } from './account-ref';
 import { listCards } from './card-log';
-import { crewHomeDeps, crewRuntime } from './crew-main';
+import { crewHomeDeps, crewRuntime, crewWindowsIdentity, crewWindowsLoggedIn } from './crew-main';
 import { cachedHire, makeHomeHere, unlinkHere } from './home';
 import { MACHINE_ID_PREF, type HubClient } from './hub-client';
 import type { LinkFlow } from './hub-link';
 import { getCrewHub, newLinkFlow } from './hub-service';
 import { resolveAccountIdentity } from '../account-identity';
 import { CrewSignIn } from './crew-token';
-import { createHire, HIRE_ANSWER_MS, hireAccounts, type HireDeps } from './hire';
+import { accountsToCheck, createHire, HIRE_ANSWER_MS, hireAccounts, loginEvidence, refsWithWsl, type HireDeps } from './hire';
 import { crewStatusFrom, KEYCHAIN_NEEDED, linkViewFrom, registerCrewIpc } from './ipc';
 import { LET_GO_ANSWER_MS, letGoHire as letGo, moveHireAside } from './let-go';
 import type { EditResultFrame, UsageFrame } from './protocol';
@@ -76,18 +76,25 @@ function onLateEditResult(hub: HubClient, id: string, handle: (frame: EditResult
   hub.on('edit-result', onResult);
 }
 
-function accountChecks(): Pick<HireDeps, 'accounts' | 'refFor' | 'signedIn' | 'mode'> {
+async function accountChecks(only?: string): Promise<Pick<HireDeps, 'accounts' | 'refFor' | 'signedIn' | 'mode'>> {
   const signIn = new CrewSignIn(getDatabase(), safeStorage);
+  const accounts = getAllAccounts();
+  const checked = only === undefined ? accounts : accountsToCheck(accounts, only);
+  const onWindows = process.platform === 'win32';
+  const [loggedIn, refFor] = await Promise.all([
+    loginEvidence(checked, onWindows && signIn.mode() === 'login', crewWindowsLoggedIn(), (a) => resolveAccountIdentity(a.configDir).loggedIn),
+    onWindows ? refsWithWsl(checked, crewWindowsIdentity(), accountRefFor) : accountRefFor,
+  ]);
   return {
-    accounts: getAllAccounts,
-    refFor: accountRefFor,
-    signedIn: (account) => signIn.signedIn(account.id, resolveAccountIdentity(account.configDir).loggedIn, Date.now()),
+    accounts: () => accounts,
+    refFor,
+    signedIn: (account) => signIn.signedIn(account.id, loggedIn(account), Date.now()),
     mode: () => signIn.mode(),
   };
 }
 
-export function hireAccountsHere(): CrewHireAccount[] {
-  return hireAccounts(accountChecks());
+export async function hireAccountsHere(): Promise<CrewHireAccount[]> {
+  return hireAccounts(await accountChecks());
 }
 
 export async function hireFromHere(input: CrewHireInput): Promise<CrewHireResult> {
@@ -95,9 +102,10 @@ export async function hireFromHere(input: CrewHireInput): Promise<CrewHireResult
   if (!hub) return { ok: false, error: "Crew isn't running on this machine." };
   return createHire(
     {
-      ...accountChecks(),
+      ...(await accountChecks(input.accountId)),
       db: getDatabase(),
       online: () => hub.getStatus() === 'online',
+      listRepos: listReposHere,
       sendEdit: (edit) => hub.sendEdit(edit),
       editResult: (id) => editResultFrom(hub, id, HIRE_ANSWER_MS),
     },
@@ -232,6 +240,12 @@ const ACCOUNT_REFUSALS: Record<string, string> = {
   'send-failed': "The change couldn't be queued.",
 };
 
+/** Loaded on first hire, not at startup: the gh gateway and machine config are a heavy cold import. */
+async function listReposHere(): Promise<string[]> {
+  const [{ runGh }, { listHireRepos }, { ghPath }] = await Promise.all([import('./gateway/github-gateway'), import('./hire-repos'), import('../run-engine/machine-config')]);
+  return listHireRepos((args) => runGh(ghPath())(args, { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' } as Record<string, string>));
+}
+
 export function wireCrewIpc(handle: (channel: string, handler: (...args: unknown[]) => unknown) => void, notify: () => void): void {
   let watched: HubClient | null = null;
   const onChange = () => notify();
@@ -305,10 +319,10 @@ export function wireCrewIpc(handle: (channel: string, handler: (...args: unknown
       const dataDir = findOfficeData(app.getPath('appData'));
       return dataDir ? officeEmployees(dataDir) : null;
     },
-    makeHome: (hireId) => {
+    makeHome: async (hireId) => {
       const client = hub();
       if (!client) return { ok: false, error: "Crew isn't running on this machine." };
-      const result = makeHomeHere(crewHomeDeps(client, new CrewSignIn(getDatabase(), safeStorage)), hireId);
+      const result = await makeHomeHere(crewHomeDeps(client, new CrewSignIn(getDatabase(), safeStorage)), hireId);
       notify();
       return result;
     },

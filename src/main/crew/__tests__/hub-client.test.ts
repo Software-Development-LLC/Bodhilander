@@ -243,6 +243,18 @@ describe('HubClient close handling', () => {
     expect(t.timeouts[t.timeouts.length - 1].ms).toBe(1000);
   });
 
+  test('while the link is pending, a retry waits at most 3 s', () => {
+    const t = setup();
+    t.client.start();
+    for (let i = 0; i < 6; i += 1) {
+      t.sock().drop(4403);
+      t.timeouts[t.timeouts.length - 1].fn();
+    }
+    expect(t.timeouts.map((x) => x.ms)).toEqual([1000, 2000, 3000, 3000, 3000, 3000]);
+    t.sock().drop(1006);
+    expect(t.timeouts[t.timeouts.length - 1].ms).toBe(30000);
+  });
+
   test('jitter takes up to 20% off the backoff', () => {
     const t = setup();
     expect(t.client.backoffMs(0)).toBe(1000);

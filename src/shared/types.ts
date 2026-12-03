@@ -1132,7 +1132,6 @@ export interface CrewRole {
 export interface CrewHireInput {
   name: string;
   roleId: string;
-  repos: string[];
   accountId: string;
 }
 

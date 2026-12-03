@@ -28,25 +28,3 @@ export const WindowsHireSignIn: React.FC<WindowsHireSignInProps> = ({ accountId,
   if (!onWindows || !accountId || !needs) return null;
   return <WindowsSignIn accountId={accountId} label={label} onSignedIn={load} {...seams} />;
 };
-
-export interface WindowsAccountsSignInProps extends SignInSeams {
-  accounts: CrewHireAccount[];
-  onSignedIn: () => void;
-  platform?: string;
-}
-
-/** Under Hire's account list on Windows: each account that needs Crew sign-in, with its own Sign in for Crew. */
-export const WindowsAccountsSignIn: React.FC<WindowsAccountsSignInProps> = ({ accounts, onSignedIn, platform = window.electronAPI?.platform, ...seams }) => {
-  const waiting = accounts.filter((a) => a.needs !== null);
-  if (platform !== 'win32' || waiting.length === 0) return null;
-  return (
-    <ul className="crew-windows-accounts" aria-label="Accounts to sign in for Crew">
-      {waiting.map((a) => (
-        <li key={a.id}>
-          <span>{a.label}</span>
-          <WindowsSignIn accountId={a.id} label={a.label} onSignedIn={onSignedIn} {...seams} />
-        </li>
-      ))}
-    </ul>
-  );
-};
