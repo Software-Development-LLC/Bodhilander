@@ -58,6 +58,8 @@ describe('planPush', () => {
   test.each([
     [['-f', 'origin', 'x'], 'not something a hire does'],
     [['--force', 'origin', 'x'], 'not something a hire does'],
+    [['origin', 'HEAD'], 'HEAD:<branch>'],
+    [['origin', 'feat:head'], 'HEAD:<branch>'],
     [['--delete', 'origin', 'x'], 'not something a hire does'],
     [['--tags', 'origin'], 'not something a hire does'],
     [['--mirror', 'origin'], 'not something a hire does'],

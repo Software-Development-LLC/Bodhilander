@@ -247,7 +247,8 @@ export const HireTeam: React.FC<{ hire: CrewHireDetail; catalog: CrewProduct[] |
 }) => {
   const [draft, setDraft] = useState(hire.products);
   const [lead, setLead] = useState(hire.leadHireId ?? '');
-  useEffect(() => setDraft(hire.products), [hire.products]);
+  const saved = hire.products.join('\n');
+  useEffect(() => setDraft(saved === '' ? [] : saved.split('\n')), [saved]);
   useEffect(() => setLead(hire.leadHireId ?? ''), [hire.leadHireId]);
   const known = new Set((catalog ?? []).map((p) => p.id));
   const unknown = hire.products.filter((p) => !known.has(p));

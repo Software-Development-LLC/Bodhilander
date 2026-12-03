@@ -12,7 +12,7 @@ import type { Duplex } from 'stream';
 import type Database from 'better-sqlite3';
 import log from 'electron-log';
 import { writeAudit } from '../audit';
-import { GH_WRITE_DETAIL_KEYS, type GithubAccess, type TokenFrame } from '../protocol';
+import { GH_WRITE_DETAIL_KEYS, MAX_TOKEN_REPOS, type GithubAccess, type TokenFrame } from '../protocol';
 import { tokenMatches } from '../run/sockets';
 import { markTainted, wrapUntrusted } from '../taint';
 import { argumentRepo, defaultRepo, endpointRepo, flagName, flagValues, inScope, positionals, REPO_FLAGS, scopeOf, targetsOf, type RepoScope } from './argv';
@@ -23,7 +23,7 @@ export const TOKEN_REUSE_MS = 5 * 60_000;
 export const TOKEN_WAIT_MS = 20_000;
 export const MAX_OUTPUT_BYTES = 5 * 1024 * 1024;
 export const WRITE_MESSAGE = "This hire's role reads GitHub only. This command was not run.";
-export const MAX_TOKEN_REPOS = 50;
+export { MAX_TOKEN_REPOS };
 
 const READS: Record<string, readonly string[]> = {
   issue: ['list', 'view', 'status'],

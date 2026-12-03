@@ -51,6 +51,7 @@ export function planPush(args: string[]): PushPlan {
   if (src === '') return refused('Hires never delete a branch.');
   if (dst.startsWith('refs/heads/')) dst = dst.slice('refs/heads/'.length);
   if (dst.startsWith('refs/')) return refused('Hires push branches only, never tags or other refs.');
+  if (dst.toUpperCase() === 'HEAD') return refused('Name the branch to push to: git push origin HEAD:<branch>.');
   if (!BRANCH.test(dst) || !(src === 'HEAD' || BRANCH.test(src))) return refused('Name the branch plainly: letters, digits, . _ / and -.');
   return { kind: 'push', src, dst, lease: flags.includes('--force-with-lease') };
 }
