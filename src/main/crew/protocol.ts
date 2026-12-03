@@ -191,7 +191,7 @@ export type FileFrame = {
   recipient?: string;
   tainted?: boolean;
 };
-// A message to inboundId's conversation or to recipient (a Bodhi person's UPN), exactly one. From a
+// A message to inboundId's conversation, to recipient (a Bodhi person's UPN) or to toHireId, exactly one. From a
 // tainted run, or to anyone outside the circle, the Hub raises an `outbound` card for the owner first.
 export type SendFrame = { type: 'send'; id: string; hireId: string; epoch: number; text: string; tainted: boolean; inboundId?: string; recipient?: string; toHireId?: string };
 export type PermissionPayload = { tool: string; summary: string };
@@ -557,7 +557,7 @@ export function parseMachineFrame(raw: string): Parsed {
   if (!fits(o, SPECS[o.type])) return malformed;
   if (o.type === 'card_raise' && !fits(o.payload as Record<string, unknown>, PAYLOADS[o.kind as MachineCardKind])) return malformed;
   if (o.type === 'file' && !fileChunkFits(o)) return malformed;
-  if (o.type === 'send' && [o.inboundId, o.recipient].filter(t => t !== undefined).length !== 1) return malformed;
+  if (o.type === 'send' && [o.inboundId, o.recipient, o.toHireId].filter(t => t !== undefined).length !== 1) return malformed;
   if (o.type === 'edit' && o.op !== 'create' && (o.objectId === undefined || o.rev === undefined)) return malformed;
   return { ok: true, frame: o as unknown as MachineFrame };
 }

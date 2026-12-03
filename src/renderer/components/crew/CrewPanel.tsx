@@ -114,6 +114,22 @@ const CrewUnlink: React.FC<{ unlink: () => Promise<CrewEditResult> }> = ({ unlin
   );
 };
 
+/** Each lead followed by its reports, depth first; a hire whose lead is not listed starts a tree of its own. */
+export function teamOrder(hires: CrewHireSummary[]): { hire: CrewHireSummary; depth: number }[] {
+  const listed = new Set(hires.map((h) => h.hireId));
+  const out: { hire: CrewHireSummary; depth: number }[] = [];
+  const placed = new Set<string>();
+  const visit = (hire: CrewHireSummary, depth: number) => {
+    if (placed.has(hire.hireId)) return;
+    placed.add(hire.hireId);
+    out.push({ hire, depth });
+    for (const report of hires.filter((h) => h.leadHireId === hire.hireId)) visit(report, depth + 1);
+  };
+  for (const root of hires.filter((h) => !h.leadHireId || !listed.has(h.leadHireId))) visit(root, 0);
+  for (const left of hires) visit(left, 0);
+  return out;
+}
+
 /** The sidebar's Crew section: whether Crew can be reached, and each hire with its state. */
 export const CrewPanel: React.FC<CrewPanelProps> = ({ status, hires, error, selectedHireId, onSelectHire, onOpenCards, onHire, beginLink, confirmLinkOwner, unlink }) => {
   const notice = status ? availabilityText(status.availability) : null;
@@ -146,8 +162,8 @@ export const CrewPanel: React.FC<CrewPanelProps> = ({ status, hires, error, sele
       {online && unlink && <CrewUnlink unlink={unlink} />}
       {hires && hires.length > 0 && (
         <ul className="crew-panel__hires">
-          {hires.map((h) => (
-            <li key={h.hireId}>
+          {teamOrder(hires).map(({ hire: h, depth }) => (
+            <li key={h.hireId} className={depth > 0 ? `crew-team--depth-${Math.min(depth, 2)}` : undefined}>
               <button
                 type="button"
                 className={`crew-hire crew-hire--${h.activity}${h.hireId === selectedHireId ? ' crew-hire--selected' : ''}`}

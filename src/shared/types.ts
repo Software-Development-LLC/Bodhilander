@@ -1055,6 +1055,16 @@ export interface CrewHireSummary {
   /** The part after `held:` or `paused:`, or null. */
   cause: string | null;
   accountLabel: string | null;
+  /** The lead this hire reports to, when that lead is still on the team. */
+  leadHireId: string | null;
+  /** Whether a new hire may report to this one. */
+  canLead: boolean;
+}
+
+/** One entry of the Hub's product catalog; `all` is Everything. */
+export interface CrewProduct {
+  id: string;
+  label: string;
 }
 
 export interface CrewRoutineInput {
@@ -1073,6 +1083,10 @@ export interface CrewRoutine {
 
 export interface CrewHireDetail extends CrewHireSummary {
   repos: string[];
+  products: string[];
+  /** The hires this one may report to. */
+  leadChoices: { hireId: string; name: string }[];
+  reports: { hireId: string; name: string }[];
   routines: CrewRoutine[];
   /** The zone a new routine starts in: the owner's, else this machine's. */
   defaultTimezone?: string;
@@ -1133,6 +1147,8 @@ export interface CrewHireInput {
   name: string;
   roleId: string;
   accountId: string;
+  products: string[];
+  leadHireId: string | null;
 }
 
 /** An account the Hire form offers, and what it needs before a hire can run on it. */

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
-import { HireModal, WINDOWS_SIGN_IN_NOTE, stillSignedOut, type HireModalApi } from '../HireModal';
+import { HireModal, NO_CATALOG_NOTE, WINDOWS_SIGN_IN_NOTE, stillSignedOut, type HireModalApi } from '../HireModal';
 import { SIGN_IN_REPAIR } from '../settings/WindowsSignIn';
 import type { CrewHireAccount, CrewHireInput, CrewHireResult, CrewWindowsSignInResult } from '../../../../shared/types';
 
@@ -23,6 +23,15 @@ function api(answer: CrewHireResult = { ok: true, hireId: 'h-new' }, over: Parti
     ],
     hireAccounts: async () => accounts,
     createHire: async (input) => (sent.push(input), answer),
+    listProducts: async () => [
+      { id: 'all', label: 'Everything' },
+      { id: 'care', label: 'Care' },
+      { id: 'fresh', label: 'Fresh' },
+    ],
+    listHires: async () => [
+      { hireId: 'lead-1', name: 'Care Lead', roleId: 'care-po', state: 'active', activity: 'idle', cause: null, accountLabel: null, leadHireId: null, canLead: true },
+      { hireId: 'deep-1', name: 'Too Deep', roleId: 'care-po', state: 'active', activity: 'idle', cause: null, accountLabel: null, leadHireId: 'x', canLead: false },
+    ],
     ...over,
   };
 }
@@ -45,14 +54,14 @@ describe('the Hire form', () => {
     await fill();
     fireEvent.click(hireButton());
     await waitFor(() => expect(hired).toEqual(['h-new']));
-    expect(a.sent).toEqual([{ name: 'Fresh PO', roleId: 'fresh-po', accountId: 'acc-2' }]);
+    expect(a.sent).toEqual([{ name: 'Fresh PO', roleId: 'fresh-po', accountId: 'acc-2', products: ['all'], leadHireId: null }]);
   });
 
   test('asks nothing about repos', async () => {
     render(<HireModal api={api()} onHired={() => {}} onClose={() => {}} />);
     await screen.findByRole('option', { name: 'fresh-po' });
     expect(screen.queryByLabelText('Repos')).toBeNull();
-    expect(screen.queryByText(/repo/i)).toBeNull();
+    expect(screen.queryByText(/\brepos?\b/i)).toBeNull();
   });
 
   test('the account list says it is checking until the accounts arrive', async () => {
@@ -189,7 +198,7 @@ describe('the Hire form on Windows', () => {
     list = accounts.map((x) => ({ ...x, needs: null }));
     await t.end({ ok: true, accountUuid: 'u' });
     await waitFor(() => expect(hired).toEqual(['h-new']));
-    expect(a.sent).toEqual([{ name: 'Fresh PO', roleId: 'fresh-po', accountId: 'acc-3' }]);
+    expect(a.sent).toEqual([{ name: 'Fresh PO', roleId: 'fresh-po', accountId: 'acc-3', products: ['all'], leadHireId: null }]);
   });
 
   test('an account already signed in is hired without a sign-in', async () => {
@@ -318,5 +327,56 @@ describe('the Hire form on Windows', () => {
     expect(WINDOWS_SIGN_IN_NOTE).toBe('Windows needs its own sign-in for this account. Hire opens your browser for it.');
     fireEvent.change(screen.getByLabelText('Claude account'), { target: { value: 'acc-1' } });
     expect(screen.queryByText(WINDOWS_SIGN_IN_NOTE)).toBeNull();
+  });
+});
+
+describe('the Hire form products and lead', () => {
+  const box = (label: string) => screen.getByRole('checkbox', { name: label }) as HTMLInputElement;
+
+  test('Everything is picked to start with, and stands alone', async () => {
+    render(<HireModal api={api()} onHired={() => {}} onClose={() => {}} />);
+    await waitFor(() => expect(box('Everything').checked).toBe(true));
+    fireEvent.click(box('Care'));
+    expect(box('Everything').checked).toBe(false);
+    fireEvent.click(box('Fresh'));
+    expect([box('Care').checked, box('Fresh').checked]).toEqual([true, true]);
+    fireEvent.click(box('Everything'));
+    expect([box('Everything').checked, box('Care').checked, box('Fresh').checked]).toEqual([true, false, false]);
+  });
+
+  test('with no product picked Hire stays off and says why', async () => {
+    render(<HireModal api={api()} onHired={() => {}} onClose={() => {}} />);
+    await fill();
+    await waitFor(() => expect(box('Everything').checked).toBe(true));
+    expect(hireButton().disabled).toBe(false);
+    fireEvent.click(box('Everything'));
+    expect(hireButton().disabled).toBe(true);
+    expect(screen.getByText('Pick at least one product.')).toBeTruthy();
+  });
+
+  test('sends the products and the lead picked', async () => {
+    const a = api();
+    render(<HireModal api={a} onHired={() => {}} onClose={() => {}} />);
+    await fill();
+    await waitFor(() => expect(box('Everything').checked).toBe(true));
+    fireEvent.click(box('Care'));
+    fireEvent.change(screen.getByLabelText('Reports to'), { target: { value: 'lead-1' } });
+    fireEvent.click(hireButton());
+    await waitFor(() => expect(a.sent).toEqual([{ name: 'Fresh PO', roleId: 'fresh-po', accountId: 'acc-2', products: ['care'], leadHireId: 'lead-1' }]));
+  });
+
+  test('Reports to offers only hires that can lead a new hire', async () => {
+    render(<HireModal api={api()} onHired={() => {}} onClose={() => {}} />);
+    await screen.findByRole('option', { name: 'Care Lead' });
+    const select = screen.getByLabelText('Reports to') as HTMLSelectElement;
+    expect([...select.options].map((o) => o.textContent)).toEqual(['No one', 'Care Lead']);
+  });
+
+  test('with no catalog from the Hub Hire is off and says the Hub needs an update', async () => {
+    render(<HireModal api={api(undefined, { listProducts: async () => null })} onHired={() => {}} onClose={() => {}} />);
+    await fill();
+    expect(await screen.findByText(NO_CATALOG_NOTE)).toBeTruthy();
+    expect(hireButton().disabled).toBe(true);
+    expect(screen.queryByRole('checkbox')).toBeNull();
   });
 });

@@ -1146,6 +1146,82 @@ describe('HubClient cards and tokens', () => {
   });
 });
 
+describe('HubClient features and products', () => {
+  const sig = Buffer.from('sig').toString('base64');
+  const connect = (t: ReturnType<typeof setup>, challenge: Record<string, unknown>, welcome: Record<string, unknown> = {}) => {
+    t.client.start();
+    t.sock().hub({ type: 'challenge', version: 2, nonce: 'n1', hubTime: t.c.w, ...challenge });
+    t.sock().hub({ type: 'welcome', machineId: MACHINE, hubTime: t.c.w, ownerName: 'Ann', ownerUpn: 'ann@x', ...welcome });
+  };
+
+  test('auth echoes hire-send only when the challenge advertised it', () => {
+    const t = setup();
+    connect(t, { features: ['hire-send'] });
+    expect(t.sock().sent[0]).toEqual({ type: 'auth', version: 2, machineId: MACHINE, sig, features: ['hire-send'] });
+    expect(t.client.hireSend()).toBe(true);
+  });
+
+  test('an old Hub that advertises nothing gets an auth with no features key', () => {
+    for (const challenge of [{}, { features: [] }, { features: ['something-else'] }, { features: 'hire-send' }]) {
+      const t = setup();
+      connect(t, challenge);
+      expect(t.sock().sent[0]).toEqual({ type: 'auth', version: 2, machineId: MACHINE, sig });
+      expect(t.client.hireSend()).toBe(false);
+    }
+  });
+
+  test('a send to a hire is queued only while the Hub takes them', () => {
+    const on = setup();
+    connect(on, { features: ['hire-send'] });
+    on.sock().hub(deliver(1, 1));
+    expect(on.client.sendMessage(uuid(1), { id: uuid(30), text: 'hi', tainted: true, toHireId: uuid(50) })).toBe(true);
+    expect(on.sock().sent.filter((f) => f.type === 'send')).toEqual([{ type: 'send', id: uuid(30), text: 'hi', tainted: true, toHireId: uuid(50), hireId: HIRE, epoch: 1 }]);
+    const off = setup();
+    connect(off, {});
+    off.sock().hub(deliver(1, 1));
+    expect(off.client.sendMessage(uuid(1), { id: uuid(31), text: 'hi', tainted: false, toHireId: uuid(50) })).toBe(false);
+    expect(off.client.sendMessage(uuid(1), { id: uuid(32), text: 'hi', tainted: false, recipient: 'a@b.c' })).toBe(true);
+  });
+
+  test('a reconnect forgets what the last Hub advertised', () => {
+    const t = setup();
+    connect(t, { features: ['hire-send'] });
+    t.sock().drop(1006);
+    expect(t.client.hireSend()).toBe(false);
+  });
+
+  test('welcome.products is held as the catalog; absent or malformed is no catalog', () => {
+    const products = [{ id: 'all', label: 'Everything' }, { id: 'care', label: 'Care' }];
+    const t = setup();
+    connect(t, {}, { products });
+    expect(t.client.products()).toEqual(products);
+    for (const bad of [undefined, [], [{ id: '', label: 'x' }], [{ id: 'care' }], 'care']) {
+      const old = setup();
+      connect(old, {}, bad === undefined ? {} : { products: bad });
+      expect(old.client.products()).toBeNull();
+    }
+  });
+
+  test('a deliver from another hire stores who sent it and its taint', () => {
+    const t = setup();
+    t.online();
+    t.sock().hub({ ...deliver(1, 1), fromHireId: uuid(50), tainted: true });
+    t.sock().hub(deliver(2, 1));
+    expect(t.raw.query(`SELECT id, from_hire_id, tainted FROM crew_job ORDER BY id`).all()).toEqual([
+      { id: uuid(1), from_hire_id: uuid(50), tainted: 1 },
+      { id: uuid(2), from_hire_id: null, tainted: 0 },
+    ]);
+  });
+
+  test('a deliver whose fromHireId is not a uuid is dropped', () => {
+    const t = setup();
+    t.online();
+    t.sock().hub({ ...deliver(1, 1), fromHireId: 'nope' });
+    t.sock().hub({ ...deliver(2, 1), tainted: 'yes' });
+    expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_job`).get()).toEqual({ n: 0 });
+  });
+});
+
 describe('HubClient send_file', () => {
   const fileOf = (bytes: Buffer, id = uuid(40)) => ({
     id,

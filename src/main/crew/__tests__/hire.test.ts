@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from 'bun:test';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 
-const { accountsToCheck, createHire, hireAccounts, loginEvidence, refsWithWsl, signedInHere } = await import('../hire');
+const { accountsToCheck, createHire, hireAccounts, loginEvidence, NO_CATALOG, refsWithWsl, signedInHere } = await import('../hire');
 import type { HireDeps } from '../hire';
 import type { ClaudeAccount } from '../../../shared/types';
 import type { EditResultFrame } from '../protocol';
@@ -23,19 +23,24 @@ function setup(answer: EditResultFrame['result'] | null = 'applied', over: Parti
     refFor: (a) => ({ accountUuid: 'u-a1', email: 'b@x.com', label: a.label }),
     signedIn: () => true,
     mode: () => 'login',
-    listRepos: async () => ['software-development-llc/bodhilander'],
+    productIds: () => ['all', 'care', 'fresh'],
     sendEdit: (input) => (sent.push(input), 'e1'),
     editResult: async (id) => (answer === null ? null : { type: 'edit_result', id, result: answer, why: 'roleId is not a known role' }),
     newId: () => uuid(9),
     ...over,
   };
-  return { deps, sent };
+  return { deps, sent, raw };
 }
 
-const INPUT = { name: ' Fresh PO ', roleId: 'fresh-po', accountId: 'a1' };
+const LEAD = uuid(41);
+function hire(raw: ReturnType<typeof crewDb>['raw'], id: string, name: string, state: string, leadHireId: string | null): void {
+  raw.query(`INSERT INTO crew_hire_cache (hire_id, rev, state, data) VALUES (?, 1, ?, ?)`).run(id, state, JSON.stringify({ name, state, leadHireId }));
+}
+
+const INPUT = { name: ' Fresh PO ', roleId: 'fresh-po', accountId: 'a1', products: ['all'] };
 
 describe('hiring', () => {
-  test('a valid hire is sent as a create with its id, trimmed name, the account by reference and the listed repos', async () => {
+  test('a valid hire is sent as a create with its id, trimmed name, the account by reference, its products and no repos', async () => {
     const t = setup();
     expect(await createHire(t.deps, INPUT)).toEqual({ ok: true, hireId: uuid(9) });
     expect(t.sent).toEqual([
@@ -47,53 +52,61 @@ describe('hiring', () => {
           name: 'Fresh PO',
           roleId: 'fresh-po',
           accountRef: { accountUuid: 'u-a1', email: 'b@x.com', label: 'Work Max' },
-          repos: ['software-development-llc/bodhilander'],
+          products: ['all'],
+          repos: [],
         },
       },
     ]);
   });
 
-  test('a create the Hub refuses over its starting repos is sent once more with none, and made', async () => {
-    const whys = [
-      'repos is up to 50 distinct owner/name repositories',
-      'someone/fork is not in Software-Development-LLC',
-      "repos can't be checked: GitHub tokens are not set up on this Hub",
-      'the owner has no verified GitHub id, so no repo can be checked',
-      "the owner can't read software-development-llc/bodhilander",
-    ];
-    for (const why of whys) {
-      const sent: EditInput[] = [];
-      const t = setup('applied', {
-        sendEdit: (input) => (sent.push(input), `e${sent.length}`),
-        editResult: async (id) => (id === 'e1' ? { type: 'edit_result', id, result: 'refused', why } : { type: 'edit_result', id, result: 'applied' }),
-      });
-      expect(await createHire(t.deps, INPUT)).toEqual({ ok: true, hireId: uuid(9) });
-      expect(sent.map((e) => e.fields.repos)).toEqual([['software-development-llc/bodhilander'], []]);
-      expect(sent[1].objectId).toBe(uuid(9));
-    }
+  test('a refused create is never sent again', async () => {
+    const sent: EditInput[] = [];
+    const why = 'repos is up to 500 distinct owner/name repositories';
+    const t = setup('applied', {
+      sendEdit: (input) => (sent.push(input), 'e1'),
+      editResult: async (id) => ({ type: 'edit_result', id, result: 'refused', why }),
+    });
+    expect(await createHire(t.deps, INPUT)).toEqual({ ok: false, error: why });
+    expect(sent).toHaveLength(1);
   });
 
-  test('any other refusal, or a repo refusal of a hire that already has none, is not retried', async () => {
-    for (const [why, listed] of [
-      ['roleId is not a known role', ['software-development-llc/bodhilander']],
-      ['name is 1 to 64 printable characters', ['software-development-llc/bodhilander']],
-      ["the owner can't read x/y", []],
+  test('with no catalog from the Hub nothing is sent and the owner is told the Hub needs an update', async () => {
+    const t = setup('applied', { productIds: () => null });
+    expect(await createHire(t.deps, INPUT)).toEqual({ ok: false, error: NO_CATALOG });
+    expect(t.sent).toEqual([]);
+  });
+
+  test('products are at least one from the catalog, each once, and Everything only alone', async () => {
+    for (const [products, error] of [
+      [[], 'Pick at least one product.'],
+      [undefined, 'Pick at least one product.'],
+      [['care', 'unknown'], 'Pick products from the list.'],
+      [['care', 'care'], 'Each product once.'],
+      [['all', 'care'], 'Everything already covers every product.'],
+      [['care', 'all'], 'Everything already covers every product.'],
     ] as const) {
-      const sent: EditInput[] = [];
-      const t = setup('applied', {
-        listRepos: async () => [...listed],
-        sendEdit: (input) => (sent.push(input), 'e1'),
-        editResult: async (id) => ({ type: 'edit_result', id, result: 'refused', why }),
-      });
-      expect(await createHire(t.deps, INPUT)).toEqual({ ok: false, error: why });
-      expect(sent).toHaveLength(1);
+      const t = setup();
+      expect(await createHire(t.deps, { ...INPUT, products })).toEqual({ ok: false, error });
+      expect(t.sent).toEqual([]);
     }
+    const two = setup();
+    expect((await createHire(two.deps, { ...INPUT, products: ['care', 'fresh'] })).ok).toBe(true);
+    expect(two.sent[0].fields.products).toEqual(['care', 'fresh']);
   });
 
-  test('a hire whose repos could not be listed is still created, with none', async () => {
-    const t = setup('applied', { listRepos: async () => [] });
-    expect(await createHire(t.deps, INPUT)).toEqual({ ok: true, hireId: uuid(9) });
-    expect(t.sent[0].fields.repos).toEqual([]);
+  test('a lead is sent only when picked, and only one that can take a new report', async () => {
+    const t = setup();
+    hire(t.raw, LEAD, 'Care Lead', 'active', null);
+    expect((await createHire(t.deps, { ...INPUT, leadHireId: LEAD })).ok).toBe(true);
+    expect(t.sent[0].fields.leadHireId).toBe(LEAD);
+    for (const [state, lead] of [['let_go', null], ['active', uuid(42)]] as const) {
+      const r = setup();
+      hire(r.raw, LEAD, 'Care Lead', state, lead);
+      hire(r.raw, uuid(42), 'Top', 'active', uuid(43));
+      hire(r.raw, uuid(43), 'Topmost', 'active', null);
+      expect(await createHire(r.deps, { ...INPUT, leadHireId: LEAD })).toEqual({ ok: false, error: 'Pick a lead from the list.' });
+      expect(r.sent).toEqual([]);
+    }
   });
 
   test('the account is required, and one that has not signed in cannot be named', async () => {

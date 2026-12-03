@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { CrewHireAccount, CrewHireInput, CrewHireResult, CrewRole } from '../../../shared/types';
+import type { CrewHireAccount, CrewHireInput, CrewHireResult, CrewHireSummary, CrewProduct, CrewRole } from '../../../shared/types';
 import { SIGN_IN_REPAIR, SignInWaiting, signInRefusal, useWindowsSignIn, type SignInSeams } from './settings/WindowsSignIn';
 import './Crew.css';
 
@@ -7,9 +7,43 @@ export interface HireModalApi {
   listRoles(): Promise<CrewRole[]>;
   hireAccounts(): Promise<CrewHireAccount[]>;
   createHire(input: CrewHireInput): Promise<CrewHireResult>;
+  listProducts(): Promise<CrewProduct[] | null>;
+  listHires(): Promise<CrewHireSummary[]>;
+}
+
+export const EVERYTHING = 'all';
+export const NO_CATALOG_NOTE = 'Crew Hub needs an update before you can hire.';
+
+/** Everything stands alone: picking it clears the rest, and picking any other product clears it. */
+export function toggleProduct(selected: string[], id: string): string[] {
+  if (selected.includes(id)) return selected.filter((p) => p !== id);
+  if (id === EVERYTHING) return [EVERYTHING];
+  return [...selected.filter((p) => p !== EVERYTHING), id];
+}
+
+/** Everything when the catalog offers it, else nothing until the owner picks. */
+export const defaultProducts = (catalog: CrewProduct[] | null | undefined): string[] => (catalog?.some((p) => p.id === EVERYTHING) ? [EVERYTHING] : []);
+
+export function ProductPicker({ catalog, selected, onChange, disabled }: { catalog: CrewProduct[]; selected: string[]; onChange: (next: string[]) => void; disabled?: boolean }) {
+  return (
+    <fieldset className="crew-products" disabled={disabled}>
+      <legend>Products</legend>
+      <div className="crew-products__grid">
+        {catalog.map((p) => (
+          <label key={p.id} className="crew-products__option">
+            <input type="checkbox" checked={selected.includes(p.id)} onChange={() => onChange(toggleProduct(selected, p.id))} />
+            {p.label}
+          </label>
+        ))}
+      </div>
+      {selected.length === 0 && <p className="crew-hire-modal__hint">Pick at least one product.</p>}
+    </fieldset>
+  );
 }
 
 const windowApi = (): HireModalApi => ({
+  listProducts: () => window.electronAPI.crewListProducts(),
+  listHires: () => window.electronAPI.crewListHires(),
   listRoles: () => window.electronAPI.crewListRoles(),
   hireAccounts: () => window.electronAPI.crewHireAccounts(),
   createHire: (input) => window.electronAPI.crewCreateHire(input),
@@ -41,17 +75,29 @@ export const HireModal: React.FC<HireModalProps> = ({ api: injected, platform = 
   const [roleId, setRoleId] = useState('');
   const [name, setName] = useState('');
   const [accountId, setAccountId] = useState('');
+  const [catalog, setCatalog] = useState<CrewProduct[] | null | undefined>(undefined);
+  const [products, setProducts] = useState<string[]>([]);
+  const [leads, setLeads] = useState<CrewHireSummary[]>([]);
+  const [leadHireId, setLeadHireId] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     api.listRoles().then(setRoles, () => setRoles([]));
     api.hireAccounts().then(setAccounts, () => setAccounts([]));
+    api.listProducts().then(
+      (c) => {
+        setCatalog(c);
+        setProducts(defaultProducts(c));
+      },
+      () => setCatalog(null),
+    );
+    api.listHires().then((h) => setLeads(h.filter((x) => x.canLead)), () => setLeads([]));
   }, [api]);
 
   const onWindows = platform === 'win32';
   const account = accounts?.find((a) => a.id === accountId) ?? null;
-  const ready = roleId !== '' && name.trim() !== '' && account !== null && (account.needs === null || onWindows) && !busy;
+  const ready = !!catalog && products.length > 0 && roleId !== '' && name.trim() !== '' && account !== null && (account.needs === null || onWindows) && !busy;
 
   /** On Windows an account that still needs Crew's sign-in is signed in first; false when it did not finish. */
   const signedInFirst = async (chosen: CrewHireAccount): Promise<boolean> => {
@@ -82,7 +128,7 @@ export const HireModal: React.FC<HireModalProps> = ({ api: injected, platform = 
     setError(null);
     try {
       if (!(await signedInFirst(account))) return;
-      const result = await api.createHire({ name: name.trim(), roleId, accountId });
+      const result = await api.createHire({ name: name.trim(), roleId, accountId, products, leadHireId: leadHireId || null });
       if (result.hireId) onHired(result.hireId);
       else if (!result.ok) setError(result.error);
     } catch (err) {
@@ -140,6 +186,7 @@ export const HireModal: React.FC<HireModalProps> = ({ api: injected, platform = 
         <h3 id="crew-hire-title">Hire an assistant</h3>
         <form onSubmit={(e) => void submit(e)}>
           {roles?.length === 0 && <p className="crew-hire-modal__empty">No roles have synced to this machine yet.</p>}
+          {catalog === null && <p className="crew-hire-modal__error">{NO_CATALOG_NOTE}</p>}
           <div className="crew-hire-modal__field">
             <label htmlFor="crew-hire-role">Role</label>
             <select id="crew-hire-role" value={roleId} autoFocus onChange={(e) => setRoleId(e.target.value)}>
@@ -167,6 +214,20 @@ export const HireModal: React.FC<HireModalProps> = ({ api: injected, platform = 
             </select>
             {account?.needs && <p className="crew-hire-modal__hint">{onWindows ? WINDOWS_SIGN_IN_NOTE : needsNote(account)}</p>}
           </div>
+          {catalog && <ProductPicker catalog={catalog} selected={products} onChange={setProducts} />}
+          {catalog && (
+            <div className="crew-hire-modal__field">
+              <label htmlFor="crew-hire-lead">Reports to</label>
+              <select id="crew-hire-lead" value={leadHireId} onChange={(e) => setLeadHireId(e.target.value)}>
+                <option value="">No one</option>
+                {leads.map((h) => (
+                  <option key={h.hireId} value={h.hireId}>
+                    {h.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           {error && (
             <p className="crew-hire-modal__error" role="alert">
               {error}

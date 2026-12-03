@@ -116,6 +116,15 @@ describe('crew tables', () => {
     expect(columns(raw, 'crew_job')).toContain('quit_clean');
   });
 
+  test('an existing crew_job gains from_hire_id and tainted, defaulting to none and untainted', () => {
+    const raw = new Database(':memory:');
+    raw.exec(`CREATE TABLE claude_accounts (id TEXT PRIMARY KEY, label TEXT NOT NULL, config_dir TEXT NOT NULL UNIQUE, email TEXT)`);
+    raw.exec(`CREATE TABLE crew_job (id TEXT PRIMARY KEY, hire_id TEXT NOT NULL, epoch INTEGER NOT NULL, scope TEXT NOT NULL, requested_by TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0, updated_at TEXT)`);
+    raw.exec(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, state) VALUES ('j1', 'h', 1, 'owner', 'p', 'done')`);
+    initializeCrewTables(raw as unknown as Db);
+    expect(raw.query(`SELECT from_hire_id, tainted FROM crew_job WHERE id = 'j1'`).get()).toEqual({ from_hire_id: null, tainted: 0 });
+  });
+
   test('a job left running while it waits on a card still parks, whatever its attempts', () => {
     const { raw, db } = crewDb();
     raw.exec(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, state, attempts) VALUES ('j1', 'h', 1, 'owner', 'p', 'running', ${MAX_ATTEMPTS})`);

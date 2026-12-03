@@ -159,6 +159,7 @@ function crewToolDeps(db: ReturnType<typeof getDatabase>): Parameters<typeof cre
     db,
     raiseCard: (jobId, raise) => runtimeHub?.sendCard(jobId, raise) ?? false,
     sendMessage: (jobId, send) => runtimeHub?.sendMessage(jobId, send) ?? false,
+    hireSend: () => runtimeHub?.hireSend() ?? false,
     writeNote: (jobId, write) => runtimeHub?.sendNoteWrite(jobId, write) ?? false,
     sendFile: (jobId, file) => runtimeHub?.sendFile(jobId, file) ?? Promise.resolve({ state: 'not-queued' }),
     fileAccess: (job) => {

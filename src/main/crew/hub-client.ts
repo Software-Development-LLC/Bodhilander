@@ -18,8 +18,11 @@ import {
   HEARTBEAT_MS,
   MAX_FRAME_BYTES,
   OFFLINE_AFTER_MS,
+  HUB_FEATURES,
   PROTOCOL_VERSION,
   authMessage,
+  type HubFeature,
+  type ProductOption,
   type AuditFrame,
   type AuthFrame,
   type CardDecisionFrame,
@@ -78,6 +81,19 @@ export function derivedUuid(seed: string): string {
   b[8] = (b[8] & 0x3f) | 0x80;
   const h = b.subarray(0, 16).toString('hex');
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+/** The features this machine understands, of those the challenge advertised. */
+export function advertisedFeatures(raw: unknown): HubFeature[] {
+  if (!Array.isArray(raw)) return [];
+  return HUB_FEATURES.filter((f) => raw.includes(f));
+}
+
+/** welcome.products as sent, or null when the Hub sent no usable catalog. */
+export function productCatalog(raw: unknown): ProductOption[] | null {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const ok = raw.every((p) => typeof p === 'object' && p !== null && typeof p.id === 'string' && p.id !== '' && typeof p.label === 'string');
+  return ok ? raw.map((p: ProductOption) => ({ id: p.id, label: p.label })) : null;
 }
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -215,6 +231,8 @@ export class HubClient extends EventEmitter {
   private skewMs = 0;
   private ownerName: string | null = null;
   private ownerUpn: string | null = null;
+  private features: HubFeature[] = [];
+  private catalog: ProductOption[] | null = null;
   private files: { id: string; chunks: Iterator<string>; last: number; sent: (sentAt: number, ms: number) => void }[] = [];
   private filePump: unknown = null;
   private readonly fileWaiters = new Map<string, (answer: FileAnswer) => void>();
@@ -245,6 +263,16 @@ export class HubClient extends EventEmitter {
 
   owner(): { name: string; upn: string } | null {
     return this.ownerName === null ? null : { name: this.ownerName, upn: this.ownerUpn ?? '' };
+  }
+
+  /** The Hub's product catalog from the latest welcome; null when the Hub sent none. */
+  products(): ProductOption[] | null {
+    return this.catalog;
+  }
+
+  /** Whether the connected Hub advertised hire-to-hire sends on its challenge. */
+  hireSend(): boolean {
+    return this.features.includes('hire-send');
   }
 
   /** Signed Hub minus local wall time, from the latest challenge or renew. */
@@ -279,6 +307,7 @@ export class HubClient extends EventEmitter {
 
   private connectionClosed(): void {
     this.phase = 'challenge';
+    this.features = [];
     for (const settle of [...this.usageWaiters.values()]) settle(null);
     this.lease.onConnectionClosed();
     this.outbox.onConnectionClosed();
@@ -486,7 +515,8 @@ export class HubClient extends EventEmitter {
       this.socket?.close(1000);
       return;
     }
-    const auth: AuthFrame = { type: 'auth', version: PROTOCOL_VERSION, machineId, sig };
+    this.features = advertisedFeatures(frame.features);
+    const auth: AuthFrame = { type: 'auth', version: PROTOCOL_VERSION, machineId, sig, ...(this.features.length > 0 ? { features: this.features } : {}) };
     this.send(auth);
     this.phase = 'welcome';
   }
@@ -502,6 +532,7 @@ export class HubClient extends EventEmitter {
     this.skewMs = frame.hubTime - this.clocks.wall();
     this.ownerName = frame.ownerName;
     this.ownerUpn = frame.ownerUpn;
+    this.catalog = productCatalog(frame.products);
     this.setStatus('online');
     this.emit('welcome', frame);
     this.guarded('drain', () => this.outbox.drain(this.sender, this.clocks.wall()));
@@ -745,6 +776,7 @@ export class HubClient extends EventEmitter {
 
   /** Queue a run's send through the outbox, stamped with its job's epoch. False when fenced or gone. */
   sendMessage(jobId: string, send: Unstamped<SendFrame>): boolean {
+    if (send.toHireId !== undefined && !this.hireSend()) return false;
     const stamp = this.fence.stampFor(jobId);
     if (!stamp) return false;
     const frame: SendFrame = { type: 'send', ...send, text: cutText(send.text), hireId: stamp.hireId, epoch: stamp.epoch };

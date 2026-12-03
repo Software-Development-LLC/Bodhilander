@@ -13,7 +13,7 @@ import type { CrewSignIn } from '../crew-token';
 import { holdState, type Holds } from '../holds';
 import { SteeringUnavailable } from '../handbook';
 import { writeAudit } from '../audit';
-import { consumeTaint, isTainted } from '../taint';
+import { consumeTaint, isTainted, markTainted } from '../taint';
 import { runArgs, runEnv } from './env';
 import type { CrewJob, Prepared } from './loop';
 import { buildRunSettings, settingsForRun, type SandboxInput } from './sandbox-settings';
@@ -158,6 +158,12 @@ function forgetTaintedSession(db: Database.Database, hireId: string, threadKey: 
 
 /** The thread's session resumed, or a fresh one carrying the last turns when it can't be. A card decision resumes a tainted session, mark and all. */
 export function chooseSession(db: Database.Database, job: CrewJob, threadKey: string, now: number, timeZone: string | null, accountId: string): { sessionId: string | null; input: string } {
+  const chosen = pickSession(db, job, threadKey, now, timeZone, accountId);
+  if (job.tainted) markTainted(db, job.hireId, threadKey, `hire:${job.fromHireId ?? 'unknown'}`);
+  return chosen;
+}
+
+function pickSession(db: Database.Database, job: CrewJob, threadKey: string, now: number, timeZone: string | null, accountId: string): { sessionId: string | null; input: string } {
   const thread = db.prepare(`SELECT session_id, account_id, updated_at FROM crew_thread WHERE hire_id = ? AND thread_key = ?`).get(job.hireId, threadKey) as
     | { session_id: string | null; account_id: string | null; updated_at: string | null }
     | undefined;

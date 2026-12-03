@@ -23,11 +23,14 @@ import type {
   CrewStatus,
   CrewOfficeEmployees,
   CrewOfficeImportResult,
+  CrewProduct,
 } from '../../shared/types';
 import type { ClaudeAccountRef } from './account-ref';
 import type { HubStatus } from './hub-client';
 import type { LinkResult, LinkView } from './hub-link';
 import type { UsageFrame } from './protocol';
+import { MAX_HIRE_REPOS, productsProblem } from './hire';
+import { leadChoices, onTeam, teamHires, teamOf, type TeamHire } from './team';
 
 export const USAGE_WINDOW_MS = 7 * 24 * 3_600_000;
 
@@ -111,12 +114,19 @@ function runningHires(db: Database.Database): Set<string> {
   return new Set(rows.map((r) => r.hire_id));
 }
 
+/** The lead only while it is on the team; a let-go lead reads as none. */
+function liveLead(team: TeamHire[], body: Body): string | null {
+  const lead = typeof body.leadHireId === 'string' ? body.leadHireId : null;
+  return lead && team.some((h) => h.hireId === lead && onTeam(h.state)) ? lead : null;
+}
+
 function summaryOf(
   row: HireRow,
   body: Body,
   machineId: string | null,
   running: Set<string>,
   resolveAccount: ResolveAccount,
+  team: TeamHire[],
 ): { summary: CrewHireSummary; account: ClaudeAccount | null; ref: ClaudeAccountRef | null } {
   const state = str(body.state, 'active');
   const home = typeof body.homeMachineId === 'string' ? body.homeMachineId : row.home_machine_id;
@@ -129,6 +139,8 @@ function summaryOf(
     state,
     ...activityFor(state, home, machineId, running.has(row.hire_id)),
     accountLabel: account?.label ?? ref?.label ?? null,
+    leadHireId: liveLead(team, body),
+    canLead: leadChoices(team, null).some((h) => h.hireId === row.hire_id),
   };
   return { summary, account, ref };
 }
@@ -142,11 +154,12 @@ function hireRows(db: Database.Database, hireId?: string): HireRow[] {
 
 export function readHires(db: Database.Database, machineId: string | null, resolveAccount: ResolveAccount): CrewHireSummary[] {
   const running = runningHires(db);
+  const team = teamHires(db);
   const hires: CrewHireSummary[] = [];
   for (const row of hireRows(db)) {
     const body = parse(row.data);
     if (!body) continue;
-    hires.push(summaryOf(row, body, machineId, running, resolveAccount).summary);
+    hires.push(summaryOf(row, body, machineId, running, resolveAccount, team).summary);
   }
   return hires.sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -184,11 +197,15 @@ export function readHire(db: Database.Database, hireId: string, machineId: strin
   const row = hireRows(db, hireId)[0];
   const body = row ? parse(row.data) : null;
   if (!row || !body) return null;
-  const { summary, account, ref } = summaryOf(row, body, machineId, runningHires(db), resolveAccount);
-  const repos = Array.isArray(body.repos) ? body.repos.filter((r): r is string => typeof r === 'string') : [];
+  const team = teamHires(db);
+  const { summary, account, ref } = summaryOf(row, body, machineId, runningHires(db), resolveAccount, team);
+  const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((r): r is string => typeof r === 'string') : []);
   return {
     ...summary,
-    repos,
+    repos: strings(body.repos),
+    products: strings(body.products),
+    leadChoices: leadChoices(team, hireId).map((h) => ({ hireId: h.hireId, name: h.name })),
+    reports: teamOf(team, hireId).filter((m) => m.relation === 'report').map((m) => ({ hireId: m.hireId, name: m.name })),
     routines: routinesOf(db, hireId),
     dailyTokenCap: typeof body.dailyTokenCap === 'number' ? body.dailyTokenCap : null,
     skillBundleId: str(body.skillBundleId),
@@ -268,6 +285,8 @@ export interface CrewIpcDeps extends UsageReadPort {
   createRoutine(hireId: string, input: CrewRoutineInput): Promise<CrewEditResult>;
   updateRoutine(hireId: string, routineId: string, input: CrewRoutineInput): Promise<CrewEditResult>;
   deleteRoutine(hireId: string, routineId: string): Promise<CrewEditResult>;
+  /** The Hub's product catalog; null when it sent none. */
+  products(): CrewProduct[] | null;
   /** The zone a new routine of this hire starts in. */
   defaultTimezone?(hireId: string): string | null;
   now(): number;
@@ -305,8 +324,28 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
     const current = new Set((Array.isArray(synced) ? synced : []).filter((r): r is string => typeof r === 'string').map((r) => r.toLowerCase()));
     const seen = new Set<string>();
     const wanted = repos.map((r: string) => r.trim()).filter((r) => !seen.has(r.toLowerCase()) && seen.add(r.toLowerCase()));
+    if (wanted.length > MAX_HIRE_REPOS) return refuse(`A hire holds at most ${MAX_HIRE_REPOS} repos.`);
     if (wanted.some((r) => !current.has(r.toLowerCase()))) return refuse('Adding a repo needs a grant card, which comes in a later phase. You can remove repos now.');
     return edit(hireId, { repos: wanted });
+  });
+
+  deps.handle('crew:listProducts', () => deps.products());
+
+  deps.handle('crew:setProducts', (hireId, products) => {
+    if (!known(hireId)) return refuse('This hire has not synced to this machine yet.');
+    const catalog = deps.products();
+    if (!catalog) return refuse('Crew Hub needs an update before products can change.');
+    const problem = productsProblem(products, catalog.map((p) => p.id));
+    return problem ? refuse(problem) : edit(hireId, { products });
+  });
+
+  deps.handle('crew:setLead', (hireId, leadHireId) => {
+    if (!known(hireId)) return refuse('This hire has not synced to this machine yet.');
+    if (!deps.products()) return refuse('Crew Hub needs an update before leads can change.');
+    if (leadHireId !== null && !(typeof leadHireId === 'string' && leadChoices(teamHires(deps.db()), hireId).some((h) => h.hireId === leadHireId))) {
+      return refuse('Pick a lead from the list.');
+    }
+    return edit(hireId, { leadHireId });
   });
 
   deps.handle('crew:changeAccount', (hireId, accountId) => {
@@ -320,8 +359,8 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
   deps.handle('crew:hireAccounts', () => deps.hireAccounts());
   deps.handle('crew:createHire', (input) => {
     if (!input || typeof input !== 'object' || Array.isArray(input)) return Promise.resolve(refuse('The hire form sent nothing.'));
-    const { name, roleId, accountId } = input as CrewHireInput;
-    return deps.createHire({ name, roleId, accountId });
+    const { name, roleId, accountId, products, leadHireId } = input as CrewHireInput;
+    return deps.createHire({ name, roleId, accountId, products, leadHireId });
   });
   deps.handle('crew:listCards', () => deps.cards());
   deps.handle('crew:openCard', (raiseId) => typeof raiseId === 'string' && deps.openCard(raiseId));

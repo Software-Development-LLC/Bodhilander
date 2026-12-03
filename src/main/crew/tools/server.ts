@@ -11,6 +11,7 @@ import { NOTE_MAX_CHARS, cachedNote, parseNotePath, snapshotShared } from '../no
 import { MAX_FRAME_BYTES, MAX_SKILL_BYTES, MAX_TEXT, type CardRaiseFrame, type NoteWriteFrame, type RunScope, type SendFrame, type SkillFile, type Unstamped } from '../protocol';
 import type { FileAnswer, FileInput } from '../hub-client';
 import { isTainted, markTainted, wrapUntrusted } from '../taint';
+import { findTeammate, teamHires, teamOf } from '../team';
 import { checkAndRead, type FileAccess, type FileCheckHooks } from './send-file';
 import { fetchPage, type FetchTransport } from './web-fetch';
 
@@ -28,6 +29,8 @@ export interface ToolsDeps {
   db: Database.Database;
   raiseCard(jobId: string, raise: Unstamped<CardRaiseFrame>): boolean;
   sendMessage(jobId: string, send: Unstamped<SendFrame>): boolean;
+  /** Whether the Hub takes sends to another hire. */
+  hireSend?(): boolean;
   writeNote(jobId: string, write: Unstamped<NoteWriteFrame>): boolean;
   /** Absent where the main process cannot see the run's files, so send_file is refused. */
   fileAccess?(job: ToolsJob): FileAccess | null;
@@ -41,8 +44,8 @@ export interface ToolsDeps {
 const TOOLS: McpTool[] = [
   {
     name: 'send',
-    description: 'Send a message: to a Bodhi person by their UPN, or with no recipient back to the conversation that asked.',
-    inputSchema: { type: 'object', properties: { recipient: { type: 'string' }, text: { type: 'string' } }, required: ['text'] },
+    description: 'Send a message: to a Bodhi person by their UPN, to your lead or a direct report by hire name, or with neither back to the conversation that asked.',
+    inputSchema: { type: 'object', properties: { recipient: { type: 'string' }, hire: { type: 'string' }, text: { type: 'string' } }, required: ['text'] },
   },
   {
     name: 'send_file',
@@ -118,7 +121,27 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
     return row?.kind === 'message' ? { inboundId: job.id } : {};
   };
 
+  const sendToHire = (args: Record<string, unknown>, text: string) => {
+    const wanted = typeof args.hire === 'string' ? args.hire.trim() : '';
+    if (!wanted || args.recipient !== undefined) return textResult('Name one hire, and no recipient with it.', true);
+    if (!deps.hireSend?.()) return textResult('Crew Hub needs an update before hires can message each other.', true);
+    const team = teamOf(teamHires(deps.db), job.hireId);
+    const mate = findTeammate(team, wanted);
+    if (!mate) {
+      writeAudit(deps.db, job.hireId, 'hire-send-refused', { jobId: job.id });
+      const names = team.map((m) => m.name).join(', ');
+      return textResult(names ? `You can message only your lead and your direct reports: ${names}.` : 'You have no lead or direct reports to message.', true);
+    }
+    const ok = deps.sendMessage(job.id, { id: newId(), text, tainted: tainted(), toHireId: mate.hireId });
+    return ok ? textResult(`Queued for ${mate.name}.`) : textResult('The message could not be queued.', true);
+  };
+
   const send = (args: Record<string, unknown>) => {
+    if (args.hire !== undefined) {
+      const text = typeof args.text === 'string' ? args.text : '';
+      if (!text || text.length > MAX_TEXT) return textResult(`text must be 1 to ${MAX_TEXT} characters.`, true);
+      return sendToHire(args, text);
+    }
     const recipient = typeof args.recipient === 'string' ? args.recipient.trim() : '';
     const text = typeof args.text === 'string' ? args.text : '';
     if (args.recipient !== undefined && (!recipient || recipient.length > 320 || !recipient.includes('@'))) return textResult('recipient must be a UPN.', true);
@@ -141,6 +164,7 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
   };
 
   const sendFile = async (args: Record<string, unknown>) => {
+    if (args.hire !== undefined) return textResult('Files cannot go to another hire. Send a message saying where the file is.', true);
     const to = target(args);
     if (typeof to === 'string') return textResult(to, true);
     const access = deps.fileAccess?.(job) ?? null;

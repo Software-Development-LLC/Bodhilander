@@ -47,6 +47,7 @@ const sent: EditInput[] = [];
 const hub = Object.assign(new EventEmitter(), {
   getStatus: () => 'online',
   owner: () => null,
+  products: () => [{ id: 'all', label: 'Everything' }, { id: 'care', label: 'Care' }],
   fence: { known: () => null },
   sendEdit(input: EditInput) {
     sent.push(input);
@@ -54,11 +55,6 @@ const hub = Object.assign(new EventEmitter(), {
     return 'e1';
   },
 });
-const ghAsked: string[][] = [];
-mock.module('../gateway/github-gateway', () => ({
-  runGh: () => async (args: string[]) => (ghAsked.push(args), { code: 0, stdout: JSON.stringify([{ full_name: 'Software-Development-LLC/Bodhilander' }]), stderr: '' }),
-}));
-mock.module('../../run-engine/machine-config', () => ({ ghPath: () => 'gh' }));
 mock.module('../hub-service', () => ({ getCrewHub: () => hub, newLinkFlow: () => null }));
 
 const { wireCrewIpc } = await import('../ipc-wiring');
@@ -71,13 +67,16 @@ const onPlatform = (p: string) => Object.defineProperty(process, 'platform', { v
 afterEach(() => {
   onPlatform(realPlatform);
   sent.length = 0;
-  ghAsked.length = 0;
   wslAsked.length = 0;
   wslIdentity = null;
   for (const k of Object.keys(hostIdentity)) delete hostIdentity[k];
 });
 
 describe('the Crew IPC wiring', () => {
+  test('the product list is the connected Hub catalog', async () => {
+    expect(await call('crew:listProducts')).toEqual([{ id: 'all', label: 'Everything' }, { id: 'care', label: 'Care' }]);
+  });
+
   test('registers no repo picker channel', () => {
     expect(handlers.has('crew:createHire')).toBe(true);
     expect(handlers.has('crew:hireAccounts')).toBe(true);
@@ -88,22 +87,22 @@ describe('the Crew IPC wiring', () => {
     onPlatform('darwin');
     hostIdentity['/acct/a1'] = { accountUuid: 'u-a1', email: 'w@x.com' };
     hostIdentity['/acct/a2'] = { accountUuid: 'u-a2', email: 'p@x.com' };
-    const result = await call('crew:createHire', { name: 'Fresh PO', roleId: 'fresh-po', accountId: 'a2' });
+    const result = await call('crew:createHire', { name: 'Fresh PO', roleId: 'fresh-po', accountId: 'a2', products: ['care'] });
     expect((result as { ok: boolean }).ok).toBe(true);
     expect(sent).toHaveLength(1);
     expect(sent[0].fields).toEqual({
       name: 'Fresh PO',
       roleId: 'fresh-po',
       accountRef: { accountUuid: 'u-a2', email: 'p@x.com', label: 'Personal' },
-      repos: ['software-development-llc/bodhilander'],
+      products: ['care'],
+      repos: [],
     });
-    expect(ghAsked).toHaveLength(1);
   });
 
   test('on Windows a submit checks only the picked account, and one signed in only inside BodhiCrew is named from there', async () => {
     onPlatform('win32');
     wslIdentity = async (id) => ({ accountUuid: `w-${id}`, email: `${id}@wsl.x` });
-    const result = await call('crew:createHire', { name: 'Fresh PO', roleId: 'fresh-po', accountId: 'a2' });
+    const result = await call('crew:createHire', { name: 'Fresh PO', roleId: 'fresh-po', accountId: 'a2', products: ['care'] });
     expect((result as { ok: boolean }).ok).toBe(true);
     expect(wslAsked).toEqual(['a2']);
     expect(sent[0].fields.accountRef).toEqual({ accountUuid: 'w-a2', email: 'a2@wsl.x', label: 'Personal' });

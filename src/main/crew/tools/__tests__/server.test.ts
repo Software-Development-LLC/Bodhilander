@@ -147,3 +147,80 @@ describe('Crew tools', () => {
     expect(r).toEqual({ content: [{ type: 'text', text: BUILD_MESSAGE }], isError: true });
   });
 });
+
+describe('send to another hire', () => {
+  const LEAD = uuid(70);
+  const REPORT = uuid(71);
+  const PEER = uuid(72);
+  const GONE = uuid(73);
+
+  function team(hireSend = true) {
+    const { raw, db } = crewDb();
+    raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text) VALUES (?, ?, 1, 'owner', ?, 'hi')`).run(uuid(1), HIRE, PERSON);
+    const put = (id: string, body: Record<string, unknown>) => raw.query(`INSERT INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(id, JSON.stringify(body));
+    put(HIRE, { name: 'Me', state: 'active', leadHireId: LEAD });
+    put(LEAD, { name: 'Boss', state: 'active', leadHireId: null });
+    put(REPORT, { name: 'Helper', state: 'active', leadHireId: HIRE });
+    put(PEER, { name: 'Peer', state: 'active', leadHireId: LEAD });
+    put(GONE, { name: 'Gone', state: 'let_go', leadHireId: HIRE });
+    const sends: Record<string, unknown>[] = [];
+    const tools = crewTools(
+      {
+        db,
+        raiseCard: () => true,
+        sendMessage: (_jobId, send) => (sends.push(send as unknown as Record<string, unknown>), true),
+        writeNote: () => true,
+        hireSend: () => hireSend,
+        sendFile: async () => ({ state: 'ack' }),
+        fileAccess: () => ({}) as never,
+        newId: () => uuid(90),
+      },
+      { id: uuid(1), hireId: HIRE, scope: 'owner' },
+      'chat:owner',
+    );
+    return { raw, db, tools, sends };
+  }
+
+  test('reaches the lead or a direct report by name or id, carrying the run taint', async () => {
+    const t = team();
+    expect((await t.tools.call('send', { hire: 'boss', text: 'done' })).content[0].text).toBe('Queued for Boss.');
+    markTainted(t.db, HIRE, 'chat:owner', 'web_fetch');
+    expect((await t.tools.call('send', { hire: REPORT, text: 'go' })).isError).toBeFalsy();
+    expect(t.sends).toEqual([
+      { id: uuid(90), text: 'done', tainted: false, toHireId: LEAD },
+      { id: uuid(90), text: 'go', tainted: true, toHireId: REPORT },
+    ]);
+  });
+
+  test('a peer, a let-go report, itself or an unknown hire is refused here and audited', async () => {
+    const t = team();
+    for (const hire of ['Peer', 'Gone', 'Me', 'nobody', '']) {
+      const r = await t.tools.call('send', { hire, text: 'x' });
+      expect(r.isError).toBe(true);
+    }
+    expect((await t.tools.call('send', { hire: 'Peer', text: 'x' })).content[0].text).toBe('You can message only your lead and your direct reports: Boss, Helper.');
+    expect(t.sends).toEqual([]);
+    expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_audit WHERE event = 'hire-send-refused'`).get()).toEqual({ n: 5 });
+  });
+
+  test('a hire and a recipient together are refused', async () => {
+    const t = team();
+    expect((await t.tools.call('send', { hire: 'Boss', recipient: 'a@b.c', text: 'x' })).isError).toBe(true);
+    expect(t.sends).toEqual([]);
+  });
+
+  test('a Hub that does not take hire sends refuses it here, before anything is queued', async () => {
+    const t = team(false);
+    const r = await t.tools.call('send', { hire: 'Boss', text: 'x' });
+    expect(r.content[0].text).toBe('Crew Hub needs an update before hires can message each other.');
+    expect(r.isError).toBe(true);
+    expect(t.sends).toEqual([]);
+  });
+
+  test('send_file to a hire is refused', async () => {
+    const t = team();
+    const r = await t.tools.call('send_file', { path: 'x.txt', hire: 'Boss' });
+    expect(r.isError).toBe(true);
+    expect(r.content[0].text).toContain('Files cannot go to another hire');
+  });
+});

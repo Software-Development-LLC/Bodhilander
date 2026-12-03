@@ -17,7 +17,7 @@ import {
   SteeringUnavailable,
 } from '../handbook';
 import { hirePaths } from '../run/scope';
-import { crewDb, HIRE, type Db } from './crew-db';
+import { crewDb, HIRE, uuid, type Db } from './crew-db';
 
 const ROLE_MD = `---
 name: Product Owner
@@ -116,7 +116,54 @@ describe('the handbook', () => {
   });
 });
 
+describe('the handbook on products, writes and the team', () => {
+  const base = { hireName: 'Fresh PO', role: parseRoleMd('Body'), repos: [] as string[] };
+
+  test('Everything covers every org repo the owner can read', () => {
+    expect(generateHandbook({ ...base, products: ['all'] })).toContain('every organization repo your owner can read');
+  });
+
+  test('named products are listed with the explicit repos, and every gh command must name its repo', () => {
+    const md = generateHandbook({ ...base, products: ['care', 'fresh'], repos: ['acme/x'] });
+    expect(md).toContain('the products `care`, `fresh`, plus `acme/x`');
+    expect(md).toContain('-R owner/name');
+  });
+
+  test('a write role may push and open pull requests, and is told the hard lines', () => {
+    const md = generateHandbook({ ...base, githubAccess: 'write' });
+    expect(md).toContain('you can push branches, open pull requests and comment');
+    expect(md).toContain('Never approve a PR');
+    expect(md).not.toContain('answers reads only');
+  });
+
+  test('a read role is told gh answers reads only', () => {
+    const md = generateHandbook(base);
+    expect(md).toContain('answers reads only');
+    expect(md).not.toContain('Never approve a PR');
+  });
+
+  test('names the lead and reports, and how to message them', () => {
+    const md = generateHandbook({ ...base, team: [{ hireId: 'l', name: 'Boss', relation: 'lead' }, { hireId: 'r', name: 'Helper', relation: 'report' }] });
+    expect(md).toContain('## Team');
+    expect(md).toContain('- Your lead: Boss.');
+    expect(md).toContain('- Your direct reports: Helper.');
+    expect(md).toContain('`hire` set to their name');
+    expect(generateHandbook(base)).not.toContain('## Team');
+  });
+});
+
 describe('reading the handbook and skills for a hire', () => {
+  test('the handbook reads the products, the role access and the team from sync', () => {
+    const { db } = crewDb();
+    seed(db, { hire: { products: ['all'], leadHireId: uuid(70) }, role: '---\nname: Engineer\n---\nBuild.' });
+    db.prepare(`UPDATE crew_role_cache SET data = json_set(data, '$.githubAccess', 'write')`).run();
+    db.prepare(`INSERT INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(uuid(70), JSON.stringify({ name: 'Boss', state: 'active' }));
+    const md = handbookFor(db, HIRE);
+    expect(md).toContain('every organization repo');
+    expect(md).toContain('you can push branches');
+    expect(md).toContain('- Your lead: Boss.');
+  });
+
   test('the handbook comes from the hire and its synced role', () => {
     const { db } = crewDb();
     seed(db);

@@ -231,6 +231,22 @@ const usageAt = (fivePct: number | null, sevenPct: number | null): AccountUsage 
 const doneRun = (raw: ReturnType<typeof crewDb>['raw'], id: string, endedAt: string, tokens: { input_tokens: number; output_tokens: number; cache_read_input_tokens?: number }) =>
   raw.query(`INSERT INTO crew_run (id, job_id, hire_id, ended_at, outcome, usage) VALUES (?, 'j', ?, ?, 'done', ?)`).run(id, HIRE, endedAt, JSON.stringify({ cache_creation_input_tokens: 0, cache_read_input_tokens: 0, ...tokens }));
 
+describe('a job another hire sent', () => {
+  test('a tainted one marks its thread after the session is chosen, so this run is tainted and its session not resumed', async () => {
+    const t = setup();
+    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner:hire:h2', 's-old', 'a1', '2026-11-27 11:59:00')`).run(HIRE);
+    const prepared = (await prepareRun(t.deps, job({ fromHireId: 'h2', tainted: true }), 'chat:owner:hire:h2', uuid(9))) as PreparedRun;
+    expect(prepared.sessionId).toBe('s-old');
+    expect(isTainted(t.db, HIRE, 'chat:owner:hire:h2')).toBe(true);
+  });
+
+  test('an untainted one leaves the thread untainted', async () => {
+    const t = setup();
+    await prepareRun(t.deps, job({ fromHireId: 'h2', tainted: false }), 'chat:owner:hire:h2', uuid(9));
+    expect(isTainted(t.db, HIRE, 'chat:owner:hire:h2')).toBe(false);
+  });
+});
+
 describe('usage holds before a run', () => {
   test('on Windows the usage holds apply too, before anything is prepared inside WSL2', async () => {
     const t = setup();
