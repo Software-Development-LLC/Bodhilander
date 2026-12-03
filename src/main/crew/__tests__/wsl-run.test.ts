@@ -123,7 +123,7 @@ describe('a run prepared inside BodhiCrew', () => {
     expect(Object.keys(p.env)).not.toContain('WSLENV');
     expect(run.env.CREW_GIT_DROP).toBe(`/home/crew/.bodhilander/crew/hires/${HIRE}/git-drop`);
     expect(run.env.CREW_REAL_GIT).toBe('/usr/bin/git');
-    expect(t.rootRuns.map((a) => a.at(-1))).toContainEqual(expect.stringContaining(`chmod 1733 -- '/home/crew/.bodhilander/crew/hires/${HIRE}/git-drop'`));
+    expect(t.rootRuns.map((a) => a.at(-1))).toContainEqual(expect.stringContaining(`cd -P -- '/home/crew/.bodhilander/crew/hires/${HIRE}/git-drop' && [ "$(pwd -P)" = '/home/crew/.bodhilander/crew/hires/${HIRE}/git-drop' ] && chown root:root . && chmod 1733 .`));
   });
 
   test('writes the WSL2 settings and an MCP config whose relay reaches the private mcp socket', async () => {

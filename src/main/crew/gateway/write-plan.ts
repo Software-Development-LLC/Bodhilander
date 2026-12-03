@@ -35,6 +35,16 @@ const HARD_FLAGS = ['--approve', '-a', '--delete-branch', '--delete-last', '--ad
 
 const refuse = (why: string, command: string): WritePlan => ({ kind: 'refused', why, command });
 
+const TEXT_FLAGS = new Set(['--body', '-b', '--title', '-t']);
+
+/** The arguments less the hire's own text: a --body or --title value, unless the flag itself could be another flag's value. */
+function outsideText(args: string[]): string[] {
+  return args.filter((a, i) => {
+    if (a.startsWith('--') && a.includes('=') && TEXT_FLAGS.has(flagName(a))) return false;
+    return !(TEXT_FLAGS.has(args[i - 1]) && !a.startsWith('-') && !WRITE_VALUE_FLAGS.has(args[i - 2]));
+  });
+}
+
 function hardShape(group: string, sub: string, rest: string[]): boolean {
   const hard = HARD[group];
   if (hard && (hard.length === 0 || hard.includes(sub))) return true;
@@ -66,7 +76,7 @@ function cliWrite(group: string, sub: string, rest: string[], scope: RepoScope):
   const command = `${group} ${sub}`;
   if (hardShape(group, sub, rest)) return refuse(HARD_LINE, command);
   if (!WRITES[group]?.includes(sub)) return refuse(`gh ${command} is not one of the GitHub writes a hire makes.`, command);
-  if (rest.some((a) => /:\/\/|github\.com/i.test(a))) return refuse('Name the issue or PR by number, not by URL.', command);
+  if (outsideText(rest).some((a) => /:\/\/|github\.com/i.test(a))) return refuse('Name the issue or PR by number, not by URL.', command);
   if (hasFlag(rest, LOCAL_FLAGS)) return refuse(FILE_FLAG, command);
   if (group === 'pr' && sub === 'review' && !hasFlag(rest, ['--comment', '-c', '--request-changes', '-r'])) return refuse('A hire reviews with --comment or --request-changes.', command);
   const target = repoOf(group, rest, scope, command);

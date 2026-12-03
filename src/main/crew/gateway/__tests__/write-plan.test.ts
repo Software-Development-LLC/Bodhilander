@@ -96,6 +96,14 @@ describe('planWrite file and local flags', () => {
     expect(why(['pr', 'create', '--head', 'x', '-H', 'y', '--title', 't', '--body', 'b'])).toBe('Name the pushed branch with --head <branch>.');
   });
 
+  test('a link in the body or title is text the hire wrote, not a target', () => {
+    expect(why(['pr', 'comment', '7', '--body', 'See https://github.com/acme/app/pull/3'])).toBeNull();
+    expect(why(['issue', 'create', '-t', 'Crash at https://x.example', '-b', 'b'])).toBeNull();
+    expect(why(['pr', 'comment', '7', '--body=see github.com/acme/app'])).toBeNull();
+    expect(why(['pr', 'comment', '7', '-R', '--body', 'https://github.com/acme/app/pull/3'])).toBe('Name the issue or PR by number, not by URL.');
+    expect(why(['pr', 'comment', '7', '--body', '--web'])).toBe(FILE_FLAG);
+  });
+
   test('a URL target and another host are refused', () => {
     expect(why(['pr', 'comment', 'https://github.com/acme/app/pull/7', '--body', 'b'])).toBe('Name the issue or PR by number, not by URL.');
     expect(why(['issue', 'create', '--hostname', 'evil.example', '--title', 't'])).toBe('gh reaches github.com only.');

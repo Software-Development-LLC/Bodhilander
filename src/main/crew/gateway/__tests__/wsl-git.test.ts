@@ -130,26 +130,26 @@ describe('git inside BodhiCrew for the gateway', () => {
 
     test('the answer is refused unless it is a held bundle under this hire', async () => {
       const at = (stdout: string, code = 0) => wslGit(recorder({ code, stdout, stderr: '' }).exec).takeBundle('h1', 'b.bundle');
-      const root = '/home/crew/.bodhilander/crew/hires/h1';
-      const ok = await at(`${root}/.bundle.Ab12Cd/push.bundle\n`);
-      expect('path' in ok && ok.path).toBe(`${root}/.bundle.Ab12Cd/push.bundle`);
-      expect(await at('/home/crew/.bodhilander/crew/hires/h2/.bundle.Ab12Cd/push.bundle\n')).toEqual({ refused: NO_BUNDLE });
+      const ok = await at('/var/tmp/crew-bundle.Ab12Cd/push.bundle\n');
+      expect('path' in ok && ok.path).toBe('/var/tmp/crew-bundle.Ab12Cd/push.bundle');
+      expect(await at('/home/crew/.bodhilander/crew/hires/h1/crew-bundle.Ab12Cd/push.bundle\n')).toEqual({ refused: NO_BUNDLE });
+      expect(await at('/var/tmp/crew-bundle.Ab12Cd/../push.bundle\n')).toEqual({ refused: NO_BUNDLE });
       expect(await at('/etc/passwd\n')).toEqual({ refused: NO_BUNDLE });
       expect(await at('', 4)).toEqual({ refused: BUNDLE_TOO_BIG });
     });
 
     test('release removes the held folder as root', async () => {
-      const r = recorder({ code: 0, stdout: '/home/crew/.bodhilander/crew/hires/h1/.bundle.Ab12Cd/push.bundle\n', stderr: '' });
+      const r = recorder({ code: 0, stdout: '/var/tmp/crew-bundle.Ab12Cd/push.bundle\n', stderr: '' });
       const held = await wslGit(r.exec).takeBundle('h1', 'b.bundle');
       if ('refused' in held) throw new Error(held.refused);
+      expect(r.calls[0].args.at(-1)).toContain("mktemp -d '/var/tmp/crew-bundle.XXXXXX'");
       await held.release();
-      expect(r.calls.at(-1)?.args).toEqual([...PREFIX, 'rm', '-rf', '--', '/home/crew/.bodhilander/crew/hires/h1/.bundle.Ab12Cd']);
+      expect(r.calls.at(-1)?.args).toEqual([...PREFIX, 'rm', '-rf', '--', '/var/tmp/crew-bundle.Ab12Cd']);
     });
 
     test('the drop folder is root-owned 1733, and a symlink in its place is removed first', () => {
       const s = wslDropScript('/h/git-drop');
-      expect(s).toContain("chmod 1733 -- '/h/git-drop'");
-      expect(s).toContain("chown root:root -- '/h/git-drop'");
+      expect(s).toContain(`cd -P -- '/h/git-drop' && [ "$(pwd -P)" = '/h/git-drop' ] && chown root:root . && chmod 1733 .`);
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wsl-drop-'));
       try {
         const target = path.join(dir, 'target');
@@ -157,6 +157,21 @@ describe('git inside BodhiCrew for the gateway', () => {
         fs.symlinkSync(target, path.join(dir, 'git-drop'));
         spawnSync('sh', ['-c', s.replace(/ && chown.*$/, '').replaceAll('/h/git-drop', path.join(dir, 'git-drop'))]);
         expect(fs.lstatSync(path.join(dir, 'git-drop')).isDirectory()).toBe(true);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test('the drop folder is settled through its own directory, never through a symlink above it', () => {
+      const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wsl-drop-')));
+      try {
+        fs.mkdirSync(path.join(dir, 'real'));
+        fs.symlinkSync(path.join(dir, 'real'), path.join(dir, 'hire'));
+        const settle = (drop: string) => spawnSync('sh', ['-c', wslDropScript(drop).replace(' && chown root:root . && chmod 1733 .', ' && touch settled')]);
+        settle(path.join(dir, 'hire', 'git-drop'));
+        expect(fs.existsSync(path.join(dir, 'real', 'git-drop', 'settled'))).toBe(false);
+        settle(path.join(dir, 'real', 'git-drop'));
+        expect(fs.existsSync(path.join(dir, 'real', 'git-drop', 'settled'))).toBe(true);
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
       }

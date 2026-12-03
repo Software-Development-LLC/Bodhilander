@@ -20,9 +20,12 @@ export function wslGitScript(args: string[], withToken: boolean): string {
   ].join('\n');
 }
 
-/** The drop file is renamed into a root-only folder beside it before it is checked or read, so the run cannot swap it. */
-export function wslTakeScript(drop: string, name: string, hireRoot: string, max = MAX_BUNDLE_BYTES): string {
-  const template = quote(posix.join(hireRoot, '.bundle.XXXXXX'));
+/** Root's, and sticky, so the run can neither rename nor reach a held bundle. */
+export const WSL_HELD_ROOT = '/var/tmp';
+
+/** The drop file is renamed into a root-only folder before it is checked or read, so the run cannot swap it. */
+export function wslTakeScript(drop: string, name: string, heldRoot = WSL_HELD_ROOT, max = MAX_BUNDLE_BYTES): string {
+  const template = quote(posix.join(heldRoot, 'crew-bundle.XXXXXX'));
   const dropped = quote(posix.join(drop, name));
   return [
     `d=$(mktemp -d ${template}) || exit 1`,
@@ -37,10 +40,11 @@ export function wslTakeScript(drop: string, name: string, hireRoot: string, max 
 /** Root-owned and 1733: a run creates its bundle there but cannot list, read or remove anyone's. */
 export function wslDropScript(drop: string): string {
   const d = quote(drop);
-  return `if [ -L ${d} ] || { [ -e ${d} ] && [ ! -d ${d} ]; }; then rm -f -- ${d}; fi; mkdir -p -- ${d} && chown root:root -- ${d} && chmod 1733 -- ${d}`;
+  const settle = `cd -P -- ${d} && [ "$(pwd -P)" = ${d} ] && chown root:root . && chmod 1733 .`;
+  return `if [ -L ${d} ] || { [ -e ${d} ] && [ ! -d ${d} ]; }; then rm -f -- ${d}; fi; mkdir -p -- ${d} && ${settle}`;
 }
 
-const HELD = /^(\/.+)\/\.bundle\.[A-Za-z0-9]{6}\/push\.bundle$/;
+const HELD = /^\/var\/tmp\/crew-bundle\.[A-Za-z0-9]{6}\/push\.bundle$/;
 
 export function wslGit(exec: WslExec): GitDeps {
   return {
@@ -52,10 +56,9 @@ export function wslGit(exec: WslExec): GitDeps {
     },
     takeBundle: async (hireId, name) => {
       const paths = wslHirePaths(hireId);
-      const r = await exec(asRoot('sh', '-c', wslTakeScript(paths.drop, name, paths.root)), { timeoutMs: 120_000 });
+      const r = await exec(asRoot('sh', '-c', wslTakeScript(paths.drop, name)), { timeoutMs: 120_000 });
       const held = r.stdout.trim();
-      const m = HELD.exec(held);
-      if (r.code !== 0 || !m || m[1] !== paths.root) return { refused: r.code === 4 ? BUNDLE_TOO_BIG : NO_BUNDLE };
+      if (r.code !== 0 || !HELD.test(held)) return { refused: r.code === 4 ? BUNDLE_TOO_BIG : NO_BUNDLE };
       const release = async (): Promise<void> => {
         await exec(asRoot('rm', '-rf', '--', posix.dirname(held)), { timeoutMs: 30_000 });
       };
