@@ -213,6 +213,8 @@ interface Pending {
 
 const runScope = (run: GatewayRun): RepoScope => ({ repos: run.repos.map((r) => r.toLowerCase()), open: (run.products?.length ?? 0) > 0 });
 const refusedResult = (why: string): GhResult => ({ code: 1, stdout: '', stderr: `${why}\n` });
+/** The answer to the hire's own write is wrapped like any GitHub text, but does not taint the thread. */
+const wrapped = (result: GhResult): GhResult => ({ ...result, stdout: wrapUntrusted('github', result.stdout), stderr: result.stderr && wrapUntrusted('github', result.stderr) });
 const GIT_NETWORK = new Set(['push', 'fetch', 'pull']);
 
 /** On WSL root owns the mirror and the run is another user, so the run's git must be told the mirror is safe to read. */
@@ -264,7 +266,8 @@ export class GithubGateway {
   /** The Hub may grant fewer repos than asked; the token is kept under the ones it covers. */
   async grantFor(run: GatewayRun, repos: string[], access: GithubAccess): Promise<GrantAnswer> {
     const key = this.key(run, repos, access);
-    const cached = this.cache.get(key);
+    const tainted = isTainted(this.deps.db, run.hireId, run.threadKey);
+    const cached = access === 'write' && tainted ? undefined : this.cache.get(key);
     if (cached && this.now() - cached.mintedAt < TOKEN_REUSE_MS) return { token: cached.token, repos: cached.repos, access: cached.access };
     this.cache.delete(key);
     const id = this.newId();
@@ -274,7 +277,7 @@ export class GithubGateway {
         resolve(null);
       }, this.deps.tokenWaitMs ?? TOKEN_WAIT_MS);
       this.pending.set(id, { resolve, timer });
-      if (!this.deps.requestToken(run.jobId, id, run.requestedBy, repos, access, isTainted(this.deps.db, run.hireId, run.threadKey))) this.onRefused(id);
+      if (!this.deps.requestToken(run.jobId, id, run.requestedBy, repos, access, tainted)) this.onRefused(id);
     });
     if (grant === null || 'refused' in grant) return grant;
     if (grant.access !== access) return null;
@@ -314,7 +317,7 @@ export class GithubGateway {
   private untrusted(run: GatewayRun, result: GhResult): GhResult {
     // What GitHub returns is written by other people, so the thread is tainted before the run sees it.
     markTainted(this.deps.db, run.hireId, run.threadKey, 'github');
-    return { ...result, stdout: wrapUntrusted('github', result.stdout), stderr: result.stderr && wrapUntrusted('github', result.stderr) };
+    return wrapped(result);
   }
 
   private async runGh(args: string[], token: string): Promise<GhResult> {
@@ -368,7 +371,7 @@ export class GithubGateway {
     }
     const result = await this.runGh(plan.args, token);
     this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });
-    return this.untrusted(run, result);
+    return wrapped(result);
   }
 
   /** A hire's mirror work runs one at a time, so two runs never fetch into the same bare repo at once. */
@@ -435,7 +438,7 @@ export class GithubGateway {
     const detail = { command: 'git push', ...(out.repo ? { repo: out.repo } : {}), ...(out.branch ? { branch: out.branch } : {}) };
     this.audit(run, out.code === 0 ? 'gh.write' : 'gh.write-refused', out.code === 0 ? detail : { ...detail, reason: out.refusedWhy ?? `git exit ${out.code}` });
     if (out.refusedWhy) return refusedResult(out.refusedWhy);
-    return this.untrusted(run, { code: out.code, stdout: out.stdout, stderr: out.stderr });
+    return wrapped({ code: out.code, stdout: out.stdout, stderr: out.stderr });
   }
 
   /** One listener per run, on its 0600 socket. */

@@ -490,6 +490,17 @@ describe('GithubGateway', () => {
       expect(t.raw.query(`SELECT detail FROM crew_audit WHERE event = 'gh.write-refused'`).get()).toEqual({ detail: expect.stringContaining('tainted') });
     });
 
+    test('a write token minted before the run read outside content is not reused after', async () => {
+      const t = setup('token', ['acme/app']);
+      expect((await t.gw.handle(writer(t), { token: T, args: ['pr', 'comment', '7', '--body', 'a'] })).code).toBe(0);
+      expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
+      await t.gw.handle(writer(t), { token: T, args: ['issue', 'list', '-R', 'acme/app'] });
+      const out = await t.gw.handle(writer(t), { token: T, args: ['pr', 'comment', '7', '--body', 'b'] });
+      expect(out.stderr).toBe(`${TAINTED_WRITE_MESSAGE}\n`);
+      expect(t.requests.filter(([, , , , access]) => access === 'write').map(([, , , , , tainted]) => tainted)).toEqual([false, true]);
+      expect(t.ran).toHaveLength(2);
+    });
+
     test('a write refused for another reason keeps the plain message', async () => {
       const t = setup('token', ['acme/app']);
       const run = writer(t);
