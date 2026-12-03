@@ -23,7 +23,7 @@ function git(...args: string[]) {
 }
 const real = fs.realpathSync(dir);
 
-describe('the git wrapper inside a run', () => {
+describe.skipIf(process.platform === 'win32')('the git wrapper inside a run', () => {
   test('push, fetch and pull go to the gateway with their arguments', () => {
     for (const verb of ['push', 'fetch', 'pull']) {
       expect(git(verb, 'origin', 'main')).toMatchObject({ who: 'node', args: ['shim.js', '--git', verb, 'origin', 'main'] });

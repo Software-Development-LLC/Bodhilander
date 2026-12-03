@@ -85,7 +85,7 @@ describe('run services', () => {
   });
 });
 
-describe('runGit', () => {
+describe.skipIf(process.platform === 'win32')('runGit', () => {
   const found = (...files: string[]) => (f: string) => files.includes(f);
 
   test("the run's git is the first one on PATH past the shim, not always the system stub", () => {

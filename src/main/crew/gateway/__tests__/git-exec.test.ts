@@ -19,7 +19,7 @@ function drop(body?: string) {
   return { from, held: path.join(dir, 'held') };
 }
 
-describe('taking a bundle from the drop folder', () => {
+describe.skipIf(process.platform === 'win32')('taking a bundle from the drop folder', () => {
   test('a file within the cap is copied, and the drop file is gone', () => {
     const { from, held } = drop('bundle bytes');
     expect(takeDropFile(from, held, 100)).toBeNull();

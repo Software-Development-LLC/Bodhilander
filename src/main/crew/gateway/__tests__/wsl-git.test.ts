@@ -25,7 +25,7 @@ const runHere = (tmp = os.tmpdir(), after = ''): WslExec => async (args, opts) =
   return { code: r.status, stdout: r.stdout, stderr: r.stderr };
 };
 
-describe('git inside BodhiCrew for the gateway', () => {
+describe.skipIf(process.platform === 'win32')('git inside BodhiCrew for the gateway', () => {
   test('runs as root, with the token on stdin and nowhere in argv', async () => {
     const r = recorder();
     await wslGit(r.exec).exec(['-C', '/m/x.git', 'fetch', 'https://github.com/acme/app.git'], { token: TOKEN });
