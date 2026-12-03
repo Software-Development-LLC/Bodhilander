@@ -248,7 +248,6 @@ describe('the channels', () => {
       letGo: async () => ({ ok: false, error: 'not yet' }),
       createHire: async (input) => (hired.push(input), { ok: true, hireId: 'h-new' }),
       hireAccounts: async () => [{ id: 'acc-1', label: 'Work', needs: null }],
-      hireRepos: async () => ({ ok: true, repos: ['acme/app'] }),
       beginLink: async () => ({ step: 'stopped', message: 'x' }),
       confirmLinkOwner: () => false,
       officeEmployees: () => ['fresh-po'],
@@ -278,7 +277,6 @@ describe('the channels', () => {
       'crew:getHireUsage',
       'crew:getStatus',
       'crew:hireAccounts',
-      'crew:hireRepos',
       'crew:importFromOffice',
       'crew:letGo',
       'crew:listCards',
@@ -369,15 +367,14 @@ describe('the channels', () => {
     expect(call('crew:listCards')).toBeNull();
   });
 
-  test('a hire is made from the four fields the form sends, and nothing else', async () => {
-    const input = { name: 'Fresh PO', roleId: 'fresh-po', repos: ['acme/app'], accountId: 'acc-1', homeMachineId: 'other' };
+  test('a hire is made from the three fields the form sends, and nothing else', async () => {
+    const input = { name: 'Fresh PO', roleId: 'fresh-po', accountId: 'acc-1', homeMachineId: 'other' };
     expect(await call('crew:createHire', input)).toEqual({ ok: true, hireId: 'h-new' });
-    expect(hired).toEqual([{ name: 'Fresh PO', roleId: 'fresh-po', repos: ['acme/app'], accountId: 'acc-1' }]);
+    expect(hired).toEqual([{ name: 'Fresh PO', roleId: 'fresh-po', accountId: 'acc-1' }]);
   });
 
-  test('the Hire form reads its accounts and its repo list from the main process', async () => {
+  test('the Hire form reads its accounts from the main process', async () => {
     expect(await call('crew:hireAccounts')).toEqual([{ id: 'acc-1', label: 'Work', needs: null }]);
-    expect(await call('crew:hireRepos')).toEqual({ ok: true, repos: ['acme/app'] });
   });
 
   test('a hire request that is not an object is refused before it reaches the Hub', async () => {

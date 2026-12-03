@@ -1,5 +1,5 @@
 /**
- * Hiring from this machine: a role, a name, repos and a signed-in account,
+ * Hiring from this machine: a role, a name and a signed-in account,
  * checked here as the Hub checks them, then sent as a hire create. The Hub
  * homes the hire on this machine and it syncs back in `provisioning`.
  */
@@ -12,14 +12,11 @@ import type { EditResultFrame } from './protocol';
 import type { EditInput } from './sync';
 
 export const MAX_HIRE_NAME = 64;
-export const MAX_HIRE_REPOS = 50;
-export const REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 const PRINTABLE = /^[^\p{Cc}\p{Cf}]+$/u;
 
 export interface HireInput {
   name: unknown;
   roleId: unknown;
-  repos: unknown;
   accountId: unknown;
 }
 
@@ -76,7 +73,7 @@ export async function loginEvidence(
 ): Promise<(account: ClaudeAccount) => boolean | undefined> {
   if (!onWindows) return host;
   const seen = new Map<string, boolean>();
-  await Promise.all(accounts.map(async (a) => seen.set(a.id, wsl ? await within(wsl(a.id), timeoutMs) : false)));
+  await Promise.all(accounts.map(async (a) => seen.set(a.id, wsl ? await within(wsl(a.id), timeoutMs, false) : false)));
   return (account) => seen.get(account.id) ?? false;
 }
 
@@ -104,12 +101,36 @@ export function signedInHere(
   };
 }
 
+export interface WslIdentity {
+  accountUuid: string | null;
+  email: string | null;
+}
+
+/** On Windows a hire runs on the login inside BodhiCrew, so that login names an account the host config cannot. */
+export async function refsWithWsl(
+  accounts: ClaudeAccount[],
+  wsl: ((accountId: string) => Promise<WslIdentity | null>) | null,
+  host: (account: ClaudeAccount) => ClaudeAccountRef,
+  timeoutMs = WSL_LOGIN_CHECK_MS,
+): Promise<(account: ClaudeAccount) => ClaudeAccountRef> {
+  const named = new Map<string, ClaudeAccountRef>();
+  await Promise.all(
+    accounts.map(async (a) => {
+      const ref = host(a);
+      if ((ref.accountUuid && ref.email) || !wsl) return;
+      const id = await within(wsl(a.id), timeoutMs, null);
+      if (id?.accountUuid && id.email) named.set(a.id, { accountUuid: id.accountUuid, email: id.email, label: ref.label });
+    }),
+  );
+  return (account) => named.get(account.id) ?? host(account);
+}
+
 /** A stalled check counts as signed out rather than holding the Hire form open. */
-function within(check: Promise<boolean>, ms: number): Promise<boolean> {
+function within<T>(check: Promise<T>, ms: number, fallback: T): Promise<T> {
   return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(false), ms);
+    const timer = setTimeout(() => resolve(fallback), ms);
     check
-      .catch(() => false)
+      .catch(() => fallback)
       .then((v) => {
         clearTimeout(timer);
         resolve(v);
@@ -126,15 +147,13 @@ export function hireFields(deps: Pick<HireDeps, 'db' | 'accounts'> & AccountDeps
   const name = typeof input.name === 'string' ? input.name.trim() : '';
   if (!name || name.length > MAX_HIRE_NAME || !PRINTABLE.test(name)) return { error: `A name is 1 to ${MAX_HIRE_NAME} printable characters.` };
   if (typeof input.roleId !== 'string' || !knownRole(deps.db, input.roleId)) return { error: 'Pick a role.' };
-  const repos = Array.isArray(input.repos) ? [...new Set(input.repos.map((r) => (typeof r === 'string' ? r.trim() : '')))] : null;
-  if (!repos || repos.length > MAX_HIRE_REPOS || !repos.every((r) => REPO.test(r))) return { error: `Repos are up to ${MAX_HIRE_REPOS} owner/name repositories.` };
   const account = deps.accounts().find((a) => a.id === input.accountId);
   if (!account) return { error: 'Pick the Claude account this hire runs on.' };
   const needs = needsOf(deps, account);
   if (needs === 'crew-token') return { error: `Set up Crew sign-in for ${account.label} first.` };
   if (needs === 'sign-in') return { error: `${account.label} hasn't signed in on this machine, so Crew can't use it. Sign in first.` };
   const ref = deps.refFor(account);
-  return { fields: { name, roleId: input.roleId, repos, accountRef: { accountUuid: ref.accountUuid, email: ref.email, label: ref.label } } };
+  return { fields: { name, roleId: input.roleId, accountRef: { accountUuid: ref.accountUuid, email: ref.email, label: ref.label } } };
 }
 
 export async function createHire(deps: HireDeps, input: HireInput): Promise<HireResult> {

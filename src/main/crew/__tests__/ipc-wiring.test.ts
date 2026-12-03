@@ -1,0 +1,108 @@
+import { afterEach, describe, expect, mock, test } from 'bun:test';
+import { EventEmitter } from 'events';
+import type { ClaudeAccount } from '../../../shared/types';
+import type { EditInput } from '../sync';
+
+mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
+mock.module('electron', () => ({
+  app: { getPath: () => '/nonexistent/userData', getAppPath: () => process.cwd(), isPackaged: false },
+  safeStorage: { isEncryptionAvailable: () => false, encryptString: () => Buffer.alloc(0), decryptString: () => '' },
+  shell: { openExternal: async () => {} },
+}));
+const { crewDb } = await import('./crew-db');
+const { db, raw } = crewDb();
+raw.query(`INSERT INTO crew_role_cache (role_id, rev, data) VALUES ('fresh-po', 1, '{"role":"fresh-po"}')`).run();
+
+const ACCOUNTS = [
+  { id: 'a1', label: 'Work', configDir: '/acct/a1', email: 'w@x.com' },
+  { id: 'a2', label: 'Personal', configDir: '/acct/a2', email: 'p@x.com' },
+] as ClaudeAccount[];
+const hostIdentity: Record<string, { accountUuid: string | null; email: string | null; loggedIn?: boolean }> = {};
+const wslAsked: string[] = [];
+let wslIdentity: ((id: string) => Promise<{ accountUuid: string; email: string } | null>) | null = null;
+
+mock.module('../../database', () => ({ getDatabase: () => db }));
+mock.module('../../repositories/accounts', () => ({ getAllAccounts: () => ACCOUNTS }));
+mock.module('../../repositories/preferences', () => ({ getPreference: () => null }));
+mock.module('../../account-identity', () => ({
+  resolveAccountIdentity: (dir: string) => hostIdentity[dir] ?? { accountUuid: null, email: null },
+}));
+mock.module('../crew-token', () => ({
+  CrewSignIn: class {
+    mode() {
+      return 'login';
+    }
+    signedIn(_id: string, loggedIn: boolean | undefined) {
+      return loggedIn !== false;
+    }
+  },
+}));
+mock.module('../crew-main', () => ({
+  crewHomeDeps: () => null,
+  crewRuntime: () => null,
+  crewWindowsLoggedIn: () => async (id: string) => (wslAsked.push(id), true),
+  crewWindowsIdentity: () => wslIdentity,
+}));
+const sent: EditInput[] = [];
+const hub = Object.assign(new EventEmitter(), {
+  getStatus: () => 'online',
+  owner: () => null,
+  fence: { known: () => null },
+  sendEdit(input: EditInput) {
+    sent.push(input);
+    setTimeout(() => hub.emit('edit-result', { type: 'edit_result', id: 'e1', result: 'applied' }), 0);
+    return 'e1';
+  },
+});
+mock.module('../hub-service', () => ({ getCrewHub: () => hub, newLinkFlow: () => null }));
+
+const { wireCrewIpc } = await import('../ipc-wiring');
+const handlers = new Map<string, (...args: unknown[]) => unknown>();
+wireCrewIpc((channel, fn) => void handlers.set(channel, fn), () => {});
+const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!(...args);
+
+const realPlatform = process.platform;
+const onPlatform = (p: string) => Object.defineProperty(process, 'platform', { value: p });
+afterEach(() => {
+  onPlatform(realPlatform);
+  sent.length = 0;
+  wslAsked.length = 0;
+  wslIdentity = null;
+  for (const k of Object.keys(hostIdentity)) delete hostIdentity[k];
+});
+
+describe('the Crew IPC wiring', () => {
+  test('registers no repo picker channel', () => {
+    expect(handlers.has('crew:createHire')).toBe(true);
+    expect(handlers.has('crew:hireAccounts')).toBe(true);
+    expect(handlers.has('crew:hireRepos')).toBe(false);
+  });
+
+  test('a hire is made on the account the form picked, named by its own identity', async () => {
+    onPlatform('darwin');
+    hostIdentity['/acct/a1'] = { accountUuid: 'u-a1', email: 'w@x.com' };
+    hostIdentity['/acct/a2'] = { accountUuid: 'u-a2', email: 'p@x.com' };
+    const result = await call('crew:createHire', { name: 'Fresh PO', roleId: 'fresh-po', accountId: 'a2' });
+    expect((result as { ok: boolean }).ok).toBe(true);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].fields).toEqual({ name: 'Fresh PO', roleId: 'fresh-po', accountRef: { accountUuid: 'u-a2', email: 'p@x.com', label: 'Personal' } });
+  });
+
+  test('on Windows a submit checks only the picked account, and one signed in only inside BodhiCrew is named from there', async () => {
+    onPlatform('win32');
+    wslIdentity = async (id) => ({ accountUuid: `w-${id}`, email: `${id}@wsl.x` });
+    const result = await call('crew:createHire', { name: 'Fresh PO', roleId: 'fresh-po', accountId: 'a2' });
+    expect((result as { ok: boolean }).ok).toBe(true);
+    expect(wslAsked).toEqual(['a2']);
+    expect(sent[0].fields.accountRef).toEqual({ accountUuid: 'w-a2', email: 'a2@wsl.x', label: 'Personal' });
+  });
+
+  test('on Windows the account list counts a login inside BodhiCrew as signed in', async () => {
+    onPlatform('win32');
+    wslIdentity = async (id) => (id === 'a1' ? { accountUuid: 'w-a1', email: 'a1@wsl.x' } : null);
+    expect(await call('crew:hireAccounts')).toEqual([
+      { id: 'a1', label: 'Work', needs: null },
+      { id: 'a2', label: 'Personal', needs: 'sign-in' },
+    ]);
+  });
+});

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
-import type { CrewWindowsProgress, CrewWindowsRepairResult, CrewWindowsState } from '../../../../../shared/types';
+import type { CrewHireAccount, CrewWindowsProgress, CrewWindowsRepairResult, CrewWindowsSignInResult, CrewWindowsState } from '../../../../../shared/types';
 import { WindowsSetup } from '../WindowsSetup';
 
 afterEach(cleanup);
@@ -81,5 +81,44 @@ describe('Crew on Windows setup', () => {
     mount({ state: 'needs-repair', message: 'needs repair' }, { repair: async () => ({ ok: true, message: 'hire folders need restoring' }) });
     fireEvent.click(await screen.findByText('Repair'));
     await screen.findByText('hire folders need restoring');
+  });
+});
+
+describe('the default account after setup', () => {
+  const MISSING: CrewWindowsState = { state: 'missing', message: 'Set up Crew on Windows to start.' };
+  function seam() {
+    const started: string[] = [];
+    let end: (r: CrewWindowsSignInResult) => void = () => {};
+    return {
+      started,
+      end: (r: CrewWindowsSignInResult) => act(async () => end(r)),
+      signIn: { start: (id: string) => (started.push(id), new Promise<CrewWindowsSignInResult>((r) => (end = r))), sendCode: async () => true, cancel: async () => {} },
+    };
+  }
+
+  test('is signed in for Crew as soon as setup finishes, on one line', async () => {
+    const t = seam();
+    const account: CrewHireAccount = { id: 'a1', label: 'Work', needs: 'sign-in' };
+    mount(MISSING, { defaultAccount: async () => account, signIn: t.signIn });
+    fireEvent.click(await screen.findByText('Set up Crew on Windows'));
+    expect(await screen.findByText('Finishing sign-in for Work in your browser…')).toBeTruthy();
+    expect(t.started).toEqual(['a1']);
+    await t.end({ ok: true, accountUuid: 'u' });
+    expect(screen.queryByText(/Finishing sign-in/)).toBeNull();
+  });
+
+  test('is left alone when it is already signed in, when there is none, or when setup failed', async () => {
+    for (const over of [
+      { defaultAccount: async () => ({ id: 'a1', label: 'Work', needs: null }) },
+      { defaultAccount: async () => null },
+      { defaultAccount: async () => ({ id: 'a1', label: 'Work', needs: 'sign-in' as const }), setup: async () => ({ ok: false, message: 'no' }) },
+    ]) {
+      const t = seam();
+      mount(MISSING, { ...over, signIn: t.signIn });
+      fireEvent.click(await screen.findByText('Set up Crew on Windows'));
+      await act(async () => {});
+      expect(t.started).toEqual([]);
+      cleanup();
+    }
   });
 });

@@ -45,6 +45,20 @@ export async function wslLoggedIn(sh: DistroSh, accountId: string): Promise<bool
   return r.code === 0;
 }
 
+/** The account the login inside BodhiCrew recorded, or null when it recorded none. */
+export async function wslIdentity(sh: DistroSh, accountId: string): Promise<{ accountUuid: string; email: string } | null> {
+  const r = await sh(`cat ${shQuote(posix.join(wslAccountDir(accountId), '.claude.json'))}`);
+  if (r.code !== 0) return null;
+  try {
+    const o = (JSON.parse(r.stdout) as { oauthAccount?: { accountUuid?: unknown; emailAddress?: unknown } }).oauthAccount;
+    const uuid = typeof o?.accountUuid === 'string' ? o.accountUuid.trim() : '';
+    const email = typeof o?.emailAddress === 'string' ? o.emailAddress.trim() : '';
+    return uuid && email ? { accountUuid: uuid, email } : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface WslRunDeps {
   db: Database.Database;
   signIn: CrewSignIn;

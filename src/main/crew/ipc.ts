@@ -11,7 +11,6 @@ import type {
   CrewEditResult,
   CrewHireActivity,
   CrewHireAccount,
-  CrewHireRepos,
   CrewHireDetail,
   CrewHireInput,
   CrewHireResult,
@@ -259,7 +258,6 @@ export interface CrewIpcDeps extends UsageReadPort {
   letGo(hireId: string): Promise<CrewEditResult>;
   createHire(input: CrewHireInput): Promise<CrewHireResult>;
   hireAccounts(): Promise<CrewHireAccount[]>;
-  hireRepos(): Promise<CrewHireRepos>;
   beginLink(): Promise<CrewLinkView>;
   confirmLinkOwner(isMe: boolean): boolean;
   officeEmployees(): CrewOfficeEmployees;
@@ -320,11 +318,10 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
   deps.handle('crew:letGo', (hireId) => (known(hireId) ? deps.letGo(hireId) : Promise.resolve(refuse('This hire has not synced to this machine yet.'))));
   deps.handle('crew:listRoles', () => readRoles(deps.db()));
   deps.handle('crew:hireAccounts', () => deps.hireAccounts());
-  deps.handle('crew:hireRepos', () => deps.hireRepos());
   deps.handle('crew:createHire', (input) => {
     if (!input || typeof input !== 'object' || Array.isArray(input)) return Promise.resolve(refuse('The hire form sent nothing.'));
-    const { name, roleId, repos, accountId } = input as CrewHireInput;
-    return deps.createHire({ name, roleId, repos, accountId });
+    const { name, roleId, accountId } = input as CrewHireInput;
+    return deps.createHire({ name, roleId, accountId });
   });
   deps.handle('crew:listCards', () => deps.cards());
   deps.handle('crew:openCard', (raiseId) => typeof raiseId === 'string' && deps.openCard(raiseId));
