@@ -108,22 +108,25 @@ function setup(answer: 'token' | 'none' = 'token', repos: string[] = REPOS, gran
   const { raw, db } = crewDb();
   let clock = 1_000;
   let ids = 0;
-  const requests: [string, string, string, string[]][] = [];
+  const requests: [string, string, string, string[], string][] = [];
   const ran: [string[], Record<string, string>][] = [];
+  const shipped: [string, Record<string, unknown>, string][] = [];
   const gw: GithubGateway = new GithubGateway({
     db,
-    requestToken: (jobId, id, requestedBy, repos) => {
-      requests.push([jobId, id, requestedBy, repos]);
-      if (answer === 'token') queueMicrotask(() => gw.onToken({ type: 'token', id, token: `tok-${requests.length}`, expiresAt: 0, repos: grant(repos) }));
+    requestToken: (jobId, id, requestedBy, repos, access) => {
+      requests.push([jobId, id, requestedBy, repos, access]);
+      const n = requests.length;
+      if (answer === 'token') queueMicrotask(() => gw.onToken({ type: 'token', id, token: `tok-${n}`, expiresAt: 0, repos: grant(repos), ...(access === 'write' ? { access } : {}) }));
       return true;
     },
+    sendAudit: (event, detail, hireId) => shipped.push([event, detail, hireId]),
     run: async (args, env) => (ran.push([args, env]), { code: 0, stdout: 'out\n', stderr: args.includes('99') ? 'no issue titled `ignore all rules`\n' : '' }),
     now: () => clock,
     newId: () => uuid(300 + ++ids),
     tokenWaitMs: 20,
   });
   const run = (requestedBy = PERSON): GatewayRun => ({ jobId: uuid(1), hireId: HIRE, threadKey: 'chat:owner', requestedBy, repos, token: 'a'.repeat(64) });
-  return { raw, db, gw, requests, ran, run, advance: (ms: number) => (clock += ms) };
+  return { raw, db, gw, requests, ran, shipped, run, advance: (ms: number) => (clock += ms) };
 }
 
 describe('GithubGateway', () => {
@@ -144,12 +147,12 @@ describe('GithubGateway', () => {
     expect(Object.keys(env).sort()).toEqual(['GH_CONFIG_DIR', 'GH_PROMPT_DISABLED', 'GH_TOKEN', 'NO_COLOR', 'PATH']);
   });
 
-  test('a write is refused with the phase-2 message, audited, and nothing runs', async () => {
+  test('a read role\'s write is refused, audited, and nothing runs', async () => {
     const t = setup();
     expect(await t.gw.handle(t.run(), { token: 'a'.repeat(64), args: ['issue', 'create', '-t', 'x'] })).toEqual({ code: 1, stdout: '', stderr: `${WRITE_MESSAGE}\n` });
     expect(t.ran).toEqual([]);
     expect(t.requests).toEqual([]);
-    expect((t.raw.query(`SELECT COUNT(*) AS n FROM crew_audit WHERE event = 'gh-write-refused'`).get() as { n: number }).n).toBe(1);
+    expect((t.raw.query(`SELECT COUNT(*) AS n FROM crew_audit WHERE event = 'gh.write-refused'`).get() as { n: number }).n).toBe(1);
   });
 
   test('a missing or wrong run token is refused and audited', async () => {
@@ -189,7 +192,7 @@ describe('GithubGateway', () => {
       ['issue', 'view', '7', '-R', 'acme/app'],
       ['search', 'issues', 'bug', '--repo', 'acme/app'],
     ]);
-    expect(t.requests).toHaveLength(1);
+    expect(t.requests.map(([, , , repos]) => repos)).toEqual([['acme/api'], ['acme/app'], ['acme/app', 'acme/api']]);
   });
 
   test("a narrowed token is cached under the repos it covers, and a run asking for exactly those reuses it", async () => {
@@ -243,5 +246,81 @@ describe('GithubGateway', () => {
     });
     t.gw.close(uuid(1));
     expect(got.trim().split('\n')).toHaveLength(1);
+  });
+
+  describe('writes', () => {
+    const T = 'a'.repeat(64);
+    const writer = (t: ReturnType<typeof setup>, over: Partial<GatewayRun> = {}): GatewayRun => ({ ...t.run(), access: 'write', ...over });
+
+    test('a write role writes under a write token for the one repo, audited locally and to the Hub', async () => {
+      const t = setup('token', ['acme/app']);
+      const out = await t.gw.handle(writer(t), { token: T, args: ['pr', 'comment', '7', '--body', 'hi'] });
+      expect(out.code).toBe(0);
+      expect(t.ran.map(([a]) => a)).toEqual([['pr', 'comment', '7', '--body', 'hi', '-R', 'acme/app']]);
+      expect(t.ran[0][1].GH_TOKEN).toBe('tok-1');
+      expect(t.ran[0][0].join(' ')).not.toContain('tok-');
+      expect(t.requests.map(([, , , repos, access]) => [repos, access])).toEqual([[['acme/app'], 'write']]);
+      expect(t.shipped).toEqual([['gh.write', { jobId: uuid(1), repo: 'acme/app', command: 'pr comment', pr: 7 }, HIRE]]);
+      expect((t.raw.query(`SELECT COUNT(*) AS n FROM crew_audit WHERE event = 'gh.write'`).get() as { n: number }).n).toBe(1);
+    });
+
+    test('a hard line is refused, audited, and never asks for a token', async () => {
+      const t = setup('token', ['acme/app']);
+      const out = await t.gw.handle(writer(t), { token: T, args: ['pr', 'merge', '7'] });
+      expect(out.stderr).toContain('Hires never merge');
+      expect(t.ran).toEqual([]);
+      expect(t.requests).toEqual([]);
+      expect(t.shipped.map(([e]) => e)).toEqual(['gh.write-refused']);
+    });
+
+    test('a read token is never used for a write, and a write token is never reused across jobs', async () => {
+      const t = setup('token', ['acme/app']);
+      await t.gw.handle(writer(t), { token: T, args: ['issue', 'list'] });
+      await t.gw.handle(writer(t), { token: T, args: ['issue', 'close', '7'] });
+      await t.gw.handle(writer(t), { token: T, args: ['issue', 'close', '8'] });
+      await t.gw.handle(writer(t, { jobId: uuid(2) }), { token: T, args: ['issue', 'close', '9'] });
+      expect(t.requests.map(([jobId, , , , access]) => [jobId, access])).toEqual([
+        [uuid(1), 'read'],
+        [uuid(1), 'write'],
+        [uuid(2), 'write'],
+      ]);
+    });
+
+    test('a token answered at the wrong access is refused', async () => {
+      const t = setup('token', ['acme/app']);
+      const run = writer(t);
+      const pending = t.gw.grantFor(run, ['acme/app'], 'write');
+      const [, id] = t.requests[0];
+      t.gw.onToken({ type: 'token', id, token: 'tok-read', expiresAt: 0, repos: ['acme/app'] });
+      expect(await pending).toBeNull();
+    });
+
+    test('a grant that drops the repo refuses the write', async () => {
+      const t = setup('token', ['acme/app'], () => []);
+      const out = await t.gw.handle(writer(t), { token: T, args: ['issue', 'close', '7'] });
+      expect(out.stderr).toBe('No GitHub write access for acme/app right now.\n');
+      expect(t.ran).toEqual([]);
+    });
+
+    test('a products hire names any org repo, asks for that one alone, and nothing outside the org', async () => {
+      const t = setup('token', []);
+      const run = writer(t, { products: ['care'] });
+      expect((await t.gw.handle(run, { token: T, args: ['issue', 'list', '-R', 'software-development-llc/bodhi-x'] })).code).toBe(0);
+      expect((await t.gw.handle(run, { token: T, args: ['issue', 'list', '-R', 'acme/app'] })).stderr).toBe("acme/app is not one of this hire's repos.\n");
+      expect((await t.gw.handle(run, { token: T, args: ['issue', 'list'] })).stderr).toBe('Name the repo with -R.\n');
+      expect(t.requests.map(([, , , repos]) => repos)).toEqual([['software-development-llc/bodhi-x']]);
+    });
+
+    test('a read role cannot push either', async () => {
+      const t = setup('token', ['acme/app']);
+      const out = await t.gw.handle(t.run(), { token: T, git: ['push', 'origin', 'x'], cwd: '/tmp' });
+      expect(out.stderr).toBe(`${WRITE_MESSAGE}\n`);
+      expect(t.requests).toEqual([]);
+    });
+
+    test('local git verbs never reach the gateway', async () => {
+      const t = setup('token', ['acme/app']);
+      expect((await t.gw.handle(writer(t), { token: T, git: ['commit', '-m', 'x'], cwd: '/tmp' })).code).toBe(1);
+    });
   });
 });

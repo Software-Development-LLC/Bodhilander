@@ -105,6 +105,14 @@ export const CREW_TABLES_SQL = `
       PRIMARY KEY (hire_id, thread_key)
     );
 
+    CREATE TABLE IF NOT EXISTS crew_hire_branch (
+      hire_id TEXT NOT NULL,
+      repo TEXT NOT NULL,
+      branch TEXT NOT NULL,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (hire_id, repo, branch)
+    );
+
     CREATE TABLE IF NOT EXISTS crew_audit (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       hire_id TEXT DEFAULT NULL,

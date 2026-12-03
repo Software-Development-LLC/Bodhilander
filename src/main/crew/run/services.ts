@@ -5,7 +5,7 @@
  */
 import * as path from 'path';
 import type { ApproveBroker } from '../approve/broker';
-import type { GithubGateway } from '../gateway/github-gateway';
+import type { GatewayRun, GithubGateway } from '../gateway/github-gateway';
 import type { McpHost, McpServerHandler } from '../mcp/host';
 import { crewMcpServers } from './mcp-config';
 import type { CrewJob } from './loop';
@@ -29,6 +29,7 @@ export interface RunServicesDeps {
   tools(job: CrewJob, threadKey: string): McpServerHandler;
   gateway: GithubGateway;
   repos(hireId: string): string[];
+  github?(hireId: string): Pick<GatewayRun, 'products' | 'access'>;
   uid: number;
   execPath: string;
   relayScript: string;
@@ -56,7 +57,7 @@ export class RunServiceManager {
     try {
       const ghSocket = socketPath(dir, 'gh');
       const gatewayToken = newRunToken();
-      await this.deps.gateway.listen(ghSocket, { jobId: job.id, hireId: job.hireId, threadKey, requestedBy: job.requestedBy, repos: this.deps.repos(job.hireId), token: gatewayToken });
+      await this.deps.gateway.listen(ghSocket, { jobId: job.id, hireId: job.hireId, threadKey, requestedBy: job.requestedBy, repos: this.deps.repos(job.hireId), ...this.deps.github?.(job.hireId), token: gatewayToken });
       const mcpToken = this.deps.host.register({
         jobId: job.id,
         hireId: job.hireId,

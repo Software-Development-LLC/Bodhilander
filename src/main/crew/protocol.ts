@@ -17,8 +17,15 @@ export const AUTH_TIMEOUT_MS = 10_000;
 export const LINK_SKEW_MS = 300_000;
 export const MAX_NAME = 64;
 export const MAX_SKILL_BYTES = 1_048_576;
+// Hires in one lead chain, the top lead included.
+export const MAX_LEAD_DEPTH = 3;
 
 // ---- value sets ----------------------------------------------------------------------------------
+
+export const HUB_FEATURES = ['hire-send'] as const;
+export type HubFeature = (typeof HUB_FEATURES)[number];
+export const GITHUB_ACCESS = ['read', 'write'] as const;
+export type GithubAccess = (typeof GITHUB_ACCESS)[number];
 
 export const MACHINE_FRAME_TYPES = [
   'auth',
@@ -159,7 +166,7 @@ export const linkMessage = (hubHost: string, ed25519Pub: string, x25519Pub: stri
 
 // ---- machine -> Hub frames -----------------------------------------------------------------------
 
-export type AuthFrame = { type: 'auth'; version: number; machineId: string; sig: string };
+export type AuthFrame = { type: 'auth'; version: number; machineId: string; sig: string; features?: HubFeature[] };
 // Both directions: the machine acks a deliver or card_decision; the Hub acks a committed machine frame.
 export type AckFrame = { type: 'ack'; id: string };
 export type HeartbeatFrame = { type: 'heartbeat'; seq: number };
@@ -186,7 +193,7 @@ export type FileFrame = {
 };
 // A message to inboundId's conversation or to recipient (a Bodhi person's UPN), exactly one. From a
 // tainted run, or to anyone outside the circle, the Hub raises an `outbound` card for the owner first.
-export type SendFrame = { type: 'send'; id: string; hireId: string; epoch: number; text: string; tainted: boolean; inboundId?: string; recipient?: string };
+export type SendFrame = { type: 'send'; id: string; hireId: string; epoch: number; text: string; tainted: boolean; inboundId?: string; recipient?: string; toHireId?: string };
 export type PermissionPayload = { tool: string; summary: string };
 export type SkillFile = { path: string; content: string };
 export type SkillChangePayload = { baseBundle: string; files: SkillFile[] };
@@ -228,15 +235,15 @@ export type UsageReadFrame = { type: 'usage_read'; id: string; hireId: string; e
 export type SyncRef = { kind: SyncKind; objectId: string };
 export type SyncPullFrame = { type: 'sync_pull'; id: string; since: number; fetch?: SyncRef[] };
 export type AccountRef = { accountUuid: string; email: string; label: string };
-export type HireBody = { name: string; roleId: string; skillBundleId: string; skillBundleHash: string; repos: string[]; sharedWith: string[]; accountRef: AccountRef; homeMachineId: string | null; epoch: number; state: HireState; dailyTokenCap: number | null; ownerTimezone: string | null; ownerId: string };
+export type HireBody = { name: string; roleId: string; skillBundleId: string; skillBundleHash: string; repos: string[]; sharedWith: string[]; accountRef: AccountRef; homeMachineId: string | null; epoch: number; state: HireState; dailyTokenCap: number | null; ownerTimezone: string | null; ownerId: string; products: string[]; leadHireId: string | null };
 // skillBundleId and skillBundleHash pin the hire's bundle: an update only, and only together.
-export type HireFields = { name?: string; roleId?: string; repos?: string[]; accountRef?: AccountRef; dailyTokenCap?: number | null; skillBundleId?: string; skillBundleHash?: string };
+export type HireFields = { name?: string; roleId?: string; repos?: string[]; accountRef?: AccountRef; dailyTokenCap?: number | null; skillBundleId?: string; skillBundleHash?: string; products?: string[]; leadHireId?: string | null };
 export type RoutineBody = { hireId: string; cron: string; timezone: string; prompt: string; lastFired: number | null; lastRun: number | null };
 export type RoutineFields = { cron?: string; timezone?: string; prompt?: string };
 export const NOTE_SCOPES = ['owner', 'shared'] as const;
 export type NoteScope = (typeof NOTE_SCOPES)[number];
 export type NoteBody = { hireId: string; scope: NoteScope; path: string; content: string };
-export type RoleBody = { role: string; roleMd: string; skillBundle: string };
+export type RoleBody = { role: string; roleMd: string; skillBundle: string; githubAccess?: GithubAccess };
 export type SkillBundleBody = { role: string; files: SkillFile[]; hash: string };
 export type EditFrame = {
   type: 'edit';
@@ -277,6 +284,7 @@ export type TokenRequestFrame = {
   epoch: number;
   requestedBy: string;
   repos: string[];
+  access?: GithubAccess;
 };
 // Local audit shipped to the Hub. Event `hold` with detail.state reports an automatic hold or its release.
 export type AuditFrame = {
@@ -315,8 +323,9 @@ export type MachineFrame =
 
 // ---- Hub -> machine frames -----------------------------------------------------------------------
 
-export type ChallengeFrame = { type: 'challenge'; version: number; nonce: string; hubTime: number };
-export type WelcomeFrame = { type: 'welcome'; machineId: string; hubTime: number; ownerName: string; ownerUpn: string };
+export type ChallengeFrame = { type: 'challenge'; version: number; nonce: string; hubTime: number; features?: HubFeature[] };
+export type ProductOption = { id: string; label: string };
+export type WelcomeFrame = { type: 'welcome'; machineId: string; hubTime: number; ownerName: string; ownerUpn: string; products?: ProductOption[] };
 export type DeliverFrame = {
   type: 'deliver';
   id: string;
@@ -326,6 +335,8 @@ export type DeliverFrame = {
   requestedBy: string;
   text: string;
   from: string;
+  fromHireId?: string;
+  tainted?: boolean;
 };
 export type Lease = { hireId: string; epoch: number };
 export type RenewFrame = { type: 'renew'; seq: number; hubTime: number; leases: Lease[] };
@@ -352,6 +363,7 @@ export type EditResultFrame = {
   objectId?: string;
   rev?: number;
   why?: string;
+  code?: string;
   current?: SyncObject;
 };
 // A decision on a card this machine raised (raiseId), delivered as a job; the machine acks it by id.
@@ -374,7 +386,7 @@ export type UsageFrame = {
   cacheCreationTokens: number;
   records: number;
 };
-export type TokenFrame = { type: 'token'; id: string; token: string; expiresAt: number; repos: string[] };
+export type TokenFrame = { type: 'token'; id: string; token: string; expiresAt: number; repos: string[]; access?: GithubAccess };
 export type ArtifactFrame = { type: 'artifact'; id: string; name: string; url: string; expiresAt: number };
 
 export type HubFrame =
@@ -437,7 +449,7 @@ const PAYLOADS: Record<MachineCardKind, Spec> = {
 };
 
 const SPECS: Record<MachineFrameType, Spec> = {
-  auth: { type: [bool], version: [int], machineId: [nonEmpty(64)], sig: [nonEmpty(200)] },
+  auth: { type: [bool], version: [int], machineId: [nonEmpty(64)], sig: [nonEmpty(200)], features: [list(oneOf(HUB_FEATURES), 8), OPT] },
   ack: { type: [bool], id: [uuid] },
   heartbeat: { type: [bool], seq: [int] },
   reply: { type: [bool], id: [uuid], ...hireFrame, text: [text(MAX_TEXT)] },
@@ -457,7 +469,7 @@ const SPECS: Record<MachineFrameType, Spec> = {
     recipient: [nonEmpty(320), OPT],
     tainted: [bool, OPT],
   },
-  send: { type: [bool], id: [uuid], ...hireFrame, text: [nonEmpty(MAX_TEXT)], tainted: [bool], inboundId: [uuid, OPT], recipient: [nonEmpty(320), OPT] },
+  send: { type: [bool], id: [uuid], ...hireFrame, text: [nonEmpty(MAX_TEXT)], tainted: [bool], inboundId: [uuid, OPT], recipient: [nonEmpty(320), OPT], toHireId: [uuid, OPT] },
   card_raise: {
     type: [bool],
     id: [uuid],
@@ -509,7 +521,7 @@ const SPECS: Record<MachineFrameType, Spec> = {
     deleted: [bool],
   },
   routine_fired: { type: [bool], id: [uuid], ...hireFrame, routineId: [uuid], dueAt: [int], startedAt: [int] },
-  token_request: { type: [bool], id: [uuid], ...hireFrame, requestedBy: [uuid], repos: [list(repo, 50)] },
+  token_request: { type: [bool], id: [uuid], ...hireFrame, requestedBy: [uuid], repos: [list(repo, 50)], access: [oneOf(GITHUB_ACCESS), OPT] },
   audit: { type: [bool], id: [uuid], hireId: [uuid, OPT], epoch: [int, OPT], event: [nonEmpty(64)], at: [int], detail: [record] },
   unlink: { type: [bool], id: [uuid], machineId: [uuid] },
   artifact_request: { type: [bool], id: [uuid], name: [nonEmpty(200)] },

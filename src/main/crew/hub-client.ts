@@ -46,6 +46,7 @@ import {
   type SyncPullFrame,
   type SyncRef,
   type TokenRequestFrame,
+  type GithubAccess,
   type TypingFrame,
   type ArtifactRequestFrame,
   type MovePayload,
@@ -773,10 +774,10 @@ export class HubClient extends EventEmitter {
    * Ask for a read token for a job's requester; the answer arrives as a `token` or `refused` event with this id.
    * Sent only on an open connection and never queued: nobody is waiting for a token minted after a reconnect.
    */
-  sendTokenRequest(jobId: string, id: string, requestedBy: string, repos: string[]): boolean {
+  sendTokenRequest(jobId: string, id: string, requestedBy: string, repos: string[], access: GithubAccess = 'read'): boolean {
     const stamp = this.fence.stampFor(jobId);
     if (!stamp || this.phase !== 'open') return false;
-    const frame: TokenRequestFrame = { type: 'token_request', id, hireId: stamp.hireId, epoch: stamp.epoch, requestedBy, repos };
+    const frame: TokenRequestFrame = { type: 'token_request', id, hireId: stamp.hireId, epoch: stamp.epoch, requestedBy, repos, ...(access === 'write' ? { access } : {}) };
     this.send(frame);
     return true;
   }

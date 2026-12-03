@@ -85,10 +85,11 @@ describe('reads denied by default on macOS', () => {
 
   test('an owner run re-opens its scope roots, clones and its own run inputs, never run/; it writes owner, circle and clones', () => {
     const s = buildRunSettings({ ...input('owner'), clones: ['/ud/crew/h1/owner/repos/app'] });
-    expect(s.sandbox.filesystem.allowRead).toEqual([paths.owner, paths.circle, '/ud/crew/h1/owner/repos/app', paths.skills, paths.shell, paths.ghConfig, paths.git]);
+    expect(s.sandbox.filesystem.allowRead).toEqual([paths.owner, paths.circle, '/ud/crew/h1/owner/repos/app', paths.skills, paths.shell, paths.ghConfig, paths.git, paths.mirrors]);
     expect(s.sandbox.filesystem.allowRead).not.toContain(paths.run);
     expect(s.sandbox.filesystem.allowWrite).toEqual([paths.owner, paths.circle, '/ud/crew/h1/owner/repos/app']);
     expect(s.sandbox.filesystem.denyWrite).toContain(paths.git);
+    expect(s.sandbox.filesystem.denyWrite).toContain(paths.mirrors);
   });
 
   test('Bash cannot read run/ even where userData is outside every default deny', () => {
@@ -99,7 +100,7 @@ describe('reads denied by default on macOS', () => {
 
   test('a circle run re-opens circle and clones, never owner, and writes circle only', () => {
     const s = buildRunSettings({ ...input('circle'), clones: ['/ud/crew/h1/clones/app'] });
-    expect(s.sandbox.filesystem.allowRead).toEqual([paths.circle, '/ud/crew/h1/clones/app', paths.skills, paths.shell, paths.ghConfig, paths.git]);
+    expect(s.sandbox.filesystem.allowRead).toEqual([paths.circle, '/ud/crew/h1/clones/app', paths.skills, paths.shell, paths.ghConfig, paths.git, paths.mirrors]);
     expect(s.sandbox.filesystem.allowWrite).toEqual([paths.circle]);
   });
 

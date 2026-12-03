@@ -15,6 +15,10 @@ export interface HirePaths {
   ghConfig: string;
   shell: string;
   git: string;
+  /** The run's clones, one folder per owner/name. */
+  repos: string;
+  /** The gateway's bare mirrors, which runs read and never write. */
+  mirrors: string;
 }
 
 export function hirePaths(userData: string, hireId: string): HirePaths {
@@ -28,6 +32,8 @@ export function hirePaths(userData: string, hireId: string): HirePaths {
     ghConfig: path.join(root, 'gh-config'),
     shell: path.join(root, 'empty-shell'),
     git: path.join(root, 'git'),
+    repos: path.join(root, 'repos'),
+    mirrors: path.join(root, 'mirrors'),
   };
 }
 

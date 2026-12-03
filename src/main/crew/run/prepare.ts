@@ -111,12 +111,26 @@ function lastTurns(db: Database.Database, hireId: string, threadKey: string): Tu
 
 /** The cwd's steering paths come from the role and the bundle on every run, so nothing a run left there survives. */
 export const HIRE_GITCONFIG = '[core]\n\texcludesFile = /dev/null\n\tattributesFile = /dev/null\n';
+
+/** Commits a hire makes carry its own name, never the person whose machine ran them. */
+export function hireGitconfig(db: Database.Database, hireId: string): string {
+  const row = db.prepare(`SELECT data FROM crew_hire_cache WHERE hire_id = ?`).get(hireId) as { data: string } | undefined;
+  let name = 'Crew hire';
+  try {
+    const raw = (JSON.parse(row?.data ?? '{}') as { name?: unknown }).name;
+    if (typeof raw === 'string' && raw.trim() !== '') name = raw.replace(/[\x00-\x1f"\\<>]/g, '').trim().slice(0, 80);
+  } catch {
+    // An unreadable cache keeps the generic name.
+  }
+  const id = hireId.replace(/[^A-Za-z0-9-]/g, '');
+  return `${HIRE_GITCONFIG}[user]\n\tname = "${name} (Bodhi Crew)"\n\temail = ${id}@users.noreply.crew.gobodhi.com\n`;
+}
 const gitConfigPath = (paths: HirePaths): string => path.join(paths.git, 'gitconfig');
 
-function regenerate(paths: HirePaths, cwd: string, readHandbook: () => string, restoreSkills?: (p: HirePaths) => void): void {
+function regenerate(paths: HirePaths, cwd: string, readHandbook: () => string, gitconfig: string, restoreSkills?: (p: HirePaths) => void): void {
   const handbook = readHandbook();
-  for (const dir of [paths.owner, paths.circle, paths.run, paths.ghConfig, paths.shell, paths.git]) fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(gitConfigPath(paths), HIRE_GITCONFIG);
+  for (const dir of [paths.owner, paths.circle, paths.run, paths.ghConfig, paths.shell, paths.git, paths.repos, paths.mirrors]) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(gitConfigPath(paths), gitconfig);
   sweepSteering(cwd);
   fs.writeFileSync(path.join(cwd, 'CLAUDE.md'), handbook);
   restoreSkills?.(paths);
@@ -126,7 +140,7 @@ function regenerate(paths: HirePaths, cwd: string, readHandbook: () => string, r
 function steer(deps: PrepareDeps, hireId: string, paths: HirePaths, cwd: string): boolean {
   const restore = deps.restoreSkills;
   try {
-    regenerate(paths, cwd, () => deps.handbook(hireId), restore && ((p) => restore(p, hireId)));
+    regenerate(paths, cwd, () => deps.handbook(hireId), hireGitconfig(deps.db, hireId), restore && ((p) => restore(p, hireId)));
     return true;
   } catch (err) {
     if (err instanceof SteeringUnavailable) return false;
@@ -206,7 +220,8 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
   if (!steer(deps, job.hireId, paths, cwd)) return { hold: HOLD_SETUP };
   const settingsPath = settingsPathFor(paths, job.scope);
   const base = deps.sandbox(paths, job, account.configDir);
-  const sandbox: SandboxInput = { ...base, sockets: [...base.sockets, ...services.sockets], paths, scope: job.scope, configDir: account.configDir, userData: deps.userData, home: deps.home };
+  const clones = job.scope === 'owner' ? [paths.repos] : [];
+  const sandbox: SandboxInput = { ...base, clones, sockets: [...base.sockets, ...services.sockets], paths, scope: job.scope, configDir: account.configDir, userData: deps.userData, home: deps.home };
   const settings = settingsForRun({ hireId: job.hireId, runId }, () => buildRunSettings(sandbox));
   fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2), { mode: 0o600 });
   const mcpConfigPath = path.join(paths.run, `mcp-${job.scope}.json`);

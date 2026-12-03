@@ -1,0 +1,117 @@
+import { describe, expect, test } from 'bun:test';
+import { FILE_FLAG, HARD_LINE, planWrite } from '../write-plan';
+import type { RepoScope } from '../argv';
+
+const ONE: RepoScope = { repos: ['acme/app'], open: false };
+const TWO: RepoScope = { repos: ['acme/app', 'acme/api'], open: false };
+const OPEN: RepoScope = { repos: [], open: true };
+
+const why = (argv: string[], scope: RepoScope = ONE): string | null => {
+  const plan = planWrite(argv, scope);
+  return plan.kind === 'refused' ? plan.why : null;
+};
+
+describe('planWrite allowlist', () => {
+  test.each([
+    [['issue', 'create', '--title', 't', '--body', 'b']],
+    [['issue', 'comment', '7', '--body', 'b']],
+    [['issue', 'edit', '7', '--add-label', 'bug']],
+    [['issue', 'close', '7']],
+    [['pr', 'create', '--head', 'feat/x', '--title', 't', '--body', 'b']],
+    [['pr', 'comment', '7', '--body', 'b']],
+    [['pr', 'review', '7', '--comment', '--body', 'b']],
+    [['pr', 'review', '7', '--request-changes', '--body', 'b']],
+    [['pr', 'ready', '7']],
+    [['pr', 'create', '-d', '--head', 'feat/x', '--title', 't', '--body', 'b']],
+  ])('%j is a write against the one repo', (argv) => {
+    const plan = planWrite(argv, ONE);
+    expect(plan).toMatchObject({ kind: 'write', repo: 'acme/app' });
+    if (plan.kind === 'write') expect(plan.args.slice(-2)).toEqual(['-R', 'acme/app']);
+  });
+
+  test('a command outside the allowlist is refused by name', () => {
+    expect(why(['release', 'create', 'v1'])).toBe('gh release create is not one of the GitHub writes a hire makes.');
+    expect(why(['workflow', 'run', 'ci.yml'])).toBe('gh workflow run is not one of the GitHub writes a hire makes.');
+  });
+});
+
+describe('planWrite hard lines', () => {
+  test.each([
+    [['pr', 'merge', '7']],
+    [['pr', 'review', '7', '--approve']],
+    [['pr', 'review', '7', '-a']],
+    [['issue', 'delete', '7']],
+    [['repo', 'edit', '--visibility', 'public']],
+    [['repo', 'delete', 'acme/app']],
+    [['secret', 'set', 'X']],
+    [['ruleset', 'list']],
+    [['variable', 'set', 'X']],
+    [['label', 'delete', 'bug']],
+    [['pr', 'close', '7', '--delete-branch']],
+    [['pr', 'edit', '7', '--auto']],
+    [['api', '-X', 'PUT', 'repos/acme/app/pulls/7/merge']],
+    [['api', '-X', 'DELETE', 'repos/acme/app/git/refs/heads/x']],
+    [['api', '--method=PUT', 'repos/acme/app/branches/main/protection']],
+  ])('%j is refused with the hard line', (argv) => {
+    expect(why(argv)).toBe(HARD_LINE);
+  });
+
+  test('a review event other than COMMENT or REQUEST_CHANGES is refused', () => {
+    expect(why(['api', 'repos/acme/app/pulls/7/reviews', '-f', 'event=APPROVE'])).toContain('never APPROVE');
+    expect(why(['api', 'repos/acme/app/pulls/7/reviews', '-f', 'body=x'])).toContain('never APPROVE');
+    expect(planWrite(['api', 'repos/acme/app/pulls/7/reviews', '-f', 'event=comment'], ONE)).toMatchObject({ kind: 'write', command: 'api POST pulls/N/reviews', pr: 7 });
+  });
+
+  test('a review needs --comment or --request-changes', () => {
+    expect(why(['pr', 'review', '7', '--body', 'b'])).toBe('A hire reviews with --comment or --request-changes.');
+  });
+
+  test('a settings endpoint is outside the api allowlist', () => {
+    expect(why(['api', '-X', 'PATCH', 'repos/acme/app'])).toContain('is not one of the GitHub writes');
+    expect(why(['api', '-X', 'POST', 'repos/acme/app/hooks', '-f', 'name=web'])).toContain('is not one of the GitHub writes');
+  });
+});
+
+describe('planWrite file and local flags', () => {
+  test.each([
+    [['issue', 'create', '--title', 't', '--body-file', '/etc/passwd']],
+    [['issue', 'create', '--title', 't', '-F', 'notes.md']],
+    [['pr', 'create', '--head', 'x', '--fill']],
+    [['pr', 'create', '--head', 'x', '--title', 't', '--template', 'x.md']],
+    [['issue', 'create', '--web']],
+    [['issue', 'create', '--title', 't', '--editor']],
+    [['api', 'repos/acme/app/issues', '--input', 'body.json']],
+    [['api', 'repos/acme/app/issues', '-F', 'body=@/etc/passwd']],
+  ])('%j is refused as a file flag', (argv) => {
+    expect(why(argv)).toBe(FILE_FLAG);
+  });
+
+  test('a literal -f field on gh api is a write, not a file', () => {
+    expect(planWrite(['api', 'repos/acme/app/issues/7/comments', '-f', 'body=@hi'], ONE)).toMatchObject({ kind: 'write', command: 'api POST issues/N/comments' });
+  });
+
+  test('pr create names exactly one plain --head', () => {
+    expect(why(['pr', 'create', '--title', 't', '--body', 'b'])).toBe('Name the pushed branch with --head <branch>.');
+    expect(why(['pr', 'create', '--head', 'fork:x', '--title', 't', '--body', 'b'])).toBe('Name the pushed branch with --head <branch>.');
+    expect(why(['pr', 'create', '--head', 'x', '-H', 'y', '--title', 't', '--body', 'b'])).toBe('Name the pushed branch with --head <branch>.');
+  });
+
+  test('a URL target and another host are refused', () => {
+    expect(why(['pr', 'comment', 'https://github.com/acme/app/pull/7', '--body', 'b'])).toBe('Name the issue or PR by number, not by URL.');
+    expect(why(['issue', 'create', '--hostname', 'evil.example', '--title', 't'])).toBe('gh reaches github.com only.');
+  });
+});
+
+describe('planWrite products scope', () => {
+  test('a named repo outside the scope is refused, and -R must agree with an argument repo', () => {
+    expect(why(['issue', 'create', '-R', 'other/repo', '--title', 't', '--body', 'b'])).toBe("other/repo is not one of this hire's repos.");
+    expect(why(['issue', 'comment', 'acme/api#7', '-R', 'acme/app', '--body', 'b'], TWO)).toBe('acme/api is not the repo -R names.');
+    expect(why(['issue', 'create', '--title', 't', '--body', 'b'], TWO)).toBe('Name the repo with -R: one of acme/app, acme/api.');
+  });
+
+  test('an open scope takes any org repo it names and nothing else', () => {
+    expect(planWrite(['issue', 'create', '-R', 'Software-Development-LLC/bodhi-x', '--title', 't', '--body', 'b'], OPEN)).toMatchObject({ kind: 'write', repo: 'software-development-llc/bodhi-x' });
+    expect(why(['issue', 'create', '-R', 'acme/app', '--title', 't', '--body', 'b'], OPEN)).toBe("acme/app is not one of this hire's repos.");
+    expect(why(['issue', 'create', '--title', 't', '--body', 'b'], OPEN)).toBe('Name the repo with -R.');
+  });
+});

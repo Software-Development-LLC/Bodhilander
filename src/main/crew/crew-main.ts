@@ -15,7 +15,8 @@ import { claudePath, ghPath } from '../run-engine/machine-config';
 import { getUsage, setUsage } from '../usage-store';
 import { CrewSignIn, type Reminder } from './crew-token';
 import { startCrewRuntime, type CrewRuntime } from './crew-runtime';
-import { GithubGateway, runGh } from './gateway/github-gateway';
+import { hostGit } from './gateway/git-exec';
+import { GithubGateway, runGh, type GatewayRun } from './gateway/github-gateway';
 import { handbookFor, pinnedSkills, restoreSkills, roleFetchHosts } from './handbook';
 import { Holds, hireTimeZone } from './holds';
 import { MACHINE_ID_PREF, type HubClient } from './hub-client';
@@ -108,14 +109,35 @@ function hireRepos(hireId: string): string[] {
   }
 }
 
+/** What a hire's role may do on GitHub and the products it covers, from the cached hire and role. */
+function hireGithub(hireId: string): Pick<GatewayRun, 'products' | 'access'> {
+  const db = getDatabase();
+  const parse = (raw: string | undefined): Record<string, unknown> => {
+    try {
+      return JSON.parse(raw ?? '{}') as Record<string, unknown>;
+    } catch {
+      return {};
+    }
+  };
+  const hire = parse((db.prepare(`SELECT data FROM crew_hire_cache WHERE hire_id = ?`).get(hireId) as { data: string } | undefined)?.data);
+  const roleId = typeof hire.roleId === 'string' ? hire.roleId : '';
+  const role = parse((db.prepare(`SELECT data FROM crew_role_cache WHERE role_id = ?`).get(roleId) as { data: string } | undefined)?.data);
+  const products = Array.isArray(hire.products) ? hire.products.filter((p): p is string => typeof p === 'string') : [];
+  return { products, access: role.githubAccess === 'write' ? 'write' : 'read' };
+}
+
 function ensureServices(): RunServiceManager {
   const db = getDatabase();
   const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
   host ??= new McpHost(db, hostSocketPath(app.getPath('userData')));
   gateway ??= new GithubGateway({
     db,
-    requestToken: (jobId, id, requestedBy, repos) => runtimeHub?.sendTokenRequest(jobId, id, requestedBy, repos) ?? false,
+    requestToken: (jobId, id, requestedBy, repos, access) => runtimeHub?.sendTokenRequest(jobId, id, requestedBy, repos, access) ?? false,
     run: runGh(ghPath()),
+    git: process.platform === 'win32' ? undefined : hostGit(app.getPath('userData')),
+    sendAudit: (event, detail, hireId) => {
+      runtimeHub?.sendAudit(event, detail, hireId);
+    },
   });
   const gw = gateway;
   services ??= new RunServiceManager({
@@ -124,6 +146,7 @@ function ensureServices(): RunServiceManager {
     tools: (job, threadKey) => crewTools(crewToolDeps(db), job, threadKey),
     gateway: gw,
     repos: hireRepos,
+    github: hireGithub,
     uid,
     execPath: process.execPath,
     ...crewResourcePaths(),
@@ -180,6 +203,7 @@ function ensureWindowsCrew(signIn: CrewSignIn): WindowsCrew | null {
     broker: () => runtime?.broker ?? null,
     tools: (job, threadKey) => crewTools(crewToolDeps(db), job, threadKey),
     repos: hireRepos,
+    github: hireGithub,
     onLost: (hireId) => runtime?.interrupt(hireId),
     handbook: (hireId) => handbookFor(db, hireId),
     skills: (hireId) => pinnedSkills(db, hireId),

@@ -70,7 +70,7 @@ export function projectsEntry(configDir: string, cwd: string): string {
 
 /** The paths no run may write, because they configure the next run. */
 export function steeringPaths(paths: HirePaths): string[] {
-  return [paths.root, paths.owner, paths.circle].flatMap((dir) => [path.join(dir, '.claude'), path.join(dir, 'CLAUDE.md')]).concat(paths.skills, paths.run, paths.shell, paths.ghConfig, paths.git);
+  return [paths.root, paths.owner, paths.circle].flatMap((dir) => [path.join(dir, '.claude'), path.join(dir, 'CLAUDE.md')]).concat(paths.skills, paths.run, paths.shell, paths.ghConfig, paths.git, paths.mirrors);
 }
 
 function assertAbsolute(label: string, p: string): void {
@@ -109,7 +109,7 @@ export function sendFileAccess(input: SandboxInput): { cwd: string; roots: strin
 export function macAllowRead(input: SandboxInput): string[] {
   const { paths } = input;
   const reopen = (input.reopen ?? []).filter((p) => MAC_DEFAULT_DENY.some((d) => isUnder(p, d)));
-  return [...new Set([...scopeRoots(input), paths.skills, paths.shell, paths.ghConfig, paths.git, ...reopen])];
+  return [...new Set([...scopeRoots(input), paths.skills, paths.shell, paths.ghConfig, paths.git, paths.mirrors, ...reopen])];
 }
 
 /** From /Users down to `<userData>/crew`, every entry but the next step toward the hire is denied to the file tools. */
@@ -203,6 +203,8 @@ export function wslHirePaths(hireId: string): HirePaths {
     ghConfig: posix.join(root, 'gh-config'),
     shell: posix.join(root, 'empty-shell'),
     git: posix.join(root, 'git'),
+    repos: posix.join(root, 'repos'),
+    mirrors: posix.join(root, 'mirrors'),
   };
 }
 
@@ -265,8 +267,8 @@ export function buildWslRunSettings(input: WslSandboxInput): WslRunSettings {
     ...accounts, ...(input.scope === 'circle' ? [paths.owner, ...input.clones] : []),
   ];
   for (const d of denyRead) if (isUnder(input.tmpDir, d)) throw new Error(`the run's TMPDIR sits under a denyRead: ${d}`);
-  const allowRead = [...scoped, paths.skills, paths.shell, paths.ghConfig, paths.git, WSL_NODE_DIR, WSL_BIN_DIR, input.runDir];
-  const steering = [paths.root, paths.owner, paths.circle].flatMap((d) => [posix.join(d, '.claude'), posix.join(d, 'CLAUDE.md')]).concat(paths.skills, paths.run, paths.shell, paths.ghConfig, paths.git);
+  const allowRead = [...scoped, paths.skills, paths.shell, paths.ghConfig, paths.git, paths.mirrors, WSL_NODE_DIR, WSL_BIN_DIR, input.runDir];
+  const steering = [paths.root, paths.owner, paths.circle].flatMap((d) => [posix.join(d, '.claude'), posix.join(d, 'CLAUDE.md')]).concat(paths.skills, paths.run, paths.shell, paths.ghConfig, paths.git, paths.mirrors);
   const denyWrite = [...new Set(['/mnt', '/run/WSL', '/init', WSL_NODE_DIR, WSL_BIN_DIR, sockRoot, ...accounts, ...steering])];
   const fileDenies = [...new Set([...wslLevelDenies(paths.root, input.levels), '/mnt', ...WSL_HIDDEN, sockRoot, ...accounts, ...(input.scope === 'circle' ? [paths.owner] : []), paths.run])];
   return {

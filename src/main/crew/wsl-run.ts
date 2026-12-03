@@ -18,7 +18,7 @@ import { runArgs, wslRunEnv } from './run/env';
 import type { CrewJob, Prepared } from './run/loop';
 import { crewMcpServers } from './run/mcp-config';
 import { wslSweepSteering } from './run/steering-sweep';
-import { chooseSession, HIRE_GITCONFIG, HOLD_MISSING, HOLD_SETUP, HOLD_SIGNED_OUT, hireAccountRef } from './run/prepare';
+import { chooseSession, hireGitconfig, HOLD_MISSING, HOLD_SETUP, HOLD_SIGNED_OUT, hireAccountRef } from './run/prepare';
 import { buildWslRunSettings, settingsForRun, WSL_BIN_DIR, WSL_CREW_DIR, WSL_HIRES_DIR, WSL_HOME_ROOT, WSL_NODE_DIR, wslHirePaths } from './run/sandbox-settings';
 import { cwdFor, type HirePaths } from './run/scope';
 import { bundlePath } from './tools/server';
@@ -71,6 +71,7 @@ export interface WslRunDeps {
   broker(): ApproveBroker | null;
   tools(job: CrewJob, threadKey: string): McpServerHandler;
   repos(hireId: string): string[];
+  github?(hireId: string): Pick<GatewayRun, 'products' | 'access'>;
   agentVersion: string;
   spawnAgent(): AgentChild;
   reinstallAgent(): Promise<boolean>;
@@ -181,7 +182,7 @@ export class WslRuns {
     };
     const tmpDir = await makeWslTmpDir(d.sh, CREW_UID, records);
     const gatewayToken = newRunToken();
-    const gatewayRun: GatewayRun = { jobId: job.id, hireId: job.hireId, threadKey, requestedBy: job.requestedBy, repos: d.repos(job.hireId), token: gatewayToken };
+    const gatewayRun: GatewayRun = { jobId: job.id, hireId: job.hireId, threadKey, requestedBy: job.requestedBy, repos: d.repos(job.hireId), ...d.github?.(job.hireId), token: gatewayToken };
     const mcpToken = d.host.register({
       jobId: job.id,
       hireId: job.hireId,
@@ -219,7 +220,7 @@ export class WslRuns {
     const regen = await d.sh(`umask 077 && mkdir -p ${mk} && ${wslSweepSteering(cwd)} && rm -rf ${q(paths.skills)} && mkdir -p ${q(paths.skills)}`);
     if (regen.code !== 0) throw new SocketRootError({ type: 'hire-folder', uid: null, mode: null });
     await this.write(posix.join(cwd, 'CLAUDE.md'), handbook, '0644');
-    await this.write(gitConfig, HIRE_GITCONFIG, '0644');
+    await this.write(gitConfig, hireGitconfig(d.db, job.hireId), '0644');
     for (const s of skills) await this.write(s.target, s.content, '0644');
 
     const levels = await listLevels(d.sh);

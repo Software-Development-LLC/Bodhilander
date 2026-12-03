@@ -113,9 +113,11 @@ describe('preparing a run', () => {
     const t = setup();
     const p = (await prepareRun(t.deps, job(), 'chat:owner', 'run-1')) as PreparedRun;
     expect(p.env.GIT_CONFIG_GLOBAL).toBe(path.join(t.root, 'git', 'gitconfig'));
-    expect(fs.readFileSync(p.env.GIT_CONFIG_GLOBAL, 'utf8')).toBe('[core]\n\texcludesFile = /dev/null\n\tattributesFile = /dev/null\n');
+    expect(fs.readFileSync(p.env.GIT_CONFIG_GLOBAL, 'utf8')).toStartWith('[core]\n\texcludesFile = /dev/null\n\tattributesFile = /dev/null\n[user]\n');
     const s = JSON.parse(fs.readFileSync(p.args[p.args.indexOf('--settings') + 1], 'utf8'));
     expect(s.sandbox.filesystem.denyWrite).toContain(path.join(t.root, 'git'));
+    expect(s.sandbox.filesystem.denyWrite).toContain(path.join(t.root, 'mirrors'));
+    expect(s.sandbox.filesystem.allowWrite).toContain(path.join(t.root, 'repos'));
   });
 
   posixOnly('settings that cannot be built fail naming the hire and the run', async () => {

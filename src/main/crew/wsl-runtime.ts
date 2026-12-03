@@ -135,6 +135,7 @@ export function shippedFiles(res: CrewAgentResources, versions: CrewVersions): S
       { from: res.relayScript, to: WSL_MCP_RELAY, mode: '0444' },
       { from: path.join(res.shimDir, 'gh-shim.js'), to: `${WSL_GH_SHIM_DIR}/gh-shim.js`, mode: '0444' },
       { from: path.join(res.shimDir, 'gh'), to: `${WSL_GH_SHIM_DIR}/gh`, mode: '0555' },
+      { from: path.join(res.shimDir, 'git'), to: `${WSL_GH_SHIM_DIR}/git`, mode: '0555' },
     ],
   };
 }
