@@ -95,8 +95,8 @@ function withoutProducts(fields: Record<string, unknown>): Record<string, unknow
 }
 
 const SCOPE_KEYS = ['repos', 'patterns', 'exclude'] as const;
-// A repo name's characters plus glob wildcards: the names are written into the hire's handbook.
-const NAME = /^[\w.*?-]{1,100}$/;
+// A repo name's characters plus the Hub's one wildcard: the names are written into the hire's handbook.
+const NAME = /^[\w.*-]{1,100}$/;
 const isNames = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === 'string' && NAME.test(s));
 
 function catalogEntry(p: Product): Product {
@@ -105,6 +105,8 @@ function catalogEntry(p: Product): Product {
     const names = p[key];
     if (isNames(names)) entry[key] = [...names];
   }
+  // Patterns without the exclusions that narrow them would claim more than the Hub grants.
+  if (p.exclude !== undefined && !entry.exclude) delete entry.patterns;
   return entry;
 }
 

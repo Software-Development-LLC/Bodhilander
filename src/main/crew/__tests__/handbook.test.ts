@@ -207,7 +207,7 @@ describe('reading the handbook and skills for a hire', () => {
     seed(db, { hire: { products: ['all'], leadHireId: uuid(70) }, role: '---\nname: Engineer\n---\nBuild.' });
     db.prepare(`UPDATE crew_role_cache SET data = json_set(data, '$.githubAccess', 'write')`).run();
     db.prepare(`INSERT INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(uuid(70), JSON.stringify({ name: 'Boss', state: 'active' }));
-    const md = handbookFor(db, HIRE);
+    const md = handbookFor(db, HIRE, null);
     expect(md).toContain('every organization repo');
     expect(md).toContain('you can push branches');
     expect(md).toContain('- Your lead: Boss.');
@@ -216,8 +216,8 @@ describe('reading the handbook and skills for a hire', () => {
   test('the handbook comes from the hire and its synced role', () => {
     const { db } = crewDb();
     seed(db);
-    expect(handbookFor(db, HIRE)).toContain('# Fresh PO');
-    expect(handbookFor(db, HIRE)).toContain('`acme/fresh`');
+    expect(handbookFor(db, HIRE, null)).toContain('# Fresh PO');
+    expect(handbookFor(db, HIRE, null)).toContain('`acme/fresh`');
   });
 
   test("the handbook resolves the hire's products against the catalog it is given", () => {
@@ -231,7 +231,7 @@ describe('reading the handbook and skills for a hire', () => {
   test('a hire whose role has not synced has no handbook, and says why', () => {
     const { db } = crewDb();
     seed(db, { role: null });
-    expect(() => handbookFor(db, HIRE)).toThrow(SteeringUnavailable);
+    expect(() => handbookFor(db, HIRE, null)).toThrow(SteeringUnavailable);
   });
 
   test('the pinned bundle is read when its hash is the one the hire pins', () => {

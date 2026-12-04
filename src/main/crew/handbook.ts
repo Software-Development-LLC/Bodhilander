@@ -206,7 +206,7 @@ const hireOf = (db: Database.Database, hireId: string): Body => {
   return hire;
 };
 
-export function handbookFor(db: Database.Database, hireId: string, catalog: Product[] | null = null): string {
+export function handbookFor(db: Database.Database, hireId: string, catalog: Product[] | null): string {
   const hire = hireOf(db, hireId);
   const roleId = typeof hire.roleId === 'string' ? hire.roleId : '';
   const role = roleId ? row(db, `SELECT data FROM crew_role_cache WHERE role_id = ?`, roleId) : null;
