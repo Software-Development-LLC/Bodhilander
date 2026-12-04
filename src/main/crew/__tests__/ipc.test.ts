@@ -344,6 +344,13 @@ describe('the channels', () => {
     expect(edits).toHaveLength(1);
   });
 
+  test('the product list carries only id and label to the renderer', () => {
+    catalog = [{ id: 'care', label: 'Care', repos: ['bodhi-care'], patterns: ['bodhi-care-*'], exclude: [] } as { id: string; label: string }];
+    expect(call('crew:listProducts')).toEqual([{ id: 'care', label: 'Care' }]);
+    catalog = null;
+    expect(call('crew:listProducts')).toBeNull();
+  });
+
   test('products are checked against the catalog, Everything alone, and refused with no catalog', () => {
     expect(call('crew:setProducts', HIRE, ['care', 'fresh'])).toEqual({ ok: true });
     expect(call('crew:setProducts', HIRE, ['all'])).toEqual({ ok: true });

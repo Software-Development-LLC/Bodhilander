@@ -1264,6 +1264,17 @@ describe('HubClient features and products', () => {
     }
   });
 
+  test('welcome.products keeps each product scope, and a malformed scope field is dropped while the product stays', () => {
+    const t = setup();
+    const products = [
+      { id: 'all', label: 'Everything', repos: [], patterns: ['*'], exclude: [] },
+      { id: 'onprem-cs', label: 'On-Prem C#', repos: ['bodhi-code'], patterns: ['bodhi-server-provider-*'], exclude: ['*-go'] },
+      { id: 'care', label: 'Care', repos: 'bodhi-care', patterns: [7], exclude: [''] },
+    ];
+    connect(t, { features: ['products'] }, { products });
+    expect(t.client.products()).toEqual([products[0], products[1], { id: 'care', label: 'Care' }]);
+  });
+
   test('a catalog from a Hub that does not take products on a hire edit is no catalog, so nothing can hire or change products', () => {
     const t = setup();
     connect(t, { features: ['hire-send', 'token-taint'] }, { products: [{ id: 'care', label: 'Care' }] });

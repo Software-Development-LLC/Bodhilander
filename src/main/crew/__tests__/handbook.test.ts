@@ -126,7 +126,55 @@ describe('the handbook on products, writes and the team', () => {
   test('named products are listed with the explicit repos, and every gh command must name its repo', () => {
     const md = generateHandbook({ ...base, products: ['care', 'fresh'], repos: ['acme/x'] });
     expect(md).toContain('the products `care`, `fresh`, plus `acme/x`');
-    expect(md).toContain('-R owner/name');
+    expect(md).toContain('-R software-development-llc/<name>');
+  });
+
+  const catalog = [
+    { id: 'all', label: 'Everything', repos: [], patterns: ['*'], exclude: [] },
+    { id: 'care', label: 'Care', repos: ['bodhi-code', 'bodhi-service-care', 'Bodhi-Care-Web'], patterns: [], exclude: [] },
+    { id: 'fresh', label: 'Fresh', repos: ['Bodhi-Code', 'bodhi-fresh'], patterns: ['bodhi-fresh-*'], exclude: [] },
+    { id: 'onprem-cs', label: 'On-Prem C#', repos: ['bodhi-code'], patterns: ['bodhi-server-provider-*'], exclude: ['*-go', '*-old'] },
+    { id: 'pulse', label: 'Pulse', repos: [], patterns: [], exclude: [] },
+  ];
+
+  test("one product lists its repos in the org, sorted, and every gh command names one", () => {
+    const md = generateHandbook({ ...base, products: ['care'], catalog });
+    expect(md).toContain(
+      '- Repos: `software-development-llc/Bodhi-Care-Web`, `software-development-llc/bodhi-code`, `software-development-llc/bodhi-service-care`. Name the repo on every `gh` command (`-R software-development-llc/<name>`); a repo outside them is refused.',
+    );
+    expect(md).not.toContain('the products');
+  });
+
+  test('several products merge into one list without duplicates, with their patterns, and the hire repos after', () => {
+    const md = generateHandbook({ ...base, products: ['care', 'fresh'], repos: ['acme/x'], catalog });
+    expect(md).toContain(
+      '- Repos: `software-development-llc/Bodhi-Care-Web`, `software-development-llc/bodhi-code`, `software-development-llc/bodhi-fresh`, `software-development-llc/bodhi-service-care`; names matching `software-development-llc/bodhi-fresh-*`, plus `acme/x`.',
+    );
+  });
+
+  test('a pattern is shown with its exceptions', () => {
+    const md = generateHandbook({ ...base, products: ['onprem-cs'], catalog });
+    expect(md).toContain('`software-development-llc/bodhi-code`; names matching `software-development-llc/bodhi-server-provider-*` except `*-go`, `*-old`.');
+  });
+
+  test('a product the catalog gives no scope is still named by id, after the resolved list', () => {
+    const md = generateHandbook({ ...base, products: ['care', 'pulse', 'gone'], catalog });
+    expect(md).toContain('`software-development-llc/bodhi-service-care`; those of the products `pulse`, `gone`.');
+  });
+
+  test('with no catalog, or one from an older Hub, the products are named as before', () => {
+    const older = [{ id: 'care', label: 'Care' }];
+    for (const c of [undefined, null, older]) {
+      const md = generateHandbook({ ...base, products: ['care'], catalog: c });
+      expect(md).toContain('- Repos: those of the products `care`. Name the repo on every `gh` command');
+      expect(md).not.toContain('software-development-llc/bodhi');
+    }
+  });
+
+  test('Everything stays one line, whatever the catalog says', () => {
+    const md = generateHandbook({ ...base, products: ['all'], catalog });
+    expect(md).toContain('- Repos: every organization repo your owner can read.');
+    expect(md).not.toContain('`software-development-llc/*`');
   });
 
   test('a write role may push and open pull requests, and is told the hard lines', () => {
@@ -170,6 +218,14 @@ describe('reading the handbook and skills for a hire', () => {
     seed(db);
     expect(handbookFor(db, HIRE)).toContain('# Fresh PO');
     expect(handbookFor(db, HIRE)).toContain('`acme/fresh`');
+  });
+
+  test("the handbook resolves the hire's products against the catalog it is given", () => {
+    const { db } = crewDb();
+    seed(db, { hire: { products: ['care'], repos: [] } });
+    const catalog = [{ id: 'care', label: 'Care', repos: ['bodhi-service-care'], patterns: [], exclude: [] }];
+    expect(handbookFor(db, HIRE, catalog)).toContain('- Repos: `software-development-llc/bodhi-service-care`.');
+    expect(handbookFor(db, HIRE, null)).toContain('- Repos: those of the products `care`.');
   });
 
   test('a hire whose role has not synced has no handbook, and says why', () => {

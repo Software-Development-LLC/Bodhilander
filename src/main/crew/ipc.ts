@@ -329,7 +329,7 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
     return edit(hireId, { repos: wanted });
   });
 
-  deps.handle('crew:listProducts', () => deps.products());
+  deps.handle('crew:listProducts', () => deps.products()?.map(({ id, label }) => ({ id, label })) ?? null);
 
   deps.handle('crew:setProducts', (hireId, products) => {
     if (!known(hireId)) return refuse('This hire has not synced to this machine yet.');

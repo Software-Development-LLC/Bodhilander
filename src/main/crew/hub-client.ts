@@ -94,11 +94,23 @@ function withoutProducts(fields: Record<string, unknown>): Record<string, unknow
   return Object.fromEntries(Object.entries(fields).filter(([key]) => key !== 'products'));
 }
 
-/** welcome.products as sent, or null when the Hub sent no usable catalog. */
+const SCOPE_KEYS = ['repos', 'patterns', 'exclude'] as const;
+const isNames = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === 'string' && s !== '');
+
+function catalogEntry(p: Product): Product {
+  const entry: Product = { id: p.id, label: p.label };
+  for (const key of SCOPE_KEYS) {
+    const names = p[key];
+    if (isNames(names)) entry[key] = [...names];
+  }
+  return entry;
+}
+
+/** welcome.products as sent, or null when the Hub sent no usable catalog. A malformed scope field is dropped, not the entry. */
 export function productCatalog(raw: unknown): Product[] | null {
   if (!Array.isArray(raw) || raw.length === 0) return null;
   const ok = raw.every((p) => typeof p === 'object' && p !== null && typeof p.id === 'string' && p.id !== '' && typeof p.label === 'string');
-  return ok ? raw.map((p: Product) => ({ id: p.id, label: p.label })) : null;
+  return ok ? raw.map(catalogEntry) : null;
 }
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);

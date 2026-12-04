@@ -377,7 +377,8 @@ export type MachineFrame =
 // ---- Hub -> machine frames -----------------------------------------------------------------------
 
 export type ChallengeFrame = { type: 'challenge'; version: number; nonce: string; hubTime: number; features?: string[] };
-export type Product = { id: string; label: string };
+// repos are bare names in the org; patterns and exclude are whole-name globs, exclude removing pattern matches only.
+export type Product = { id: string; label: string; repos?: string[]; patterns?: string[]; exclude?: string[] };
 // products: the catalog a hire is scoped by, 'all' first. An older Hub sends none.
 export type WelcomeFrame = { type: 'welcome'; machineId: string; hubTime: number; ownerName: string; ownerUpn: string; products?: Product[] };
 export type DeliverFrame = {
