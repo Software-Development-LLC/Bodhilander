@@ -210,11 +210,14 @@ describe('reads denied by default on macOS', () => {
       const { deny } = buildRunSettings(homeInput(scope, { listDir: cased, foldCase: true })).permissions;
       expect(deny).toContain(`Read(/${AS}/Google/**)`);
       expect(deny).toContain(`Read(/${DATA}${AS}/Google/**)`);
-      const folded = deny.map((r) => r.toLowerCase());
+      const folded = deny.map((r) => r.replace(/\(.*\)$/, (m) => m.toLowerCase()));
       for (const p of [`${AS}/Bodhilander`, homePaths.skills, `${DATA}${homePaths.skills}`]) expect(readDenyCovers(folded, p.toLowerCase())).toBe(false);
       expect(readDenyCovers(deny, homePaths.run, literal)).toBe(true);
     }
     expect(() => buildRunSettings(homeInput('owner', { listDir: cased, foldCase: false }))).toThrow(AS);
+    const byDefault = () => buildRunSettings(homeInput('owner', { listDir: cased }));
+    if (process.platform === 'darwin') expect(byDefault).not.toThrow();
+    else expect(byDefault).toThrow(AS);
   });
 
   posixOnly('a hire folder under /Users with no listing is refused, so the levels are never skipped', () => {
