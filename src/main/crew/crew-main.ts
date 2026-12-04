@@ -32,6 +32,7 @@ import { resolveAccountRef } from './account-ref';
 import { HireDayUsage } from './run/hire-usage';
 import { hireAccountRef, prepareRun, type PrepareDeps } from './run/prepare';
 import { sendFileAccess } from './run/sandbox-settings';
+import { absoluteBin } from './run/claude-bin';
 import { hirePaths } from './run/scope';
 import { httpsTransport } from './tools/web-fetch';
 import { RunServiceManager, runGit, ServicesNotReady } from './run/services';
@@ -241,6 +242,16 @@ function ensureWindowsCrew(signIn: CrewSignIn): WindowsCrew | null {
   return windowsCrew;
 }
 
+const runnable = (file: string): boolean => {
+  try {
+    fs.accessSync(file, fs.constants.X_OK);
+    return fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
+};
+const runClaude = (): string => absoluteBin(claudePath(), process.env.PATH, os.homedir(), runnable);
+
 const realDir = (file: string): string => {
   try {
     return path.dirname(fs.realpathSync(file));
@@ -252,7 +263,7 @@ const realDir = (file: string): string => {
 function reopenedForRuns(): string[] {
   const exec = process.execPath;
   const bundle = exec.includes('.app/') ? exec.slice(0, exec.indexOf('.app/') + 4) : path.dirname(exec);
-  return [bundle, app.getAppPath(), crewResourcePaths().shimDir, realDir(claudePath())];
+  return [bundle, app.getAppPath(), crewResourcePaths().shimDir, realDir(runClaude())];
 }
 
 export function crewPrepareDeps(signIn: CrewSignIn): PrepareDeps {
@@ -266,7 +277,7 @@ export function crewPrepareDeps(signIn: CrewSignIn): PrepareDeps {
     loggedIn: (dir) => resolveAccountIdentity(dir).loggedIn,
     userData,
     home: os.homedir(),
-    claudePath: claudePath(),
+    claudePath: runClaude(),
     env: process.env,
     timeZone: (hireId) => hireTimeZone(cachedHire(getDatabase(), hireId)),
     handbook: (hireId) => handbookFor(getDatabase(), hireId),
