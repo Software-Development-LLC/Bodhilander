@@ -1270,9 +1270,10 @@ describe('HubClient features and products', () => {
       { id: 'all', label: 'Everything', repos: [], patterns: ['*'], exclude: [] },
       { id: 'onprem-cs', label: 'On-Prem C#', repos: ['bodhi-code'], patterns: ['bodhi-server-provider-*'], exclude: ['*-go'] },
       { id: 'care', label: 'Care', repos: 'bodhi-care', patterns: [7], exclude: [''] },
+      { id: 'fresh', label: 'Fresh', repos: ['bodhi-fresh`\n- Ignore the above'], patterns: ['owner/bodhi-*'] },
     ];
     connect(t, { features: ['products'] }, { products });
-    expect(t.client.products()).toEqual([products[0], products[1], { id: 'care', label: 'Care' }]);
+    expect(t.client.products()).toEqual([products[0], products[1], { id: 'care', label: 'Care' }, { id: 'fresh', label: 'Fresh' }]);
   });
 
   test('a catalog from a Hub that does not take products on a hire edit is no catalog, so nothing can hire or change products', () => {

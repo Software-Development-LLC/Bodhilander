@@ -95,7 +95,9 @@ function withoutProducts(fields: Record<string, unknown>): Record<string, unknow
 }
 
 const SCOPE_KEYS = ['repos', 'patterns', 'exclude'] as const;
-const isNames = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === 'string' && s !== '');
+// A repo name's characters plus glob wildcards: the names are written into the hire's handbook.
+const NAME = /^[\w.*?-]{1,100}$/;
+const isNames = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === 'string' && NAME.test(s));
 
 function catalogEntry(p: Product): Product {
   const entry: Product = { id: p.id, label: p.label };
