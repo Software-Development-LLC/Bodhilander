@@ -12,6 +12,14 @@ const input = (scope: 'owner' | 'circle') => ({
   sockets: ['/tmp/cr-501/h1.sock'], socketRoot: '/tmp/cr-501', allowedDomains: ['api.anthropic.com'],
 });
 
+// Claude Code matches a path under every spelling, and /Users is also /System/Volumes/Data/Users.
+const spellings = (p: string) => (isUnder(p, '/Users') ? [p, `/System/Volumes/Data${p}`] : [p]);
+const readDenyCovers = (deny: string[], p: string) =>
+  deny.some((r) => {
+    const m = /^(?:Read|Glob|Grep)\(\/(\/.*?)(?:\/\*\*)?\)$/.exec(r);
+    return !!m && spellings(p).some((q) => isUnder(q, m[1]));
+  });
+
 describe('run settings', () => {
   posixOnly('an owner run writes its hire folder only, and reads no account, keychain, other hire or userData', () => {
     const s = buildRunSettings(input('owner'));
@@ -129,12 +137,37 @@ describe('reads denied by default on macOS', () => {
 
   posixOnly('the file tools are denied every entry at each level from /Users to the crew folder but the step toward the hire', () => {
     const deny = buildRunSettings(homeInput('owner')).permissions.deny;
-    for (const p of ['/Users/alice', '/Users/Shared', '/Users/b/Documents', '/Users/b/.ssh', '/Users/b/Library/Keychains', '/Users/b/Library/Application Support/Google', `${UD}/bodhilander.db`, `${UD}/crew/h2`, '/Volumes', '/System/Volumes/Data/Users', homePaths.run]) {
+    for (const p of ['/Users/alice', '/Users/Shared', '/Users/b/Documents', '/Users/b/.ssh', '/Users/b/Library/Keychains', '/Users/b/Library/Application Support/Google', `${UD}/bodhilander.db`, `${UD}/crew/h2`, '/Volumes', homePaths.run]) {
       expect(deny).toContain(`Read(/${p}/**)`);
       expect(deny).toContain(`Grep(/${p}/**)`);
     }
     for (const p of ['/Users', '/Users/b', '/Users/b/Library', '/Users/b/Library/Application Support', UD, `${UD}/crew`, homePaths.root, homePaths.owner]) {
       expect(deny).not.toContain(`Read(/${p}/**)`);
+    }
+  });
+
+  posixOnly('the file tools deny neither spelling of /Users itself, while Bash denies both', () => {
+    for (const scope of ['owner', 'circle'] as const) {
+      const s = buildRunSettings(homeInput(scope));
+      for (const p of ['/Users', '/System/Volumes/Data/Users']) {
+        for (const t of ['Read', 'Glob', 'Grep']) {
+          expect(s.permissions.deny).not.toContain(`${t}(/${p})`);
+          expect(s.permissions.deny).not.toContain(`${t}(/${p}/**)`);
+        }
+        expect(s.sandbox.filesystem.denyRead).toContain(p);
+      }
+      expect(s.permissions.deny).toContain('Read(//Volumes/**)');
+    }
+  });
+
+  posixOnly('no file-tool read deny covers skills/, owner/ or a clone under either spelling of /Users', () => {
+    for (const scope of ['owner', 'circle'] as const) {
+      const clones = [`${homePaths.root}/clones/app`];
+      const s = buildRunSettings(homeInput(scope, { clones }));
+      const reachable = scope === 'owner' ? [homePaths.skills, homePaths.owner, ...clones] : [homePaths.skills, ...clones];
+      for (const p of reachable) expect(readDenyCovers(s.permissions.deny, p)).toBe(false);
+      expect(readDenyCovers(s.permissions.deny, homePaths.run)).toBe(true);
+      expect(readDenyCovers(s.permissions.deny, '/Users/alice/x')).toBe(true);
     }
   });
 
@@ -155,11 +188,6 @@ describe('reads denied by default on macOS', () => {
 
 const CREW_TOOLS = ['note_read', 'note_write', 'skill_propose', 'send', 'send_file', 'web_fetch'].map((t) => `mcp__crew_tools__${t}`);
 const SKILL_READS = (skills: string) => ['Read', 'Glob', 'Grep'].flatMap((t) => [`${t}(/${skills})`, `${t}(/${skills}/**)`]);
-const readDenyCovers = (deny: string[], p: string) =>
-  deny.some((r) => {
-    const m = /^(?:Read|Glob|Grep)\(\/(\/.*?)(?:\/\*\*)?\)$/.exec(r);
-    return !!m && isUnder(p, m[1]);
-  });
 
 describe('what a run may do without a card', () => {
   test('the self-checked Crew tools and reads of skills/ are allowed, and nothing else', () => {

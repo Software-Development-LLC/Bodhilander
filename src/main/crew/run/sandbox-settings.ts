@@ -53,7 +53,9 @@ const HOME_SECRETS = [
 ];
 
 export const MAC_USERS = '/Users';
-export const MAC_DEFAULT_DENY = [MAC_USERS, '/Volumes', '/System/Volumes/Data/Users'];
+/** /Users and its Data-volume firmlink: Claude Code matches a file-tool rule against both. */
+export const MAC_USERS_SPELLINGS = [MAC_USERS, '/System/Volumes/Data/Users'];
+export const MAC_DEFAULT_DENY = [...MAC_USERS_SPELLINGS, '/Volumes'];
 
 const FILE_WRITERS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
 const FILE_READERS = ['Read', 'Glob', 'Grep'];
@@ -154,7 +156,7 @@ export function buildRunSettings(input: SandboxInput): RunSettings {
   const accounts = [...new Set([input.configDir, ...input.accountDirs])];
   const scoped = scope === 'circle' ? [paths.owner, projectsEntry(input.configDir, paths.owner)] : [];
   const denyWrite = [...new Set([...accounts, ...otherHires, input.socketRoot, ...steeringPaths(paths), ...scoped])];
-  const fileReadDenies = [...new Set([...named, ...levelDenies(input), ...MAC_DEFAULT_DENY.filter((d) => d !== MAC_USERS), paths.run, paths.drop, ...ownerOnly])];
+  const fileReadDenies = [...new Set([...named, ...levelDenies(input), ...MAC_DEFAULT_DENY.filter((d) => !MAC_USERS_SPELLINGS.includes(d)), paths.run, paths.drop, ...ownerOnly])];
   return {
     autoMemoryEnabled: false,
     permissions: {
