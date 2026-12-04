@@ -143,6 +143,8 @@ describe('a run prepared inside BodhiCrew', () => {
     expect(settings.sandbox.filesystem.allowRead.some((x: string) => x.startsWith('/tmp/cr-1000/'))).toBe(true);
     expect(settings.sandbox.filesystem.allowRead.some((x: string) => x.includes('/p-'))).toBe(false);
     expect(JSON.stringify(settings.permissions.deny)).toContain('/home/other');
+    expect(settings.permissions.allow).toEqual(expect.arrayContaining(['mcp__crew_tools__note_read', `Read(//home/crew/.bodhilander/crew/hires/${HIRE}/skills/**)`]));
+    expect(settings.permissions.allow).not.toContain('mcp__crew_tools__start_build');
     const mcp = JSON.parse(t.writes.get(header.argv[header.argv.indexOf('--mcp-config') + 1]) as string);
     const tokenFile = `/home/crew/.bodhilander/crew/hires/${HIRE}/run/mcp-owner.token`;
     expect(mcp.mcpServers.crew_approve.args.slice(2)).toEqual(['/home/crew/.bodhilander/crew/node/bin/node', WSL_MCP_RELAY, 'approve', tokenFile]);
