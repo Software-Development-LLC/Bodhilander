@@ -5,6 +5,7 @@
 import * as path from 'path';
 import type { RunScope } from '../protocol';
 import { trimTrailingSlashes } from '../protocol-parse';
+import { TOOLS_SERVER } from './mcp-config';
 import { cwdFor, type HirePaths } from './scope';
 
 export interface SandboxInput {
@@ -34,7 +35,7 @@ export interface SandboxInput {
 
 export interface RunSettings {
   autoMemoryEnabled: false;
-  permissions: { deny: string[] };
+  permissions: { allow: string[]; deny: string[] };
   sandbox: {
     enabled: true;
     allowUnsandboxedCommands: false;
@@ -60,6 +61,14 @@ const FILE_READERS = ['Read', 'Glob', 'Grep'];
 const rulePath = (p: string): string => `/${trimTrailingSlashes(p)}`;
 const readRules = (p: string): string[] => FILE_READERS.flatMap((t) => [`${t}(${rulePath(p)})`, `${t}(${rulePath(p)}/**)`]);
 const writeRules = (p: string): string[] => FILE_WRITERS.flatMap((t) => [`${t}(${rulePath(p)})`, `${t}(${rulePath(p)}/**)`]);
+
+/** The Crew tools that check scope, taint and recipients themselves, so they need no permission card. */
+export const SELF_CHECKED_TOOLS = ['note_read', 'note_write', 'skill_propose', 'send', 'send_file', 'web_fetch'] as const;
+
+/** The self-checked Crew tools, and the file tools' reads of the hire's skills. */
+export function runAllow(skills: string): string[] {
+  return [...SELF_CHECKED_TOOLS.map((t) => `mcp__${TOOLS_SERVER}__${t}`), ...readRules(skills)];
+}
 
 export const isUnder = (p: string, root: string): boolean => p === root || p.startsWith(root.endsWith('/') ? root : `${root}/`);
 
@@ -149,6 +158,7 @@ export function buildRunSettings(input: SandboxInput): RunSettings {
   return {
     autoMemoryEnabled: false,
     permissions: {
+      allow: runAllow(paths.skills),
       deny: [
         ...fileReadDenies.flatMap(readRules),
         ...FILE_READERS.flatMap((t) => [`${t}(//proc/**)`, `${t}(//dev/fd/**)`]),
@@ -230,7 +240,7 @@ export interface WslSandboxInput {
 
 export interface WslRunSettings {
   autoMemoryEnabled: false;
-  permissions: { deny: string[] };
+  permissions: { allow: string[]; deny: string[] };
   sandbox: {
     enabled: true;
     allowUnsandboxedCommands: false;
@@ -279,6 +289,7 @@ export function buildWslRunSettings(input: WslSandboxInput): WslRunSettings {
   return {
     autoMemoryEnabled: false,
     permissions: {
+      allow: runAllow(paths.skills),
       deny: [
         ...fileDenies.flatMap(readRules),
         ...FILE_READERS.flatMap((t) => [`${t}(//proc/**)`, `${t}(//dev/fd/**)`]),

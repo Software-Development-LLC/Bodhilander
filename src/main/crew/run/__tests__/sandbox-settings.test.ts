@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { buildRunSettings, namedDenyCovers, projectsEntry } from '../sandbox-settings';
+import { buildRunSettings, isUnder, namedDenyCovers, projectsEntry } from '../sandbox-settings';
 import { hirePaths } from '../scope';
 
 // Runs inside WSL2 on Windows, never natively, so native Windows CI skips it.
@@ -150,5 +150,39 @@ describe('reads denied by default on macOS', () => {
     expect(namedDenyCovers(i, `${UD}/crew/h2/owner/x`)).toBe(true);
     expect(namedDenyCovers(i, `${homePaths.circle}/report.pdf`)).toBe(false);
     expect(namedDenyCovers(i, '/Users/b/Documents/report.pdf')).toBe(false);
+  });
+});
+
+const CREW_TOOLS = ['note_read', 'note_write', 'skill_propose', 'send', 'send_file', 'web_fetch'].map((t) => `mcp__crew_tools__${t}`);
+const SKILL_READS = (skills: string) => ['Read', 'Glob', 'Grep'].flatMap((t) => [`${t}(/${skills})`, `${t}(/${skills}/**)`]);
+const readDenyCovers = (deny: string[], p: string) =>
+  deny.some((r) => {
+    const m = /^(?:Read|Glob|Grep)\(\/(\/.*?)(?:\/\*\*)?\)$/.exec(r);
+    return !!m && isUnder(p, m[1]);
+  });
+
+describe('what a run may do without a card', () => {
+  test('the self-checked Crew tools and reads of skills/ are allowed, and nothing else', () => {
+    for (const scope of ['owner', 'circle'] as const) {
+      expect(buildRunSettings(input(scope)).permissions.allow).toEqual([...CREW_TOOLS, ...SKILL_READS(paths.skills)]);
+    }
+  });
+
+  test('start_build still goes to the approve broker', () => {
+    const { allow } = buildRunSettings(input('owner')).permissions;
+    expect(allow).not.toContain('mcp__crew_tools__start_build');
+    expect(allow.some((r) => r.includes('*') && !r.endsWith('/**)'))).toBe(false);
+  });
+
+  posixOnly('no file-tool read deny covers skills/, at any level from /Users down', () => {
+    for (const scope of ['owner', 'circle'] as const) {
+      const ud = '/Users/b/Library/Application Support/bodhilander';
+      const hp = hirePaths(ud, 'h1');
+      const listDir = (d: string) => (d === `${ud}/crew` ? ['h1', 'h2'] : d === hp.root ? ['owner', 'skills', 'run'] : ['b', 'Library', 'Application Support', 'bodhilander', 'other']);
+      const s = buildRunSettings({ ...input(scope), paths: hp, userData: ud, userDataEntries: ['crew', 'bodhilander.db'], listDir });
+      expect(readDenyCovers(s.permissions.deny, hp.run)).toBe(true);
+      expect(readDenyCovers(s.permissions.deny, hp.skills)).toBe(false);
+      expect(s.permissions.allow).toEqual([...CREW_TOOLS, ...SKILL_READS(hp.skills)]);
+    }
   });
 });
