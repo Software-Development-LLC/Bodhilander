@@ -28,6 +28,8 @@ const toolDenyCovers = (deny: string[], tool: string, p: string, spell = spellin
     return !!m && spell(p).some((q) => isUnder(q, m[1]));
   });
 // Covered only when Read, Glob and Grep all deny it; uncovered only when none does.
+const writeDenyCovers = (deny: string[], p: string, spell = spellings) =>
+  ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].every((t) => toolDenyCovers(deny, t, p, spell));
 const readDenyCovers = (deny: string[], p: string, spell = spellings) => {
   const hits = ['Read', 'Glob', 'Grep'].filter((t) => toolDenyCovers(deny, t, p, spell)).length;
   if (hits !== 0 && hits !== 3) throw new Error(`only ${hits} of Read, Glob and Grep deny ${p}`);
@@ -250,6 +252,39 @@ describe('reads denied by default on macOS', () => {
         }
       }
     }
+  });
+
+  posixOnly('every write deny holds under the userData, on-disk and Data spellings', () => {
+    const AS = '/Users/b/Library/Application Support';
+    const twice = (d: string) => {
+      if (d === AS) return ['Bodhilander', 'Google'];
+      if (d === UD) return ['Crew', 'bodhilander.db'];
+      return tree[d] ?? [];
+    };
+    const onDisk = (p: string) => p.replace(`${AS}/bodhilander/crew`, `${AS}/Bodhilander/Crew`).replace(`${AS}/bodhilander`, `${AS}/Bodhilander`);
+    const accts = { configDir: `${UD}/claude-accounts/a1`, accountDirs: [`${UD}/claude-accounts/a1`, `${UD}/claude-accounts/a2`] };
+    for (const scope of ['owner', 'circle'] as const) {
+      const { deny } = buildRunSettings(homeInput(scope, { listDir: twice, foldCase: true, ...accts })).permissions;
+      const steering = [homePaths.root, homePaths.owner, homePaths.circle].flatMap((d) => [`${d}/.claude`, `${d}/CLAUDE.md`]);
+      const scoped = scope === 'circle' ? [homePaths.owner, projectsEntry(accts.configDir, homePaths.owner)] : [];
+      const written = [...accts.accountDirs, `${UD}/crew/h2`, ...steering, homePaths.skills, homePaths.run, homePaths.shell, homePaths.ghConfig, homePaths.git, homePaths.mirrors, ...scoped];
+      for (const p of written) {
+        for (const q of [p, onDisk(p)]) for (const r of [q, `${DATA}${q}`]) expect(writeDenyCovers(deny, r, literal)).toBe(true);
+      }
+      const users = deny.filter((r) => /^(Write|Edit|MultiEdit|NotebookEdit)\(\/\/Users\//.test(r));
+      expect(users.length).toBeGreaterThan(0);
+      for (const r of users) expect(deny).toContain(r.replace('(//Users/', `(/${DATA}/Users/`));
+    }
+  });
+
+  posixOnly('/Volumes is denied to the file tools under its Data-volume firmlink too', () => {
+    const { deny } = buildRunSettings(homeInput('owner')).permissions;
+    for (const t of ['Read', 'Glob', 'Grep']) expect(deny).toContain(`${t}(/${DATA}/Volumes/**)`);
+    expect(readDenyCovers(deny, `${DATA}/Volumes/Ext/x`, literal)).toBe(true);
+    const ext = '/Volumes/Ext/ud';
+    const s = buildRunSettings({ ...input('owner'), paths: hirePaths(ext, 'h1'), userData: ext });
+    for (const p of [`${ext}/crew/h2`, `${ext}/bodhilander.db`]) expect(readDenyCovers(s.permissions.deny, `${DATA}${p}`, literal)).toBe(true);
+    expect(writeDenyCovers(s.permissions.deny, `${DATA}${ext}/crew/h2`, literal)).toBe(true);
   });
 
   posixOnly('a hire folder under /Users with no listing is refused, so the levels are never skipped', () => {

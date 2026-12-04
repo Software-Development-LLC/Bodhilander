@@ -59,13 +59,16 @@ const HOME_SECRETS = [
 ];
 
 export const MAC_USERS = '/Users';
+const MAC_VOLUMES = '/Volumes';
 const MAC_DATA = '/System/Volumes/Data';
 /**
- * /Users and its Data-volume firmlink. Every file-tool deny under /Users is written
- * in both spellings, so nothing relies on Claude Code mapping either onto the other.
+ * /Users and /Volumes are firmlinks into the Data volume. Every file-tool read and
+ * write deny under either is written in both spellings, so nothing relies on Claude
+ * Code mapping one onto the other.
  */
+const MAC_FIRMLINKS = [MAC_USERS, MAC_VOLUMES];
 export const MAC_USERS_SPELLINGS = [MAC_USERS, `${MAC_DATA}${MAC_USERS}`];
-export const MAC_DEFAULT_DENY = [...MAC_USERS_SPELLINGS, '/Volumes'];
+export const MAC_DEFAULT_DENY = [...MAC_USERS_SPELLINGS, MAC_VOLUMES];
 
 const FILE_WRITERS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
 const FILE_READERS = ['Read', 'Glob', 'Grep'];
@@ -87,12 +90,12 @@ export const isUnder = (p: string, root: string): boolean => p === root || p.sta
 /** A level matched only by folding case: the path through it as userData spells it, and as the disk does. */
 interface Fold { from: string; to: string }
 
-/** Each path, its on-disk spelling below the deepest fold over it, and the Data-volume spelling of each under /Users. */
+/** Each path, its on-disk spelling below the deepest fold over it, and the Data-volume spelling of each under a firmlink. */
 function withSpellings(paths: readonly string[], folds: readonly Fold[]): string[] {
   return [...new Set(paths.flatMap((p) => {
     const fold = [...folds].reverse().find((f) => isUnder(p, f.from));
     const local = fold ? [p, `${fold.to}${p.slice(fold.from.length)}`] : [p];
-    return local.flatMap((q) => (isUnder(q, MAC_USERS) ? [q, `${MAC_DATA}${q}`] : [q]));
+    return local.flatMap((q) => (MAC_FIRMLINKS.some((f) => isUnder(q, f)) ? [q, `${MAC_DATA}${q}`] : [q]));
   }))];
 }
 
@@ -197,7 +200,7 @@ export function buildRunSettings(input: SandboxInput): RunSettings {
       deny: [
         ...fileReadDenies.flatMap(readRules),
         ...FILE_READERS.flatMap((t) => [`${t}(//proc/**)`, `${t}(//dev/fd/**)`]),
-        ...denyWrite.flatMap(writeRules),
+        ...withSpellings(denyWrite, levels.folds).flatMap(writeRules),
       ],
     },
     sandbox: {
