@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { buildRunSettings, isUnder, namedDenyCovers, projectsEntry } from '../sandbox-settings';
+import * as path from 'path';
 import { hirePaths } from '../scope';
 
 // Runs inside WSL2 on Windows, never natively, so native Windows CI skips it.
@@ -14,11 +15,17 @@ const input = (scope: 'owner' | 'circle') => ({
 
 // Claude Code matches a path under every spelling, and /Users is also /System/Volumes/Data/Users.
 const spellings = (p: string) => (isUnder(p, '/Users') ? [p, `/System/Volumes/Data${p}`] : [p]);
-const readDenyCovers = (deny: string[], p: string) =>
+const toolDenyCovers = (deny: string[], tool: string, p: string) =>
   deny.some((r) => {
-    const m = /^(?:Read|Glob|Grep)\(\/(\/.*?)(?:\/\*\*)?\)$/.exec(r);
+    const m = new RegExp(`^${tool}\\(/(/.*?)(?:/\\*\\*)?\\)$`).exec(r);
     return !!m && spellings(p).some((q) => isUnder(q, m[1]));
   });
+// Covered only when Read, Glob and Grep all deny it; uncovered only when none does.
+const readDenyCovers = (deny: string[], p: string) => {
+  const hits = ['Read', 'Glob', 'Grep'].filter((t) => toolDenyCovers(deny, t, p)).length;
+  if (hits !== 0 && hits !== 3) throw new Error(`only ${hits} of Read, Glob and Grep deny ${p}`);
+  return hits === 3;
+};
 
 describe('run settings', () => {
   posixOnly('an owner run writes its hire folder only, and reads no account, keychain, other hire or userData', () => {
@@ -180,6 +187,16 @@ describe('reads denied by default on macOS', () => {
     expect(() => buildRunSettings(homeInput('owner', { listDir: undefined }))).toThrow('listing');
   });
 
+  posixOnly('a level whose listing fails or lacks the next step is refused, not left open', () => {
+    for (const level of ['/Users', '/Users/b', '/Users/b/Library', UD, `${UD}/crew`]) {
+      const missing = (d: string) => (d === level ? [] : tree[d] ?? []);
+      expect(() => buildRunSettings(homeInput('owner', { listDir: missing }))).toThrow(level);
+      const next = path.relative(level, homePaths.root).split('/')[0];
+      const without = (d: string) => (d === level ? tree[d].filter((e) => e !== next) : tree[d] ?? []);
+      expect(() => buildRunSettings(homeInput('owner', { listDir: without }))).toThrow(level);
+    }
+  });
+
   posixOnly('send_file is checked against the named denies, not the default /Users deny', () => {
     const i = homeInput('circle');
     expect(namedDenyCovers(i, '/Users/b/.ssh/id_ed25519')).toBe(true);
@@ -211,7 +228,11 @@ describe('what a run may do without a card', () => {
     for (const scope of ['owner', 'circle'] as const) {
       const ud = '/Users/b/Library/Application Support/bodhilander';
       const hp = hirePaths(ud, 'h1');
-      const listDir = (d: string) => (d === `${ud}/crew` ? ['h1', 'h2'] : d === hp.root ? ['owner', 'skills', 'run'] : ['b', 'Library', 'Application Support', 'bodhilander', 'other']);
+      const tree: Record<string, string[]> = {
+        '/Users': ['b', 'other'], '/Users/b': ['Library', 'other'], '/Users/b/Library': ['Application Support', 'other'],
+        '/Users/b/Library/Application Support': ['bodhilander', 'other'], [ud]: ['crew', 'other'], [`${ud}/crew`]: ['h1', 'h2'],
+      };
+      const listDir = (d: string) => tree[d];
       const s = buildRunSettings({ ...input(scope), paths: hp, userData: ud, userDataEntries: ['crew', 'bodhilander.db'], listDir });
       expect(readDenyCovers(s.permissions.deny, hp.run)).toBe(true);
       expect(readDenyCovers(s.permissions.deny, hp.skills)).toBe(false);

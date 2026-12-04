@@ -133,7 +133,9 @@ export function levelDenies(input: SandboxInput): string[] {
   const out: string[] = [];
   let level = MAC_USERS;
   for (const next of steps) {
-    for (const entry of input.listDir(level)) if (entry !== next) out.push(path.join(level, entry));
+    const entries = input.listDir(level);
+    if (!entries.includes(next)) throw new Error(`the listing of ${level} does not hold ${next}, so its denies cannot be written`);
+    for (const entry of entries) if (entry !== next) out.push(path.join(level, entry));
     level = path.join(level, next);
     if (level === input.paths.root) break;
   }
