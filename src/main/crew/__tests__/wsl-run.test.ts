@@ -70,7 +70,7 @@ function setup(opts: { mode?: 'login' | 'token'; parent?: string; agentVersion?:
     if (opts.regenFails && script.startsWith('umask 077 && ')) return { code: 1, stdout: '', stderr: '' };
     if (script.startsWith('p=/tmp/crt-1000')) return { code: 0, stdout: `PARENT ${opts.parent ?? 'directory|1000|300'}\nMADE\n`, stderr: '' };
     if (script.startsWith('test -s')) return { code: opts.signedIn === false ? 1 : 0, stdout: '', stderr: '' };
-    if (script.includes('printf')) return { code: 0, stdout: '/home/crew\n/home/other\n/home/crew/.bodhilander\n/home/crew/.bodhilander/crew\n/home/crew/.bodhilander/crew/hires\n', stderr: '' };
+    if (script.includes('printf')) return { code: 0, stdout: `/home/crew\n/home/other\n/home/crew/.bodhilander\n/home/crew/.bodhilander/crew\n/home/crew/.bodhilander/crew/hires\n/home/crew/.bodhilander/crew/hires/${HIRE}\n`, stderr: '' };
     return { code: 0, stdout: '', stderr: '' };
   };
   const recorded = new Set<string>();

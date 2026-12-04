@@ -59,7 +59,8 @@ const slots = new RunSlots();
 const listDir = (dir: string): string[] => {
   try {
     return fs.readdirSync(dir);
-  } catch {
+  } catch (err) {
+    log.warn('[Crew] could not list', dir, err);
     return [];
   }
 };

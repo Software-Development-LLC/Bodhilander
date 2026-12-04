@@ -94,6 +94,26 @@ describe('WSL2 run settings', () => {
   });
 });
 
+describe('WSL2 per-level file-tool denies', () => {
+  const levels = input().levels;
+  test('a level whose listing is empty, missing or lacks the next step is refused, not left open', () => {
+    const steps: Array<[string, string]> = [['/home', 'crew'], ['/home/crew', '.bodhilander'], ['/home/crew/.bodhilander', 'crew'], ['/home/crew/.bodhilander/crew', 'hires'], ['/home/crew/.bodhilander/crew/hires', 'h1']];
+    for (const [level, next] of steps) {
+      const names = new RegExp(`listing of ${level} does not hold ${next}\\b`);
+      expect(() => buildWslRunSettings(input({ levels: { ...levels, [level]: [] } }))).toThrow(names);
+      expect(() => buildWslRunSettings(input({ levels: { ...levels, [level]: levels[level].filter((e) => e !== next) } }))).toThrow(names);
+      const { [level]: _gone, ...rest } = levels;
+      expect(() => buildWslRunSettings(input({ levels: rest }))).toThrow(names);
+    }
+  });
+
+  test('every other entry at each level is denied, and the step toward the hire is not', () => {
+    const { deny } = buildWslRunSettings(input()).permissions;
+    for (const p of ['/home/ubuntu', '/home/crew/.bashrc', '/home/crew/.bodhilander/crew/accounts', '/home/crew/.bodhilander/crew/hires/h2']) expect(deny).toContain(`Read(/${p}/**)`);
+    for (const p of ['/home/crew', '/home/crew/.bodhilander', '/home/crew/.bodhilander/crew/hires', H]) expect(deny).not.toContain(`Read(/${p}/**)`);
+  });
+});
+
 describe('what a WSL2 run may do without a card', () => {
   const crewTools = ['note_read', 'note_write', 'skill_propose', 'send', 'send_file', 'web_fetch'].map((t) => `mcp__crew_tools__${t}`);
   const skillReads = ['Read', 'Glob', 'Grep'].flatMap((t) => [`${t}(/${H}/skills)`, `${t}(/${H}/skills/**)`]);

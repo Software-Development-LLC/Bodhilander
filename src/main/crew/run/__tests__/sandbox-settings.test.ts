@@ -13,16 +13,23 @@ const input = (scope: 'owner' | 'circle') => ({
   sockets: ['/tmp/cr-501/h1.sock'], socketRoot: '/tmp/cr-501', allowedDomains: ['api.anthropic.com'],
 });
 
-// Claude Code matches a path under every spelling, and /Users is also /System/Volumes/Data/Users.
-const spellings = (p: string) => (isUnder(p, '/Users') ? [p, `/System/Volumes/Data${p}`] : [p]);
-const toolDenyCovers = (deny: string[], tool: string, p: string) =>
+const DATA = '/System/Volumes/Data';
+// /Users is also /System/Volumes/Data/Users, and a matcher may map either spelling onto the other.
+const spellings = (p: string) => {
+  if (isUnder(p, '/Users')) return [p, `${DATA}${p}`];
+  if (isUnder(p, `${DATA}/Users`)) return [p, p.slice(DATA.length)];
+  return [p];
+};
+// A matcher that maps neither spelling onto the other.
+const literal = (p: string) => [p];
+const toolDenyCovers = (deny: string[], tool: string, p: string, spell = spellings) =>
   deny.some((r) => {
     const m = new RegExp(`^${tool}\\(/(/.*?)(?:/\\*\\*)?\\)$`).exec(r);
-    return !!m && spellings(p).some((q) => isUnder(q, m[1]));
+    return !!m && spell(p).some((q) => isUnder(q, m[1]));
   });
 // Covered only when Read, Glob and Grep all deny it; uncovered only when none does.
-const readDenyCovers = (deny: string[], p: string) => {
-  const hits = ['Read', 'Glob', 'Grep'].filter((t) => toolDenyCovers(deny, t, p)).length;
+const readDenyCovers = (deny: string[], p: string, spell = spellings) => {
+  const hits = ['Read', 'Glob', 'Grep'].filter((t) => toolDenyCovers(deny, t, p, spell)).length;
   if (hits !== 0 && hits !== 3) throw new Error(`only ${hits} of Read, Glob and Grep deny ${p}`);
   return hits === 3;
 };
@@ -177,10 +184,37 @@ describe('reads denied by default on macOS', () => {
       const clones = [`${homePaths.root}/clones/app`];
       const s = buildRunSettings(homeInput(scope, { clones }));
       const reachable = scope === 'owner' ? [homePaths.skills, homePaths.owner, ...clones] : [homePaths.skills, ...clones];
-      for (const p of reachable) expect(readDenyCovers(s.permissions.deny, p)).toBe(false);
-      expect(readDenyCovers(s.permissions.deny, homePaths.run)).toBe(true);
-      expect(readDenyCovers(s.permissions.deny, '/Users/alice/x')).toBe(true);
+      for (const p of reachable) for (const q of [p, `${DATA}${p}`]) expect(readDenyCovers(s.permissions.deny, q)).toBe(false);
+      const denied = [homePaths.run, homePaths.drop, '/Users/b/.ssh', '/Users/b/Library/Keychains', `${UD}/crew/h2`, `${UD}/bodhilander.db`, '/Users/alice/x'];
+      const circleOnly = scope === 'circle' ? [homePaths.owner, homePaths.mirrors, homePaths.repos] : [];
+      for (const p of [...denied, ...circleOnly]) {
+        expect(readDenyCovers(s.permissions.deny, p, literal)).toBe(true);
+        expect(readDenyCovers(s.permissions.deny, `${DATA}${p}`, literal)).toBe(true);
+      }
     }
+  });
+
+  posixOnly('every file-tool read deny under /Users is also written under /System/Volumes/Data', () => {
+    for (const scope of ['owner', 'circle'] as const) {
+      const { deny } = buildRunSettings(homeInput(scope)).permissions;
+      const users = deny.filter((r) => /^(Read|Glob|Grep)\(\/\/Users\//.test(r));
+      expect(users.length).toBeGreaterThan(0);
+      for (const r of users) expect(deny).toContain(r.replace('(//Users/', `(/${DATA}/Users/`));
+    }
+  });
+
+  posixOnly('a level entry differing from the path only in case is the step toward the hire where case folds', () => {
+    const AS = '/Users/b/Library/Application Support';
+    const cased = (d: string) => (d === AS ? ['Bodhilander', 'Google'] : tree[d] ?? []);
+    for (const scope of ['owner', 'circle'] as const) {
+      const { deny } = buildRunSettings(homeInput(scope, { listDir: cased, foldCase: true })).permissions;
+      expect(deny).toContain(`Read(/${AS}/Google/**)`);
+      expect(deny).toContain(`Read(/${DATA}${AS}/Google/**)`);
+      const folded = deny.map((r) => r.toLowerCase());
+      for (const p of [`${AS}/Bodhilander`, homePaths.skills, `${DATA}${homePaths.skills}`]) expect(readDenyCovers(folded, p.toLowerCase())).toBe(false);
+      expect(readDenyCovers(deny, homePaths.run, literal)).toBe(true);
+    }
+    expect(() => buildRunSettings(homeInput('owner', { listDir: cased, foldCase: false }))).toThrow(AS);
   });
 
   posixOnly('a hire folder under /Users with no listing is refused, so the levels are never skipped', () => {
@@ -189,11 +223,12 @@ describe('reads denied by default on macOS', () => {
 
   posixOnly('a level whose listing fails or lacks the next step is refused, not left open', () => {
     for (const level of ['/Users', '/Users/b', '/Users/b/Library', UD, `${UD}/crew`]) {
-      const missing = (d: string) => (d === level ? [] : tree[d] ?? []);
-      expect(() => buildRunSettings(homeInput('owner', { listDir: missing }))).toThrow(level);
       const next = path.relative(level, homePaths.root).split('/')[0];
+      const names = new RegExp(`listing of ${level} does not hold ${next}\\b`);
+      const missing = (d: string) => (d === level ? [] : tree[d] ?? []);
+      expect(() => buildRunSettings(homeInput('owner', { listDir: missing }))).toThrow(names);
       const without = (d: string) => (d === level ? tree[d].filter((e) => e !== next) : tree[d] ?? []);
-      expect(() => buildRunSettings(homeInput('owner', { listDir: without }))).toThrow(level);
+      expect(() => buildRunSettings(homeInput('owner', { listDir: without }))).toThrow(names);
     }
   });
 
