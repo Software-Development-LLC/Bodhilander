@@ -103,6 +103,11 @@ describe('reads denied by default on macOS', () => {
     expect(s.sandbox.filesystem.denyWrite).toContain(paths.mirrors);
   });
 
+  test('the file tools deny both spellings of /Users whole when the crew folder is outside it', () => {
+    const deny = buildRunSettings(input('owner')).permissions.deny;
+    for (const p of ['/Users', '/System/Volumes/Data/Users']) expect(deny).toContain(`Read(/${p}/**)`);
+  });
+
   test('Bash cannot read run/ even where userData is outside every default deny', () => {
     const linux = hirePaths('/home/b/.config/Bodhilander', 'h1');
     const s = buildRunSettings({ ...input('owner'), paths: linux, userData: '/home/b/.config/Bodhilander', home: '/home/b' });

@@ -127,7 +127,7 @@ export function macAllowRead(input: SandboxInput): string[] {
 /** From /Users down to `<userData>/crew`, every entry but the next step toward the hire is denied to the file tools. */
 export function levelDenies(input: SandboxInput): string[] {
   const crewDir = path.join(input.userData, 'crew');
-  if (!isUnder(crewDir, MAC_USERS)) return [MAC_USERS];
+  if (!isUnder(crewDir, MAC_USERS)) return [...MAC_USERS_SPELLINGS];
   if (!input.listDir) throw new Error('the per-level denies need a directory listing');
   const steps = path.relative(MAC_USERS, input.paths.root).split(path.sep);
   const out: string[] = [];
