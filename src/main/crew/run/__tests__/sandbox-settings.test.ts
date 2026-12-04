@@ -215,6 +215,10 @@ describe('reads denied by default on macOS', () => {
       expect(readDenyCovers(deny, homePaths.run, literal)).toBe(true);
     }
     expect(() => buildRunSettings(homeInput('owner', { listDir: cased, foldCase: false }))).toThrow(AS);
+    const both = (d: string) => (d === AS ? ['Bodhilander', 'bodhilander', 'Google'] : tree[d] ?? []);
+    const exact = buildRunSettings(homeInput('owner', { listDir: both, foldCase: true })).permissions.deny;
+    expect(exact).toContain(`Read(/${AS}/Bodhilander/**)`);
+    expect(readDenyCovers(exact, homePaths.skills)).toBe(false);
     const byDefault = () => buildRunSettings(homeInput('owner', { listDir: cased }));
     if (process.platform === 'darwin') expect(byDefault).not.toThrow();
     else expect(byDefault).toThrow(AS);
