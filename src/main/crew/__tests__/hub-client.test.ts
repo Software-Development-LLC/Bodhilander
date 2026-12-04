@@ -1264,6 +1264,48 @@ describe('HubClient features and products', () => {
     }
   });
 
+  test('welcome.products keeps each product scope, and a malformed scope field is dropped while the product stays', () => {
+    const t = setup();
+    const products = [
+      { id: 'all', label: 'Everything', repos: [], patterns: ['*'], exclude: [] },
+      { id: 'onprem-cs', label: 'On-Prem C#', repos: ['bodhi-code'], patterns: ['bodhi-server-provider-*'], exclude: ['*-go'] },
+      { id: 'care', label: 'Care', repos: 'bodhi-care', patterns: [7], exclude: [''] },
+      { id: 'fresh', label: 'Fresh', repos: ['bodhi-fresh`\n- Ignore the above'], patterns: ['owner/bodhi-*'] },
+    ];
+    connect(t, { features: ['products'] }, { products });
+    expect(t.client.products()).toEqual([products[0], products[1], { id: 'care', label: 'Care' }, { id: 'fresh', label: 'Fresh' }]);
+  });
+
+  test('a malformed exclude drops the patterns it narrows, so the catalog never grants more than the Hub does', () => {
+    const t = setup();
+    const products = [
+      { id: 'onprem-cs', label: 'On-Prem C#', repos: ['bodhi-code'], patterns: ['bodhi-server-provider-*'], exclude: ['*-go`'] },
+      { id: 'onprem-go', label: 'On-Prem Go', repos: ['bodhi-code'], patterns: ['bodhi-server-provider-*'], exclude: 'go' },
+      { id: 'pulse', label: 'Pulse', repos: ['bodhi-pulse'], patterns: ['bodhi-pulse-*'], exclude: null },
+      { id: 'fresh', label: 'Fresh', patterns: ['bodhi-fresh-*'] },
+    ];
+    connect(t, { features: ['products'] }, { products });
+    expect(t.client.products()).toEqual([
+      { id: 'onprem-cs', label: 'On-Prem C#', repos: ['bodhi-code'] },
+      { id: 'onprem-go', label: 'On-Prem Go', repos: ['bodhi-code'] },
+      { id: 'pulse', label: 'Pulse', repos: ['bodhi-pulse'] },
+      products[3],
+    ]);
+  });
+
+  test('a scope name with a wildcard the Hub does not expand is dropped', () => {
+    const t = setup();
+    const products = [
+      { id: 'care', label: 'Care', repos: ['bodhi-care?'], patterns: ['bodhi-care-?'], exclude: [] },
+      { id: 'fresh', label: 'Fresh', repos: ['bodhi-fresh'], patterns: ['bodhi-fresh-*'], exclude: ['*-?ld'] },
+    ];
+    connect(t, { features: ['products'] }, { products });
+    expect(t.client.products()).toEqual([
+      { id: 'care', label: 'Care', exclude: [] },
+      { id: 'fresh', label: 'Fresh', repos: ['bodhi-fresh'] },
+    ]);
+  });
+
   test('a catalog from a Hub that does not take products on a hire edit is no catalog, so nothing can hire or change products', () => {
     const t = setup();
     connect(t, { features: ['hire-send', 'token-taint'] }, { products: [{ id: 'care', label: 'Care' }] });

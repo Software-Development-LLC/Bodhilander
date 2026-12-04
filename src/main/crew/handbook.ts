@@ -6,7 +6,8 @@ import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import type Database from 'better-sqlite3';
-import type { SkillFile } from './protocol';
+import { CREW_ORG } from './gateway/argv';
+import type { Product, SkillFile } from './protocol';
 import type { HirePaths } from './run/scope';
 import { teamHires, teamOf, type TeamMate } from './team';
 import { bundlePath } from './tools/server';
@@ -73,16 +74,50 @@ export interface HandbookInput {
   role: RoleText;
   repos: string[];
   products?: string[];
+  catalog?: Product[] | null;
   githubAccess?: 'read' | 'write';
   team?: TeamMate[];
 }
 
-function scopeLine(repos: string[], products: string[]): string {
-  const repoList = repos.map((r) => '`' + r + '`').join(', ');
+const code = (s: string): string => '`' + s + '`';
+const inOrg = (name: string): string => `${CREW_ORG}/${name}`;
+const byName = (a: string, b: string): number => a.localeCompare(b, 'en', { sensitivity: 'base' });
+
+function addUnique(into: Map<string, string>, values: string[]): void {
+  for (const v of values) if (!into.has(v.toLowerCase())) into.set(v.toLowerCase(), v);
+}
+
+/** The products' repos and patterns from the catalog; a product it gives no scope stays an id. */
+function productScope(products: string[], catalog: Product[]): string[] {
+  const names = new Map<string, string>();
+  const patterns = new Map<string, string>();
+  const unresolved: string[] = [];
+  for (const id of products) {
+    const entry = catalog.find((p) => p.id === id);
+    const repos = entry?.repos ?? [];
+    const globs = entry?.patterns ?? [];
+    if (repos.length === 0 && globs.length === 0) {
+      unresolved.push(id);
+      continue;
+    }
+    addUnique(names, repos);
+    const except = entry?.exclude?.length ? ` except ${entry.exclude.map(code).join(', ')}` : '';
+    addUnique(patterns, globs.map((g) => `names matching ${code(inOrg(g))}${except}`));
+  }
+  const listed = [...names.values()].sort(byName).map((n) => code(inOrg(n)));
+  return [
+    ...(listed.length > 0 ? [listed.join(', ')] : []),
+    ...[...patterns.values()].sort(byName),
+    ...(unresolved.length > 0 ? [`those of the products ${unresolved.map(code).join(', ')}`] : []),
+  ];
+}
+
+function scopeLine(repos: string[], products: string[], catalog: Product[]): string {
+  const repoList = repos.map(code).join(', ');
   if (products.includes('all')) return '- Repos: every organization repo your owner can read.';
   if (products.length > 0) {
     const extra = repos.length > 0 ? `, plus ${repoList}` : '';
-    return `- Repos: those of the products ${products.map((p) => '`' + p + '`').join(', ')}${extra}. Name the repo on every \`gh\` command (\`-R owner/name\`); a repo outside them is refused.`;
+    return `- Repos: ${productScope(products, catalog).join('; ')}${extra}. Name the repo on every \`gh\` command (\`-R ${CREW_ORG}/<name>\`); a repo outside them is refused.`;
   }
   return repos.length > 0
     ? `- Repos: ${repoList}. Your GitHub access covers only these; anything else \`gh\` returns is short without an error, so say so when a list may be.`
@@ -106,7 +141,7 @@ function teamLines(team: TeamMate[]): string[] {
 export function generateHandbook(input: HandbookInput): string {
   const { hireName, role, repos } = input;
   const roleName = role.name ?? 'Crew hire';
-  const repoLine = scopeLine(repos, input.products ?? []);
+  const repoLine = scopeLine(repos, input.products ?? [], input.catalog ?? []);
   const writes = input.githubAccess === 'write';
   const ghLine = writes
     ? '- Bash runs in a sandbox: it reads your folder and your repos and has no network. Reach GitHub with `gh` and `git`: you can push branches, open pull requests and comment. Cloning and fetching your repos never stops that; reading issues, pull requests, comments or anything outside the org does, for the rest of the session.'
@@ -171,7 +206,7 @@ const hireOf = (db: Database.Database, hireId: string): Body => {
   return hire;
 };
 
-export function handbookFor(db: Database.Database, hireId: string): string {
+export function handbookFor(db: Database.Database, hireId: string, catalog: Product[] | null): string {
   const hire = hireOf(db, hireId);
   const roleId = typeof hire.roleId === 'string' ? hire.roleId : '';
   const role = roleId ? row(db, `SELECT data FROM crew_role_cache WHERE role_id = ?`, roleId) : null;
@@ -182,6 +217,7 @@ export function handbookFor(db: Database.Database, hireId: string): string {
     role: parseRoleMd(role.roleMd),
     repos: strings(hire.repos),
     products: strings(hire.products),
+    catalog,
     githubAccess: role.githubAccess === 'write' ? 'write' : 'read',
     team: teamOf(teamHires(db), hireId),
   });
