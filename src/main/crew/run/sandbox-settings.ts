@@ -80,7 +80,17 @@ export function runAllow(skills: string): string[] {
 
 export const isUnder = (p: string, root: string): boolean => p === root || p.startsWith(root.endsWith('/') ? root : `${root}/`);
 
-const withDataSpelling = (paths: readonly string[]): string[] => [...new Set(paths.flatMap((p) => (isUnder(p, MAC_USERS) ? [p, `${MAC_DATA}${p}`] : [p])))];
+/** A level matched only by folding case: the path through it as userData spells it, and as the disk does. */
+interface Fold { from: string; to: string }
+
+/** Each path, its on-disk spelling below the deepest fold over it, and the Data-volume spelling of each under /Users. */
+function withSpellings(paths: readonly string[], folds: readonly Fold[]): string[] {
+  return [...new Set(paths.flatMap((p) => {
+    const fold = [...folds].reverse().find((f) => isUnder(p, f.from));
+    const local = fold ? [p, `${fold.to}${p.slice(fold.from.length)}`] : [p];
+    return local.flatMap((q) => (isUnder(q, MAC_USERS) ? [q, `${MAC_DATA}${q}`] : [q]));
+  }))];
+}
 
 const levelRefused = (level: string, next: string): Error => new Error(`the listing of ${level} does not hold ${next}, so its denies cannot be written`);
 
@@ -135,23 +145,27 @@ export function macAllowRead(input: SandboxInput): string[] {
 }
 
 /** From /Users down to `<userData>/crew`, every entry but the next step toward the hire is denied to the file tools. */
-export function levelDenies(input: SandboxInput): string[] {
+export function levelDenies(input: SandboxInput): { denies: string[]; folds: Fold[] } {
   const crewDir = path.join(input.userData, 'crew');
-  if (!isUnder(crewDir, MAC_USERS)) return [...MAC_USERS_SPELLINGS];
+  if (!isUnder(crewDir, MAC_USERS)) return { denies: [...MAC_USERS_SPELLINGS], folds: [] };
   if (!input.listDir) throw new Error('the per-level denies need a directory listing');
   const foldCase = input.foldCase ?? process.platform === 'darwin';
   const steps = path.relative(MAC_USERS, input.paths.root).split(path.sep);
   const out: string[] = [];
+  const folds: Fold[] = [];
   let level = MAC_USERS;
+  let onDisk = MAC_USERS;
   for (const next of steps) {
     const entries = input.listDir(level);
     const step = entries.includes(next) ? next : entries.find((e) => foldCase && e.toLowerCase() === next.toLowerCase());
     if (step === undefined) throw levelRefused(level, next);
     for (const entry of entries) if (entry !== step) out.push(path.join(level, entry));
     level = path.join(level, next);
+    onDisk = path.join(onDisk, step);
+    if (step !== next) folds.push({ from: level, to: onDisk });
     if (level === input.paths.root) break;
   }
-  return out;
+  return { denies: out, folds };
 }
 
 export function buildRunSettings(input: SandboxInput): RunSettings {
@@ -170,7 +184,8 @@ export function buildRunSettings(input: SandboxInput): RunSettings {
   const accounts = [...new Set([input.configDir, ...input.accountDirs])];
   const scoped = scope === 'circle' ? [paths.owner, projectsEntry(input.configDir, paths.owner)] : [];
   const denyWrite = [...new Set([...accounts, ...otherHires, input.socketRoot, ...steeringPaths(paths), ...scoped])];
-  const fileReadDenies = withDataSpelling([...named, ...levelDenies(input), ...MAC_DEFAULT_DENY.filter((d) => !MAC_USERS_SPELLINGS.includes(d)), paths.run, paths.drop, ...ownerOnly]);
+  const levels = levelDenies(input);
+  const fileReadDenies = withSpellings([...named, ...levels.denies, ...MAC_DEFAULT_DENY.filter((d) => !MAC_USERS_SPELLINGS.includes(d)), paths.run, paths.drop, ...ownerOnly], levels.folds);
   return {
     autoMemoryEnabled: false,
     permissions: {

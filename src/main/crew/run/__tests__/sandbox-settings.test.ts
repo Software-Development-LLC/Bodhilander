@@ -224,6 +224,34 @@ describe('reads denied by default on macOS', () => {
     else expect(byDefault).toThrow(AS);
   });
 
+  posixOnly('below a level matched by folding case, every deny holds under the userData and the on-disk spelling', () => {
+    const AS = '/Users/b/Library/Application Support';
+    const twice = (d: string) => {
+      if (d === AS) return ['Bodhilander', 'Google'];
+      if (d === UD) return ['Crew', 'bodhilander.db'];
+      return tree[d] ?? [];
+    };
+    const onDisk = (p: string) => p.replace(`${AS}/bodhilander/crew`, `${AS}/Bodhilander/Crew`).replace(`${AS}/bodhilander`, `${AS}/Bodhilander`);
+    for (const scope of ['owner', 'circle'] as const) {
+      const clones = [`${homePaths.root}/clones/app`];
+      const { deny } = buildRunSettings(homeInput(scope, { listDir: twice, foldCase: true, clones })).permissions;
+      const circleOnly = scope === 'circle' ? [homePaths.owner, homePaths.mirrors, homePaths.repos] : [];
+      for (const p of [homePaths.run, homePaths.drop, `${UD}/crew/h2`, `${UD}/bodhilander.db`, ...circleOnly]) {
+        for (const q of [p, onDisk(p)]) for (const r of [q, `${DATA}${q}`]) expect(readDenyCovers(deny, r, literal)).toBe(true);
+      }
+      expect(onDisk(`${UD}/crew/h2`)).toBe(`${AS}/Bodhilander/Crew/h2`);
+      expect(deny).toContain(`Read(/${AS}/Bodhilander/bodhilander.db/**)`);
+      const reachable = scope === 'owner' ? [homePaths.skills, homePaths.owner, ...clones] : [homePaths.skills, ...clones];
+      const folded = deny.map((r) => r.replace(/\(.*\)$/, (m) => m.toLowerCase()));
+      for (const p of reachable) {
+        for (const q of [p, onDisk(p)]) for (const r of [q, `${DATA}${q}`]) {
+          expect(readDenyCovers(deny, r)).toBe(false);
+          expect(readDenyCovers(folded, r.toLowerCase())).toBe(false);
+        }
+      }
+    }
+  });
+
   posixOnly('a hire folder under /Users with no listing is refused, so the levels are never skipped', () => {
     expect(() => buildRunSettings(homeInput('owner', { listDir: undefined }))).toThrow('listing');
   });

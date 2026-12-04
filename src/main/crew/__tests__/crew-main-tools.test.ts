@@ -10,7 +10,7 @@ const userData = path.join(base, 'userData');
 const configDir = path.join(base, 'claude-accounts', 'a1', '.claude');
 fs.mkdirSync(configDir, { recursive: true });
 
-mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
+mock.module('electron-log', () => ({ default: { debug: () => {}, warn: () => {}, info: () => {}, error: () => {} } }));
 mock.module('electron', () => ({
   app: { getPath: () => userData, getAppPath: () => process.cwd(), isPackaged: false },
   Notification: class {
