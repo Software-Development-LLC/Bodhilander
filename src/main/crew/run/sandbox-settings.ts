@@ -31,7 +31,11 @@ export interface SandboxInput {
   reopen?: readonly string[];
   /** The entries of a directory, for the file tools' per-level denies. */
   listDir?(dir: string): readonly string[];
-  /** Whether a listed entry matches a path segment regardless of case; macOS by default. */
+  /**
+   * Whether a listed entry matches a path segment regardless of case; macOS by default.
+   * On a case-sensitive volume a wrong fold still fails closed: the next level is
+   * listed under the path's own spelling, finds nothing, and the run is refused.
+   */
   foldCase?: boolean;
 }
 
@@ -284,6 +288,7 @@ export interface WslRunSettings {
 
 /** At each level from /home to the hires dir, every entry but the next segment of the hire's path. */
 function wslLevelDenies(hireRoot: string, levels: WslSandboxInput['levels']): string[] {
+  if (!isUnder(hireRoot, WSL_HOME_ROOT) || hireRoot === WSL_HOME_ROOT) throw new Error(`the hire folder is not under ${WSL_HOME_ROOT}: ${hireRoot}`);
   const out: string[] = [];
   let level = WSL_HOME_ROOT;
   for (const next of posix.relative(WSL_HOME_ROOT, hireRoot).split('/')) {

@@ -104,16 +104,26 @@ function skillTarget(paths: HirePaths, file: SkillFile): string {
   return posix.join(paths.skills, p);
 }
 
+/** One line per directory: the directory, a tab, and its entry names NUL-separated in base64, so no name can break the line. */
+export function listLevelsScript(dirs: readonly string[]): string {
+  return dirs.map((d) => `printf '%s\\t' ${q(d)}; for e in ${q(d)}/* ${q(d)}/.[!.]* ${q(d)}/..?*; do if [ -e "$e" ] || [ -L "$e" ]; then printf '%s\\000' "\${e##*/}"; fi; done | base64 | tr -d '\\n'; printf '\\n'`).join('; ');
+}
+
+export function parseLevels(dirs: readonly string[], stdout: string): Record<string, string[]> {
+  const levels: Record<string, string[]> = Object.fromEntries(dirs.map((d) => [d, []]));
+  for (const line of stdout.split('\n')) {
+    const tab = line.indexOf('\t');
+    const dir = line.slice(0, tab);
+    if (tab < 0 || !Object.hasOwn(levels, dir)) continue;
+    levels[dir] = Buffer.from(line.slice(tab + 1), 'base64').toString('utf8').split('\0').filter((n) => n !== '');
+  }
+  return levels;
+}
+
 /** Each directory from /home down to the hires dir, with its entries, for the file-tool denies. */
 async function listLevels(sh: DistroSh): Promise<Record<string, string[]>> {
   const dirs = [WSL_HOME_ROOT, CREW_HOME, posix.dirname(WSL_CREW_DIR), WSL_CREW_DIR, WSL_HIRES_DIR];
-  const r = await sh(dirs.map((d) => `for e in ${q(d)}/* ${q(d)}/.[!.]*; do [ -e "$e" ] && printf '%s\\n' "$e"; done`).join('; '));
-  const levels: Record<string, string[]> = Object.fromEntries(dirs.map((d) => [d, []]));
-  for (const line of r.stdout.split('\n')) {
-    const dir = posix.dirname(line);
-    if (levels[dir]) levels[dir].push(posix.basename(line));
-  }
-  return levels;
+  return parseLevels(dirs, (await sh(listLevelsScript(dirs))).stdout);
 }
 
 interface Build {

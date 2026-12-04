@@ -107,6 +107,10 @@ describe('WSL2 per-level file-tool denies', () => {
     }
   });
 
+  test('a hire folder outside /home is refused by name', () => {
+    expect(() => buildWslRunSettings(input({ hireId: '../../../../../etc' }))).toThrow('the hire folder is not under /home: /etc');
+  });
+
   test('every other entry at each level is denied, and the step toward the hire is not', () => {
     const { deny } = buildWslRunSettings(input()).permissions;
     for (const p of ['/home/ubuntu', '/home/crew/.bashrc', '/home/crew/.bodhilander/crew/accounts', '/home/crew/.bodhilander/crew/hires/h2']) expect(deny).toContain(`Read(/${p}/**)`);
