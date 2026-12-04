@@ -1,4 +1,4 @@
-import * as path from 'path';
+import { posix as path } from 'path';
 
 /** Where the Claude installers put `claude` when the app's PATH does not name it. */
 const FALLBACK_DIRS = (home: string) => [path.join(home, '.local/bin'), path.join(home, '.claude/local'), '/opt/homebrew/bin', '/usr/local/bin'];
