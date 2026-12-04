@@ -6,6 +6,7 @@ const { crewTools, bundlePath, BUILD_MESSAGE } = await import('../server');
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { markTainted } from '../../taint';
 import type { HubAnswer } from '../../hub-client';
+import { SELF_CHECKED_TOOLS } from '../../run/sandbox-settings';
 
 const BUNDLE = 'a'.repeat(64);
 
@@ -34,6 +35,13 @@ function setup(scope: 'owner' | 'circle' = 'owner') {
 }
 
 describe('Crew tools', () => {
+  test('every tool the run settings allow without a card is one this server advertises, and start_build is not among them', () => {
+    const names = setup().tools.tools().map((t) => t.name);
+    for (const name of SELF_CHECKED_TOOLS) expect(names).toContain(name);
+    expect(names).toContain('start_build');
+    expect(SELF_CHECKED_TOOLS as readonly string[]).not.toContain('start_build');
+  });
+
   test('note_write sends the prefixed path at the cached rev, 0 for a new note, under the run scope', async () => {
     const t = setup();
     t.raw.query(`UPDATE crew_note SET rev = 4 WHERE note_id = 'n1'`).run();
