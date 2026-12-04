@@ -1,10 +1,14 @@
 import { describe, expect, mock, test } from 'bun:test';
+import { spawnSync } from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { wslSweepSteering } from '../run/steering-sweep';
 import type { Duplex } from 'stream';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 
-const { WslRuns, wslAccountDir, wslIdentity, WSL_MCP_RELAY } = await import('../wsl-run');
+const { WslRuns, wslAccountDir, wslIdentity, WSL_MCP_RELAY, listLevelsScript, parseLevels } = await import('../wsl-run');
 const { CrewSignIn } = await import('../crew-token');
 const { HOLD_SETUP, HOLD_SIGNED_OUT } = await import('../run/prepare');
 const { SteeringUnavailable } = await import('../handbook');
@@ -18,6 +22,14 @@ import type { WslExec } from '../wsl';
 import { HIRE, PERSON, crewDb, uuid } from './crew-db';
 
 const NOW = Date.parse('2026-11-27T12:00:00Z');
+const level = (dir: string, names: string[]) => `${dir}\t${Buffer.from(names.map((n) => `${n}\0`).join('')).toString('base64')}\n`;
+const LISTING = [
+  level('/home', ['crew', 'other', '..cache']),
+  level('/home/crew', ['.bodhilander', 'gone']),
+  level('/home/crew/.bodhilander', ['crew']),
+  level('/home/crew/.bodhilander/crew', ['hires']),
+  level('/home/crew/.bodhilander/crew/hires', [HIRE]),
+].join('');
 const TOKEN = `sk-ant-oat01-${'a'.repeat(80)}`;
 const job = (over: Partial<CrewJob> = {}): CrewJob => ({
   id: uuid(1), hireId: HIRE, kind: 'message', epoch: 1, scope: 'owner', requestedBy: PERSON, sender: 'B', text: 'do the thing', attempts: 1, ...over,
@@ -70,7 +82,7 @@ function setup(opts: { mode?: 'login' | 'token'; parent?: string; agentVersion?:
     if (opts.regenFails && script.startsWith('umask 077 && ')) return { code: 1, stdout: '', stderr: '' };
     if (script.startsWith('p=/tmp/crt-1000')) return { code: 0, stdout: `PARENT ${opts.parent ?? 'directory|1000|300'}\nMADE\n`, stderr: '' };
     if (script.startsWith('test -s')) return { code: opts.signedIn === false ? 1 : 0, stdout: '', stderr: '' };
-    if (script.includes('printf')) return { code: 0, stdout: '/home/crew\n/home/other\n/home/crew/.bodhilander\n/home/crew/.bodhilander/crew\n/home/crew/.bodhilander/crew/hires\n', stderr: '' };
+    if (script.includes('printf')) return { code: 0, stdout: LISTING, stderr: '' };
     return { code: 0, stdout: '', stderr: '' };
   };
   const recorded = new Set<string>();
@@ -143,6 +155,7 @@ describe('a run prepared inside BodhiCrew', () => {
     expect(settings.sandbox.filesystem.allowRead.some((x: string) => x.startsWith('/tmp/cr-1000/'))).toBe(true);
     expect(settings.sandbox.filesystem.allowRead.some((x: string) => x.includes('/p-'))).toBe(false);
     expect(JSON.stringify(settings.permissions.deny)).toContain('/home/other');
+    expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Read(//home/..cache/**)', 'Read(//home/crew/gone/**)']));
     expect(settings.permissions.allow).toEqual(expect.arrayContaining(['mcp__crew_tools__note_read', `Read(//home/crew/.bodhilander/crew/hires/${HIRE}/skills/**)`]));
     expect(settings.permissions.allow).not.toContain('mcp__crew_tools__start_build');
     const mcp = JSON.parse(t.writes.get(header.argv[header.argv.indexOf('--mcp-config') + 1]) as string);
@@ -320,6 +333,33 @@ describe('a run prepared inside BodhiCrew', () => {
 
   test('an account id that is not a plain id is never turned into a distro path', () => {
     expect(() => wslAccountDir('../root')).toThrow();
+  });
+});
+
+describe('the per-level listing inside BodhiCrew', () => {
+  test.skipIf(process.platform === 'win32')('lists every entry, dot-dot names and dangling links included, whatever the name holds', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'levels-'));
+    try {
+      const a = path.join(root, 'a');
+      const b = path.join(root, 'b');
+      const c = path.join(root, 'missing');
+      fs.mkdirSync(a);
+      fs.mkdirSync(b);
+      const names = ['plain', '.hidden', '..cache', 'two\nlines', 'tab\there', "quo'te", '*'];
+      for (const n of names) fs.writeFileSync(path.join(a, n), '');
+      fs.symlinkSync(path.join(root, 'nowhere'), path.join(a, 'gone'));
+      const r = spawnSync('sh', ['-c', listLevelsScript([a, b, c])], { encoding: 'utf8' });
+      const levels = parseLevels([a, b, c], r.stdout);
+      expect([...levels[a]].sort()).toEqual([...names, 'gone'].sort());
+      expect(levels[b]).toEqual([]);
+      expect(levels[c]).toEqual([]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('a line for a directory not asked about is ignored', () => {
+    expect(parseLevels(['/home'], level('/etc', ['passwd']) + level('/home', ['crew']))).toEqual({ '/home': ['crew'] });
   });
 });
 

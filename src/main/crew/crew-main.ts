@@ -34,6 +34,7 @@ import { hireAccountRef, prepareRun, type PrepareDeps } from './run/prepare';
 import { sendFileAccess } from './run/sandbox-settings';
 import { absoluteBin } from './run/claude-bin';
 import { hirePaths } from './run/scope';
+import { listDir } from './list-dir';
 import { httpsTransport } from './tools/web-fetch';
 import { RunServiceManager, runGit, ServicesNotReady } from './run/services';
 import { reapLeftoverRuns, systemReap } from './run/reap';
@@ -55,14 +56,6 @@ let windowsCrew: WindowsCrew | null = null;
 let leftoverWslRuns: LeftoverRun[] = [];
 const holds = new Holds();
 const slots = new RunSlots();
-
-const listDir = (dir: string): string[] => {
-  try {
-    return fs.readdirSync(dir);
-  } catch {
-    return [];
-  }
-};
 
 function tellOwnerHere(text: string): void {
   try {

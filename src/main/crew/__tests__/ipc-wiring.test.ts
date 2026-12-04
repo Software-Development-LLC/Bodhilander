@@ -3,7 +3,7 @@ import { EventEmitter } from 'events';
 import type { ClaudeAccount } from '../../../shared/types';
 import type { EditInput } from '../sync';
 
-mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
+mock.module('electron-log', () => ({ default: { debug: () => {}, warn: () => {}, info: () => {}, error: () => {} } }));
 mock.module('electron', () => ({
   app: { getPath: () => '/nonexistent/userData', getAppPath: () => process.cwd(), isPackaged: false },
   safeStorage: { isEncryptionAvailable: () => false, encryptString: () => Buffer.alloc(0), decryptString: () => '' },

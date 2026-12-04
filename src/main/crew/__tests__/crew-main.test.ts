@@ -1,7 +1,7 @@
 import { describe, expect, mock, test } from 'bun:test';
 import { EventEmitter } from 'events';
 
-mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
+mock.module('electron-log', () => ({ default: { debug: () => {}, warn: () => {}, info: () => {}, error: () => {} } }));
 mock.module('electron', () => ({
   app: { getPath: () => '/nonexistent/userData', getAppPath: () => process.cwd(), isPackaged: false },
   Notification: class {

@@ -31,6 +31,12 @@ export interface SandboxInput {
   reopen?: readonly string[];
   /** The entries of a directory, for the file tools' per-level denies. */
   listDir?(dir: string): readonly string[];
+  /**
+   * Whether a listed entry matches a path segment regardless of case; macOS by default.
+   * On a case-sensitive volume a wrong fold still fails closed: the next level is
+   * listed under the path's own spelling, finds nothing, and the run is refused.
+   */
+  foldCase?: boolean;
 }
 
 export interface RunSettings {
@@ -53,7 +59,16 @@ const HOME_SECRETS = [
 ];
 
 export const MAC_USERS = '/Users';
-export const MAC_DEFAULT_DENY = [MAC_USERS, '/Volumes', '/System/Volumes/Data/Users'];
+const MAC_VOLUMES = '/Volumes';
+const MAC_DATA = '/System/Volumes/Data';
+/**
+ * /Users and /Volumes are firmlinks into the Data volume. Every file-tool read and
+ * write deny under either is written in both spellings, so nothing relies on Claude
+ * Code mapping one onto the other.
+ */
+const MAC_FIRMLINKS = [MAC_USERS, MAC_VOLUMES];
+export const MAC_USERS_SPELLINGS = [MAC_USERS, `${MAC_DATA}${MAC_USERS}`];
+export const MAC_DEFAULT_DENY = [...MAC_USERS_SPELLINGS, MAC_VOLUMES];
 
 const FILE_WRITERS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
 const FILE_READERS = ['Read', 'Glob', 'Grep'];
@@ -71,6 +86,20 @@ export function runAllow(skills: string): string[] {
 }
 
 export const isUnder = (p: string, root: string): boolean => p === root || p.startsWith(root.endsWith('/') ? root : `${root}/`);
+
+/** A level matched only by folding case: the path through it as userData spells it, and as the disk does. */
+interface Fold { from: string; to: string }
+
+/** Each path, its on-disk spelling below the deepest fold over it, and the Data-volume spelling of each under a firmlink. */
+function withSpellings(paths: readonly string[], folds: readonly Fold[]): string[] {
+  return [...new Set(paths.flatMap((p) => {
+    const fold = [...folds].reverse().find((f) => isUnder(p, f.from));
+    const local = fold ? [p, `${fold.to}${p.slice(fold.from.length)}`] : [p];
+    return local.flatMap((q) => (MAC_FIRMLINKS.some((f) => isUnder(q, f)) ? [q, `${MAC_DATA}${q}`] : [q]));
+  }))];
+}
+
+const levelRefused = (level: string, next: string): Error => new Error(`the listing of ${level} does not hold ${next}, so its denies cannot be written`);
 
 /** Claude Code's `projects/` entry name for a cwd. */
 export function projectsEntry(configDir: string, cwd: string): string {
@@ -123,19 +152,27 @@ export function macAllowRead(input: SandboxInput): string[] {
 }
 
 /** From /Users down to `<userData>/crew`, every entry but the next step toward the hire is denied to the file tools. */
-export function levelDenies(input: SandboxInput): string[] {
+export function levelDenies(input: SandboxInput): { denies: string[]; folds: Fold[] } {
   const crewDir = path.join(input.userData, 'crew');
-  if (!isUnder(crewDir, MAC_USERS)) return [MAC_USERS];
+  if (!isUnder(crewDir, MAC_USERS)) return { denies: [...MAC_USERS_SPELLINGS], folds: [] };
   if (!input.listDir) throw new Error('the per-level denies need a directory listing');
+  const foldCase = input.foldCase ?? process.platform === 'darwin';
   const steps = path.relative(MAC_USERS, input.paths.root).split(path.sep);
   const out: string[] = [];
+  const folds: Fold[] = [];
   let level = MAC_USERS;
+  let onDisk = MAC_USERS;
   for (const next of steps) {
-    for (const entry of input.listDir(level)) if (entry !== next) out.push(path.join(level, entry));
+    const entries = input.listDir(level);
+    const step = entries.includes(next) ? next : entries.find((e) => foldCase && e.toLowerCase() === next.toLowerCase());
+    if (step === undefined) throw levelRefused(level, next);
+    for (const entry of entries) if (entry !== step) out.push(path.join(level, entry));
     level = path.join(level, next);
+    onDisk = path.join(onDisk, step);
+    if (step !== next) folds.push({ from: level, to: onDisk });
     if (level === input.paths.root) break;
   }
-  return out;
+  return { denies: out, folds };
 }
 
 export function buildRunSettings(input: SandboxInput): RunSettings {
@@ -154,7 +191,8 @@ export function buildRunSettings(input: SandboxInput): RunSettings {
   const accounts = [...new Set([input.configDir, ...input.accountDirs])];
   const scoped = scope === 'circle' ? [paths.owner, projectsEntry(input.configDir, paths.owner)] : [];
   const denyWrite = [...new Set([...accounts, ...otherHires, input.socketRoot, ...steeringPaths(paths), ...scoped])];
-  const fileReadDenies = [...new Set([...named, ...levelDenies(input), ...MAC_DEFAULT_DENY.filter((d) => d !== MAC_USERS), paths.run, paths.drop, ...ownerOnly])];
+  const levels = levelDenies(input);
+  const fileReadDenies = withSpellings([...named, ...levels.denies, ...MAC_DEFAULT_DENY.filter((d) => !MAC_USERS_SPELLINGS.includes(d)), paths.run, paths.drop, ...ownerOnly], levels.folds);
   return {
     autoMemoryEnabled: false,
     permissions: {
@@ -162,7 +200,7 @@ export function buildRunSettings(input: SandboxInput): RunSettings {
       deny: [
         ...fileReadDenies.flatMap(readRules),
         ...FILE_READERS.flatMap((t) => [`${t}(//proc/**)`, `${t}(//dev/fd/**)`]),
-        ...denyWrite.flatMap(writeRules),
+        ...withSpellings(denyWrite, levels.folds).flatMap(writeRules),
       ],
     },
     sandbox: {
@@ -253,11 +291,14 @@ export interface WslRunSettings {
 
 /** At each level from /home to the hires dir, every entry but the next segment of the hire's path. */
 function wslLevelDenies(hireRoot: string, levels: WslSandboxInput['levels']): string[] {
+  if (!isUnder(hireRoot, WSL_HOME_ROOT) || hireRoot === WSL_HOME_ROOT) throw new Error(`the hire folder is not under ${WSL_HOME_ROOT}: ${hireRoot}`);
   const out: string[] = [];
-  for (const [dir, entries] of Object.entries(levels)) {
-    if (!isUnder(hireRoot, dir) || hireRoot === dir) continue;
-    const next = hireRoot.slice(dir.length + 1).split('/')[0];
-    out.push(...entries.filter((e) => e !== next).map((e) => posix.join(dir, e)));
+  let level = WSL_HOME_ROOT;
+  for (const next of posix.relative(WSL_HOME_ROOT, hireRoot).split('/')) {
+    const entries = Object.hasOwn(levels, level) ? levels[level] : [];
+    if (!entries.includes(next)) throw levelRefused(level, next);
+    out.push(...entries.filter((e) => e !== next).map((e) => posix.join(level, e)));
+    level = posix.join(level, next);
   }
   return out;
 }

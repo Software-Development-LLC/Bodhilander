@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { buildRunSettings, isUnder, namedDenyCovers, projectsEntry } from '../sandbox-settings';
+import * as path from 'path';
 import { hirePaths } from '../scope';
 
 // Runs inside WSL2 on Windows, never natively, so native Windows CI skips it.
@@ -11,6 +12,29 @@ const input = (scope: 'owner' | 'circle') => ({
   userDataEntries: ['crew', 'bodhilander.db', 'claude-accounts'], crewEntries: ['h1', 'h2'], home: '/Users/b',
   sockets: ['/tmp/cr-501/h1.sock'], socketRoot: '/tmp/cr-501', allowedDomains: ['api.anthropic.com'],
 });
+
+const DATA = '/System/Volumes/Data';
+// /Users is also /System/Volumes/Data/Users, and a matcher may map either spelling onto the other.
+const spellings = (p: string) => {
+  if (isUnder(p, '/Users')) return [p, `${DATA}${p}`];
+  if (isUnder(p, `${DATA}/Users`)) return [p, p.slice(DATA.length)];
+  return [p];
+};
+// A matcher that maps neither spelling onto the other.
+const literal = (p: string) => [p];
+const toolDenyCovers = (deny: string[], tool: string, p: string, spell = spellings) =>
+  deny.some((r) => {
+    const m = new RegExp(`^${tool}\\(/(/.*?)(?:/\\*\\*)?\\)$`).exec(r);
+    return !!m && spell(p).some((q) => isUnder(q, m[1]));
+  });
+// Covered only when Read, Glob and Grep all deny it; uncovered only when none does.
+const writeDenyCovers = (deny: string[], p: string, spell = spellings) =>
+  ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].every((t) => toolDenyCovers(deny, t, p, spell));
+const readDenyCovers = (deny: string[], p: string, spell = spellings) => {
+  const hits = ['Read', 'Glob', 'Grep'].filter((t) => toolDenyCovers(deny, t, p, spell)).length;
+  if (hits !== 0 && hits !== 3) throw new Error(`only ${hits} of Read, Glob and Grep deny ${p}`);
+  return hits === 3;
+};
 
 describe('run settings', () => {
   posixOnly('an owner run writes its hire folder only, and reads no account, keychain, other hire or userData', () => {
@@ -95,6 +119,11 @@ describe('reads denied by default on macOS', () => {
     expect(s.sandbox.filesystem.denyWrite).toContain(paths.mirrors);
   });
 
+  test('the file tools deny both spellings of /Users whole when the crew folder is outside it', () => {
+    const deny = buildRunSettings(input('owner')).permissions.deny;
+    for (const p of ['/Users', '/System/Volumes/Data/Users']) expect(deny).toContain(`Read(/${p}/**)`);
+  });
+
   test('Bash cannot read run/ even where userData is outside every default deny', () => {
     const linux = hirePaths('/home/b/.config/Bodhilander', 'h1');
     const s = buildRunSettings({ ...input('owner'), paths: linux, userData: '/home/b/.config/Bodhilander', home: '/home/b' });
@@ -129,7 +158,7 @@ describe('reads denied by default on macOS', () => {
 
   posixOnly('the file tools are denied every entry at each level from /Users to the crew folder but the step toward the hire', () => {
     const deny = buildRunSettings(homeInput('owner')).permissions.deny;
-    for (const p of ['/Users/alice', '/Users/Shared', '/Users/b/Documents', '/Users/b/.ssh', '/Users/b/Library/Keychains', '/Users/b/Library/Application Support/Google', `${UD}/bodhilander.db`, `${UD}/crew/h2`, '/Volumes', '/System/Volumes/Data/Users', homePaths.run]) {
+    for (const p of ['/Users/alice', '/Users/Shared', '/Users/b/Documents', '/Users/b/.ssh', '/Users/b/Library/Keychains', '/Users/b/Library/Application Support/Google', `${UD}/bodhilander.db`, `${UD}/crew/h2`, '/Volumes', homePaths.run]) {
       expect(deny).toContain(`Read(/${p}/**)`);
       expect(deny).toContain(`Grep(/${p}/**)`);
     }
@@ -138,8 +167,139 @@ describe('reads denied by default on macOS', () => {
     }
   });
 
+  posixOnly('the file tools deny neither spelling of /Users itself, while Bash denies both', () => {
+    for (const scope of ['owner', 'circle'] as const) {
+      const s = buildRunSettings(homeInput(scope));
+      for (const p of ['/Users', '/System/Volumes/Data/Users']) {
+        for (const t of ['Read', 'Glob', 'Grep']) {
+          expect(s.permissions.deny).not.toContain(`${t}(/${p})`);
+          expect(s.permissions.deny).not.toContain(`${t}(/${p}/**)`);
+        }
+        expect(s.sandbox.filesystem.denyRead).toContain(p);
+      }
+      expect(s.permissions.deny).toContain('Read(//Volumes/**)');
+    }
+  });
+
+  posixOnly('no file-tool read deny covers skills/, owner/ or a clone under either spelling of /Users', () => {
+    for (const scope of ['owner', 'circle'] as const) {
+      const clones = [`${homePaths.root}/clones/app`];
+      const s = buildRunSettings(homeInput(scope, { clones }));
+      const reachable = scope === 'owner' ? [homePaths.skills, homePaths.owner, ...clones] : [homePaths.skills, ...clones];
+      for (const p of reachable) for (const q of [p, `${DATA}${p}`]) expect(readDenyCovers(s.permissions.deny, q)).toBe(false);
+      const denied = [homePaths.run, homePaths.drop, '/Users/b/.ssh', '/Users/b/Library/Keychains', `${UD}/crew/h2`, `${UD}/bodhilander.db`, '/Users/alice/x'];
+      const circleOnly = scope === 'circle' ? [homePaths.owner, homePaths.mirrors, homePaths.repos] : [];
+      for (const p of [...denied, ...circleOnly]) {
+        expect(readDenyCovers(s.permissions.deny, p, literal)).toBe(true);
+        expect(readDenyCovers(s.permissions.deny, `${DATA}${p}`, literal)).toBe(true);
+      }
+    }
+  });
+
+  posixOnly('every file-tool read deny under /Users is also written under /System/Volumes/Data', () => {
+    for (const scope of ['owner', 'circle'] as const) {
+      const { deny } = buildRunSettings(homeInput(scope)).permissions;
+      const users = deny.filter((r) => /^(Read|Glob|Grep)\(\/\/Users\//.test(r));
+      expect(users.length).toBeGreaterThan(0);
+      for (const r of users) expect(deny).toContain(r.replace('(//Users/', `(/${DATA}/Users/`));
+    }
+  });
+
+  posixOnly('a level entry differing from the path only in case is the step toward the hire where case folds', () => {
+    const AS = '/Users/b/Library/Application Support';
+    const cased = (d: string) => (d === AS ? ['Bodhilander', 'Google'] : tree[d] ?? []);
+    for (const scope of ['owner', 'circle'] as const) {
+      const { deny } = buildRunSettings(homeInput(scope, { listDir: cased, foldCase: true })).permissions;
+      expect(deny).toContain(`Read(/${AS}/Google/**)`);
+      expect(deny).toContain(`Read(/${DATA}${AS}/Google/**)`);
+      const folded = deny.map((r) => r.replace(/\(.*\)$/, (m) => m.toLowerCase()));
+      for (const p of [`${AS}/Bodhilander`, homePaths.skills, `${DATA}${homePaths.skills}`]) expect(readDenyCovers(folded, p.toLowerCase())).toBe(false);
+      expect(readDenyCovers(deny, homePaths.run, literal)).toBe(true);
+    }
+    expect(() => buildRunSettings(homeInput('owner', { listDir: cased, foldCase: false }))).toThrow(AS);
+    const both = (d: string) => (d === AS ? ['Bodhilander', 'bodhilander', 'Google'] : tree[d] ?? []);
+    const exact = buildRunSettings(homeInput('owner', { listDir: both, foldCase: true })).permissions.deny;
+    expect(exact).toContain(`Read(/${AS}/Bodhilander/**)`);
+    expect(readDenyCovers(exact, homePaths.skills)).toBe(false);
+    const byDefault = () => buildRunSettings(homeInput('owner', { listDir: cased }));
+    if (process.platform === 'darwin') expect(byDefault).not.toThrow();
+    else expect(byDefault).toThrow(AS);
+  });
+
+  posixOnly('below a level matched by folding case, every deny holds under the userData and the on-disk spelling', () => {
+    const AS = '/Users/b/Library/Application Support';
+    const twice = (d: string) => {
+      if (d === AS) return ['Bodhilander', 'Google'];
+      if (d === UD) return ['Crew', 'bodhilander.db'];
+      return tree[d] ?? [];
+    };
+    const onDisk = (p: string) => p.replace(`${AS}/bodhilander/crew`, `${AS}/Bodhilander/Crew`).replace(`${AS}/bodhilander`, `${AS}/Bodhilander`);
+    for (const scope of ['owner', 'circle'] as const) {
+      const clones = [`${homePaths.root}/clones/app`];
+      const { deny } = buildRunSettings(homeInput(scope, { listDir: twice, foldCase: true, clones })).permissions;
+      const circleOnly = scope === 'circle' ? [homePaths.owner, homePaths.mirrors, homePaths.repos] : [];
+      for (const p of [homePaths.run, homePaths.drop, `${UD}/crew/h2`, `${UD}/bodhilander.db`, ...circleOnly]) {
+        for (const q of [p, onDisk(p)]) for (const r of [q, `${DATA}${q}`]) expect(readDenyCovers(deny, r, literal)).toBe(true);
+      }
+      expect(onDisk(`${UD}/crew/h2`)).toBe(`${AS}/Bodhilander/Crew/h2`);
+      expect(deny).toContain(`Read(/${AS}/Bodhilander/bodhilander.db/**)`);
+      const reachable = scope === 'owner' ? [homePaths.skills, homePaths.owner, ...clones] : [homePaths.skills, ...clones];
+      const folded = deny.map((r) => r.replace(/\(.*\)$/, (m) => m.toLowerCase()));
+      for (const p of reachable) {
+        for (const q of [p, onDisk(p)]) for (const r of [q, `${DATA}${q}`]) {
+          expect(readDenyCovers(deny, r)).toBe(false);
+          expect(readDenyCovers(folded, r.toLowerCase())).toBe(false);
+        }
+      }
+    }
+  });
+
+  posixOnly('every write deny holds under the userData, on-disk and Data spellings', () => {
+    const AS = '/Users/b/Library/Application Support';
+    const twice = (d: string) => {
+      if (d === AS) return ['Bodhilander', 'Google'];
+      if (d === UD) return ['Crew', 'bodhilander.db'];
+      return tree[d] ?? [];
+    };
+    const onDisk = (p: string) => p.replace(`${AS}/bodhilander/crew`, `${AS}/Bodhilander/Crew`).replace(`${AS}/bodhilander`, `${AS}/Bodhilander`);
+    const accts = { configDir: `${UD}/claude-accounts/a1`, accountDirs: [`${UD}/claude-accounts/a1`, `${UD}/claude-accounts/a2`] };
+    for (const scope of ['owner', 'circle'] as const) {
+      const { deny } = buildRunSettings(homeInput(scope, { listDir: twice, foldCase: true, ...accts })).permissions;
+      const steering = [homePaths.root, homePaths.owner, homePaths.circle].flatMap((d) => [`${d}/.claude`, `${d}/CLAUDE.md`]);
+      const scoped = scope === 'circle' ? [homePaths.owner, projectsEntry(accts.configDir, homePaths.owner)] : [];
+      const written = [...accts.accountDirs, `${UD}/crew/h2`, ...steering, homePaths.skills, homePaths.run, homePaths.shell, homePaths.ghConfig, homePaths.git, homePaths.mirrors, ...scoped];
+      for (const p of written) {
+        for (const q of [p, onDisk(p)]) for (const r of [q, `${DATA}${q}`]) expect(writeDenyCovers(deny, r, literal)).toBe(true);
+      }
+      const users = deny.filter((r) => /^(Write|Edit|MultiEdit|NotebookEdit)\(\/\/Users\//.test(r));
+      expect(users.length).toBeGreaterThan(0);
+      for (const r of users) expect(deny).toContain(r.replace('(//Users/', `(/${DATA}/Users/`));
+    }
+  });
+
+  posixOnly('/Volumes is denied to the file tools under its Data-volume firmlink too', () => {
+    const { deny } = buildRunSettings(homeInput('owner')).permissions;
+    for (const t of ['Read', 'Glob', 'Grep']) expect(deny).toContain(`${t}(/${DATA}/Volumes/**)`);
+    expect(readDenyCovers(deny, `${DATA}/Volumes/Ext/x`, literal)).toBe(true);
+    const ext = '/Volumes/Ext/ud';
+    const s = buildRunSettings({ ...input('owner'), paths: hirePaths(ext, 'h1'), userData: ext });
+    for (const p of [`${ext}/crew/h2`, `${ext}/bodhilander.db`]) expect(readDenyCovers(s.permissions.deny, `${DATA}${p}`, literal)).toBe(true);
+    expect(writeDenyCovers(s.permissions.deny, `${DATA}${ext}/crew/h2`, literal)).toBe(true);
+  });
+
   posixOnly('a hire folder under /Users with no listing is refused, so the levels are never skipped', () => {
     expect(() => buildRunSettings(homeInput('owner', { listDir: undefined }))).toThrow('listing');
+  });
+
+  posixOnly('a level whose listing fails or lacks the next step is refused, not left open', () => {
+    for (const level of ['/Users', '/Users/b', '/Users/b/Library', UD, `${UD}/crew`]) {
+      const next = path.relative(level, homePaths.root).split('/')[0];
+      const names = new RegExp(`listing of ${level} does not hold ${next}\\b`);
+      const missing = (d: string) => (d === level ? [] : tree[d] ?? []);
+      expect(() => buildRunSettings(homeInput('owner', { listDir: missing }))).toThrow(names);
+      const without = (d: string) => (d === level ? tree[d].filter((e) => e !== next) : tree[d] ?? []);
+      expect(() => buildRunSettings(homeInput('owner', { listDir: without }))).toThrow(names);
+    }
   });
 
   posixOnly('send_file is checked against the named denies, not the default /Users deny', () => {
@@ -155,11 +315,6 @@ describe('reads denied by default on macOS', () => {
 
 const CREW_TOOLS = ['note_read', 'note_write', 'skill_propose', 'send', 'send_file', 'web_fetch'].map((t) => `mcp__crew_tools__${t}`);
 const SKILL_READS = (skills: string) => ['Read', 'Glob', 'Grep'].flatMap((t) => [`${t}(/${skills})`, `${t}(/${skills}/**)`]);
-const readDenyCovers = (deny: string[], p: string) =>
-  deny.some((r) => {
-    const m = /^(?:Read|Glob|Grep)\(\/(\/.*?)(?:\/\*\*)?\)$/.exec(r);
-    return !!m && isUnder(p, m[1]);
-  });
 
 describe('what a run may do without a card', () => {
   test('the self-checked Crew tools and reads of skills/ are allowed, and nothing else', () => {
@@ -178,7 +333,11 @@ describe('what a run may do without a card', () => {
     for (const scope of ['owner', 'circle'] as const) {
       const ud = '/Users/b/Library/Application Support/bodhilander';
       const hp = hirePaths(ud, 'h1');
-      const listDir = (d: string) => (d === `${ud}/crew` ? ['h1', 'h2'] : d === hp.root ? ['owner', 'skills', 'run'] : ['b', 'Library', 'Application Support', 'bodhilander', 'other']);
+      const tree: Record<string, string[]> = {
+        '/Users': ['b', 'other'], '/Users/b': ['Library', 'other'], '/Users/b/Library': ['Application Support', 'other'],
+        '/Users/b/Library/Application Support': ['bodhilander', 'other'], [ud]: ['crew', 'other'], [`${ud}/crew`]: ['h1', 'h2'],
+      };
+      const listDir = (d: string) => tree[d];
       const s = buildRunSettings({ ...input(scope), paths: hp, userData: ud, userDataEntries: ['crew', 'bodhilander.db'], listDir });
       expect(readDenyCovers(s.permissions.deny, hp.run)).toBe(true);
       expect(readDenyCovers(s.permissions.deny, hp.skills)).toBe(false);
