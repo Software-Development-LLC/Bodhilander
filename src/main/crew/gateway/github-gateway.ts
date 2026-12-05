@@ -17,7 +17,7 @@ import { tokenMatches } from '../run/sockets';
 import { clonesTainted, isTainted, markTainted, wrapUntrusted } from '../taint';
 import { argumentRepo, CREW_ORG, defaultRepo, endpointRepo, flagName, flagValues, inScope, positionals, REPO_FLAGS, scopeOf, targetsOf, type RepoScope } from './argv';
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
-import { authorCheck, listHasNoBot, restHasNoBot } from './read-authors';
+import { authorCheck, listIsClean, restHasNoBot } from './read-authors';
 import { planWrite } from './write-plan';
 
 export const TOKEN_REUSE_MS = 5 * 60_000;
@@ -83,7 +83,7 @@ function planApi(rest: string[], scope: RepoScope): GhPlan {
 
 /** What a run's `gh` argv may do. Repos are lowercase owner/name. */
 const GROUPED_SHORT = /^-[^-].+/;
-const SEARCH_SCOPE = /(^|\s)-?(repo|org|user|owner):/i;
+const SEARCH_SCOPE = /(^|[^\w-])-?(repo|org|user|owner):/i;
 
 function repoViewPlan(argv: string[], rest: string[], scope: RepoScope, named: string | null): GhPlan {
   if (named !== null) return { kind: 'refused', why: 'gh repo view names its repo as an argument, not with -R.' };
@@ -373,7 +373,7 @@ export class GithubGateway {
     const outs = await Promise.all(calls.map((c) => this.runGh(c, token).catch(failed)));
     const broke = outs.find((o) => o.code !== 0);
     if (broke) log.warn(`[Crew] could not check who wrote a read of ${repos.join(', ')}, so it taints`, { code: broke.code, stderr: broke.stderr.slice(0, 200) });
-    if (check.kind === 'list') return outs[0].code === 0 && listHasNoBot(outs[0].stdout);
+    if (check.kind === 'list') return outs[0].code === 0 && listIsClean(outs[0].stdout, repos, check);
     return outs.every((o) => o.code === 0 && restHasNoBot(o.stdout));
   }
 
