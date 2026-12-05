@@ -19,8 +19,8 @@ export const ROUTINES_TOOL: McpTool = {
   name: 'routines',
   description:
     'Set up, list and stop your own recurring work. Use it whenever your owner asks for something done on a schedule or repeatedly ("triage every weekday at 7am", "post the board summary each Monday"): you schedule it yourself, so never send them to an admin. ' +
-    "add: cron (five fields, at most once an hour), task (what to do each time, readable on its own), tz (IANA zone; your owner's by default). Each run's reply goes to your owner's chat. " +
-    'list: your routines with their ids and next runs. stop: id. Only a conversation your owner started can add or stop one.',
+    "add: cron (five fields, at most once an hour), task (what to do each time, readable on its own), tz (IANA zone; your owner's by default). Each run's final answer is sent to your owner as a message headed by the routine. " +
+    'list: your routines with their ids and next runs. stop: id. Only a conversation your owner started can add or stop one, or list them.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -47,6 +47,7 @@ export interface RoutineToolJob {
 }
 
 export const OWNER_ONLY = 'Only a conversation your owner started can add or stop a routine. Your owner can ask you for it directly.';
+export const LIST_OWNER_ONLY = "Only a conversation with your owner can list your routines.";
 export const TAINTED = 'This conversation read untrusted content, so it cannot add or stop a routine. Your owner can ask for it again in a new conversation.';
 
 interface Routine {
@@ -110,9 +111,9 @@ function listLine(r: Routine, now: Date): string {
 
 /** Why this run may not add or stop a routine, or null when it may. */
 function changeRefusal(db: Database.Database, job: RoutineToolJob, tainted: boolean): string | null {
-  const row = db.prepare(`SELECT kind, requested_by FROM crew_job WHERE id = ?`).get(job.id) as { kind: string; requested_by: string } | undefined;
+  const row = db.prepare(`SELECT kind, requested_by, from_hire_id FROM crew_job WHERE id = ?`).get(job.id) as { kind: string; requested_by: string; from_hire_id: string | null } | undefined;
   const owner = ownerPersonId(db, job.hireId);
-  if (job.scope !== 'owner' || row?.kind !== 'message' || !owner || row.requested_by !== owner) return OWNER_ONLY;
+  if (job.scope !== 'owner' || row?.kind !== 'message' || row.from_hire_id !== null || !owner || row.requested_by !== owner) return OWNER_ONLY;
   return tainted ? TAINTED : null;
 }
 
@@ -164,12 +165,12 @@ export function routinesTool(deps: RoutineToolDeps, job: RoutineToolJob, tainted
     const next = nextRun(fields.cron, fields.timezone, now);
     const when = next ? ` Next run ${runLabel(next, fields.timezone, now)} (${fields.timezone}).` : '';
     const named = result.routineId ? ` ${result.routineId}` : '';
-    return textResult(`Routine${named} added: "${shortTask(fields.prompt)}".${when} Each run's reply goes to your owner's chat, and it shows in Bodhilander's Routines panel.`);
+    return textResult(`Routine${named} added: "${shortTask(fields.prompt)}".${when} Each run's final answer is sent to your owner, headed by the routine, and it shows in Bodhilander's Routines panel.`);
   };
 
   return async (args) => {
     const action = args.action;
-    if (action === 'list') return list();
+    if (action === 'list') return job.scope === 'owner' ? list() : textResult(LIST_OWNER_ONLY, true);
     if (action !== 'add' && action !== 'stop') return textResult('action must be add, list or stop.', true);
     const refusal = changeRefusal(db, job, tainted());
     if (refusal) {

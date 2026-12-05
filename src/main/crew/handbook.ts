@@ -175,6 +175,7 @@ export function generateHandbook(input: HandbookInput): string {
     '## Recurring work',
     '',
     '- When asked for recurring or scheduled work ("triage every weekday at 7am"), set it up yourself with the `routines` tool: `add`, `list`, `stop`. Then say when it next runs.',
+    "- Each run of a routine sends its final answer to your owner as a message headed by the routine, so write that answer for them.",
     "- Never send your owner to an admin for it, and never use your session's own scheduler, cron or cloud agents: they end with this run.",
     '',
     '## Approvals',

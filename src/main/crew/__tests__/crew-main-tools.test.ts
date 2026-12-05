@@ -26,8 +26,16 @@ mock.module('../../repositories/accounts', () => ({ getAllAccounts: () => [{ id:
 mock.module('../../run-engine/machine-config', () => ({ claudePath: () => 'claude', ghPath: () => 'gh' }));
 
 const sentFiles: { jobId: string; name: string }[] = [];
+const edits: Record<string, unknown>[] = [];
+const MADE_ROUTINE = '99999999-9999-4999-8999-999999999999';
 const hub = Object.assign(new EventEmitter(), {
-  canStart: () => true, sendReply: () => true, sendUsage: () => true, sendEdit: () => 'e', sendAudit: () => 'a',
+  canStart: () => true, sendReply: () => true, sendUsage: () => true, sendAudit: () => 'a',
+  getStatus: () => 'online',
+  sendEdit: (edit: Record<string, unknown>) => {
+    edits.push(edit);
+    setTimeout(() => hub.emit('edit-result', { type: 'edit_result', id: edit.id, result: 'applied', objectId: MADE_ROUTINE }), 0);
+    return String(edit.id);
+  },
   sendFile: async (jobId: string, file: { name: string }) => (sentFiles.push({ jobId, name: file.name }), { state: 'ack' }),
 });
 mock.module('../hub-service', () => ({
@@ -95,6 +103,27 @@ describe('Crew tools as the main process builds them', () => {
       markTainted(db, HIRE, 'thread-1', 'message');
       const held = await server.call('web_fetch', { url: 'https://example.com/' });
       expect(held.content[0].text).toBe('This run has read untrusted content, so it can only fetch from docs.github.com.');
+    } finally {
+      stopCrew();
+      if (real) Object.defineProperty(process, 'platform', real);
+    }
+  });
+
+  test("routines add reaches the Hub through the Routines panel's edit, and names the routine the Hub made", async () => {
+    raw.query(`INSERT OR REPLACE INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(HIRE, JSON.stringify({ ownerId: 'owner-1', ownerTimezone: 'America/Chicago' }));
+    raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text) VALUES ('job-2', ?, 1, 'owner', 'owner-1', 'hi')`).run(HIRE);
+    const real = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    startCrew();
+    try {
+      const job = { id: 'job-2', hireId: HIRE, scope: 'owner' as const };
+      await crewPrepareDeps({} as never).services(job as never, 'thread-2', 'run-2');
+      const added = await (tools as ToolsFactory)(job, 'thread-2').call('routines', { action: 'add', cron: '0 7 * * 1-5', task: 'Triage the board.' });
+      expect(edits).toEqual([
+        { id: expect.any(String), op: 'create', kind: 'routine', hireId: HIRE, fields: { cron: '0 7 * * 1-5', timezone: 'America/Chicago', prompt: 'Triage the board.' } },
+      ]);
+      expect(added.isError).toBeUndefined();
+      expect(added.content[0].text).toStartWith(`Routine ${MADE_ROUTINE} added: "Triage the board.".`);
     } finally {
       stopCrew();
       if (real) Object.defineProperty(process, 'platform', real);

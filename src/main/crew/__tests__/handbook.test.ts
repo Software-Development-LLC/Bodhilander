@@ -119,6 +119,7 @@ describe('the handbook', () => {
     const section = md.slice(md.indexOf('## Recurring work'));
     expect(section).toContain('`routines` tool');
     expect(section).toContain('every weekday at 7am');
+    expect(section).toContain('sends its final answer to your owner as a message headed by the routine');
     expect(section).toContain('Never send your owner to an admin');
     expect(section).toContain("your session's own scheduler, cron or cloud agents");
   });
