@@ -54,7 +54,10 @@ export interface RunSettings {
   };
 }
 
-/** The hosts a build's installs and fetches need; chat runs reach none. The owner's approval of the build is the trust boundary for what they return. */
+/**
+ * The hosts a build's installs and fetches need; chat runs reach none. What they return skips the gateway's
+ * taint checks on purpose: the owner's approval of the build is the trust boundary, so a build stays untainted.
+ */
 export const BUILD_NETWORK_ALLOWLIST: readonly string[] = [
   'registry.npmjs.org', 'registry.yarnpkg.com', 'pypi.org', 'files.pythonhosted.org', 'proxy.golang.org', 'sum.golang.org', 'api.nuget.org', 'github.com', 'codeload.github.com',
 ];

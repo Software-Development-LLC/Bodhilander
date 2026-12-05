@@ -500,6 +500,37 @@ describe('spawnRun', () => {
 });
 
 describe('build runs', () => {
+  test('a build parked on a card stays a build: no report, its session kept, and the decision resumes it on its own thread', async () => {
+    const t = setup({ maxRuns: 1 });
+    t.job(1, HIRE, 'build');
+    await t.loop.tick();
+    expect(t.loop.park(uuid(1))).toBe(true);
+    t.children[0].finish('waiting on a card', 'sess-b');
+    expect(t.builds).toEqual([]);
+    expect(t.state(1).state).toBe('parked');
+    expect(t.lastRun().outcome).toBe('parked');
+    expect(t.raw.query(`SELECT session_id FROM crew_thread WHERE thread_key = ?`).get(`build:${uuid(1)}`)).toEqual({ session_id: 'sess-b' });
+    t.job(2, HIRE, 'message');
+    t.raw.run(`UPDATE crew_job SET state = 'queued', text = 'approved' WHERE id = ?`, [uuid(1)]);
+    await t.loop.tick();
+    expect(t.children).toHaveLength(3);
+    expect(t.raw.query(`SELECT thread_key FROM crew_run WHERE job_id = ? ORDER BY rowid DESC LIMIT 1`).get(uuid(1))).toEqual({ thread_key: `build:${uuid(1)}` });
+    (t.children.find((c) => c.input === 'approved') as FakeChild).finish('https://github.com/o/r/pull/9 open');
+    expect(t.builds).toEqual([[uuid(1), 'done', 'https://github.com/o/r/pull/9 open']]);
+  });
+
+  test('a decision that lands before the parked run exits is not undone by the park', async () => {
+    const t = setup();
+    t.job(1, HIRE, 'build');
+    await t.loop.tick();
+    t.loop.park(uuid(1));
+    t.raw.run(`UPDATE crew_job SET state = 'queued', text = 'approved' WHERE id = ?`, [uuid(1)]);
+    t.children[0].exit();
+    expect(t.state(1).state).toBe('queued');
+    await t.loop.tick();
+    expect(t.children).toHaveLength(2);
+  });
+
   test('a build runs beside a chat of the same hire, on its own thread, and a chat interrupt leaves it going', async () => {
     const t = setup({ maxRuns: 1 });
     t.job(1, HIRE, 'build');

@@ -435,6 +435,10 @@ export class RunLoop {
   /** A build is never retried, but its account is held and its usage reported exactly as a chat's. */
   private settleBuild(run: Active, result: Record<string, unknown> | null, text: string): void {
     const prepared = run.prepared;
+    if (run.parked) {
+      if (result && prepared) this.keepSession(run, result);
+      return this.finishAs(run, 'parked', { park: true });
+    }
     const ok = !!result && result.is_error !== true && !!prepared;
     let state: BuildEnd = 'failed';
     if (ok && !run.interrupted) state = 'done';
@@ -534,7 +538,7 @@ export class RunLoop {
       const back = run.attemptReturned ? 0 : 1;
       db.prepare(`UPDATE crew_job SET state = 'queued', attempts = MAX(attempts - ?, 0), updated_at = CURRENT_TIMESTAMP WHERE ${live}`).run(back, run.job.id);
     } else if (how.park) {
-      db.prepare(`UPDATE crew_job SET state = 'parked', updated_at = CURRENT_TIMESTAMP WHERE ${live}`).run(run.job.id);
+      db.prepare(`UPDATE crew_job SET state = 'parked', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND state = 'running'`).run(run.job.id);
     } else {
       let state = outcome === 'done' ? 'done' : 'dead';
       if (how.retry) state = 'queued';

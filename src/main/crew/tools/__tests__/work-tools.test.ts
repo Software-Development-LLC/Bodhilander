@@ -16,13 +16,14 @@ function setup(o: { features?: readonly HubFeature[]; access?: RoleGithubAccess;
   const hireId = o.hireId ?? HIRE;
   raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, ?, 1, ?, ?, 'hi')`).run(uuid(1), hireId, o.kind ?? 'message', o.scope ?? 'owner', PERSON);
   const cards: Record<string, unknown>[] = [];
+  const atRaise: unknown[] = [];
   const sends: Record<string, unknown>[] = [];
   const logs: unknown[] = [];
   let ids = 0;
   const tools = crewTools(
     {
       db,
-      raiseCard: (_j, raise) => (cards.push(raise as unknown as Record<string, unknown>), o.raises ?? true),
+      raiseCard: (_j, raise) => (atRaise.push(raw.query(`SELECT id FROM crew_build`).all()), cards.push(raise as unknown as Record<string, unknown>), o.raises ?? true),
       sendMessage: (_j, send) => (sends.push(send as unknown as Record<string, unknown>), true),
       writeNote: () => true,
       newId: () => uuid(50 + ++ids),
@@ -38,7 +39,7 @@ function setup(o: { features?: readonly HubFeature[]; access?: RoleGithubAccess;
     const r = await tools.call(name, args);
     return { text: r.content[0].text, error: r.isError === true };
   };
-  return { raw, db, cards, sends, logs, call };
+  return { raw, db, cards, sends, logs, call, atRaise };
 }
 
 describe('tools that need a newer Hub', () => {
@@ -127,6 +128,17 @@ describe('read_check_log', () => {
 
 describe('start_build', () => {
   const ok = { repo: 'app', issue: 12, why: 'the owner asked' };
+
+  test('the build row exists before its card is raised, and a card that could not be raised takes it away', async () => {
+    const t = setup();
+    await t.call('start_build', ok);
+    expect(t.atRaise).toEqual([[{ id: uuid(51) }]]);
+    const refused = setup({ raises: false });
+    expect(await refused.call('start_build', ok)).toEqual({ text: 'The build could not be queued.', error: true });
+    expect(refused.atRaise).toEqual([[{ id: uuid(51) }]]);
+    expect(refused.raw.query(`SELECT COUNT(*) AS n FROM crew_build`).get()).toEqual({ n: 0 });
+    expect(refused.raw.query(`SELECT COUNT(*) AS n FROM crew_card`).get()).toEqual({ n: 0 });
+  });
 
   test('raises a build card and records the build, waiting on the owner', async () => {
     const t = setup();

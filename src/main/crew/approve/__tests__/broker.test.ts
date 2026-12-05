@@ -231,6 +231,26 @@ describe('approve broker', () => {
   });
 });
 
+describe('a build parked on a permission card', () => {
+  test('resumes as itself with the decision as its next turn, never as a chat card job', async () => {
+    for (const exited of [true, false]) {
+      const t = setup();
+      t.raw.query(`UPDATE crew_job SET kind = 'build' WHERE id = ?`).run(RUN.jobId);
+      const answer = t.broker.ask({ ...RUN, threadKey: `build:${RUN.jobId}` }, ASK);
+      t.timers[0]();
+      await answer;
+      if (exited) t.raw.query(`UPDATE crew_job SET state = 'parked' WHERE id = ?`).run(RUN.jobId);
+      expect(t.broker.decide(t.decision(uuid(101), 'approved'))).toBe('job');
+      const resumed = t.raw.query(`SELECT kind, state, text FROM crew_job WHERE id = ?`).get(RUN.jobId) as Record<string, string>;
+      expect([exited, resumed.kind, resumed.state]).toEqual([exited, 'build', 'queued']);
+      expect(resumed.text).toContain('approved');
+      expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_job`).get()).toEqual({ n: 1 });
+      expect(t.raw.query(`SELECT state, decision FROM crew_card WHERE raise_id = ?`).get(uuid(101))).toEqual({ state: 'decided', decision: 'approved' });
+      expect(t.broker.decide(t.decision(uuid(101), 'denied', uuid(202)))).toBeNull();
+    }
+  });
+});
+
 describe('decisions on grant, needs_you and build cards', () => {
   const card = (t: ReturnType<typeof setup>, raiseId: string, kind: string, label: string) =>
     t.raw.query(`INSERT INTO crew_card (raise_id, job_id, hire_id, thread_key, scope, requested_by, kind, tool, state) VALUES (?, ?, ?, 'chat:owner', 'owner', ?, ?, ?, 'parked')`)
@@ -282,6 +302,16 @@ describe('decisions on grant, needs_you and build cards', () => {
     t.broker.decide(t.decision(uuid(11), 'denied', uuid(202)));
     expect(t.raw.query(`SELECT state FROM crew_build WHERE id = ?`).get(uuid(11))).toEqual({ state: 'stopped' });
     expect(job(t, uuid(202))?.text).toBe('The owner declined the build of acme/app#5.');
+  });
+
+  test('a decision on a build no longer waiting changes nothing and is audited', () => {
+    const t = setup();
+    t.raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, why, requested_by, state) VALUES (?, ?, 'acme/app', 4, 'w', ?, 'stopped')`).run(uuid(13), HIRE, PERSON);
+    card(t, uuid(13), 'build', 'acme/app#4');
+    expect(t.broker.decide(t.decision(uuid(13), 'approved', uuid(203)))).toBeNull();
+    expect(job(t, uuid(13))).toBeNull();
+    expect(job(t, uuid(203))).toBeNull();
+    expect(t.raw.query(`SELECT detail FROM crew_audit WHERE event = 'build-decision-ignored'`).all()).toEqual([{ detail: JSON.stringify({ raiseId: uuid(13), decision: 'approved' }) }]);
   });
 
   test('a build card the Hub refuses stops its build, and one already running is left alone', () => {

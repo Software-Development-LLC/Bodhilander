@@ -205,7 +205,7 @@ export class ApproveBroker {
       writeAudit(db, frame.hireId, 'card-decision-ignored', { raiseId: frame.raiseId, known: !!card });
       return null;
     }
-    const job = db.prepare(`SELECT state FROM crew_job WHERE id = ?`).get(card.job_id) as { state: string } | undefined;
+    const job = db.prepare(`SELECT state, kind FROM crew_job WHERE id = ?`).get(card.job_id) as { state: string; kind: string } | undefined;
     if (job?.state === 'dropped') {
       writeAudit(db, frame.hireId, 'card-decision-fenced', { raiseId: frame.raiseId, jobId: card.job_id });
       return null;
@@ -217,12 +217,25 @@ export class ApproveBroker {
       waiter.settle(frame.decision === 'approved' ? { behavior: 'allow', updatedInput: waiter.input } : { behavior: 'deny', message: DENIED_MESSAGE });
       return 'answered';
     }
+    if (job?.kind === 'build') return this.resumeBuild(card, frame);
     db.transaction(() => {
       db.prepare(`UPDATE crew_card SET state = 'decided', decision = ?, decision_job_id = ? WHERE raise_id = ?`).run(frame.decision, frame.id, card.raise_id);
       db.prepare(
         `INSERT OR IGNORE INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, sender, text) VALUES (?, ?, 'card', ?, ?, ?, ?, ?)`,
       ).run(frame.id, card.hire_id, frame.epoch, card.scope, card.requested_by, frame.decidedBy, decisionText(card.tool, frame.decision));
       db.prepare(`UPDATE crew_job SET state = 'done', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND state IN ('parked', 'running')`).run(card.job_id);
+    })();
+    return 'job';
+  }
+
+  /** A parked build resumes as itself, in a build slot on its own thread, with the decision as its next turn. */
+  private resumeBuild(card: CardRow, frame: CardDecisionFrame): 'job' {
+    const db = this.deps.db;
+    db.transaction(() => {
+      db.prepare(`UPDATE crew_card SET state = 'decided', decision = ? WHERE raise_id = ?`).run(frame.decision, card.raise_id);
+      db.prepare(`UPDATE crew_job SET state = 'queued', text = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND state IN ('parked', 'running')`).run(
+        decisionText(card.tool, frame.decision), card.job_id,
+      );
     })();
     return 'job';
   }
@@ -237,7 +250,10 @@ export class ApproveBroker {
         const build = db.prepare(`SELECT repo, issue, why, requested_by FROM crew_build WHERE id = ? AND state = 'queued' AND job_id IS NULL`).get(card.raise_id) as
           | { repo: string; issue: number; why: string; requested_by: string }
           | undefined;
-        if (!build) return null;
+        if (!build) {
+          writeAudit(db, card.hire_id, 'build-decision-ignored', { raiseId: card.raise_id, decision: frame.decision });
+          return null;
+        }
         if (frame.decision === 'approved') {
           db.prepare(`INSERT OR IGNORE INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, sender, text) VALUES (?, ?, 'build', ?, 'owner', ?, ?, ?)`).run(
             card.raise_id, card.hire_id, frame.epoch, build.requested_by, frame.decidedBy, buildInput(build.repo, build.issue, build.why),

@@ -142,14 +142,21 @@ export function workTools(deps: WorkDeps, job: WorkJob, threadKey: string, newId
   const row = () => deps.db.prepare(`SELECT kind, requested_by FROM crew_job WHERE id = ?`).get(job.id) as JobRow | undefined;
 
   /** A card whose decision comes back to this thread as a new turn; the raising run carries on meanwhile. */
-  const raise = (kind: 'grant' | 'needs_you' | 'build' | 'deploy', payload: CardRaiseFrame['payload'], label: string): string | null => {
+  /** `record` writes what the card stands for in the same transaction as the card, and is undone with it. */
+  const raise = (kind: 'grant' | 'needs_you' | 'build' | 'deploy', payload: CardRaiseFrame['payload'], label: string, record?: Record<'add' | 'drop', (id: string) => void>): string | null => {
     const id = newId();
     const card: Unstamped<CardRaiseFrame> = { id, kind, tainted: tainted(), payload, ...inbound() };
-    deps.db
-      .prepare(`INSERT INTO crew_card (raise_id, job_id, hire_id, thread_key, scope, requested_by, kind, tool, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'parked')`)
-      .run(id, job.id, job.hireId, threadKey, job.scope, row()?.requested_by ?? '', kind, label);
+    deps.db.transaction(() => {
+      deps.db
+        .prepare(`INSERT INTO crew_card (raise_id, job_id, hire_id, thread_key, scope, requested_by, kind, tool, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'parked')`)
+        .run(id, job.id, job.hireId, threadKey, job.scope, row()?.requested_by ?? '', kind, label);
+      record?.add(id);
+    })();
     if (deps.raiseCard(job.id, card)) return id;
-    deps.db.prepare(`DELETE FROM crew_card WHERE raise_id = ?`).run(id);
+    deps.db.transaction(() => {
+      record?.drop(id);
+      deps.db.prepare(`DELETE FROM crew_card WHERE raise_id = ?`).run(id);
+    })();
     return null;
   };
 
@@ -254,11 +261,14 @@ export function workTools(deps: WorkDeps, job: WorkJob, threadKey: string, newId
     if (open('repo = ? AND issue = ?', repo, issue) > 0) return textResult(`A build of ${repo}#${issue} is already waiting or running.`, true);
     if (open('hire_id = ?', job.hireId) > 0) return textResult('You already have a build waiting or running. One at a time.', true);
     if (open('job_id IS NOT NULL') >= (deps.maxBuildRuns ?? MAX_BUILD_RUNS)) return textResult('This machine is already running a build. Try again when it ends.', true);
-    const id = raise('build', { repo, issue: issue as number, why }, `${repo}#${issue}`);
+    const id = raise('build', { repo, issue: issue as number, why }, `${repo}#${issue}`, {
+      add: (raised) =>
+        deps.db
+          .prepare(`INSERT INTO crew_build (id, hire_id, repo, issue, why, parent_job, parent_thread, parent_inbound, requested_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          .run(raised, job.hireId, repo, issue, why, job.id, threadKey, inbound().inboundId ?? null, caller?.requested_by ?? ''),
+      drop: (raised) => deps.db.prepare(`DELETE FROM crew_build WHERE id = ?`).run(raised),
+    });
     if (!id) return textResult('The build could not be queued.', true);
-    deps.db
-      .prepare(`INSERT INTO crew_build (id, hire_id, repo, issue, why, parent_job, parent_thread, parent_inbound, requested_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, job.hireId, repo, issue, why, job.id, threadKey, inbound().inboundId ?? null, caller?.requested_by ?? '');
     return textResult(`Asked the owner to build ${repo}#${issue}. If they approve, it runs on its own and the report comes back here.`);
   };
 
