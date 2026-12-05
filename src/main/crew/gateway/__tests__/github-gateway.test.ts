@@ -113,13 +113,15 @@ function setup(answer: 'token' | 'none' = 'token', repos: string[] = REPOS, gran
   let clock = 1_000;
   let ids = 0;
   const requests: [string, string, string, string[], string, boolean][] = [];
+  const extras: unknown[] = [];
   const ran: [string[], Record<string, string>][] = [];
   const shipped: [string, Record<string, unknown>, string][] = [];
   const meta = new Map<string, { code: number; stdout: string; stderr: string }>();
   const gw: GithubGateway = new GithubGateway({
     db,
-    requestToken: (jobId, id, requestedBy, repos, access, tainted) => {
+    requestToken: (jobId, id, requestedBy, repos, access, tainted, extra) => {
       requests.push([jobId, id, requestedBy, repos, access, tainted]);
+      extras.push(extra);
       const n = requests.length;
       if (answer === 'token' && access === 'write' && tainted) queueMicrotask(() => gw.onRefused(id, 'tainted'));
       else if (answer === 'token') queueMicrotask(() => gw.onToken({ type: 'token', id, token: `tok-${n}`, expiresAt: 0, repos: grant(repos), ...(access === 'write' ? { access } : {}) }));
@@ -134,7 +136,7 @@ function setup(answer: 'token' | 'none' = 'token', repos: string[] = REPOS, gran
     pushOff,
   });
   const run = (requestedBy = PERSON): GatewayRun => ({ jobId: uuid(1), hireId: HIRE, threadKey: 'chat:owner', requestedBy, repos, token: 'a'.repeat(64) });
-  return { raw, db, gw, requests, ran, shipped, meta, run, advance: (ms: number) => (clock += ms) };
+  return { raw, db, gw, requests, extras, ran, shipped, meta, run, advance: (ms: number) => (clock += ms) };
 }
 
 function fakeGit(fetchCode = 0) {
@@ -383,6 +385,29 @@ describe('GithubGateway', () => {
   describe('writes', () => {
     const T = 'a'.repeat(64);
     const writer = (t: ReturnType<typeof setup>, over: Partial<GatewayRun> = {}): GatewayRun => ({ ...t.run(), access: 'write', ...over });
+
+    test('a build write asks for its token with the build id; a chat write does not', async () => {
+      const t = setup('token', ['acme/app']);
+      await t.gw.handle(writer(t, { buildId: uuid(9) }), { token: T, args: ['issue', 'comment', '5', '-b', 'hi', '-R', 'acme/app'] });
+      await t.gw.handle(writer(t, { jobId: uuid(2) }), { token: T, args: ['issue', 'comment', '5', '-b', 'hi', '-R', 'acme/app'] });
+      expect(t.extras).toEqual([{ buildId: uuid(9) }, undefined]);
+    });
+
+    test('the role settings reach the write plan', async () => {
+      const t = setup('token', ['acme/app']);
+      const refused = await t.gw.handle(writer(t), { token: T, args: ['pr', 'review', '5', '--approve', '-R', 'acme/app'] });
+      expect(refused.stderr).toContain('never merge, approve');
+      const ok = await t.gw.handle(writer(t, { roleWrites: { approvesPrs: true } }), { token: T, args: ['pr', 'review', '5', '--approve', '-R', 'acme/app'] });
+      expect(ok.code).toBe(0);
+    });
+
+    test('a logs token is asked for with logs set, and kept apart from read tokens', async () => {
+      const t = setup('token', ['acme/app']);
+      expect(await t.gw.logsToken(t.run(), 'acme/app')).toBe('tok-1');
+      expect(await t.gw.tokenFor(t.run(), ['acme/app'])).toBe('tok-2');
+      expect(await t.gw.logsToken(t.run(), 'acme/app')).toBe('tok-1');
+      expect(t.extras).toEqual([{ logs: true }, undefined]);
+    });
 
     test('a write role writes under a write token for the one repo, audited locally and to the Hub', async () => {
       const t = setup('token', ['acme/app']);

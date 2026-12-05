@@ -124,3 +124,37 @@ describe('planWrite products scope', () => {
     expect(why(['issue', 'create', '--title', 't', '--body', 'b'], OPEN)).toBe('Name the repo with -R.');
   });
 });
+
+describe('role writes', () => {
+  const roleWhy = (argv: string[], role: { approvesPrs?: boolean; deploys?: boolean }): string | null => {
+    const plan = planWrite(argv, ONE, role);
+    return plan.kind === 'refused' ? plan.why : null;
+  };
+
+  test('a role that approves PRs approves and requests changes, by CLI and by API', () => {
+    expect(roleWhy(['pr', 'review', '5', '--approve'], { approvesPrs: true })).toBeNull();
+    expect(roleWhy(['pr', 'review', '5', '-a'], { approvesPrs: true })).toBeNull();
+    expect(roleWhy(['pr', 'review', '5', '--request-changes', '-b', 'x'], { approvesPrs: true })).toBeNull();
+    expect(roleWhy(['api', 'repos/acme/app/pulls/5/reviews', '-f', 'event=APPROVE'], { approvesPrs: true })).toBeNull();
+  });
+
+  test('without it an approval is refused, and merge and delete stay refused for every role', () => {
+    expect(roleWhy(['pr', 'review', '5', '--approve'], {})).toBe(HARD_LINE);
+    expect(roleWhy(['api', 'repos/acme/app/pulls/5/reviews', '-f', 'event=APPROVE'], {})).toContain('never APPROVE');
+    const all = { approvesPrs: true, deploys: true };
+    expect(roleWhy(['pr', 'merge', '5'], all)).toBe(HARD_LINE);
+    expect(roleWhy(['pr', 'close', '5', '--delete-branch'], all)).toBe(HARD_LINE);
+    expect(roleWhy(['run', 'delete', '9'], all)).toBe(HARD_LINE);
+    expect(roleWhy(['api', '-X', 'PUT', 'repos/acme/app/pulls/5/merge'], all)).toBe(HARD_LINE);
+  });
+
+  test('a role that deploys runs workflows and reruns runs on its repos only', () => {
+    expect(roleWhy(['workflow', 'run', 'deploy.yml', '-R', 'acme/app'], { deploys: true })).toBeNull();
+    expect(roleWhy(['run', 'rerun', '42', '-R', 'acme/app'], { deploys: true })).toBeNull();
+    expect(roleWhy(['api', '-X', 'POST', 'repos/acme/app/actions/workflows/deploy.yml/dispatches', '-f', 'ref=main'], { deploys: true })).toBeNull();
+    expect(roleWhy(['api', '-X', 'POST', 'repos/acme/app/actions/runs/42/rerun-failed-jobs'], { deploys: true })).toBeNull();
+    expect(roleWhy(['workflow', 'run', 'deploy.yml', '-R', 'acme/other'], { deploys: true })).toContain('not one of');
+    expect(roleWhy(['workflow', 'run', 'deploy.yml', '-R', 'acme/app'], {})).toContain('not one of the GitHub writes');
+    expect(roleWhy(['run', 'rerun', '42', '-R', 'acme/app'], { approvesPrs: true })).toContain('not one of the GitHub writes');
+  });
+});

@@ -9,6 +9,12 @@ export type WritePlan =
   | { kind: 'refused'; why: string; command: string };
 
 export const HARD_LINE = 'Hires never merge, approve or delete, and never change repo settings. A person does that.';
+
+/** What the hire's role adds to the allowlist. Merge and delete stay refused for every role. */
+export interface RoleWrites {
+  approvesPrs?: boolean;
+  deploys?: boolean;
+}
 export const FILE_FLAG = "Give the text with --body or -f; the gateway can't read your files.";
 
 const WRITES: Record<string, readonly string[]> = {
@@ -31,6 +37,7 @@ const HARD: Record<string, readonly string[]> = {
 
 /** Flags gh answers by reading a local file, the local checkout, or a terminal: the gateway's, not the run's. */
 const LOCAL_FLAGS = ['--body-file', '-F', '--input', '--template', '-T', '--recover', '--editor', '-e', '--web', '-w', '--fill', '--fill-first', '--fill-verbose', '-f'];
+const DEPLOY_WRITES: Record<string, readonly string[]> = { workflow: ['run'], run: ['rerun'] };
 const HARD_FLAGS = ['--approve', '-a', '--delete-branch', '--delete-last', '--admin', '--auto'];
 
 const refuse = (why: string, command: string): WritePlan => ({ kind: 'refused', why, command });
@@ -45,10 +52,10 @@ function outsideText(args: string[]): string[] {
   });
 }
 
-function hardShape(group: string, sub: string, rest: string[]): boolean {
+function hardShape(group: string, sub: string, rest: string[], role: RoleWrites): boolean {
   const hard = HARD[group];
   if (hard && (hard.length === 0 || hard.includes(sub))) return true;
-  if (group === 'pr' && sub === 'review') return hasFlag(rest, ['--approve', '-a']);
+  if (group === 'pr' && sub === 'review') return !role.approvesPrs && hasFlag(rest, ['--approve', '-a']);
   if (group === 'pr' && sub === 'close' && hasFlag(rest, ['-d'])) return true;
   return hasFlag(rest, HARD_FLAGS.filter((f) => f !== '-a'));
 }
@@ -73,13 +80,14 @@ function prNumber(rest: string[]): number | undefined {
   return n === undefined ? undefined : Number(n);
 }
 
-function cliWrite(group: string, sub: string, rest: string[], scope: RepoScope): WritePlan {
+function cliWrite(group: string, sub: string, rest: string[], scope: RepoScope, role: RoleWrites): WritePlan {
   const command = `${group} ${sub}`;
-  if (hardShape(group, sub, rest)) return refuse(HARD_LINE, command);
-  if (!WRITES[group]?.includes(sub)) return refuse(`gh ${command} is not one of the GitHub writes a hire makes.`, command);
+  if (hardShape(group, sub, rest, role)) return refuse(HARD_LINE, command);
+  const allowed = WRITES[group]?.includes(sub) || (role.deploys === true && DEPLOY_WRITES[group]?.includes(sub));
+  if (!allowed) return refuse(`gh ${command} is not one of the GitHub writes a hire makes.`, command);
   if (outsideText(rest).some((a) => /:\/\/|github\.com/i.test(a))) return refuse('Name the issue or PR by number, not by URL.', command);
   if (hasFlag(rest, LOCAL_FLAGS)) return refuse(FILE_FLAG, command);
-  if (group === 'pr' && sub === 'review' && !hasFlag(rest, ['--comment', '-c', '--request-changes', '-r'])) return refuse('A hire reviews with --comment or --request-changes.', command);
+  if (group === 'pr' && sub === 'review' && !hasFlag(rest, ['--comment', '-c', '--request-changes', '-r', ...(role.approvesPrs ? ['--approve', '-a'] : [])])) return refuse(role.approvesPrs ? 'A review needs --approve, --comment or --request-changes.' : 'A hire reviews with --comment or --request-changes.', command);
   const target = repoOf(group, rest, scope, command);
   if ('kind' in target) return target;
   if (group === 'pr' && sub === 'create') {
@@ -96,9 +104,10 @@ const API_WRITES: Record<string, readonly RegExp[]> = {
 };
 const API_FIELD_FLAGS = new Set(['-f', '--raw-field', '-F', '--field']);
 const API_VALUE_FLAGS = new Set(['-H', '--header', '-q', '--jq', '-t', '--template', '-p', '--preview', '--cache', '-X', '--method', ...API_FIELD_FLAGS]);
+const DEPLOY_API: readonly RegExp[] = [/^actions\/workflows\/[\w.-]+\/dispatches$/, /^actions\/runs\/\d+\/rerun(?:-failed-jobs)?$/, /^actions\/jobs\/\d+\/rerun$/];
 const REVIEW_EVENTS = new Set(['COMMENT', 'REQUEST_CHANGES']);
 
-function apiWrite(rest: string[], scope: RepoScope): WritePlan {
+function apiWrite(rest: string[], scope: RepoScope, role: RoleWrites): WritePlan {
   const command = 'api';
   if (hasFlag(rest, ['--input', '--hostname'])) return refuse(FILE_FLAG, command);
   const fields = flagValues(rest, API_FIELD_FLAGS);
@@ -112,19 +121,21 @@ function apiWrite(rest: string[], scope: RepoScope): WritePlan {
   if (!repo) return refuse('gh api writes go under repos/<owner>/<repo>/ only.', command);
   if (!inScope(scope, repo)) return refuse(`${repo} is not one of this hire's repos.`, command);
   const tail = endpoints[0].replace(/^\/?repos\/[^/]+\/[^/]+\/?/, '');
-  if (!(API_WRITES[method] ?? []).some((re) => re.test(tail))) return refuse(method === 'DELETE' || method === 'PUT' ? HARD_LINE : `gh api ${method} ${tail || '/'} is not one of the GitHub writes a hire makes.`, command);
+  const deploy = role.deploys === true && method === 'POST' && DEPLOY_API.some((re) => re.test(tail));
+  if (!deploy && !(API_WRITES[method] ?? []).some((re) => re.test(tail))) return refuse(method === 'DELETE' || method === 'PUT' ? HARD_LINE : `gh api ${method} ${tail || '/'} is not one of the GitHub writes a hire makes.`, command);
   if (/^pulls\/\d+\/reviews$/.test(tail)) {
     const events = fields.filter((f) => f.startsWith('event=')).map((f) => f.slice(6).toUpperCase());
-    if (events.length !== 1 || !REVIEW_EVENTS.has(events[0])) return refuse('A hire reviews with event=COMMENT or event=REQUEST_CHANGES, never APPROVE.', command);
+    const ok = events.length === 1 && (REVIEW_EVENTS.has(events[0]) || (role.approvesPrs === true && events[0] === 'APPROVE'));
+    if (!ok) return refuse(role.approvesPrs ? 'A review takes one event: APPROVE, COMMENT or REQUEST_CHANGES.' : 'A hire reviews with event=COMMENT or event=REQUEST_CHANGES, never APPROVE.', command);
   }
   const pr = /^(?:pulls|issues)\/(\d+)/.exec(tail)?.[1];
   return { kind: 'write', args: ['api', ...rest], repo: repo.toLowerCase(), command: `api ${method} ${tail.replace(/\d+/g, 'N')}`, ...(pr ? { pr: Number(pr) } : {}) };
 }
 
 /** Plan an argv the read planner called a write. Every write names exactly one repo. */
-export function planWrite(argv: string[], scope: RepoScope): WritePlan {
+export function planWrite(argv: string[], scope: RepoScope, role: RoleWrites = {}): WritePlan {
   if (argv.some((a) => flagName(a) === '--hostname')) return refuse('gh reaches github.com only.', argv.slice(0, 2).join(' '));
   const [group = '', sub = '', ...rest] = argv;
-  if (group === 'api') return apiWrite(argv.slice(1), scope);
-  return cliWrite(group, sub, rest, scope);
+  if (group === 'api') return apiWrite(argv.slice(1), scope, role);
+  return cliWrite(group, sub, rest, scope, role);
 }
