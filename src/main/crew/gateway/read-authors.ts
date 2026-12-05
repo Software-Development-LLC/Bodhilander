@@ -1,71 +1,127 @@
 /** Whether a read of an org repo returned text written by a bot or quoted from elsewhere. */
-import { flagName, flagValues, positionals } from './argv';
+import { flagName, flagValues, ODD_ENDPOINT, positionals } from './argv';
 
 export type AuthorCheck =
   | { kind: 'clean' }
-  | { kind: 'taint' }
+  | { kind: 'taint'; why: string }
+  /** CI output, clean only when the run that made it is this repo's and no bot but the Crew App started it. */
+  | { kind: 'ci'; repo: string; run?: string; job?: string }
   /** Raw REST answers to scan for a bot author. */
   | { kind: 'rest'; calls: string[][] }
-  /** The same list or search again, answering each item's author as JSON. */
-  | { kind: 'list'; args: string[] };
+  /**
+   * The same list or search again, answering each item's repo and, unless `authors` is false, its author.
+   * `bots` says which bots' items may come back; `viaApp` that each item must be asked over REST who posted it.
+   */
+  | { kind: 'list'; args: string[]; authors: boolean; bots: BotsAllowed; viaApp: boolean };
 
-const OUTSIDE_TEXT = /^\/?repos\/[^/]+\/[^/]+\/(issues\/\d+\/timeline|dependabot\/alerts|code-scanning|secret-scanning|security-advisories)(?:[/?#]|$)/i;
-const CI_OUTPUT = /^\/?repos\/[^/]+\/[^/]+\/actions\/(jobs\/\d+(\/logs)?|runs\/\d+\/(attempts\/\d+\/)?(logs|jobs))(?:[?#]|$)/i;
+export type BotsAllowed = 'any' | 'templated' | 'none';
+
+/**
+ * The Crew GitHub App writes everything a hire writes, as `<slug>[bot]` over REST and `app/<slug>` in gh's JSON.
+ * This is the slug of app 5990827, which the Hub's `github.appId` mints tokens from; another app's writes taint.
+ */
+export const CREW_APP_SLUG = 'bodhi-crew';
+export const CREW_APP_LOGINS = new Set([`${CREW_APP_SLUG}[bot]`, `app/${CREW_APP_SLUG}`]);
+
+const REPO_PATH = String.raw`^\/?repos\/([^/?#]+\/[^/?#]+)\/`;
+const PATH_END = String.raw`\/?(?:[?#].*)?$`;
+const ISSUES = String.raw`issues(?:\/\d+(?:\/(?:comments|events))?|\/(?:comments|events)(?:\/\d+)?)?`;
+const PULLS = String.raw`pulls(?:\/\d+(?:\/(?:reviews(?:\/\d+(?:\/comments)?)?|comments|commits))?|\/comments(?:\/\d+)?)?`;
+const FILES = String.raw`contents(?:\/[^?#]*)?|commits(?:\/[^/?#]+)?|git\/[^?#]+|branches(?:\/[^?#]+)?|compare\/[^?#]+|releases(?:\/[^?#]+)?`;
+/** The only api paths whose answer can leave the thread clean, once no bot wrote it. */
+const ALLOWED_API = new RegExp(`${REPO_PATH}(?:${ISSUES}|${PULLS}|${FILES})${PATH_END}`, 'i');
+const CI_LOGS = new RegExp(`${REPO_PATH}actions\\/(?:runs\\/(\\d+)(?:\\/attempts\\/\\d+)?|jobs\\/(\\d+))\\/logs${PATH_END}`, 'i');
 /** Output-shaping flags dropped from a re-run, so it answers plain JSON; the boolean ones take no value. */
 const RESHAPE_FLAGS = new Set(['-q', '--jq', '-t', '--template', '--json', '-H', '--header', '-p', '--preview']);
 const RESHAPE_SWITCHES = new Set(['-i', '--include', '--silent', '--verbose']);
-const API_VALUE_FLAGS = new Set(['-H', '--header', '-p', '--preview', '--cache', '-X', '--method', '-q', '--jq', '-t', '--template']);
+const OUTPUT_FLAGS = new Set(['-q', '--jq', '-t', '--template', '--json']);
+const API_VALUE_FLAGS = new Set(['-H', '--header', '-p', '--preview', '--cache', '-X', '--method', '-q', '--jq', '-t', '--template', '-f', '--raw-field', '-F', '--field', '--input']);
 const LISTS = new Set(['issue list', 'pr list', 'search issues', 'search prs', 'search commits']);
-const CLEAN = new Set(['run list', 'run view', 'pr checks', 'release list', 'label list', 'repo view', 'search code']);
+const BOT_HARMLESS_LISTS = new Set(['issue list', 'pr list']);
+const POSTED_LISTS = new Set(['issue list', 'pr list', 'search issues', 'search prs']);
+const NO_TEXT_FIELDS = new Set(['number', 'state', 'url', 'author']);
+/** Dependabot builds its pr titles, branches and labels from a template, so only those of its fields may come back. */
+const TEMPLATED_FIELDS = new Set([...NO_TEXT_FIELDS, 'title', 'headRefName', 'labels']);
+const TEMPLATED_BOTS = new Set(['app/dependabot', 'dependabot[bot]']);
+const CLEAN = new Set(['run list', 'pr checks', 'release list', 'label list', 'repo view']);
+const JOB_FLAGS = new Set(['-j', '--job']);
 const NESTED_AUTHORS = /(^|,)\s*(comments|reviews|latestReviews|commits)\s*(,|$)/;
-const BOT_SIGNS = [/"type"\s*:\s*"Bot"/, /"login"\s*:\s*"[^"]*\[bot\]"/, /"is_bot"\s*:\s*true/, /"login"\s*:\s*"app\//];
+const ITEM_REPO = /^https:\/\/(?:github\.com|api\.github\.com\/repos)\/([^/]+\/[^/?#]+)\//i;
+const ITEM_NUMBER = /^https:\/\/(?:github\.com|api\.github\.com\/repos)\/([^/]+\/[^/?#]+)\/(?:issues|pulls?)\/(\d+)$/i;
+/** Each item is asked once over REST, so a longer list taints rather than fan out further. */
+export const MAX_POSTED_CHECKS = 30;
 
 const normalPath = (a: string): string => a.replace(/\/{2,}/g, '/');
+const REPO_NAME = /^[\w.-]+\/[\w.-]+$/;
 
-function withoutReshaping(args: string[]): string[] {
+/** Whether an api call's flags change what it prints, so its answer is not the raw JSON. */
+export const reshapes = (args: string[]): boolean => args.some((a) => RESHAPE_FLAGS.has(flagName(a)) || RESHAPE_SWITCHES.has(a));
+
+function withoutFlags(args: string[], valued: Set<string>, switches: Set<string> = new Set()): string[] {
   const out: string[] = [];
   let skipValue = false;
   for (const a of args) {
     const name = flagName(a);
     if (skipValue) skipValue = false;
-    else if (RESHAPE_FLAGS.has(name)) skipValue = name === a;
-    else if (!RESHAPE_SWITCHES.has(a)) out.push(a);
+    else if (valued.has(name)) skipValue = name === a;
+    else if (!switches.has(a)) out.push(a);
   }
   return out;
 }
 
+const apiEndpoint = (args: string[]): string => positionals(args.slice(1), API_VALUE_FLAGS).map(normalPath)[0] ?? '';
+
+const OUTSIDE_ENDPOINT: AuthorCheck = { kind: 'taint', why: 'outside-endpoint' };
+const UNCHECKED: AuthorCheck = { kind: 'taint', why: 'unchecked-read' };
+
 function apiCheck(args: string[]): AuthorCheck {
-  const endpoint = positionals(args.slice(1), API_VALUE_FLAGS).map(normalPath)[0] ?? '';
-  if (OUTSIDE_TEXT.test(endpoint)) return { kind: 'taint' };
-  if (CI_OUTPUT.test(endpoint)) return { kind: 'clean' };
-  return { kind: 'rest', calls: [withoutReshaping(args)] };
+  const endpoint = apiEndpoint(args);
+  if (ODD_ENDPOINT.test(endpoint)) return OUTSIDE_ENDPOINT;
+  const logs = CI_LOGS.exec(endpoint);
+  if (logs) return { kind: 'ci', repo: logs[1].toLowerCase(), run: logs[2], job: logs[3] };
+  if (!ALLOWED_API.test(endpoint)) return OUTSIDE_ENDPOINT;
+  return { kind: 'rest', calls: [withoutFlags(args, RESHAPE_FLAGS, RESHAPE_SWITCHES)] };
 }
 
 const JSON_FLAG = new Set(['--json']);
 
 function releaseCheck(rest: string[], repo: string): AuthorCheck {
   const [tag, ...more] = positionals(rest);
-  if (more.length > 0) return { kind: 'taint' };
+  if (more.length > 0) return UNCHECKED;
   return { kind: 'rest', calls: [['api', tag === undefined ? `repos/${repo}/releases/latest` : `repos/${repo}/releases/tags/${encodeURIComponent(tag)}`]] };
-}
-
-const DIGITS = /^\d+$/;
-const NAME = /^[\w.-]+$/;
-
-/** The number in `N`, `#N` or `owner/repo#N`, or null. */
-function selectorNumber(selector: string): string | null {
-  const hash = selector.indexOf('#');
-  const number = hash === -1 ? selector : selector.slice(hash + 1);
-  if (!DIGITS.test(number)) return null;
-  if (hash <= 0) return number;
-  const names = selector.slice(0, hash).split('/');
-  return names.length === 2 && names.every((n) => NAME.test(n)) ? number : null;
 }
 
 function itemNumber(rest: string[]): string | null {
   const [selector, ...more] = positionals(rest);
   if (selector === undefined || more.length > 0) return null;
-  return selectorNumber(selector);
+  const hash = selector.lastIndexOf('#');
+  const n = selector.slice(hash + 1);
+  if (!/^\d+$/.test(n)) return null;
+  return hash <= 0 || REPO_NAME.test(selector.slice(0, hash)) ? n : null;
+}
+
+/** The re-run is a second query, so an item that moves out of a `-L` window between the two is not seen. */
+function listCheck(args: string[], command: string, rest: string[]): AuthorCheck {
+  const asked = flagValues(rest, JSON_FLAG);
+  if (asked.some((f) => NESTED_AUTHORS.test(f))) return UNCHECKED;
+  const fields = asked.flatMap((f) => f.split(',')).map((f) => f.trim());
+  const text = fields.length === 0 || fields.some((f) => !NO_TEXT_FIELDS.has(f));
+  return { kind: 'list', args: [...withoutFlags(args, OUTPUT_FLAGS), '--json', 'author,url'], authors: true, bots: botsAllowed(command, fields, text), viaApp: text && POSTED_LISTS.has(command) };
+}
+
+/** With no `--json`, a list prints titles, so it is read as asking for text. */
+function botsAllowed(command: string, fields: string[], text: boolean): BotsAllowed {
+  if (BOT_HARMLESS_LISTS.has(command) && !text) return 'any';
+  if (command === 'pr list' && fields.every((f) => TEMPLATED_FIELDS.has(f))) return 'templated';
+  return 'none';
+}
+
+function runViewCheck(rest: string[], repo: string): AuthorCheck {
+  const [job, ...moreJobs] = flagValues(rest, JOB_FLAGS);
+  const [run, ...more] = positionals(rest);
+  if (moreJobs.length > 0 || more.length > 0) return UNCHECKED;
+  if (job !== undefined) return /^\d+$/.test(job) ? { kind: 'ci', repo: repo.toLowerCase(), job } : UNCHECKED;
+  return run !== undefined && /^\d+$/.test(run) ? { kind: 'ci', repo: repo.toLowerCase(), run } : UNCHECKED;
 }
 
 /** What must be checked before a read of `repo` can leave the thread clean. */
@@ -74,40 +130,156 @@ export function authorCheck(args: string[], repo: string | null): AuthorCheck {
   if (group === 'api') return apiCheck(args);
   const command = `${group} ${sub}`;
   if (CLEAN.has(command)) return { kind: 'clean' };
-  if (LISTS.has(command)) {
-    if (flagValues(rest, JSON_FLAG).some((f) => NESTED_AUTHORS.test(f))) return { kind: 'taint' };
-    return { kind: 'list', args: [...withoutReshaping(args), '--json', 'author'] };
-  }
-  if (repo === null) return { kind: 'taint' };
+  if (LISTS.has(command)) return listCheck(args, command, rest);
+  if (command === 'search code') return { kind: 'list', args: [...withoutFlags(args, OUTPUT_FLAGS), '--json', 'url'], authors: false, bots: 'any', viaApp: false };
+  if (repo === null) return UNCHECKED;
   if (command === 'release view') return releaseCheck(rest, repo);
+  if (command === 'run view') return runViewCheck(rest, repo);
   const n = itemNumber(rest);
-  if (n === null) return { kind: 'taint' };
+  if (n === null) return UNCHECKED;
   const issue = [['api', `repos/${repo}/issues/${n}`]];
   const comments = [['api', '--paginate', `repos/${repo}/issues/${n}/comments`]];
+  const commits = [['api', '--paginate', `repos/${repo}/pulls/${n}/commits`]];
   if (command === 'issue view') return { kind: 'rest', calls: [...issue, ...comments] };
-  if (command === 'pr diff') return { kind: 'rest', calls: issue };
-  if (command === 'pr view') return { kind: 'rest', calls: [...issue, ...comments, ['api', '--paginate', `repos/${repo}/pulls/${n}/comments`], ['api', '--paginate', `repos/${repo}/pulls/${n}/reviews`]] };
-  return { kind: 'taint' };
-}
-
-/** A REST answer that is JSON and names no bot as any author; anything else may hide one. */
-export function restHasNoBot(stdout: string): boolean {
-  const body = stdout.trim();
-  if (!body.startsWith('{') && !body.startsWith('[')) return false;
-  return !BOT_SIGNS.some((sign) => sign.test(body));
-}
-
-/** A `--json author` answer names a person as every item's author. */
-export function listHasNoBot(stdout: string): boolean {
-  try {
-    const items = JSON.parse(stdout) as unknown;
-    if (!Array.isArray(items)) return false;
-    return items.every((item) => {
-      const author = (item as { author?: unknown } | null)?.author as { login?: unknown; is_bot?: unknown; type?: unknown } | null | undefined;
-      if (!author || typeof author.login !== 'string') return false;
-      return author.is_bot !== true && author.type !== 'Bot' && !author.login.endsWith('[bot]') && !author.login.startsWith('app/');
-    });
-  } catch {
-    return false;
+  if (command === 'pr diff') return { kind: 'rest', calls: [...issue, ...commits] };
+  if (command === 'pr view') {
+    const withCommits = flagValues(rest, JSON_FLAG).some((f) => /(^|,)\s*commits\s*(,|$)/.test(f)) ? commits : [];
+    return { kind: 'rest', calls: [...issue, ...comments, ['api', '--paginate', `repos/${repo}/pulls/${n}/comments`], ['api', '--paginate', `repos/${repo}/pulls/${n}/reviews`], ...withCommits] };
   }
+  return UNCHECKED;
+}
+
+/** The index just past the object or array opening at `start`, or -1 if it never closes. */
+function valueEnd(text: string, start: number): number {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i += 1) {
+    const c = text[i];
+    if (escaped) escaped = false;
+    else if (inString) {
+      escaped = c === '\\';
+      inString = c !== '"';
+    } else if (c === '"') inString = true;
+    else if (c === '{' || c === '[') depth += 1;
+    else if (c === '}' || c === ']') depth -= 1;
+    if (depth === 0) return i + 1;
+  }
+  return -1;
+}
+
+const nextValue = (text: string, from: number): number => {
+  let i = from;
+  while (i < text.length && /\s/.test(text[i])) i += 1;
+  return i;
+};
+
+/** Each top-level JSON object or array in `text`, which `--paginate` prints back to back; null if anything else is there. */
+function jsonValues(text: string): unknown[] | null {
+  const out: unknown[] = [];
+  let i = nextValue(text, 0);
+  while (i < text.length) {
+    if (text[i] !== '{' && text[i] !== '[') return null;
+    const end = valueEnd(text, i);
+    if (end === -1) return null;
+    try {
+      out.push(JSON.parse(text.slice(i, end)));
+    } catch {
+      return null;
+    }
+    i = nextValue(text, end);
+  }
+  return out.length > 0 ? out : null;
+}
+
+/** An actor flagged as a bot that is not the Crew App. A bot with no login is never trusted. */
+function untrustedBot(actor: Record<string, unknown>): boolean {
+  const login = typeof actor.login === 'string' ? actor.login.toLowerCase() : null;
+  const bot = actor.type === 'Bot' || actor.is_bot === true || (login !== null && (login.endsWith('[bot]') || login.startsWith('app/')));
+  return bot && (login === null || !CREW_APP_LOGINS.has(login));
+}
+
+/** A person's text posted through another app, such as an issue tracker sync, is that app's text. */
+function viaOtherApp(o: Record<string, unknown>): boolean {
+  const app = o.performed_via_github_app as { slug?: unknown } | null | undefined;
+  return !!app && app.slug !== CREW_APP_SLUG;
+}
+
+function holdsBot(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(holdsBot);
+  if (value === null || typeof value !== 'object') return false;
+  const o = value as Record<string, unknown>;
+  return untrustedBot(o) || viaOtherApp(o) || Object.values(o).some(holdsBot);
+}
+
+/** Why a REST answer may hold outside text: not JSON, or a bot other than the Crew App wrote some of it. */
+export function restVerdict(stdout: string): 'unreadable' | 'bot' | null {
+  const values = jsonValues(stdout);
+  if (values === null) return 'unreadable';
+  return values.some(holdsBot) ? 'bot' : null;
+}
+
+/** A workflow run is clean only if this repo's own code ran and no outside bot started it. */
+export function ciRunVerdict(stdout: string, repo: string): string | null {
+  const values = jsonValues(stdout);
+  if (values?.length !== 1) return 'unreadable';
+  if (holdsBot(values[0])) return 'bot';
+  const head = (values[0] as { head_repository?: { full_name?: unknown } | null } | null)?.head_repository?.full_name;
+  return typeof head === 'string' && head.toLowerCase() === repo ? null : 'outside-run';
+}
+
+/** The run a job belongs to, from GitHub's answer for that job. */
+export function jobRunId(stdout: string): string | null {
+  try {
+    const id = (JSON.parse(stdout) as { run_id?: unknown }).run_id;
+    return typeof id === 'number' && Number.isInteger(id) ? String(id) : null;
+  } catch {
+    return null;
+  }
+}
+
+const itemRepo = (url: unknown): string | null => (typeof url === 'string' ? (ITEM_REPO.exec(url)?.[1].toLowerCase() ?? null) : null);
+
+const templatedBot = (author: unknown): boolean => {
+  const login = (author as { login?: unknown } | null)?.login;
+  return typeof login === 'string' && TEMPLATED_BOTS.has(login.toLowerCase());
+};
+
+type ListItem = { author?: unknown; url?: unknown } | null;
+
+/** Why a re-run list answer may hold outside text: an item from another repo, or one a bot wrote where that matters. */
+export function listVerdict(stdout: string, repos: readonly string[], check: { authors: boolean; bots: BotsAllowed }): string | null {
+  let items: unknown;
+  try {
+    items = JSON.parse(stdout);
+  } catch {
+    return 'unreadable';
+  }
+  if (!Array.isArray(items)) return 'unreadable';
+  const fields = items as ListItem[];
+  if (!fields.every((item) => repos.includes(itemRepo(item?.url) ?? ''))) return 'outside-item';
+  if (!check.authors || check.bots === 'any') return null;
+  const person = (author: unknown): boolean => !!author && typeof (author as { login?: unknown }).login === 'string' && !untrustedBot(author as Record<string, unknown>);
+  return fields.every((item) => person(item?.author) || (check.bots === 'templated' && templatedBot(item?.author))) ? null : 'bot';
+}
+
+/** The REST reads that say whether another app posted each item of a list `listVerdict` passed, or why they cannot be made. */
+export function postedCalls(stdout: string): string[][] | string {
+  const items = (JSON.parse(stdout) as ListItem[]).filter((item) => !templatedBot(item?.author));
+  if (items.length > MAX_POSTED_CHECKS) return 'too-many-items';
+  const calls: string[][] = [];
+  for (const item of items) {
+    const m = typeof item?.url === 'string' ? ITEM_NUMBER.exec(item.url) : null;
+    if (!m) return 'unchecked-item';
+    calls.push(['api', `repos/${m[1].toLowerCase()}/issues/${m[2]}`]);
+  }
+  return calls;
+}
+
+/** Why one item's REST answer may hold outside text: not one JSON object, or another app posted it. */
+export function postedVerdict(stdout: string): string | null {
+  const values = jsonValues(stdout);
+  const item = values?.length === 1 ? values[0] : null;
+  if (item === null || typeof item !== 'object' || Array.isArray(item)) return 'unreadable';
+  return viaOtherApp(item as Record<string, unknown>) ? 'via-app' : null;
 }

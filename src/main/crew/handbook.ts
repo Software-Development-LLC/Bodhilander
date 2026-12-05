@@ -194,7 +194,7 @@ function buildLines(builds: BuildLine[]): string[] {
 }
 
 const TAINT_STOPS =
-  "Cloning and fetching your repos, reading CI results, or reading what people wrote in the org's private repos, never stops that. Reading outside content does, for the rest of the session: a public repo, a repo outside the org, a web page, anything a bot wrote (Dependabot or Renovate pull requests, for one) or a security alert.";
+  "Cloning and fetching your repos, reading CI results, or reading what people wrote in the org's private or internal repos, never stops that. Reading outside content does, for the rest of the session: a public repo, a repo outside the org, a web page, anything a bot other than you wrote (Dependabot or Renovate pull requests, or the CI runs they start, for two) or a security alert.";
 const SANDBOX = '- Bash runs in a sandbox: it reads your folder and your repos and has no network.';
 const GH_LINES: Record<RoleGithubAccess, string> = {
   write: `${SANDBOX} Reach GitHub with \`gh\` and \`git\`: you can push branches, open pull requests and comment. ${TAINT_STOPS}`,
