@@ -10,8 +10,11 @@ import type { EditInput } from './sync';
 
 export const ROUTINE_PROMPT_MAX = 20_000;
 
-/** A create's answer names the routine the Hub made. */
-export type RoutineEditResult = CrewEditResult & { routineId?: string };
+export const NO_ANSWER = 'no answer from Crew';
+export const OFFLINE = 'Crew is offline; try again once it reconnects.';
+
+/** A create's answer names the routine the Hub made; `pending` means the Hub never answered, so the edit may still apply. */
+export type RoutineEditResult = CrewEditResult & { routineId?: string; pending?: boolean };
 
 export type RoutineEditOutcome = { ok: true; objectId?: string } | { ok: false; why: string };
 
@@ -43,12 +46,12 @@ export function routineFields(input: unknown, promptLabel = 'prompt'): CrewRouti
 
 function answerText(why: string): string {
   if (why.startsWith('conflict')) return 'This routine changed somewhere else since it was shown. It has been refreshed; make the change again.';
-  if (why === 'no answer from Crew') return "Crew didn't answer. The change may still apply; check again shortly.";
+  if (why === NO_ANSWER) return "Crew didn't answer. The change may still apply; check again shortly.";
   return `Crew refused the routine (${why}).`;
 }
 
 export async function editRoutine(deps: RoutineEditDeps, req: RoutineRequest): Promise<RoutineEditResult> {
-  if (!deps.online()) return { ok: false, error: 'Crew is offline; try again once it reconnects.' };
+  if (!deps.online()) return { ok: false, error: OFFLINE };
   if (req.op !== 'create' && deps.routineHire(req.routineId) !== req.hireId) return { ok: false, error: 'That routine is not on this machine.' };
   let edit: Omit<EditInput, 'id'>;
   if (req.op === 'delete') {
@@ -60,6 +63,6 @@ export async function editRoutine(deps: RoutineEditDeps, req: RoutineRequest): P
     edit = req.op === 'create' ? { op: 'create', kind: 'routine', hireId: req.hireId, fields: sent } : { op: 'update', kind: 'routine', objectId: req.routineId, hireId: req.hireId, fields: sent };
   }
   const outcome = await deps.edit(edit);
-  if (!outcome.ok) return { ok: false, error: answerText(outcome.why) };
+  if (!outcome.ok) return outcome.why === NO_ANSWER ? { ok: false, error: answerText(outcome.why), pending: true } : { ok: false, error: answerText(outcome.why) };
   return req.op === 'create' && outcome.objectId ? { ok: true, routineId: outcome.objectId } : { ok: true };
 }

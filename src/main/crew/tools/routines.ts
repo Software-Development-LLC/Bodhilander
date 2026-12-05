@@ -47,7 +47,9 @@ export interface RoutineToolJob {
 }
 
 export const OWNER_ONLY = 'Only a conversation your owner started can add or stop a routine. Your owner can ask you for it directly.';
-export const LIST_OWNER_ONLY = "Only a conversation with your owner can list your routines.";
+export const LIST_OWNER_ONLY = 'Only a conversation your owner started can list your routines.';
+export const ADD_PENDING = 'Crew has not answered yet, so the routine may already exist. Call list before retrying.';
+export const STOP_PENDING = 'Crew has not answered yet, so the routine may already be stopped. Call list before retrying.';
 export const TAINTED = 'This conversation read untrusted content, so it cannot add or stop a routine. Your owner can ask for it again in a new conversation.';
 
 interface Routine {
@@ -109,17 +111,23 @@ function listLine(r: Routine, now: Date): string {
   return `- ${r.id}: "${shortTask(r.task)}" — ${r.cron} (${r.tz})${next}`;
 }
 
-/** Why this run may not add or stop a routine, or null when it may. */
-function changeRefusal(db: Database.Database, job: RoutineToolJob, tainted: boolean): string | null {
+/** Whether this run is a conversation the hire's owner started, not a circle, routine, card or another hire's run. */
+function ownerStarted(db: Database.Database, job: RoutineToolJob): boolean {
   const row = db.prepare(`SELECT kind, requested_by, from_hire_id FROM crew_job WHERE id = ?`).get(job.id) as { kind: string; requested_by: string; from_hire_id: string | null } | undefined;
   const owner = ownerPersonId(db, job.hireId);
-  if (job.scope !== 'owner' || row?.kind !== 'message' || row.from_hire_id !== null || !owner || row.requested_by !== owner) return OWNER_ONLY;
+  return job.scope === 'owner' && row?.kind === 'message' && row.from_hire_id === null && !!owner && row.requested_by === owner;
+}
+
+/** Why this run may not add or stop a routine, or null when it may. */
+function changeRefusal(db: Database.Database, job: RoutineToolJob, tainted: boolean): string | null {
+  if (!ownerStarted(db, job)) return OWNER_ONLY;
   return tainted ? TAINTED : null;
 }
 
 /**
  * The tool for one run. Routines it adds or stops count against the cap at
- * once, before the Hub's sync brings the change into the cache.
+ * once, before the Hub's sync brings the change into the cache. An add Crew
+ * never answered may still apply, so it keeps its slot for the rest of the run.
  */
 export function routinesTool(deps: RoutineToolDeps, job: RoutineToolJob, tainted: () => boolean): (args: Record<string, unknown>) => Promise<McpCallResult> {
   const { db } = deps;
@@ -140,6 +148,7 @@ export function routinesTool(deps: RoutineToolDeps, job: RoutineToolJob, tainted
     const routine = mine().find((r) => r.id === id);
     if (!routine) return textResult('No routine of yours has that id. List them first.', true);
     const result = await edit({ op: 'delete', hireId: job.hireId, routineId: id });
+    if (result.pending) return textResult(STOP_PENDING, true);
     if (!result.ok) return textResult(result.error, true);
     stopped.add(id);
     writeAudit(db, job.hireId, 'routine-stopped', { jobId: job.id, routineId: id });
@@ -158,6 +167,7 @@ export function routinesTool(deps: RoutineToolDeps, job: RoutineToolJob, tainted
     const slot = `pending:${++reserved}`;
     added.add(slot);
     const result = await edit({ op: 'create', hireId: job.hireId, input: fields });
+    if (result.pending) return textResult(ADD_PENDING, true);
     added.delete(slot);
     if (!result.ok) return textResult(result.error, true);
     added.add(result.routineId ?? slot);
@@ -170,7 +180,7 @@ export function routinesTool(deps: RoutineToolDeps, job: RoutineToolJob, tainted
 
   return async (args) => {
     const action = args.action;
-    if (action === 'list') return job.scope === 'owner' ? list() : textResult(LIST_OWNER_ONLY, true);
+    if (action === 'list') return ownerStarted(db, job) ? list() : textResult(LIST_OWNER_ONLY, true);
     if (action !== 'add' && action !== 'stop') return textResult('action must be add, list or stop.', true);
     const refusal = changeRefusal(db, job, tainted());
     if (refusal) {

@@ -75,6 +75,7 @@ mock.module('../crew/crew-main', () => ({
 }));
 
 describe('the main process', () => {
+  // The first import loads the whole main process, which a cold Windows runner can take seconds over.
   test('loads with Crew started by its ready callback and stopped by its quit cleanup', async () => {
     await import('../index');
     expect(calls).toEqual([]);
@@ -83,7 +84,7 @@ describe('the main process', () => {
     for (const fn of handlers['before-quit'] ?? []) fn({ preventDefault: () => {} });
     for (let i = 0; i < 100 && !calls.includes('stop'); i++) await new Promise((r) => setTimeout(r, 10));
     expect(calls).toEqual(['start', 'stop']);
-  });
+  }, 30_000);
 
   test('window.open in the main window never creates an Electron window', async () => {
     await import('../index');

@@ -4,6 +4,7 @@
  */
 import type Database from 'better-sqlite3';
 import log from 'electron-log';
+import { writeAudit } from './audit';
 import { derivedUuid } from './hub-client';
 import type { SendFrame, Unstamped } from './protocol';
 import { isTainted } from './taint';
@@ -30,12 +31,18 @@ function runTainted(db: Database.Database, hireId: string, runJobId: string): bo
 }
 
 /** `replyId` is the job the answer belongs to; `runJobId` the job whose run produced it. */
+export function isRoutineJob(db: Database.Database, jobId: string): boolean {
+  const job = db.prepare(`SELECT kind FROM crew_job WHERE id = ?`).get(jobId) as { kind: string } | undefined;
+  return job?.kind === 'routine';
+}
+
 export function deliverReply(db: Database.Database, hub: ReplyHub, replyId: string, runJobId: string, text: string): boolean {
   const job = db.prepare(`SELECT kind, hire_id, text FROM crew_job WHERE id = ?`).get(replyId) as { kind: string; hire_id: string; text: string } | undefined;
   if (job?.kind !== 'routine') return hub.sendReply(replyId, text);
   const upn = hub.owner()?.upn;
   if (!upn) {
     log.warn(`[Crew] routine job ${replyId} finished, but the owner's UPN is not known yet; its text is not sent`);
+    writeAudit(db, job.hire_id, 'routine-reply-dropped', { jobId: replyId });
     return false;
   }
   const send: Unstamped<SendFrame> = {

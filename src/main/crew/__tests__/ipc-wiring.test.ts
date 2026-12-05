@@ -51,7 +51,7 @@ const hub = Object.assign(new EventEmitter(), {
   fence: { known: () => null },
   sendEdit(input: EditInput) {
     sent.push(input);
-    setTimeout(() => hub.emit('edit-result', { type: 'edit_result', id: 'e1', result: 'applied' }), 0);
+    setTimeout(() => hub.emit('edit-result', { type: 'edit_result', id: input.id ?? 'e1', result: 'applied', objectId: 'made-1' }), 0);
     return 'e1';
   },
 });
@@ -106,6 +106,13 @@ describe('the Crew IPC wiring', () => {
     expect((result as { ok: boolean }).ok).toBe(true);
     expect(wslAsked).toEqual(['a2']);
     expect(sent[0].fields.accountRef).toEqual({ accountUuid: 'w-a2', email: 'a2@wsl.x', label: 'Personal' });
+  });
+
+  test('a routine made from the panel answers ok without the id the Hub gave it', async () => {
+    raw.query(`INSERT OR IGNORE INTO crew_hire_cache (hire_id, rev, data) VALUES ('h-routine', 1, '{}')`).run();
+    expect(await call('crew:createRoutine', 'h-routine', { cron: '0 7 * * *', timezone: 'UTC', prompt: 'Triage.' })).toEqual({ ok: true });
+    expect(sent[0]).toMatchObject({ op: 'create', kind: 'routine', hireId: 'h-routine' });
+    expect(await call('crew:createRoutine', 'h-routine', { cron: 'daily', timezone: 'UTC', prompt: 'Triage.' })).toEqual({ ok: false, error: expect.stringContaining('five cron fields') });
   });
 
   test('on Windows the account list counts a login inside BodhiCrew as signed in', async () => {

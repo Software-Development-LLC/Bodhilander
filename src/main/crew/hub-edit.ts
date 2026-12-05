@@ -10,7 +10,7 @@ import type { HubClient } from './hub-client';
 import { getCrewHub } from './hub-service';
 import type { EditOutcome } from './import-office';
 import type { EditResultFrame } from './protocol';
-import { editRoutine, type RoutineEditResult, type RoutineRequest } from './routines';
+import { editRoutine, NO_ANSWER, OFFLINE, type RoutineEditResult, type RoutineRequest } from './routines';
 import type { EditInput } from './sync';
 
 export function editResultFrom(hub: HubClient, id: string, timeoutMs: number): Promise<EditResultFrame | null> {
@@ -40,7 +40,7 @@ export async function editAnswer(hub: HubClient, input: Omit<EditInput, 'id'>): 
     return { ok: false, why: 'not queued' };
   }
   const frame = await answer;
-  if (!frame) return { ok: false, why: 'no answer from Crew' };
+  if (!frame) return { ok: false, why: NO_ANSWER };
   if (frame.result === 'applied') return { ok: true, objectId: frame.objectId };
   return { ok: false, why: frame.why ? `${frame.result}: ${frame.why}` : frame.result };
 }
@@ -48,14 +48,15 @@ export async function editAnswer(hub: HubClient, input: Omit<EditInput, 'id'>): 
 /** A routine edit on the live Hub: the Routines panel's path, and the routines tool's. */
 export function routineHere(req: RoutineRequest): Promise<RoutineEditResult> {
   const hub = getCrewHub();
+  if (!hub) return Promise.resolve({ ok: false, error: OFFLINE });
   return editRoutine(
     {
-      online: () => hub?.getStatus() === 'online',
+      online: () => hub.getStatus() === 'online',
       routineHire: (routineId) => {
         const row = getDatabase().prepare(`SELECT hire_id FROM crew_routine_cache WHERE routine_id = ?`).get(routineId) as { hire_id: string } | undefined;
         return row?.hire_id ?? null;
       },
-      edit: (input) => (hub ? editAnswer(hub, input) : Promise.resolve({ ok: false, why: 'not queued' })),
+      edit: (input) => editAnswer(hub, input),
     },
     req,
   );

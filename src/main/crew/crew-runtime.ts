@@ -15,7 +15,7 @@ import type { Holds } from './holds';
 import type { UsageInput } from './hub-client';
 import { hireBody, isMoveRaisedHere, moveDecided, type HomeDeps } from './home';
 import type { CardDecisionFrame, CardRaiseFrame, EditResultFrame, SendFrame, Unstamped } from './protocol';
-import { deliverReply } from './routine-reply';
+import { deliverReply, isRoutineJob } from './routine-reply';
 import { HOLD_STATES } from './protocol';
 import { ERROR_REPLY, RunLoop, spawnRun, type CrewJob, type Prepared, type RunChild, type PreparedRun } from './run/loop';
 import { RunSlots } from './run/slots';
@@ -96,10 +96,11 @@ function within(done: Promise<void>, ms: number): Promise<boolean> {
 
 const isAutomaticHold = (state: unknown): boolean => (HOLD_STATES as readonly unknown[]).includes(state);
 
-/** The crash cap runs before the Hub client exists, so its error replies are owed and sent here. */
-export function replyForCrashCapped(db: Database.Database, reply: (jobId: string, text: string) => boolean): void {
+/** The crash cap runs before the Hub client exists, so its error replies are owed and sent here; one not `ready` stays owed. */
+export function replyForCrashCapped(db: Database.Database, reply: (jobId: string, text: string) => boolean, ready: (jobId: string) => boolean = () => true): void {
   const owed = db.prepare(`SELECT id FROM crew_job WHERE state = 'dead' AND reply_owed = 1`).all() as { id: string }[];
   for (const { id } of owed) {
+    if (!ready(id)) continue;
     if (!reply(id, ERROR_REPLY)) log.warn(`[Crew] the error reply for crash-capped job ${id} could not be queued`);
     db.prepare(`UPDATE crew_job SET reply_owed = 0 WHERE id = ?`).run(id);
   }
@@ -231,6 +232,7 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
       'welcome',
       () => {
         settle();
+        replyOwed();
         tick();
       },
     ],
@@ -245,12 +247,20 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
   const scheduler = schedule
     ? new RoutineScheduler({ db: deps.db, hub: schedule.hub, machineId: schedule.machineId, tellOwner: schedule.tellOwner, queued: () => void tick(), now })
     : null;
+  const replyOwed = () =>
+    guard('replying for crash-capped jobs', () =>
+      replyForCrashCapped(
+        deps.db,
+        (jobId, text) => deliverReply(deps.db, deps.hub, broker.replyIdOf(jobId), jobId, text),
+        (jobId) => !isRoutineJob(deps.db, broker.replyIdOf(jobId)) || !!deps.hub.owner()?.upn,
+      ),
+    );
   const fireRoutines = () => guard('firing routines', () => scheduler?.tick());
   if (scheduler) listeners.push(['renewed', fireRoutines]);
   const scheduleTimer = scheduler ? setInt(fireRoutines, SCHEDULE_TICK_MS) : null;
   for (const [event, fn] of listeners) deps.hub.on(event, fn);
   settle();
-  guard('replying for crash-capped jobs', () => replyForCrashCapped(deps.db, (jobId, text) => deliverReply(deps.db, deps.hub, broker.replyIdOf(jobId), jobId, text)));
+  replyOwed();
   const reminderTimer = setInt(() => {
     checkReminders();
   }, REMINDER_CHECK_MS);
