@@ -19,7 +19,8 @@ export interface ReplyHub {
 /** "Routine: <the first line of its task>", cut short. */
 export function routineHeading(task: string): string {
   const line = task.trim().split(/\r?\n/, 1)[0]?.trim() ?? '';
-  return `Routine: ${line.length > HEADING_CHARS ? `${line.slice(0, HEADING_CHARS)}…` : line}`;
+  const shown = line.length > HEADING_CHARS ? line.slice(0, HEADING_CHARS) + '…' : line;
+  return `Routine: ${shown}`;
 }
 
 /** A run that left no thread on record is treated as having read untrusted content. */
