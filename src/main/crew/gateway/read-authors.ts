@@ -10,7 +10,7 @@ export type AuthorCheck =
   | { kind: 'list'; args: string[] };
 
 const OUTSIDE_TEXT = /^\/?repos\/[^/]+\/[^/]+\/(issues\/\d+\/timeline|dependabot\/alerts|code-scanning|secret-scanning|security-advisories)(?:[/?#]|$)/i;
-const CI_OUTPUT = /^\/?repos\/[^/]+\/[^/]+\/(actions\/|check-runs|check-suites|commits\/[^/?#]+\/(check-runs|check-suites|status|statuses))/i;
+const CI_OUTPUT = /^\/?repos\/[^/]+\/[^/]+\/actions\/(jobs\/\d+(\/logs)?|runs\/\d+\/(attempts\/\d+\/)?(logs|jobs))(?:[?#]|$)/i;
 /** Output-shaping flags dropped from a re-run, so it answers plain JSON; the boolean ones take no value. */
 const RESHAPE_FLAGS = new Set(['-q', '--jq', '-t', '--template', '--json', '-H', '--header', '-p', '--preview']);
 const RESHAPE_SWITCHES = new Set(['-i', '--include', '--silent', '--verbose']);

@@ -1046,12 +1046,27 @@ describe('GithubGateway', () => {
         }
       });
 
-      test('CI output never taints a private org repo read, whoever triggered it', async () => {
-        for (const args of [['run', 'view', '12', '--log'], ['run', 'list'], ['pr', 'checks', '3'], ['api', `repos/${OWN}/actions/runs/12/logs`], ['api', `repos/${OWN}/commits/abc/check-runs`], ['api', `repos/${OWN}/check-runs/9`]]) {
+      test('CI job output never taints a private org repo read, whoever triggered it', async () => {
+        const jobs = ['actions/runs/12/logs', 'actions/runs/12/jobs', 'actions/runs/12/attempts/2/jobs', 'actions/jobs/7', 'actions/jobs/7/logs', 'actions/jobs/7?x=1'];
+        for (const args of [['run', 'view', '12', '--log'], ['run', 'list'], ['pr', 'checks', '3'], ...jobs.map((p) => ['api', `repos/${OWN}/${p}`])]) {
           const t = own();
-          t.meta.set(`repos/${OWN}/actions/runs/12/logs`, json({ actor: { login: 'dependabot[bot]', type: 'Bot' } }));
+          for (const p of jobs) t.meta.set(`repos/${OWN}/${p}`, json({ actor: { login: 'dependabot[bot]', type: 'Bot' } }));
           await t.gw.handle(writer(t), { token: T, args });
           expect([args.join(' '), isTainted(t.db, HIRE, 'chat:owner')]).toEqual([args.join(' '), false]);
+        }
+      });
+
+      test('a run listing or check output a bot wrote taints, as any other read', async () => {
+        const bot = json({ workflow_runs: [{ head_commit: { message: 'Bump x', author: { name: 'dependabot' } }, actor: { login: 'dependabot[bot]', type: 'Bot' } }] });
+        for (const path of ['actions/runs', 'actions/runs/12', 'actions/workflows/ci.yml/runs', 'commits/abc/check-runs', 'check-runs/9', 'check-suites/4', 'commits/abc/status', 'commits/abc/statuses']) {
+          const t = own();
+          t.meta.set(`repos/${OWN}/${path}`, bot);
+          await t.gw.handle(writer(t), { token: T, args: ['api', `repos/${OWN}/${path}`] });
+          expect([path, isTainted(t.db, HIRE, 'chat:owner')]).toEqual([path, true]);
+          const person = own();
+          person.meta.set(`repos/${OWN}/${path}`, json({ actor: { login: 'alice', type: 'User' } }));
+          await person.gw.handle(writer(person), { token: T, args: ['api', `repos/${OWN}/${path}`] });
+          expect([path, isTainted(person.db, HIRE, 'chat:owner')]).toEqual([path, false]);
         }
       });
 

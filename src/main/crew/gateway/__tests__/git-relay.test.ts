@@ -328,6 +328,7 @@ describe('push checks', () => {
     [':000000 100644 000 bbb A\0.github/CODEOWNERS\0', '.github/CODEOWNERS'],
     [':100644 100644 aaa bbb M\0docs/CODEOWNERS\0', 'docs/CODEOWNERS'],
     [':000000 100644 000 bbb A\0.gitmodules\0', '.gitmodules'],
+    [':000000 120000 000 bbb A\0.github\0', '.github'],
     [':000000 160000 000 bbb A\0vendor/lib\0', 'vendor/lib'],
     ['\n::100644 100644 100644 a b c MM\0.github/dependabot.yml\0', '.github/dependabot.yml'],
     [':000000 100644 000 bbb A\0.github/workflows/\u00e9.yml\0', '.github/workflows/\u00e9.yml'],

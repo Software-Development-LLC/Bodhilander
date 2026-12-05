@@ -227,7 +227,7 @@ async function pushVia(
 }
 
 const GITLINK = '160000';
-const guarded = (path: string): boolean => path.startsWith('.github/') || path === '.gitmodules' || path === 'CODEOWNERS' || path.endsWith('/CODEOWNERS');
+const guarded = (path: string): boolean => path === '.github' || path.startsWith('.github/') || path === '.gitmodules' || path === 'CODEOWNERS' || path.endsWith('/CODEOWNERS');
 
 /** The new mode and path of each entry in `git log --raw -z` output. */
 function rawEntries(fields: string[]): { mode: string; path: string }[] {
