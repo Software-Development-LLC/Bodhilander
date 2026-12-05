@@ -144,7 +144,7 @@ export function generateHandbook(input: HandbookInput): string {
   const repoLine = scopeLine(repos, input.products ?? [], input.catalog ?? []);
   const writes = input.githubAccess === 'write';
   const ghLine = writes
-    ? '- Bash runs in a sandbox: it reads your folder and your repos and has no network. Reach GitHub with `gh` and `git`: you can push branches, open pull requests and comment. Cloning and fetching your repos never stops that; reading issues, pull requests, comments or anything outside the org does, for the rest of the session.'
+    ? "- Bash runs in a sandbox: it reads your folder and your repos and has no network. Reach GitHub with `gh` and `git`: you can push branches, open pull requests and comment. Cloning and fetching your repos, or reading issues, pull requests and code in the org's private repos, never stops that. Reading outside content, such as a public repo, a repo outside the org or a web page, does, for the rest of the session."
     : '- Bash runs in a sandbox: it reads your folder and your repos and has no network. Reach GitHub with `gh`, which answers reads only.';
   return [
     `# ${hireName}`,
