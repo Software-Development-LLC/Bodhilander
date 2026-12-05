@@ -3,7 +3,9 @@ import { flagName, flagValues, ODD_ENDPOINT, positionals } from './argv';
 
 export type AuthorCheck =
   | { kind: 'clean' }
-  | { kind: 'taint' }
+  | { kind: 'taint'; why: string }
+  /** CI output, clean only when the run that made it is this repo's and no bot but the Crew App started it. */
+  | { kind: 'ci'; repo: string; run?: string; job?: string }
   /** Raw REST answers to scan for a bot author. */
   | { kind: 'rest'; calls: string[][] }
   /** The same list or search again, answering each item's repo and, unless `authors` is false, its author. */
@@ -12,14 +14,14 @@ export type AuthorCheck =
 /** The Crew GitHub App writes everything a hire writes, as `<slug>[bot]` over REST and `app/<slug>` in gh's JSON. */
 export const CREW_APP_LOGINS = new Set(['bodhi-crew[bot]', 'app/bodhi-crew']);
 
-const REPO_PATH = String.raw`^\/?repos\/[^/]+\/[^/]+\/`;
+const REPO_PATH = String.raw`^\/?repos\/([^/]+\/[^/]+)\/`;
 const PATH_END = String.raw`\/?(?:[?#].*)?$`;
 const ISSUES = String.raw`issues(?:\/\d+(?:\/(?:comments|events))?|\/(?:comments|events)(?:\/\d+)?)?`;
 const PULLS = String.raw`pulls(?:\/\d+(?:\/(?:reviews(?:\/\d+(?:\/comments)?)?|comments|commits))?|\/comments(?:\/\d+)?)?`;
 const FILES = String.raw`contents(?:\/[^?#]*)?|commits(?:\/[^/?#]+)?|git\/[^?#]+|branches(?:\/[^?#]+)?|compare\/[^?#]+|releases(?:\/[^?#]+)?`;
 /** The only api paths whose answer can leave the thread clean, once no bot wrote it. */
 const ALLOWED_API = new RegExp(`${REPO_PATH}(?:${ISSUES}|${PULLS}|${FILES})${PATH_END}`, 'i');
-const CI_LOGS = new RegExp(`${REPO_PATH}actions\\/(?:runs\\/\\d+(?:\\/attempts\\/\\d+)?|jobs\\/\\d+)\\/logs${PATH_END}`, 'i');
+const CI_LOGS = new RegExp(`${REPO_PATH}actions\\/(?:runs\\/(\\d+)(?:\\/attempts\\/\\d+)?|jobs\\/(\\d+))\\/logs${PATH_END}`, 'i');
 /** Output-shaping flags dropped from a re-run, so it answers plain JSON; the boolean ones take no value. */
 const RESHAPE_FLAGS = new Set(['-q', '--jq', '-t', '--template', '--json', '-H', '--header', '-p', '--preview']);
 const RESHAPE_SWITCHES = new Set(['-i', '--include', '--silent', '--verbose']);
@@ -28,7 +30,8 @@ const API_VALUE_FLAGS = new Set(['-H', '--header', '-p', '--preview', '--cache',
 const LISTS = new Set(['issue list', 'pr list', 'search issues', 'search prs', 'search commits']);
 const BOT_HARMLESS_LISTS = new Set(['issue list', 'pr list']);
 const SAFE_FIELDS = new Set(['number', 'title', 'state', 'headRefName', 'labels', 'url', 'author']);
-const CLEAN = new Set(['run list', 'run view', 'pr checks', 'release list', 'label list', 'repo view']);
+const CLEAN = new Set(['run list', 'pr checks', 'release list', 'label list', 'repo view']);
+const JOB_FLAGS = new Set(['-j', '--job']);
 const NESTED_AUTHORS = /(^|,)\s*(comments|reviews|latestReviews|commits)\s*(,|$)/;
 const ITEM_REPO = /^https:\/\/(?:github\.com|api\.github\.com\/repos)\/([^/]+\/[^/?#]+)\//i;
 
@@ -52,11 +55,15 @@ function withoutFlags(args: string[], valued: Set<string>, switches: Set<string>
 
 const apiEndpoint = (args: string[]): string => positionals(args.slice(1), API_VALUE_FLAGS).map(normalPath)[0] ?? '';
 
+const OUTSIDE_ENDPOINT: AuthorCheck = { kind: 'taint', why: 'outside-endpoint' };
+const UNCHECKED: AuthorCheck = { kind: 'taint', why: 'unchecked-read' };
+
 function apiCheck(args: string[]): AuthorCheck {
   const endpoint = apiEndpoint(args);
-  if (ODD_ENDPOINT.test(endpoint)) return { kind: 'taint' };
-  if (CI_LOGS.test(endpoint)) return { kind: 'clean' };
-  if (!ALLOWED_API.test(endpoint)) return { kind: 'taint' };
+  if (ODD_ENDPOINT.test(endpoint)) return OUTSIDE_ENDPOINT;
+  const logs = CI_LOGS.exec(endpoint);
+  if (logs) return { kind: 'ci', repo: logs[1].toLowerCase(), run: logs[2], job: logs[3] };
+  if (!ALLOWED_API.test(endpoint)) return OUTSIDE_ENDPOINT;
   return { kind: 'rest', calls: [withoutFlags(args, RESHAPE_FLAGS, RESHAPE_SWITCHES)] };
 }
 
@@ -64,7 +71,7 @@ const JSON_FLAG = new Set(['--json']);
 
 function releaseCheck(rest: string[], repo: string): AuthorCheck {
   const [tag, ...more] = positionals(rest);
-  if (more.length > 0) return { kind: 'taint' };
+  if (more.length > 0) return UNCHECKED;
   return { kind: 'rest', calls: [['api', tag === undefined ? `repos/${repo}/releases/latest` : `repos/${repo}/releases/tags/${encodeURIComponent(tag)}`]] };
 }
 
@@ -79,10 +86,18 @@ function itemNumber(rest: string[]): string | null {
 
 function listCheck(args: string[], command: string, rest: string[]): AuthorCheck {
   const asked = flagValues(rest, JSON_FLAG);
-  if (asked.some((f) => NESTED_AUTHORS.test(f))) return { kind: 'taint' };
+  if (asked.some((f) => NESTED_AUTHORS.test(f))) return UNCHECKED;
   const fields = asked.flatMap((f) => f.split(',')).map((f) => f.trim());
   const botsHarmless = BOT_HARMLESS_LISTS.has(command) && fields.every((f) => SAFE_FIELDS.has(f));
   return { kind: 'list', args: [...withoutFlags(args, OUTPUT_FLAGS), '--json', 'author,url'], authors: true, botsHarmless };
+}
+
+function runViewCheck(rest: string[], repo: string): AuthorCheck {
+  const [job, ...moreJobs] = flagValues(rest, JOB_FLAGS);
+  const [run, ...more] = positionals(rest);
+  if (moreJobs.length > 0 || more.length > 0) return UNCHECKED;
+  if (job !== undefined) return /^\d+$/.test(job) ? { kind: 'ci', repo: repo.toLowerCase(), job } : UNCHECKED;
+  return run !== undefined && /^\d+$/.test(run) ? { kind: 'ci', repo: repo.toLowerCase(), run } : UNCHECKED;
 }
 
 /** What must be checked before a read of `repo` can leave the thread clean. */
@@ -93,10 +108,11 @@ export function authorCheck(args: string[], repo: string | null): AuthorCheck {
   if (CLEAN.has(command)) return { kind: 'clean' };
   if (LISTS.has(command)) return listCheck(args, command, rest);
   if (command === 'search code') return { kind: 'list', args: [...withoutFlags(args, OUTPUT_FLAGS), '--json', 'url'], authors: false, botsHarmless: true };
-  if (repo === null) return { kind: 'taint' };
+  if (repo === null) return UNCHECKED;
   if (command === 'release view') return releaseCheck(rest, repo);
+  if (command === 'run view') return runViewCheck(rest, repo);
   const n = itemNumber(rest);
-  if (n === null) return { kind: 'taint' };
+  if (n === null) return UNCHECKED;
   const issue = [['api', `repos/${repo}/issues/${n}`]];
   const comments = [['api', '--paginate', `repos/${repo}/issues/${n}/comments`]];
   const commits = [['api', '--paginate', `repos/${repo}/pulls/${n}/commits`]];
@@ -106,18 +122,20 @@ export function authorCheck(args: string[], repo: string | null): AuthorCheck {
     const withCommits = flagValues(rest, JSON_FLAG).some((f) => /(^|,)\s*commits\s*(,|$)/.test(f)) ? commits : [];
     return { kind: 'rest', calls: [...issue, ...comments, ['api', '--paginate', `repos/${repo}/pulls/${n}/comments`], ['api', '--paginate', `repos/${repo}/pulls/${n}/reviews`], ...withCommits] };
   }
-  return { kind: 'taint' };
+  return UNCHECKED;
 }
 
 /** The index just past the object or array opening at `start`, or -1 if it never closes. */
 function valueEnd(text: string, start: number): number {
   let depth = 0;
   let inString = false;
+  let escaped = false;
   for (let i = start; i < text.length; i += 1) {
     const c = text[i];
-    if (inString) {
-      if (c === '\\') i += 1;
-      else if (c === '"') inString = false;
+    if (escaped) escaped = false;
+    else if (inString) {
+      escaped = c === '\\';
+      inString = c !== '"';
     } else if (c === '"') inString = true;
     else if (c === '{' || c === '[') depth += 1;
     else if (c === '}' || c === ']') depth -= 1;
@@ -135,7 +153,8 @@ const nextValue = (text: string, from: number): number => {
 /** Each top-level JSON object or array in `text`, which `--paginate` prints back to back; null if anything else is there. */
 function jsonValues(text: string): unknown[] | null {
   const out: unknown[] = [];
-  for (let i = nextValue(text, 0); i < text.length; i = nextValue(text, i)) {
+  let i = nextValue(text, 0);
+  while (i < text.length) {
     if (text[i] !== '{' && text[i] !== '[') return null;
     const end = valueEnd(text, i);
     if (end === -1) return null;
@@ -144,7 +163,7 @@ function jsonValues(text: string): unknown[] | null {
     } catch {
       return null;
     }
-    i = end;
+    i = nextValue(text, end);
   }
   return out.length > 0 ? out : null;
 }
@@ -163,28 +182,46 @@ function holdsBot(value: unknown): boolean {
   return untrustedBot(o) || Object.values(o).some(holdsBot);
 }
 
-/** A REST answer that is JSON and names no bot but the Crew App as any author; anything else may hide one. */
-export function restHasNoBot(stdout: string): boolean {
+/** Why a REST answer may hold outside text: not JSON, or a bot other than the Crew App wrote some of it. */
+export function restVerdict(stdout: string): 'unreadable' | 'bot' | null {
   const values = jsonValues(stdout);
-  return values !== null && !values.some(holdsBot);
+  if (values === null) return 'unreadable';
+  return values.some(holdsBot) ? 'bot' : null;
+}
+
+/** A workflow run is clean only if this repo's own code ran and no outside bot started it. */
+export function ciRunVerdict(stdout: string, repo: string): string | null {
+  const values = jsonValues(stdout);
+  if (values?.length !== 1) return 'unreadable';
+  if (holdsBot(values[0])) return 'bot';
+  const head = (values[0] as { head_repository?: { full_name?: unknown } | null } | null)?.head_repository?.full_name;
+  return typeof head === 'string' && head.toLowerCase() === repo ? null : 'outside-run';
+}
+
+/** The run a job belongs to, from GitHub's answer for that job. */
+export function jobRunId(stdout: string): string | null {
+  try {
+    const id = (JSON.parse(stdout) as { run_id?: unknown }).run_id;
+    return typeof id === 'number' && Number.isInteger(id) ? String(id) : null;
+  } catch {
+    return null;
+  }
 }
 
 const itemRepo = (url: unknown): string | null => (typeof url === 'string' ? (ITEM_REPO.exec(url)?.[1].toLowerCase() ?? null) : null);
 
-/** A re-run list answer whose every item is in one of `repos` and, where it matters, written by a person or the Crew App. */
-export function listIsClean(stdout: string, repos: readonly string[], check: { authors: boolean; botsHarmless: boolean }): boolean {
+/** Why a re-run list answer may hold outside text: an item from another repo, or one a bot wrote where that matters. */
+export function listVerdict(stdout: string, repos: readonly string[], check: { authors: boolean; botsHarmless: boolean }): string | null {
+  let items: unknown;
   try {
-    const items = JSON.parse(stdout) as unknown;
-    if (!Array.isArray(items)) return false;
-    return items.every((item) => {
-      const fields = item as { author?: unknown; url?: unknown } | null;
-      const repo = itemRepo(fields?.url);
-      if (repo === null || !repos.includes(repo)) return false;
-      if (!check.authors || check.botsHarmless) return true;
-      const author = fields?.author as Record<string, unknown> | null | undefined;
-      return !!author && typeof author.login === 'string' && !untrustedBot(author);
-    });
+    items = JSON.parse(stdout);
   } catch {
-    return false;
+    return 'unreadable';
   }
+  if (!Array.isArray(items)) return 'unreadable';
+  const fields = items as ({ author?: unknown; url?: unknown } | null)[];
+  if (!fields.every((item) => repos.includes(itemRepo(item?.url) ?? ''))) return 'outside-item';
+  if (!check.authors || check.botsHarmless) return null;
+  const person = (author: unknown): boolean => !!author && typeof (author as { login?: unknown }).login === 'string' && !untrustedBot(author as Record<string, unknown>);
+  return fields.every((item) => person(item?.author)) ? null : 'bot';
 }

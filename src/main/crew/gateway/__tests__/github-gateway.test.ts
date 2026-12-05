@@ -10,7 +10,7 @@ import { hirePaths } from '../../run/scope';
 import { flagValues, REPO_FLAGS } from '../argv';
 import { spawnSync } from 'node:child_process';
 
-mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
+mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {}, debug: () => {} } }));
 const { GithubGateway, TAINTED_WRITE_MESSAGE, TOKEN_REUSE_MS, VISIBILITY_REUSE_MS, FAILED_LOOKUP_REUSE_MS, WINDOWS_PUSH_MESSAGE, WRITE_MESSAGE, planGh } = await import('../github-gateway');
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { clearCloneTaint, isTainted, markTainted, wrapUntrusted } from '../../taint';
@@ -47,6 +47,7 @@ describe('planGh', () => {
     expect(planGh(['issue', 'list', '-S', 'foo OR (repo:cli/cli)'], REPOS).kind).toBe('refused');
     expect(planGh(['search', 'issues', 'foo OR (-repo:cli/cli)'], REPOS).kind).toBe('refused');
     expect(planGh(['search', 'issues', 'foo "repo:cli/cli"'], REPOS).kind).toBe('refused');
+    expect(planGh(['search', 'issues', 'foo --repo:cli/cli'], REPOS).kind).toBe('refused');
     expect(planGh(['search', 'issues', 'foo-repo:x'], REPOS).kind).toBe('read');
   });
 
@@ -870,13 +871,76 @@ describe('GithubGateway', () => {
         }
       });
 
-      test('CI logs never taint a private org repo read, whoever triggered it', async () => {
-        for (const args of [['run', 'view', '12', '--log'], ['run', 'list'], ['pr', 'checks', '3'], ['api', `repos/${OWN}/actions/runs/12/logs`], ['api', `repos/${OWN}/actions/runs/12/attempts/2/logs`], ['api', `repos/${OWN}/actions/jobs/40/logs`]]) {
+      const ciRun = (actor: unknown, head = OWN, triggering: unknown = actor) => json({ id: 12, actor, triggering_actor: triggering, head_repository: { full_name: head }, repository: { full_name: OWN, owner: { login: 'Software-Development-LLC', type: 'Organization' } } });
+      const CI_READS = [['run', 'view', '12', '--log'], ['run', 'view', '12', '--log-failed'], ['run', 'view', '12'], ['run', 'view', '--job', '40', '--log'], ['api', `repos/${OWN}/actions/runs/12/logs`], ['api', `repos/${OWN}/actions/runs/12/attempts/2/logs`], ['api', `repos/${OWN}/actions/jobs/40/logs`]];
+
+      test("CI output of this repo's own run, started by a person or the Crew App, reads clean", async () => {
+        for (const actor of [{ login: 'alice', type: 'User' }, { login: 'bodhi-crew[bot]', type: 'Bot' }]) {
+          for (const args of CI_READS) {
+            const t = own();
+            t.meta.set(`repos/${OWN}/actions/runs/12`, ciRun(actor));
+            t.meta.set(`repos/${OWN}/actions/jobs/40`, json({ id: 40, run_id: 12 }));
+            await t.gw.handle(writer(t), { token: T, args });
+            expect([actor.login, args.join(' '), isTainted(t.db, HIRE, 'chat:owner')]).toEqual([actor.login, args.join(' '), false]);
+          }
+        }
+        for (const args of [['run', 'list'], ['pr', 'checks', '3']]) {
           const t = own();
-          t.meta.set(`repos/${OWN}/actions/runs/12/logs`, json({ actor: { login: 'dependabot[bot]', type: 'Bot' } }));
           await t.gw.handle(writer(t), { token: T, args });
           expect([args.join(' '), isTainted(t.db, HIRE, 'chat:owner')]).toEqual([args.join(' '), false]);
         }
+      });
+
+      test('CI output of a run a bot started, or of code from another repo, taints', async () => {
+        const runs = [ciRun({ login: 'dependabot[bot]', type: 'Bot' }), ciRun({ login: 'alice', type: 'User' }, OWN, { login: 'renovate[bot]', type: 'Bot' }), ciRun({ login: 'alice', type: 'User' }, 'someone/fork'), ciRun({ login: 'alice', type: 'User' }, ''), { code: 1, stdout: '', stderr: 'HTTP 404\n' }];
+        for (const [i, answer] of runs.entries()) {
+          for (const args of CI_READS) {
+            const t = own();
+            t.meta.set(`repos/${OWN}/actions/runs/12`, answer);
+            t.meta.set(`repos/${OWN}/actions/jobs/40`, json({ id: 40, run_id: 12 }));
+            await t.gw.handle(writer(t), { token: T, args });
+            expect([i, args.join(' '), isTainted(t.db, HIRE, 'chat:owner')]).toEqual([i, args.join(' '), true]);
+          }
+        }
+        for (const [args, job] of [[['run', 'view', '--job', '40', '--log'], json({ id: 40 })], [['run', 'view', '--log'], null], [['run', 'view', 'abc'], null]] as const) {
+          const t = own();
+          t.meta.set(`repos/${OWN}/actions/runs/12`, ciRun({ login: 'alice', type: 'User' }));
+          if (job) t.meta.set(`repos/${OWN}/actions/jobs/40`, job);
+          await t.gw.handle(writer(t), { token: T, args: [...args] });
+          expect([args.join(' '), isTainted(t.db, HIRE, 'chat:owner')]).toEqual([args.join(' '), true]);
+        }
+      });
+
+      test('a taint records why, so a later clean write can be explained', async () => {
+        const source = (t: ReturnType<typeof setup>) => (t.raw.query(`SELECT source FROM crew_taint WHERE thread_key = 'chat:owner'`).get() as { source: string } | null)?.source;
+        const cases: [string, (t: ReturnType<typeof setup>) => void, string[]][] = [
+          ['github:public', (t) => t.meta.set(`repos/${OWN}`, repoInfo('software-development-llc', 'public')), ['issue', 'list']],
+          ['github:outside-org', (t) => t.meta.set(`repos/${OWN}`, repoInfo('someone-else', 'private')), ['issue', 'list']],
+          ['github:lookup-failed', (t) => t.meta.set(`repos/${OWN}`, { code: 1, stdout: '', stderr: 'HTTP 502\n' }), ['issue', 'list']],
+          ['github:bot', (t) => t.meta.set(`repos/${OWN}/issues/3`, json({ user: { login: 'renovate[bot]' } })), ['issue', 'view', '3']],
+          ['github:outside-endpoint', () => {}, ['api', `repos/${OWN}/dependency-graph/sbom`]],
+          ['github:outside-item', (t) => t.meta.set('authors', json([{ author: { login: 'alice' }, url: at('cli/cli') }])), ['issue', 'list']],
+          ['github:check-failed', (t) => t.meta.set(`repos/${OWN}/issues/3/comments`, { code: 1, stdout: '', stderr: 'HTTP 502\n' }), ['issue', 'view', '3']],
+          ['github:unreadable', (t) => t.meta.set(`repos/${OWN}/issues/3`, { code: 0, stdout: 'x', stderr: '' }), ['issue', 'view', '3']],
+          ['github:unchecked-read', () => {}, ['pr', 'view', 'feat/x']],
+        ];
+        for (const [want, arrange, args] of cases) {
+          const t = own();
+          arrange(t);
+          await t.gw.handle(writer(t), { token: T, args });
+          expect([args.join(' '), source(t)]).toEqual([args.join(' '), want]);
+        }
+        const outside = setup('token', ['acme/app']);
+        await outside.gw.handle(writer(outside), { token: T, args: ['issue', 'list'] });
+        expect(source(outside)).toBe('github:outside-org');
+      });
+
+      test('a thread already tainted makes no lookups', async () => {
+        const t = own();
+        markTainted(t.db, HIRE, 'chat:owner', 'web_fetch:https://x.example/');
+        await t.gw.handle(writer(t), { token: T, args: ['pr', 'view', '3'] });
+        expect(t.ran.map(([args]) => args)).toEqual([['pr', 'view', '3', '-R', OWN]]);
+        expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
       });
 
       test('a failed lookup is not asked again for 10 seconds', async () => {
@@ -981,7 +1045,7 @@ describe('GithubGateway', () => {
 
       test("only the allowed api paths can read clean; every other path taints even with a person's JSON", async () => {
         const allowed = ['issues', 'issues/3', 'issues/3/comments', 'issues/comments/5', 'issues/3/events', 'issues/events/8', 'pulls', 'pulls/3', 'pulls/3/reviews', 'pulls/3/reviews/4/comments', 'pulls/3/comments', 'pulls/comments/6', 'pulls/3/commits', 'contents/src/x.ts?ref=main', 'commits', 'commits/abc', 'git/trees/abc', 'git/refs/heads/main', 'branches', 'branches/feat/x', 'compare/main...feat/x', 'releases', 'releases/latest', 'releases/tags/v1'];
-        const denied = ['dependency-graph/compare/a...b', 'dependency-graph/sbom', 'dependabot/alerts', 'code-scanning/alerts', 'secret-scanning/alerts/2', 'security-advisories', 'issues/3/timeline', 'issues/3/reactions', 'pulls/3/files', 'commits/abc/check-runs', 'commits/abc/statuses', 'check-runs/9', 'check-runs/9/annotations', 'actions/artifacts', 'actions/runs/12', 'actions/runs/12/artifacts', 'actions/jobs/40', 'readme', 'forks', 'vulnerability-alerts'];
+        const denied = ['dependency-graph/compare/a...b', 'dependency-graph/sbom', 'dependabot/alerts', 'code-scanning/alerts', 'secret-scanning/alerts/2', 'security-advisories', 'issues/3/timeline', 'issues/3/reactions', 'pulls/3/files', 'commits/abc/check-runs', 'commits/abc/statuses', 'check-runs/9', 'check-runs/9/annotations', 'actions/artifacts', 'actions/runs/12', 'actions/runs/12/artifacts', 'actions/artifacts/9/zip', 'check-suites/3', 'actions/jobs/40', 'readme', 'forks', 'vulnerability-alerts'];
         for (const [paths, tainted] of [[allowed, false], [denied, true]] as const) {
           for (const p of paths) {
             const t = own();
