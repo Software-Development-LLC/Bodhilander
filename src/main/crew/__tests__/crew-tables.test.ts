@@ -175,10 +175,26 @@ describe('crew tables', () => {
     raw.exec(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, state) VALUES ('j1', 'h', 'build', 1, 'owner', 'p', 'running')`);
     raw.exec(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state, job_id) VALUES ('b1', 'h', 'o/r', 7, 'p', 'running', 'j1')`);
     raw.exec(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state) VALUES ('b2', 'h', 'o/r', 8, 'p', 'done')`);
+    raw.exec(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, state) VALUES ('j3', 'h', 'build', 1, 'owner', 'p', 'running')`);
+    raw.exec(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state, job_id) VALUES ('b3', 'h', 'o/r', 9, 'p', 'queued', 'j3')`);
+    raw.exec(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state) VALUES ('b4', 'h', 'o/r', 10, 'p', 'queued')`);
     initializeCrewTables(db);
-    expect(raw.query(`SELECT state FROM crew_build WHERE id = 'b1'`).get()).toEqual({ state: 'failed' });
-    expect(raw.query(`SELECT state FROM crew_build WHERE id = 'b2'`).get()).toEqual({ state: 'done' });
+    const builds = raw.query(`SELECT id, state, report_owed FROM crew_build ORDER BY id`).all();
+    expect(builds).toEqual([
+      { id: 'b1', state: 'failed', report_owed: 1 },
+      { id: 'b2', state: 'done', report_owed: 0 },
+      { id: 'b3', state: 'failed', report_owed: 1 },
+      { id: 'b4', state: 'queued', report_owed: 0 },
+    ]);
     expect(raw.query(`SELECT state FROM crew_job WHERE id = 'j1'`).get()).toEqual({ state: 'dead' });
+  });
+
+  test('an existing crew_build gains report_owed', () => {
+    const raw = new Database(':memory:');
+    raw.exec(`CREATE TABLE claude_accounts (id TEXT PRIMARY KEY, label TEXT NOT NULL, config_dir TEXT NOT NULL UNIQUE, email TEXT)`);
+    raw.exec(`CREATE TABLE crew_build (id TEXT PRIMARY KEY, hire_id TEXT NOT NULL, repo TEXT NOT NULL, issue INTEGER NOT NULL, job_id TEXT DEFAULT NULL, requested_by TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', ended_at INTEGER DEFAULT NULL)`);
+    initializeCrewTables(raw as unknown as Db);
+    expect(columns(raw, 'crew_build')).toContain('report_owed');
   });
 
   test('database.ts calls the crew initializer', async () => {

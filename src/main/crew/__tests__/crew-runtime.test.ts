@@ -476,6 +476,34 @@ describe('crew runtime', () => {
     expect(t.hub.sends).toEqual([[uuid(2), expect.objectContaining({ inboundId: uuid(3), tainted: false })]]);
   });
 
+  test('a build a restart cut off is reported at start, or at welcome once the owner is known', () => {
+    const t = setup();
+    t.rt.stop();
+    t.hub.ownerUpn = null;
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, state, text) VALUES (?, ?, 'build', 1, 'owner', ?, 'dead', 'Build')`).run(uuid(2), HIRE, PERSON);
+    t.raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, job_id, requested_by, state, report_owed) VALUES (?, ?, 'software-development-llc/app', 5, ?, ?, 'failed', 1)`).run(uuid(2), HIRE, uuid(2), PERSON);
+    const rt = startCrewRuntime(t.deps);
+    expect(t.hub.sends).toEqual([]);
+    t.hub.ownerUpn = 'owner@bodhi.test';
+    t.hub.emit('welcome', {});
+    expect(t.hub.audits.filter(([e]) => e === 'build.end')).toEqual([['build.end', expect.objectContaining({ build: uuid(2), state: 'failed' }), HIRE]]);
+    expect(t.hub.sends).toEqual([[uuid(2), expect.objectContaining({ recipient: 'owner@bodhi.test' })]]);
+    rt.stop();
+  });
+
+  test('an undecided build card older than a day is expired on the hourly sweep', () => {
+    const t = setup();
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text) VALUES (?, ?, 1, 'owner', ?, 'hi')`).run(uuid(1), HIRE, PERSON);
+    t.raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, parent_job, parent_inbound, requested_by, created_at) VALUES (?, ?, 'software-development-llc/app', 5, ?, ?, ?, '2026-11-27 11:00:00')`).run(uuid(2), HIRE, uuid(1), uuid(3), PERSON);
+    t.advance(22 * 3_600_000);
+    t.timers.find((x) => x.ms === REMINDER_CHECK_MS)?.fn();
+    expect((t.raw.query(`SELECT state FROM crew_build`).get() as { state: string }).state).toBe('queued');
+    t.advance(2 * 3_600_000);
+    t.timers.find((x) => x.ms === REMINDER_CHECK_MS)?.fn();
+    expect((t.raw.query(`SELECT state FROM crew_build`).get() as { state: string }).state).toBe('stopped');
+    expect(t.hub.sends).toEqual([[uuid(1), expect.objectContaining({ inboundId: uuid(3) })]]);
+  });
+
   test('typing that fails never holds the run', async () => {
     const t = setup();
     t.hub.typingFails = true;

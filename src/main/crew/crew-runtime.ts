@@ -23,7 +23,7 @@ import { RoutineScheduler, SCHEDULE_TICK_MS, type SchedulerHub } from './schedul
 import type { EditInput } from './sync';
 import { mergeRunObservation, usageRecordFor } from './usage-report';
 import { askAnswered } from './asks';
-import { buildEnded, buildStarted } from './run/build';
+import { buildEnded, buildStarted, expireStaleBuilds, reportCutOffBuilds } from './run/build';
 
 export const REMINDER_CHECK_MS = 60 * 60_000;
 /** Just over the Hub's 3 s floor per conversation, so network jitter never makes it drop one. */
@@ -144,7 +144,10 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
     slots: deps.slots ?? new RunSlots(deps.maxRuns),
     canStart: (hireId, epoch) => deps.hub.canStart(hireId, epoch),
     prepare: deps.prepare,
-    threadKeyOf: (job) => (job.kind === 'card' ? broker.threadOf(job.id) : job.askId ? (askAnswered(deps.db, job.id)?.threadKey ?? null) : null),
+    threadKeyOf: (job) => {
+      if (job.kind === 'card') return broker.threadOf(job.id);
+      return job.askId ? (askAnswered(deps.db, job.id)?.threadKey ?? null) : null;
+    },
     spawn: deps.spawn ?? spawnRun,
     reply: (jobId, text) => deliverReply(deps.db, deps.hub, broker.replyIdOf(askAnswered(deps.db, jobId)?.jobId ?? jobId), jobId, text),
     onSignedOut: (_hireId, accountId) => deps.signIn.recordAuthFailure(accountId, now()),
@@ -230,6 +233,11 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
     return sent;
   };
 
+  const sweepBuilds = () => {
+    guard('reporting builds a restart cut off', () => reportCutOffBuilds(deps.db, deps.hub));
+    guard('expiring undecided builds', () => expireStaleBuilds(deps.db, deps.hub, now()));
+  };
+
   const listeners: [string, Parameters<EventEmitter['on']>[1]][] = [
     ['job', tick],
     ['renewed', tick],
@@ -237,6 +245,7 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
       'welcome',
       () => {
         settle();
+        sweepBuilds();
         tick();
       },
     ],
@@ -259,8 +268,10 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
   guard('replying for crash-capped jobs', () => replyForCrashCapped(deps.db, (jobId, text) => deliverReply(deps.db, deps.hub, broker.replyIdOf(jobId), jobId, text)));
   const reminderTimer = setInt(() => {
     checkReminders();
+    sweepBuilds();
   }, REMINDER_CHECK_MS);
   checkReminders();
+  sweepBuilds();
   const stop = () => {
     clearInt(reminderTimer);
     if (scheduleTimer !== null) clearInt(scheduleTimer);

@@ -204,6 +204,7 @@ export const CREW_TABLES_SQL = `
       pr_urls TEXT NOT NULL DEFAULT '[]',
       started_at INTEGER DEFAULT NULL,
       ended_at INTEGER DEFAULT NULL,
+      report_owed INTEGER NOT NULL DEFAULT 0,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
     CREATE INDEX IF NOT EXISTS idx_crew_build_hire_state ON crew_build(hire_id, state);
@@ -248,13 +249,19 @@ export function initializeCrewTables(database: Database.Database): void {
   addColumn('crew_job', 'from_hire_id', 'from_hire_id TEXT DEFAULT NULL');
   addColumn('crew_job', 'tainted', 'tainted INTEGER NOT NULL DEFAULT 0');
   addColumn('crew_job', 'ask_id', 'ask_id TEXT DEFAULT NULL');
+  addColumn('crew_build', 'report_owed', 'report_owed INTEGER NOT NULL DEFAULT 0');
   rebuildJobKinds(database);
 
   // A job left running by a quit or crash was interrupted: one waiting on a card parks, so the decision resumes it.
   // The rest run again. A crash's attempt counts, so a job that crashes the app stops at the limit and owes
   // its requester the error reply, sent once the runtime is up; a clean quit already gave its attempt back.
   database.transaction(() => {
-    database.prepare(`UPDATE crew_build SET state = 'failed', ended_at = ? WHERE state = 'running'`).run(Date.now());
+    database
+      .prepare(
+        `UPDATE crew_build SET state = 'failed', ended_at = ?, report_owed = 1
+         WHERE state = 'running' OR (state = 'queued' AND job_id IN (SELECT id FROM crew_job WHERE state = 'running' AND kind = 'build'))`,
+      )
+      .run(Date.now());
     database.prepare(`UPDATE crew_job SET state = 'dead', updated_at = CURRENT_TIMESTAMP WHERE state = 'running' AND kind = 'build'`).run();
     database
       .prepare(

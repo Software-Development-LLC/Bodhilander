@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from 'bun:test';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 
-const { buildEnded, buildReport, buildStarted, prUrlsIn } = await import('../build');
+const { BUILD_CARD_MAX_AGE_MS, EXPIRED_TEXT, RESTARTED_TEXT, buildEnded, buildReport, buildStarted, expireStaleBuilds, prUrlsIn, reportCutOffBuilds } = await import('../build');
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { markTainted } from '../../taint';
 import type { CrewJob } from '../loop';
@@ -89,5 +89,56 @@ describe('build lifecycle', () => {
     expect(buildEnded(s.db, s.hub, s.job, 'done', '', 5000)).toBe(false);
     expect(s.row().state).toBe('done');
     expect(s.sends).toEqual([]);
+  });
+});
+
+describe('builds that never reach the end of a run', () => {
+  const NOW = Date.parse('2026-06-02T12:00:00Z');
+  const undecided = (s: ReturnType<typeof setup>, id: string, createdAt: string, inbound: string | null = uuid(4)) =>
+    s.raw
+      .query(`INSERT INTO crew_build (id, hire_id, repo, issue, why, parent_job, parent_inbound, requested_by, created_at) VALUES (?, ?, ?, 30, 'w', ?, ?, ?, ?)`)
+      .run(id, HIRE, ORG_REPO, uuid(1), inbound, PERSON, createdAt);
+
+  test('a build card undecided for a day is stopped, audited, and the asking thread is told; a younger one waits', () => {
+    const s = setup();
+    s.raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, 'message', 1, 'owner', ?, 'hi')`).run(uuid(1), HIRE, PERSON);
+    undecided(s, uuid(20), '2026-06-01 11:59:59');
+    undecided(s, uuid(21), '2026-06-01 12:00:01');
+    expect(BUILD_CARD_MAX_AGE_MS).toBe(24 * 3_600_000);
+    expect(expireStaleBuilds(s.db, s.hub, NOW)).toBe(1);
+    const states = s.raw.query(`SELECT id, state, ended_at FROM crew_build WHERE id IN (?, ?) ORDER BY id`).all(uuid(20), uuid(21));
+    expect(states).toEqual([{ id: uuid(20), state: 'stopped', ended_at: NOW }, { id: uuid(21), state: 'queued', ended_at: null }]);
+    expect(s.audits).toEqual([{ event: 'build.end', detail: { build: uuid(20), repo: ORG_REPO, issue: 30, prs: [], state: 'stopped', tainted: false } }]);
+    expect(s.sends).toEqual([{ jobId: uuid(1), send: expect.objectContaining({ inboundId: uuid(4), text: buildReport(ORG_REPO, 30, 'stopped', [], EXPIRED_TEXT) }) }]);
+    expect(expireStaleBuilds(s.db, s.hub, NOW)).toBe(0);
+  });
+
+  test('an approved build waiting for its slot is not expired', () => {
+    const s = setup();
+    s.raw.query(`UPDATE crew_build SET created_at = '2020-01-01 00:00:00'`).run();
+    expect(expireStaleBuilds(s.db, s.hub, NOW)).toBe(0);
+    expect(s.row().state).toBe('queued');
+  });
+
+  test('a build a restart cut off is audited and reported once, to the asking conversation', () => {
+    const s = setup();
+    s.raw.query(`UPDATE crew_build SET state = 'failed', report_owed = 1`).run();
+    expect(reportCutOffBuilds(s.db, s.hub)).toBe(1);
+    expect(s.audits).toEqual([{ event: 'build.end', detail: { build: BUILD, repo: ORG_REPO, issue: 12, prs: [], state: 'failed', tainted: false } }]);
+    expect(s.sends).toEqual([{ jobId: BUILD, send: expect.objectContaining({ inboundId: uuid(3), text: buildReport(ORG_REPO, 12, 'failed', [], RESTARTED_TEXT) }) }]);
+    expect(reportCutOffBuilds(s.db, s.hub)).toBe(0);
+    expect(s.sends).toHaveLength(1);
+  });
+
+  test("with no asking conversation the cut-off report waits for the owner's UPN, then goes to the owner", () => {
+    const owner: { upn: string | null } = { upn: null };
+    const s = setup({ inbound: null });
+    const hub = { ...s.hub, owner: () => (owner.upn ? { name: 'Owner', upn: owner.upn } : null) };
+    s.raw.query(`UPDATE crew_build SET state = 'failed', report_owed = 1`).run();
+    expect(reportCutOffBuilds(s.db, hub)).toBe(0);
+    expect(s.audits).toEqual([]);
+    owner.upn = 'owner@bodhi.test';
+    expect(reportCutOffBuilds(s.db, hub)).toBe(1);
+    expect(s.sends[0].send).toMatchObject({ recipient: 'owner@bodhi.test' });
   });
 });

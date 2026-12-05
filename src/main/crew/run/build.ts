@@ -69,23 +69,66 @@ export function buildReport(repo: string, issue: number, state: BuildEnd, prs: s
   return whole.length > MAX_TEXT ? `${whole.slice(0, MAX_TEXT - 1)}…` : whole;
 }
 
+/** Matches the Hub's age cap on an undecided build card. */
+export const BUILD_CARD_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+export const EXPIRED_TEXT = 'No one decided on the build card within a day, so it was dropped. Ask again if it is still wanted.';
+export const RESTARTED_TEXT = 'This machine restarted while it ran, so it was cut off.';
+
+type Recipient = Pick<SendFrame, 'inboundId' | 'recipient'>;
+
+const recipientOf = (hub: BuildHub, build: BuildRow): Recipient | null => {
+  if (build.parent_inbound) return { inboundId: build.parent_inbound };
+  const upn = hub.owner()?.upn;
+  return upn ? { recipient: upn } : null;
+};
+
+/** The build.end audit and the report, stamped by `stampJob` since an undecided build has no job of its own. */
+function reportEnd(db: Database.Database, hub: BuildHub, build: BuildRow, state: BuildEnd, prs: string[], text: string, stampJob: string): boolean {
+  const tainted = buildTainted(db, build);
+  hub.sendAudit('build.end', { build: build.id, repo: build.repo, issue: build.issue, prs, state, tainted }, build.hire_id);
+  const to = recipientOf(hub, build);
+  if (!to) {
+    log.warn(`[Crew] build ${build.id} ended, but the owner's UPN is not known yet; its report is not sent`);
+    return false;
+  }
+  return hub.sendMessage(stampJob, { id: derivedUuid(`build-report:${build.id}`), text: buildReport(build.repo, build.issue, state, prs, text), tainted, ...to });
+}
+
 /** Records the end and reports it once: to the conversation that asked, else to the owner. */
 export function buildEnded(db: Database.Database, hub: BuildHub, job: CrewJob, state: BuildEnd, text: string, now: number): boolean {
   const build = buildOf(db, job);
   if (!build || (build.state !== 'running' && build.state !== 'queued')) return false;
   const prs = prUrlsIn(text);
-  const tainted = buildTainted(db, build);
   db.prepare(`UPDATE crew_build SET state = ?, pr_urls = ?, ended_at = ? WHERE id = ?`).run(state, JSON.stringify(prs), now, build.id);
-  hub.sendAudit('build.end', { build: build.id, repo: build.repo, issue: build.issue, prs, state, tainted }, build.hire_id);
-  const send: Unstamped<SendFrame> = { id: derivedUuid(`build-report:${build.id}`), text: buildReport(build.repo, build.issue, state, prs, text), tainted };
-  if (build.parent_inbound) send.inboundId = build.parent_inbound;
-  else {
-    const upn = hub.owner()?.upn;
-    if (!upn) {
-      log.warn(`[Crew] build ${build.id} ended, but the owner's UPN is not known yet; its report is not sent`);
-      return false;
-    }
-    send.recipient = upn;
+  return reportEnd(db, hub, build, state, prs, text, build.id);
+}
+
+const sqlTime = (ms: number): string => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+
+/** A build card nobody decided or refused within the Hub's age cap is stopped here, so it no longer holds the hire's build. */
+export function expireStaleBuilds(db: Database.Database, hub: BuildHub, now: number): number {
+  const stale = db
+    .prepare(`SELECT id, hire_id, repo, issue, parent_job, parent_inbound, state FROM crew_build WHERE state = 'queued' AND job_id IS NULL AND created_at <= ?`)
+    .all(sqlTime(now - BUILD_CARD_MAX_AGE_MS)) as (BuildRow & { parent_job: string | null })[];
+  let expired = 0;
+  for (const build of stale) {
+    const stopped = db.prepare(`UPDATE crew_build SET state = 'stopped', ended_at = ? WHERE id = ? AND state = 'queued' AND job_id IS NULL`).run(now, build.id);
+    if (stopped.changes === 0) continue;
+    expired += 1;
+    reportEnd(db, hub, build, 'stopped', [], EXPIRED_TEXT, build.parent_job ?? build.id);
   }
-  return hub.sendMessage(build.id, send);
+  return expired;
+}
+
+/** A build a restart cut off was marked failed before the Hub was reachable; its audit and report go once the owner is known. */
+export function reportCutOffBuilds(db: Database.Database, hub: BuildHub): number {
+  const owed = db.prepare(`SELECT id, hire_id, repo, issue, parent_inbound, state FROM crew_build WHERE report_owed = 1`).all() as BuildRow[];
+  let sent = 0;
+  for (const build of owed) {
+    if (!recipientOf(hub, build)) continue;
+    db.prepare(`UPDATE crew_build SET report_owed = 0 WHERE id = ?`).run(build.id);
+    reportEnd(db, hub, build, 'failed', [], RESTARTED_TEXT, build.id);
+    sent += 1;
+  }
+  return sent;
 }
