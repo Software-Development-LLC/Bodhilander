@@ -1,0 +1,93 @@
+import { describe, expect, mock, test } from 'bun:test';
+
+mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
+
+const { buildEnded, buildReport, buildStarted, prUrlsIn } = await import('../build');
+import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
+import { markTainted } from '../../taint';
+import type { CrewJob } from '../loop';
+
+const BUILD = uuid(7);
+const ORG_REPO = 'software-development-llc/app';
+
+function setup(o: { inbound?: string | null; owner?: string | null } = {}) {
+  const { raw, db } = crewDb();
+  raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, 'build', 1, 'owner', ?, 'Build')`).run(BUILD, HIRE, PERSON);
+  raw
+    .query(`INSERT INTO crew_build (id, hire_id, repo, issue, why, job_id, parent_inbound, requested_by) VALUES (?, ?, ?, 12, 'w', ?, ?, ?)`)
+    .run(BUILD, HIRE, ORG_REPO, BUILD, o.inbound === undefined ? uuid(3) : o.inbound, PERSON);
+  const audits: { event: string; detail: Record<string, unknown> }[] = [];
+  const sends: { jobId: string; send: Record<string, unknown> }[] = [];
+  const hub = {
+    sendAudit: (event: string, detail: Record<string, unknown>) => (audits.push({ event, detail }), uuid(90)),
+    sendMessage: (jobId: string, send: object) => (sends.push({ jobId, send: send as Record<string, unknown> }), true),
+    owner: () => (o.owner === null ? null : { name: 'Owner', upn: o.owner ?? 'owner@bodhi.test' }),
+  };
+  const job: CrewJob = { id: BUILD, hireId: HIRE, kind: 'build', epoch: 1, scope: 'owner', requestedBy: PERSON, sender: PERSON, text: 'Build', attempts: 1 };
+  const row = () => raw.query(`SELECT state, pr_urls, started_at, ended_at FROM crew_build WHERE id = ?`).get(BUILD) as { state: string; pr_urls: string; started_at: number | null; ended_at: number | null };
+  return { raw, db, hub, job, audits, sends, row };
+}
+
+describe('prUrlsIn', () => {
+  test('finds each org PR once, in order, whatever the org case', () => {
+    const text = 'Opened https://github.com/Software-Development-LLC/app/pull/4 and https://github.com/software-development-llc/lib/pull/9, see https://github.com/Software-Development-LLC/app/pull/4 again. Not https://github.com/other/app/pull/1';
+    expect(prUrlsIn(text)).toEqual(['https://github.com/software-development-llc/app/pull/4', 'https://github.com/software-development-llc/lib/pull/9']);
+  });
+});
+
+describe('build lifecycle', () => {
+  test('a started build is running and audits build.start', () => {
+    const s = setup();
+    expect(buildStarted(s.db, s.hub, s.job, 1000)).toBe(true);
+    expect(s.row()).toMatchObject({ state: 'running', started_at: 1000 });
+    expect(s.audits).toEqual([{ event: 'build.start', detail: { build: BUILD, repo: ORG_REPO, issue: 12, prs: [], state: 'running', tainted: false } }]);
+    expect(buildStarted(s.db, s.hub, s.job, 2000)).toBe(false);
+  });
+
+  test('a chat job is not a build', () => {
+    const s = setup();
+    expect(buildStarted(s.db, s.hub, { ...s.job, kind: 'message' }, 1000)).toBe(false);
+    expect(s.audits).toEqual([]);
+  });
+
+  test('an ended build records its PRs, audits build.end and replies to the asking conversation', () => {
+    const s = setup();
+    buildStarted(s.db, s.hub, s.job, 1000);
+    const text = 'Done: https://github.com/Software-Development-LLC/app/pull/40';
+    expect(buildEnded(s.db, s.hub, s.job, 'done', text, 5000)).toBe(true);
+    const prs = ['https://github.com/software-development-llc/app/pull/40'];
+    expect(s.row()).toMatchObject({ state: 'done', pr_urls: JSON.stringify(prs), ended_at: 5000 });
+    expect(s.audits[1]).toEqual({ event: 'build.end', detail: { build: BUILD, repo: ORG_REPO, issue: 12, prs, state: 'done', tainted: false } });
+    expect(s.sends).toHaveLength(1);
+    expect(s.sends[0].jobId).toBe(BUILD);
+    expect(s.sends[0].send).toMatchObject({ inboundId: uuid(3), tainted: false, text: buildReport(ORG_REPO, 12, 'done', prs, text) });
+    expect(s.sends[0].send.recipient).toBeUndefined();
+    expect(buildEnded(s.db, s.hub, s.job, 'done', text, 6000)).toBe(false);
+    expect(s.sends).toHaveLength(1);
+  });
+
+  test('with no asking conversation the report goes to the owner, carrying the build thread taint', () => {
+    const s = setup({ inbound: null });
+    buildStarted(s.db, s.hub, s.job, 1000);
+    markTainted(s.db, HIRE, `build:${BUILD}`, 'web');
+    buildEnded(s.db, s.hub, s.job, 'timed_out', '', 5000);
+    expect(s.row().state).toBe('timed_out');
+    expect(s.sends[0].send).toMatchObject({ recipient: 'owner@bodhi.test', tainted: true });
+    expect(s.sends[0].send.inboundId).toBeUndefined();
+    expect(String(s.sends[0].send.text)).toContain('ran out of time');
+    expect(String(s.sends[0].send.text)).toContain('It opened no PR.');
+  });
+
+  test('a build that failed before it ran still ends and reports', () => {
+    const s = setup();
+    expect(buildEnded(s.db, s.hub, s.job, 'failed', '', 5000)).toBe(true);
+    expect(s.row().state).toBe('failed');
+  });
+
+  test('no owner UPN yet: recorded, not sent', () => {
+    const s = setup({ inbound: null, owner: null });
+    expect(buildEnded(s.db, s.hub, s.job, 'done', '', 5000)).toBe(false);
+    expect(s.row().state).toBe('done');
+    expect(s.sends).toEqual([]);
+  });
+});

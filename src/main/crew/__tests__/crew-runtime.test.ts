@@ -461,6 +461,21 @@ describe('crew runtime', () => {
     expect(t.hub.replies).toEqual([]);
   });
 
+  test('a build run marks its build running, and its end records the PR and reports to the asking conversation', async () => {
+    const t = setup();
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, 'build', 1, 'owner', ?, 'Build')`).run(uuid(2), HIRE, PERSON);
+    t.raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, job_id, parent_inbound, requested_by) VALUES (?, ?, 'software-development-llc/app', 5, ?, ?, ?)`).run(uuid(2), HIRE, uuid(2), uuid(3), PERSON);
+    t.hub.emit('job', {});
+    await flush();
+    expect(t.hub.audits.map(([e]) => e)).toContain('build.start');
+    expect((t.raw.query(`SELECT state FROM crew_build`).get() as { state: string }).state).toBe('running');
+    t.children[0].finish();
+    expect((t.raw.query(`SELECT state FROM crew_build`).get() as { state: string }).state).toBe('done');
+    expect(t.hub.audits.map(([e]) => e)).toContain('build.end');
+    expect(t.hub.replies).toEqual([]);
+    expect(t.hub.sends).toEqual([[uuid(2), expect.objectContaining({ inboundId: uuid(3), tainted: false })]]);
+  });
+
   test('typing that fails never holds the run', async () => {
     const t = setup();
     t.hub.typingFails = true;

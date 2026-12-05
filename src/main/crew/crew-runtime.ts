@@ -23,6 +23,7 @@ import { RoutineScheduler, SCHEDULE_TICK_MS, type SchedulerHub } from './schedul
 import type { EditInput } from './sync';
 import { mergeRunObservation, usageRecordFor } from './usage-report';
 import { askAnswered } from './asks';
+import { buildEnded, buildStarted } from './run/build';
 
 export const REMINDER_CHECK_MS = 60 * 60_000;
 /** Just over the Hub's 3 s floor per conversation, so network jitter never makes it drop one. */
@@ -168,9 +169,13 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
       reportedHold.set(hireId, 'active');
     },
     onWorking: (job) => {
+      if (job.kind === 'build') buildStarted(deps.db, deps.hub, job, now());
       if (job.kind !== 'message' || typingTimers.has(job.id)) return;
       typing(job.id);
       typingTimers.set(job.id, setInt(() => typing(job.id), TYPING_EVERY_MS));
+    },
+    onBuildEnded: (job, state, text) => {
+      buildEnded(deps.db, deps.hub, job, state, text, now());
     },
     onSettled: (jobId, outcome) => {
       stopTyping(jobId);
