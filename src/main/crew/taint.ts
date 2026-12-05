@@ -14,8 +14,13 @@ export function markTainted(db: Database.Database, hireId: string, threadKey: st
     `INSERT INTO crew_taint (hire_id, thread_key, source) VALUES (?, ?, ?)
      ON CONFLICT(hire_id, thread_key) DO UPDATE SET source = excluded.source, tainted_at = CURRENT_TIMESTAMP`,
   ).run(hireId, threadKey, source);
-  db.prepare(`INSERT OR IGNORE INTO crew_taint (hire_id, thread_key, source) VALUES (?, ?, ?)`).run(hireId, CLONES_KEY, threadKey);
+  markClonesTainted(db, hireId, threadKey);
   writeAudit(db, hireId, 'tainted', { threadKey, source });
+}
+
+/** Marks the hire's clones as holding what `threadKey` read, keeping any earlier mark and writing no audit row. */
+export function markClonesTainted(db: Database.Database, hireId: string, threadKey: string): void {
+  db.prepare(`INSERT OR IGNORE INTO crew_taint (hire_id, thread_key, source) VALUES (?, ?, ?)`).run(hireId, CLONES_KEY, threadKey);
 }
 
 /** The hire's clones outlive a session, so a taint marks them too, until they are re-made. */
@@ -28,7 +33,7 @@ export function clonesTainted(db: Database.Database, hireId: string): boolean {
 /** A run that resumes a tainted session re-marks the clones; otherwise the clones are due a re-make when marked. */
 export function cloneRemakeDue(db: Database.Database, hireId: string, threadKey: string, resumesSession: boolean): boolean {
   if (resumesSession && isTainted(db, hireId, threadKey)) {
-    db.prepare(`INSERT OR IGNORE INTO crew_taint (hire_id, thread_key, source) VALUES (?, ?, ?)`).run(hireId, CLONES_KEY, threadKey);
+    markClonesTainted(db, hireId, threadKey);
     return false;
   }
   return clonesTainted(db, hireId);

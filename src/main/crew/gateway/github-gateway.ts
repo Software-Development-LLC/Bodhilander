@@ -14,16 +14,19 @@ import log from 'electron-log';
 import { writeAudit } from '../audit';
 import { GH_WRITE_DETAIL_KEYS, GH_WRITE_DETAIL_MAX, MAX_TOKEN_REPOS, type GithubAccess, type TokenFrame } from '../protocol';
 import { tokenMatches } from '../run/sockets';
-import { clonesTainted, isTainted, markTainted, wrapUntrusted } from '../taint';
-import { argumentRepo, defaultRepo, endpointRepo, flagName, flagValues, inScope, positionals, REPO_FLAGS, scopeOf, targetsOf, type RepoScope } from './argv';
+import { clonesTainted, isTainted, markClonesTainted, markTainted, wrapUntrusted } from '../taint';
+import { argumentRepo, CREW_ORG, defaultRepo, endpointRepo, flagName, flagValues, inScope, positionals, REPO_FLAGS, scopeOf, targetsOf, type RepoScope } from './argv';
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
+import { authorCheck, ciRunVerdict, jobRunId, listVerdict, postedCalls, postedVerdict, reshapes, restVerdict, type AuthorCheck } from './read-authors';
 import { planWrite } from './write-plan';
 
 export const TOKEN_REUSE_MS = 5 * 60_000;
+export const VISIBILITY_REUSE_MS = 60_000;
+export const FAILED_LOOKUP_REUSE_MS = 10_000;
 export const TOKEN_WAIT_MS = 20_000;
 export const MAX_OUTPUT_BYTES = 5 * 1024 * 1024;
 export const WRITE_MESSAGE = "This hire's role reads GitHub only. This command was not run.";
-export const TAINTED_WRITE_MESSAGE = "This run read outside content, so it can't write to GitHub. Send your owner the change instead: the issue, the files, the diff, and what you tested.";
+export const TAINTED_WRITE_MESSAGE = "This run read outside content, such as a public repo or a web page, so it can't write to GitHub. Send your owner the change instead: the issue, the files, the diff, and what you tested.";
 export const WINDOWS_PUSH_MESSAGE = "Pushing from Windows isn't ready yet. Send your owner the change: the issue, the files, the diff, and what you tested.";
 export { MAX_TOKEN_REPOS };
 
@@ -80,7 +83,7 @@ function planApi(rest: string[], scope: RepoScope): GhPlan {
 
 /** What a run's `gh` argv may do. Repos are lowercase owner/name. */
 const GROUPED_SHORT = /^-[^-].+/;
-const SEARCH_SCOPE = /(^|\s)-?(repo|org|user|owner):/i;
+const SEARCH_SCOPE = /(^|[^\w-])-*(repo|org|user|owner):/i;
 
 function repoViewPlan(argv: string[], rest: string[], scope: RepoScope, named: string | null): GhPlan {
   if (named !== null) return { kind: 'refused', why: 'gh repo view names its repo as an argument, not with -R.' };
@@ -217,6 +220,25 @@ const refusedResult = (why: string): GhResult => ({ code: 1, stdout: '', stderr:
 /** The answer to the hire's own write is wrapped like any GitHub text, but does not taint the thread. */
 const wrapped = (result: GhResult): GhResult => ({ ...result, stdout: wrapUntrusted('github', result.stdout), stderr: result.stderr && wrapUntrusted('github', result.stderr) });
 const GIT_NETWORK = new Set(['push', 'fetch', 'pull']);
+const OWN_VISIBILITY = new Set(['private', 'internal']);
+const REPO_INFO_JQ = '{owner: .owner.login, visibility: .visibility}';
+
+const LOOKUP_FAILED = 'lookup-failed';
+
+/** Null only for GitHub's own answer that the org owns the repo and it is not public; otherwise why not. */
+function ownRepoAnswer(result: GhResult): string | null {
+  if (result.code !== 0) return LOOKUP_FAILED;
+  try {
+    const info = JSON.parse(result.stdout) as { owner?: unknown; visibility?: unknown };
+    if (typeof info.owner !== 'string' || typeof info.visibility !== 'string') return LOOKUP_FAILED;
+    if (info.owner.toLowerCase() !== CREW_ORG) return 'outside-org';
+    return OWN_VISIBILITY.has(info.visibility) ? null : 'public';
+  } catch {
+    return LOOKUP_FAILED;
+  }
+}
+
+const failedRun = (err: unknown): GhResult => ({ code: 1, stdout: '', stderr: String(err) });
 
 /** On WSL root owns the mirror and the run is another user, so the run's git must be told the mirror is safe to read. */
 const trustMirror = (mirror: string): string[] => ['-c', `safe.directory=${mirror}`];
@@ -229,6 +251,8 @@ export class GithubGateway {
   private readonly pending = new Map<string, Pending>();
   private readonly servers = new Map<string, { server: net.Server; conns: Set<net.Socket> }>();
   private readonly mirrorTurns = new Map<string, Promise<unknown>>();
+  private readonly ownRepos = new Map<string, { why: string | null; until: number }>();
+  private readonly ownLookups = new Map<string, Promise<string | null>>();
   private readonly now: () => number;
   private readonly newId: () => string;
 
@@ -317,9 +341,84 @@ export class GithubGateway {
     }
   }
 
-  private untrusted(run: GatewayRun, result: GhResult): GhResult {
-    // What GitHub returns is written by other people, so the thread is tainted before the run sees it.
-    markTainted(this.deps.db, run.hireId, run.threadKey, 'github');
+  /**
+   * A private or internal org repo is trusted as the org's own, internal ones being readable across the enterprise.
+   * Any doubt counts as outside. A repo made public is noticed within VISIBILITY_REUSE_MS; a failed lookup is not
+   * retried for FAILED_LOOKUP_REUSE_MS. Null means own; otherwise why not.
+   */
+  private notOwnRepo(repo: string, token: string): Promise<string | null> {
+    const r = repo.toLowerCase();
+    if (!r.startsWith(`${CREW_ORG}/`)) return Promise.resolve('outside-org');
+    const known = this.ownRepos.get(r);
+    if (known && this.now() < known.until) return Promise.resolve(known.why);
+    const inFlight = this.ownLookups.get(r);
+    if (inFlight) return inFlight;
+    const lookup = this.lookUpOwnRepo(r, token).finally(() => this.ownLookups.delete(r));
+    this.ownLookups.set(r, lookup);
+    return lookup;
+  }
+
+  private async lookUpOwnRepo(repo: string, token: string): Promise<string | null> {
+    const result = await this.runGh(['api', `repos/${repo}`, '--jq', REPO_INFO_JQ], token).catch(failedRun);
+    const why = ownRepoAnswer(result);
+    if (why === LOOKUP_FAILED) log.warn(`[Crew] could not tell whether ${repo} is a private org repo, so the read taints`, { code: result.code, stderr: result.stderr.slice(0, 200) });
+    this.ownRepos.set(repo, { why, until: this.now() + (why === LOOKUP_FAILED ? FAILED_LOOKUP_REUSE_MS : VISIBILITY_REUSE_MS) });
+    return why;
+  }
+
+  /** Why a read may hold outside text even from an org repo: a bot wrote it, or it came from elsewhere. Null if neither. */
+  private async readVerdict(args: string[], repos: readonly string[], token: string): Promise<string | null> {
+    const check = authorCheck(args, repos.length === 1 ? repos[0] : null);
+    if (check.kind === 'clean') return null;
+    if (check.kind === 'taint') return check.why;
+    if (check.kind === 'ci') return this.ciVerdict(check, token);
+    const calls = check.kind === 'list' ? [check.args] : check.calls;
+    const outs = await Promise.all(calls.map((c) => this.runGh(c, token).catch(failedRun)));
+    const broke = outs.find((o) => o.code !== 0);
+    if (broke) {
+      log.warn(`[Crew] could not check who wrote a read of ${repos.join(', ')}, so it taints`, { code: broke.code, stderr: broke.stderr.slice(0, 200) });
+      return 'check-failed';
+    }
+    if (check.kind === 'list') return listVerdict(outs[0].stdout, repos, check) ?? (check.viaApp ? this.postedVerdict(outs[0].stdout, token) : null);
+    return outs.map((o) => restVerdict(o.stdout)).find((why) => why !== null) ?? null;
+  }
+
+  /** A person's list item may have been posted through another app, which gh's JSON does not say, so each is asked over REST. */
+  private async postedVerdict(list: string, token: string): Promise<string | null> {
+    const calls = postedCalls(list);
+    if (typeof calls === 'string') return calls;
+    const outs = await Promise.all(calls.map((c) => this.runGh(c, token).catch(failedRun)));
+    return outs.map((o) => (o.code === 0 ? postedVerdict(o.stdout) : 'check-failed')).find((why) => why !== null) ?? null;
+  }
+
+  private async ciVerdict(check: Extract<AuthorCheck, { kind: 'ci' }>, token: string): Promise<string | null> {
+    let runId = check.run ?? null;
+    if (check.job !== undefined) {
+      const job = await this.runGh(['api', `repos/${check.repo}/actions/jobs/${check.job}`], token).catch(failedRun);
+      runId = job.code === 0 ? jobRunId(job.stdout) : null;
+    }
+    if (runId === null) return 'check-failed';
+    const answer = await this.runGh(['api', `repos/${check.repo}/actions/runs/${runId}`], token).catch(failedRun);
+    return answer.code === 0 ? ciRunVerdict(answer.stdout, check.repo) : 'check-failed';
+  }
+
+  /** The visibility lookups and the author check run together; a repo that is not the org's own answers first. */
+  private async taintReason(repos: readonly string[], token: string, verdict: () => Promise<string | null>): Promise<string | null> {
+    if (repos.some((r) => !r.toLowerCase().startsWith(`${CREW_ORG}/`))) return 'outside-org';
+    const [owns, text] = await Promise.all([Promise.all(repos.map((r) => this.notOwnRepo(r, token))), verdict()]);
+    return owns.find((o) => o !== null) ?? text;
+  }
+
+  private async untrusted(run: GatewayRun, result: GhResult, repos: readonly string[], token: string, verdict: () => Promise<string | null>): Promise<GhResult> {
+    // Anything else on GitHub is written by other people, so the thread is tainted before the run sees it.
+    const { db } = this.deps;
+    if (isTainted(db, run.hireId, run.threadKey)) {
+      markClonesTainted(db, run.hireId, run.threadKey);
+      return wrapped(result);
+    }
+    const why = repos.length === 0 ? 'no-repo' : await this.taintReason(repos, token, verdict);
+    if (why === null) log.debug(`[Crew] a read of ${repos.join(', ')} by hire ${run.hireId} left ${run.threadKey} clean`);
+    else markTainted(db, run.hireId, run.threadKey, `github:${why}`);
     return wrapped(result);
   }
 
@@ -352,7 +451,8 @@ export class GithubGateway {
     if (grant === null || 'refused' in grant) return refusedResult('No GitHub read access for this request right now.');
     const granted = grantedPlan(args, plan, targets, grant.repos);
     if (granted.kind !== 'read') return refusedResult(granted.why);
-    return this.untrusted(run, await this.runGh(granted.args, grant.token));
+    const repos = targetsOf(granted.args);
+    return this.untrusted(run, await this.runGh(granted.args, grant.token), repos, grant.token, () => this.readVerdict(granted.args, repos, grant.token));
   }
 
   private async handleWrite(run: GatewayRun, args: string[], scope: RepoScope): Promise<GhResult> {
@@ -374,7 +474,12 @@ export class GithubGateway {
     }
     const result = await this.runGh(plan.args, token);
     this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });
-    return plan.args[0] === 'api' ? this.untrusted(run, result) : wrapped(result);
+    if (plan.args[0] !== 'api') return wrapped(result);
+    const unfiltered = !reshapes(plan.args);
+    return this.untrusted(run, result, [plan.repo], token, async () => {
+      if (!unfiltered) return 'filtered-answer';
+      return result.code === 0 ? restVerdict(result.stdout) : 'write-failed';
+    });
   }
 
   /** A hire's mirror work runs one at a time, so two runs never fetch into the same bare repo at once. */

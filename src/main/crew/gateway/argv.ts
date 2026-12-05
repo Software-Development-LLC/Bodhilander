@@ -66,9 +66,11 @@ export function argumentRepo(group: string, rest: string[]): string | null {
 
 const API_ENDPOINT = /^\/?repos\/([^/]+\/[^/?#]+)(?:[/?#]|$)/;
 
+export const ODD_ENDPOINT = /(^|\/)\.{1,2}(\/|[?#]|$)|%|\\/;
+
 /** The owner/name an api endpoint is under, or null when it is not one plain repos/ path. */
 export function endpointRepo(endpoint: string): string | null {
-  if (/\.\.|%|\\/.test(endpoint)) return null;
+  if (ODD_ENDPOINT.test(endpoint)) return null;
   return API_ENDPOINT.exec(endpoint)?.[1] ?? null;
 }
 
