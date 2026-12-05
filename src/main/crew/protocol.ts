@@ -112,12 +112,37 @@ export type RunScope = (typeof RUN_SCOPES)[number];
 export const LEASE_MODES = ['drop', 'pause'] as const;
 export type LeaseMode = (typeof LEASE_MODES)[number];
 
-// The card kinds a machine may raise in phase 1 (design §7). `link` is raised by the Hub only.
-export const MACHINE_CARD_KINDS = ['permission', 'skill_change', 'note_patch', 'move'] as const;
+// The card kinds a machine may raise (design §7). `link`, `outbound` and `retry` are raised by the Hub only.
+export const MACHINE_CARD_KINDS = ['permission', 'skill_change', 'note_patch', 'move', 'grant', 'needs_you', 'build'] as const;
 export type MachineCardKind = (typeof MACHINE_CARD_KINDS)[number];
 
 export const CARD_DECISIONS = ['approved', 'denied'] as const;
 export type CardDecision = (typeof CARD_DECISIONS)[number];
+
+// A needs_you card's answers, carried as card_decision.choice: done and reply decide approved, cant denied.
+export const NEEDS_YOU_CHOICES = ['done', 'cant', 'reply'] as const;
+export type NeedsYouChoice = (typeof NEEDS_YOU_CHOICES)[number];
+export const MAX_OPEN_NEEDS_YOU = 5;
+// The repos one grant card may ask for.
+export const MAX_GRANT_REPOS = 10;
+
+// Every tool a role.md or skill may name; Bodhilander's tools server lists exactly these.
+export const CREW_TOOL_NAMES = [
+  'send',
+  'send_file',
+  'web_fetch',
+  'note_read',
+  'note_write',
+  'skill_propose',
+  'routines',
+  'start_build',
+  'request_repos',
+  'ask_person',
+  'message_person',
+  'read_check_log',
+  'raise_needs_you',
+] as const;
+export type CrewToolName = (typeof CREW_TOOL_NAMES)[number];
 
 // The automatic holds a home machine reports with an `audit` frame (event `hold`, design §6.3).
 export const HOLD_STATES = [
@@ -148,7 +173,7 @@ export const GITHUB_ACCESS = ['read', 'write'] as const;
 export type GithubAccess = (typeof GITHUB_ACCESS)[number];
 
 // What a Hub advertises on `challenge`; a machine echoes on `auth` the ones it understands.
-export const HUB_FEATURES = ['hire-send', 'token-taint', 'products'] as const;
+export const HUB_FEATURES = ['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs'] as const;
 export type HubFeature = (typeof HUB_FEATURES)[number];
 export const MAX_FEATURES = 16;
 
@@ -239,16 +264,23 @@ export type FileFrame = {
   recipient?: string;
   tainted?: boolean;
 };
-// A message to inboundId's conversation, to recipient (a Bodhi person's UPN), or to toHireId (the
-// sender's lead or direct report), exactly one. To a person from a tainted run, or to anyone outside
-// the circle, the Hub raises an `outbound` card first; a hire-to-hire send carries its taint instead.
-export type SendFrame = { type: 'send'; id: string; hireId: string; epoch: number; text: string; tainted: boolean; inboundId?: string; recipient?: string; toHireId?: string };
+// A message to inboundId's conversation, to recipient (a Bodhi person's UPN, or with `people` a display
+// name), or to toHireId (the sender's lead or direct report), exactly one. To a person from a tainted run,
+// or to anyone outside the circle, the Hub raises an `outbound` card first; a hire-to-hire send carries
+// its taint instead. ask (with recipient only) marks a question; its answer is a deliver with askId = id.
+export type SendFrame = { type: 'send'; id: string; hireId: string; epoch: number; text: string; tainted: boolean; inboundId?: string; recipient?: string; toHireId?: string; ask?: boolean };
 export type PermissionPayload = { tool: string; summary: string };
 export type SkillFile = { path: string; content: string };
 export type SkillChangePayload = { baseBundle: string; files: SkillFile[] };
 export type NotePatchPayload = { path: string; rev: number; baseContent: string; newContent: string };
 // Raised from the target machine, which is not the hire's home: what it found for the account (§5.6).
 export type MovePayload = { account: 'signed-in' | 'missing' | 'signed-out'; accountLabel: string };
+// repos: owner/name, 1..MAX_GRANT_REPOS; the Hub checks the owner can read each and adds them to the hire.
+export type GrantPayload = { repos: string[]; why: string };
+// A task only the owner can do; never a command to run.
+export type NeedsYouPayload = { title: string; detail: string };
+// An issue to build; the Hub decides it at raise when the issue is marked ready.
+export type BuildPayload = { repo: string; issue: number; why: string };
 export type CardRaiseFrame = {
   type: 'card_raise';
   id: string;
@@ -257,7 +289,7 @@ export type CardRaiseFrame = {
   kind: MachineCardKind;
   inboundId?: string;
   tainted: boolean;
-  payload: PermissionPayload | SkillChangePayload | NotePatchPayload | MovePayload;
+  payload: PermissionPayload | SkillChangePayload | NotePatchPayload | MovePayload | GrantPayload | NeedsYouPayload | BuildPayload;
 };
 export type UsageWindow = { name: string; utilization: number; resetsAt: number; status: string };
 export type UsageRecordFrame = {
@@ -293,7 +325,8 @@ export type RoutineFields = { cron?: string; timezone?: string; prompt?: string 
 export const NOTE_SCOPES = ['owner', 'shared'] as const;
 export type NoteScope = (typeof NOTE_SCOPES)[number];
 export type NoteBody = { hireId: string; scope: NoteScope; path: string; content: string };
-export type RoleBody = { role: string; roleMd: string; skillBundle: string; githubAccess: GithubAccess };
+// approvesPrs and deploys: absent reads as false.
+export type RoleBody = { role: string; roleMd: string; skillBundle: string; githubAccess: GithubAccess; approvesPrs?: boolean; deploys?: boolean };
 export type SkillBundleBody = { role: string; files: SkillFile[]; hash: string };
 export type EditFrame = {
   type: 'edit';
@@ -338,6 +371,10 @@ export type TokenRequestFrame = {
   access?: GithubAccess;
   // A write is minted only when this is present and false: a run that read untrusted content gets none.
   tainted?: boolean;
+  // A read of one repo's Actions logs. Never with access or buildId.
+  logs?: boolean;
+  // On a write from a build run: the approved build card's raise id.
+  buildId?: string;
 };
 // Local audit shipped to the Hub. Event `hold` with detail.state reports an automatic hold or its release.
 export type AuditFrame = {
@@ -393,6 +430,8 @@ export type DeliverFrame = {
   // Set on a message from another hire; tainted is that sender's taint, false otherwise.
   fromHireId?: string;
   tainted?: boolean;
+  // Set on an answer to an ask: the id of the send that asked.
+  askId?: string;
 };
 export type Lease = { hireId: string; epoch: number };
 export type RenewFrame = { type: 'renew'; seq: number; hubTime: number; leases: Lease[] };
@@ -432,6 +471,10 @@ export type CardDecisionFrame = {
   raiseId: string;
   decision: CardDecision;
   decidedBy: string;
+  // needs_you only: the answer chosen.
+  choice?: NeedsYouChoice;
+  // The person's words on a needs_you card, or why a Hub-executed card failed.
+  text?: string;
 };
 export type UsageFrame = {
   type: 'usage';
@@ -504,6 +547,9 @@ const PAYLOADS: Record<MachineCardKind, Spec> = {
   skill_change: { baseBundle: [sha256Hex], files: [list(shape({ path: [nonEmpty(300)], content: [text(MAX_SKILL_BYTES)] }), 500)] },
   note_patch: { path: [nonEmpty(300)], rev: [int], baseContent: [text(100_000)], newContent: [text(100_000)] },
   move: { account: [oneOf(['signed-in', 'missing', 'signed-out'])], accountLabel: [text(200)] },
+  grant: { repos: [v => list(repo, MAX_GRANT_REPOS)(v) && (v as unknown[]).length > 0], why: [text(4000)] },
+  needs_you: { title: [nonEmpty(200)], detail: [text(4000)] },
+  build: { repo: [repo], issue: [v => int(v) && (v as number) > 0], why: [text(4000)] },
 };
 
 const SPECS: Record<MachineFrameType, Spec> = {
@@ -527,7 +573,7 @@ const SPECS: Record<MachineFrameType, Spec> = {
     recipient: [nonEmpty(320), OPT],
     tainted: [bool, OPT],
   },
-  send: { type: [bool], id: [uuid], ...hireFrame, text: [nonEmpty(MAX_TEXT)], tainted: [bool], inboundId: [uuid, OPT], recipient: [nonEmpty(320), OPT], toHireId: [uuid, OPT] },
+  send: { type: [bool], id: [uuid], ...hireFrame, text: [nonEmpty(MAX_TEXT)], tainted: [bool], inboundId: [uuid, OPT], recipient: [nonEmpty(320), OPT], toHireId: [uuid, OPT], ask: [bool, OPT] },
   card_raise: {
     type: [bool],
     id: [uuid],
@@ -579,7 +625,7 @@ const SPECS: Record<MachineFrameType, Spec> = {
     deleted: [bool],
   },
   routine_fired: { type: [bool], id: [uuid], ...hireFrame, routineId: [uuid], dueAt: [int], startedAt: [int] },
-  token_request: { type: [bool], id: [uuid], ...hireFrame, requestedBy: [uuid], repos: [list(repo, MAX_TOKEN_REPOS)], access: [oneOf(GITHUB_ACCESS), OPT], tainted: [bool, OPT] },
+  token_request: { type: [bool], id: [uuid], ...hireFrame, requestedBy: [uuid], repos: [list(repo, MAX_TOKEN_REPOS)], access: [oneOf(GITHUB_ACCESS), OPT], tainted: [bool, OPT], logs: [bool, OPT], buildId: [uuid, OPT] },
   audit: { type: [bool], id: [uuid], hireId: [uuid, OPT], epoch: [int, OPT], event: [nonEmpty(64)], at: [int], detail: [record] },
   unlink: { type: [bool], id: [uuid], machineId: [uuid] },
   artifact_request: { type: [bool], id: [uuid], name: [nonEmpty(200)] },
@@ -616,6 +662,8 @@ export function parseMachineFrame(raw: string): Parsed {
   if (o.type === 'card_raise' && !fits(o.payload as Record<string, unknown>, PAYLOADS[o.kind as MachineCardKind])) return malformed;
   if (o.type === 'file' && !fileChunkFits(o)) return malformed;
   if (o.type === 'send' && [o.inboundId, o.recipient, o.toHireId].filter(t => t !== undefined).length !== 1) return malformed;
+  if (o.type === 'send' && o.ask === true && o.recipient === undefined) return malformed;
+  if (o.type === 'token_request' && !tokenKindFits(o)) return malformed;
   if (o.type === 'audit' && (GH_WRITE_EVENTS as readonly unknown[]).includes(o.event) && !ghWriteDetailFits(o.event, o.detail as Record<string, unknown>)) return malformed;
   if (o.type === 'edit' && o.op !== 'create' && (o.objectId === undefined || o.rev === undefined)) return malformed;
   return { ok: true, frame: o as unknown as MachineFrame };
@@ -644,6 +692,12 @@ const GH_WRITE_DETAIL: Spec = {
 const GH_WRITE_REFUSED_DETAIL: Spec = { ...GH_WRITE_DETAIL, repo: [ghText, OPT] };
 function ghWriteDetailFits(event: unknown, d: Record<string, unknown>): boolean {
   return fits(d, event === 'gh.write-refused' ? GH_WRITE_REFUSED_DETAIL : GH_WRITE_DETAIL);
+}
+
+// A logs token is one repo, read, and never for a build; a build's token is a write.
+function tokenKindFits(o: Record<string, unknown>): boolean {
+  if (o.logs === true) return o.buildId === undefined && o.access === undefined && (o.repos as unknown[]).length === 1;
+  return o.buildId === undefined || o.access === 'write';
 }
 
 // index 0 carries name, size, sha256, tainted and exactly one target; later chunks carry none of them.

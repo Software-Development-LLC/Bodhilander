@@ -9,6 +9,9 @@ import {
   MACHINE_FRAME_TYPES,
   MAX_FRAME_BYTES,
   MAX_TEXT,
+  CREW_TOOL_NAMES,
+  HUB_FEATURES,
+  NEEDS_YOU_CHOICES,
   PROTOCOL_VERSION,
   REFUSED_REASONS,
   authMessage,
@@ -66,6 +69,47 @@ describe('the copied protocol', () => {
     expect([...REFUSED_REASONS]).toEqual(['stale-epoch', 'not-home', 'unknown', 'wrong-hire', 'closed', 'scope', 'paused', 'malformed', 'rate-limited', 'denied']);
     expect([...ERROR_REASONS]).toEqual(['protocol-version', 'bad-auth', 'pending', 'unlinked', 'auth-timeout', 'replaced']);
     expect([...LINK_ERRORS]).toEqual(['bad-request', 'bad-signature', 'clock-skew', 'replayed', 'already-linked']);
+  });
+
+  test('the people, grant, needs-you, build and check-log additions match the contract', () => {
+    expect([...HUB_FEATURES]).toEqual(['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs']);
+    expect([...MACHINE_CARD_KINDS]).toEqual(['permission', 'skill_change', 'note_patch', 'move', 'grant', 'needs_you', 'build']);
+    expect([...NEEDS_YOU_CHOICES]).toEqual(['done', 'cant', 'reply']);
+    expect(CREW_TOOL_NAMES).toContain('raise_needs_you');
+    expect(CREW_TOOL_NAMES).toHaveLength(13);
+  });
+
+  test('an ask names a recipient; a logs token is one repo and never a build write', () => {
+    const send = { type: 'send', id: uuid(1), hireId: uuid(2), epoch: 1, text: 'hi', tainted: false, ask: true };
+    expect(() => assertSendable({ ...send, recipient: 'Ann Lee' } as MachineFrame)).not.toThrow();
+    expect(() => assertSendable({ ...send, inboundId: uuid(3) } as MachineFrame)).toThrow(/malformed/);
+    const token = { type: 'token_request', id: uuid(1), hireId: HIRE, epoch: 1, requestedBy: PERSON, repos: ['o/r'] };
+    expect(() => assertSendable({ ...token, logs: true } as MachineFrame)).not.toThrow();
+    expect(() => assertSendable({ ...token, logs: true, repos: ['o/r', 'o/s'] } as MachineFrame)).toThrow(/malformed/);
+    expect(() => assertSendable({ ...token, logs: true, access: 'read' } as MachineFrame)).toThrow(/malformed/);
+    expect(() => assertSendable({ ...token, access: 'write', tainted: false, buildId: uuid(5) } as MachineFrame)).not.toThrow();
+    expect(() => assertSendable({ ...token, buildId: uuid(5) } as MachineFrame)).toThrow(/malformed/);
+    expect(() => assertSendable({ ...token, logs: true, buildId: uuid(5) } as MachineFrame)).toThrow(/malformed/);
+  });
+
+  test('grant, needs_you and build cards are checked by payload', () => {
+    const card = { type: 'card_raise', id: uuid(1), hireId: HIRE, epoch: 1, tainted: false };
+    expect(() => assertSendable({ ...card, kind: 'grant', payload: { repos: ['o/a'], why: 'w' } } as MachineFrame)).not.toThrow();
+    expect(() => assertSendable({ ...card, kind: 'grant', payload: { repos: [], why: 'w' } } as MachineFrame)).toThrow(/malformed/);
+    expect(() => assertSendable({ ...card, kind: 'grant', payload: { repos: Array.from({ length: 11 }, (_, i) => `o/r${i}`), why: 'w' } } as MachineFrame)).toThrow(/malformed/);
+    expect(() => assertSendable({ ...card, kind: 'needs_you', payload: { title: 'Sign the form', detail: '' } } as MachineFrame)).not.toThrow();
+    expect(() => assertSendable({ ...card, kind: 'needs_you', payload: { title: '', detail: '' } } as MachineFrame)).toThrow(/malformed/);
+    expect(() => assertSendable({ ...card, kind: 'build', payload: { repo: 'o/r', issue: 4, why: 'w' } } as MachineFrame)).not.toThrow();
+    expect(() => assertSendable({ ...card, kind: 'build', payload: { repo: 'o/r', issue: 0, why: 'w' } } as MachineFrame)).toThrow(/malformed/);
+  });
+
+  test('a deliver may carry askId and a decision its choice and text', () => {
+    const deliver = { type: 'deliver', id: uuid(1), hireId: HIRE, epoch: 1, scope: 'owner', requestedBy: PERSON, text: 'yes', from: 'Ann' };
+    expect(parseHubFrame(JSON.stringify({ ...deliver, askId: uuid(2) })).ok).toBe(true);
+    expect(parseHubFrame(JSON.stringify({ ...deliver, askId: 'x' })).ok).toBe(false);
+    const decision = { type: 'card_decision', id: uuid(1), hireId: HIRE, epoch: 2, raiseId: uuid(2), decision: 'approved', decidedBy: 'p' };
+    expect(parseHubFrame(JSON.stringify({ ...decision, choice: 'reply', text: 'done it' })).ok).toBe(true);
+    expect(parseHubFrame(JSON.stringify({ ...decision, choice: 'maybe' })).ok).toBe(false);
   });
 
   test('the machine has no execute and no decide frame', () => {

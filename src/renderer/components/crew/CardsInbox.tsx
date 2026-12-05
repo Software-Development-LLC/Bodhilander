@@ -8,6 +8,9 @@ const KIND_TEXT: Record<CrewCardKind, string> = {
   skill_change: 'Skill change',
   note_patch: 'Shared note change',
   move: 'Move home machine',
+  grant: 'Repo access',
+  needs_you: 'Needs you',
+  build: 'Build',
 };
 
 type ShownState = NonNullable<CrewCard['state']>;

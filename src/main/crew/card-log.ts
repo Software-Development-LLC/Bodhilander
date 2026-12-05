@@ -25,6 +25,9 @@ function summaryOf(frame: CardRaiseFrame): string {
   if ('tool' in p) return p.summary || p.tool;
   if ('files' in p) return `${p.files.length} file${p.files.length === 1 ? '' : 's'}`;
   if ('path' in p) return p.path;
+  if ('repos' in p) return `Access to ${p.repos.join(', ')}`;
+  if ('title' in p) return p.title;
+  if ('issue' in p) return `Build ${p.repo}#${p.issue}`;
   return p.accountLabel;
 }
 

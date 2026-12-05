@@ -133,6 +133,54 @@ describe('crew tables', () => {
     expect(raw.query(`SELECT state FROM crew_job WHERE id = 'j1'`).get()).toEqual({ state: 'parked' });
   });
 
+  test('a fresh database takes build jobs, records builds and asks, and a job carries its askId', () => {
+    const { raw } = crewDb();
+    raw.exec(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by) VALUES ('j1', 'h', 'build', 1, 'owner', 'p')`);
+    expect(() => raw.exec(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by) VALUES ('j2', 'h', 'deploy', 1, 'owner', 'p')`)).toThrow();
+    expect(columns(raw, 'crew_job')).toContain('ask_id');
+    expect(columns(raw, 'crew_build')).toEqual(expect.arrayContaining(['id', 'hire_id', 'repo', 'issue', 'parent_thread', 'parent_inbound', 'requested_by', 'state', 'pr_urls', 'job_id']));
+    expect(columns(raw, 'crew_ask')).toEqual(expect.arrayContaining(['id', 'hire_id', 'thread_key', 'scope', 'requested_by']));
+    expect(() => raw.exec(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state) VALUES ('b', 'h', 'o/r', 1, 'p', 'paused')`)).toThrow();
+  });
+
+  test('an existing crew_job without the build kind is rebuilt, keeping every row, column and index', () => {
+    const raw = new Database(':memory:');
+    raw.exec(`CREATE TABLE claude_accounts (id TEXT PRIMARY KEY, label TEXT NOT NULL, config_dir TEXT NOT NULL UNIQUE, email TEXT)`);
+    raw.exec(`CREATE TABLE crew_job (
+      id TEXT PRIMARY KEY, hire_id TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'message' CHECK (kind IN ('message', 'routine', 'card')),
+      epoch INTEGER NOT NULL, scope TEXT NOT NULL CHECK (scope IN ('owner', 'circle')), requested_by TEXT NOT NULL,
+      sender TEXT NOT NULL DEFAULT '', text TEXT NOT NULL DEFAULT '',
+      state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'running', 'parked', 'done', 'dead', 'dropped')),
+      attempts INTEGER NOT NULL DEFAULT 0, quit_clean INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      reply_owed INTEGER NOT NULL DEFAULT 0, from_hire_id TEXT DEFAULT NULL, tainted INTEGER NOT NULL DEFAULT 0)`);
+    raw.exec(`CREATE INDEX idx_crew_job_hire_state ON crew_job(hire_id, state)`);
+    raw.exec(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, sender, text, state, from_hire_id, tainted) VALUES ('j1', 'h', 'routine', 3, 'circle', 'p', 'Ann', 'hi', 'done', 'f', 1)`);
+    initializeCrewTables(raw as unknown as Db);
+    initializeCrewTables(raw as unknown as Db);
+    expect(raw.query(`SELECT kind, epoch, scope, sender, text, state, from_hire_id, tainted, ask_id FROM crew_job WHERE id = 'j1'`).get()).toEqual({
+      kind: 'routine', epoch: 3, scope: 'circle', sender: 'Ann', text: 'hi', state: 'done', from_hire_id: 'f', tainted: 1, ask_id: null,
+    });
+    raw.exec(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by) VALUES ('j2', 'h', 'build', 1, 'owner', 'p')`);
+    expect(() => raw.exec(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by) VALUES ('j3', 'h', 1, 'everyone', 'p')`)).toThrow();
+    const indexes = (raw.query(`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'crew_job'`).all() as { name: string }[]).map((r) => r.name);
+    expect(indexes).toContain('idx_crew_job_hire_state');
+    const tables = (raw.query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'crew_job%'`).all() as { name: string }[]).map((r) => r.name);
+    expect(tables).toEqual(['crew_job']);
+  });
+
+  test('a build left running at restart has failed, and its job does not run again', () => {
+    const { raw, db } = crewDb();
+    raw.exec(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, state) VALUES ('j1', 'h', 'build', 1, 'owner', 'p', 'running')`);
+    raw.exec(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state, job_id) VALUES ('b1', 'h', 'o/r', 7, 'p', 'running', 'j1')`);
+    raw.exec(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state) VALUES ('b2', 'h', 'o/r', 8, 'p', 'done')`);
+    initializeCrewTables(db);
+    expect(raw.query(`SELECT state FROM crew_build WHERE id = 'b1'`).get()).toEqual({ state: 'failed' });
+    expect(raw.query(`SELECT state FROM crew_build WHERE id = 'b2'`).get()).toEqual({ state: 'done' });
+    expect(raw.query(`SELECT state FROM crew_job WHERE id = 'j1'`).get()).toEqual({ state: 'dead' });
+  });
+
   test('database.ts calls the crew initializer', async () => {
     const source = await Bun.file(new URL('../../database.ts', import.meta.url)).text();
     expect(source).toContain('initializeCrewTables(db)');

@@ -57,7 +57,7 @@ export const CREW_TABLES_SQL = `
     CREATE TABLE IF NOT EXISTS crew_job (
       id TEXT PRIMARY KEY,
       hire_id TEXT NOT NULL,
-      kind TEXT NOT NULL DEFAULT 'message' CHECK (kind IN ('message', 'routine', 'card')),
+      kind TEXT NOT NULL DEFAULT 'message' CHECK (kind IN ('message', 'routine', 'card', 'build')),
       epoch INTEGER NOT NULL,
       scope TEXT NOT NULL CHECK (scope IN ('owner', 'circle')),
       requested_by TEXT NOT NULL,
@@ -67,6 +67,10 @@ export const CREW_TABLES_SQL = `
         CHECK (state IN ('queued', 'running', 'parked', 'done', 'dead', 'dropped')),
       attempts INTEGER NOT NULL DEFAULT 0,
       quit_clean INTEGER NOT NULL DEFAULT 0,
+      reply_owed INTEGER NOT NULL DEFAULT 0,
+      from_hire_id TEXT DEFAULT NULL,
+      tainted INTEGER NOT NULL DEFAULT 0,
+      ask_id TEXT DEFAULT NULL,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP,
       updated_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
@@ -183,6 +187,38 @@ export const CREW_TABLES_SQL = `
       decided_by TEXT DEFAULT NULL
     );
 
+    -- A build an approved build card started; id is that card's raise id. parent_* is the chat that asked.
+    CREATE TABLE IF NOT EXISTS crew_build (
+      id TEXT PRIMARY KEY,
+      hire_id TEXT NOT NULL,
+      repo TEXT NOT NULL,
+      issue INTEGER NOT NULL,
+      why TEXT NOT NULL DEFAULT '',
+      job_id TEXT DEFAULT NULL,
+      parent_job TEXT DEFAULT NULL,
+      parent_thread TEXT DEFAULT NULL,
+      parent_inbound TEXT DEFAULT NULL,
+      requested_by TEXT NOT NULL,
+      state TEXT NOT NULL DEFAULT 'queued'
+        CHECK (state IN ('queued', 'running', 'done', 'failed', 'timed_out', 'stopped')),
+      pr_urls TEXT NOT NULL DEFAULT '[]',
+      started_at INTEGER DEFAULT NULL,
+      ended_at INTEGER DEFAULT NULL,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_crew_build_hire_state ON crew_build(hire_id, state);
+
+    -- A question this machine sent; id is the send's id, which the answer carries as askId.
+    CREATE TABLE IF NOT EXISTS crew_ask (
+      id TEXT PRIMARY KEY,
+      hire_id TEXT NOT NULL,
+      job_id TEXT NOT NULL,
+      thread_key TEXT NOT NULL,
+      scope TEXT NOT NULL CHECK (scope IN ('owner', 'circle')),
+      requested_by TEXT NOT NULL,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE TABLE IF NOT EXISTS crew_sync_state (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
@@ -211,11 +247,15 @@ export function initializeCrewTables(database: Database.Database): void {
   addColumn('crew_job', 'quit_clean', 'quit_clean INTEGER NOT NULL DEFAULT 0');
   addColumn('crew_job', 'from_hire_id', 'from_hire_id TEXT DEFAULT NULL');
   addColumn('crew_job', 'tainted', 'tainted INTEGER NOT NULL DEFAULT 0');
+  addColumn('crew_job', 'ask_id', 'ask_id TEXT DEFAULT NULL');
+  rebuildJobKinds(database);
 
   // A job left running by a quit or crash was interrupted: one waiting on a card parks, so the decision resumes it.
   // The rest run again. A crash's attempt counts, so a job that crashes the app stops at the limit and owes
   // its requester the error reply, sent once the runtime is up; a clean quit already gave its attempt back.
   database.transaction(() => {
+    database.prepare(`UPDATE crew_build SET state = 'failed', ended_at = ? WHERE state = 'running'`).run(Date.now());
+    database.prepare(`UPDATE crew_job SET state = 'dead', updated_at = CURRENT_TIMESTAMP WHERE state = 'running' AND kind = 'build'`).run();
     database
       .prepare(
         `UPDATE crew_job SET state = 'parked', updated_at = CURRENT_TIMESTAMP
@@ -230,5 +270,23 @@ export function initializeCrewTables(database: Database.Database): void {
     }
     database.prepare(`UPDATE crew_job SET state = 'queued', updated_at = CURRENT_TIMESTAMP WHERE state = 'running'`).run();
     database.prepare(`UPDATE crew_job SET quit_clean = 0 WHERE quit_clean = 1`).run();
+  })();
+}
+
+// CREATE TABLE IF NOT EXISTS keeps an older crew_job's kind CHECK, so a table without 'build' is copied into the current shape.
+function rebuildJobKinds(database: Database.Database): void {
+  const row = database.prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'crew_job'`).get() as { sql: string } | undefined;
+  if (!row || row.sql.includes("'build'")) return;
+  const create = /CREATE TABLE IF NOT EXISTS crew_job \(([\s\S]*?)\n {4}\);/.exec(CREW_TABLES_SQL)?.[1];
+  if (!create) throw new Error('crew_job is missing from CREW_TABLES_SQL');
+  const columnsOf = (table: string) => (database.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
+  database.transaction(() => {
+    database.exec(`CREATE TABLE crew_job_next (${create})`);
+    const next = new Set(columnsOf('crew_job_next'));
+    const shared = columnsOf('crew_job').filter((c) => next.has(c)).join(', ');
+    database.exec(`INSERT INTO crew_job_next (${shared}) SELECT ${shared} FROM crew_job`);
+    database.exec(`DROP TABLE crew_job`);
+    database.exec(`ALTER TABLE crew_job_next RENAME TO crew_job`);
+    database.exec(`CREATE INDEX IF NOT EXISTS idx_crew_job_hire_state ON crew_job(hire_id, state)`);
   })();
 }
