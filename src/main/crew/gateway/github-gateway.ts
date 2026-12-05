@@ -14,10 +14,10 @@ import log from 'electron-log';
 import { writeAudit } from '../audit';
 import { GH_WRITE_DETAIL_KEYS, GH_WRITE_DETAIL_MAX, MAX_TOKEN_REPOS, type GithubAccess, type TokenFrame } from '../protocol';
 import { tokenMatches } from '../run/sockets';
-import { clonesTainted, isTainted, markTainted, taintSource, wrapUntrusted } from '../taint';
+import { clonesTainted, isTainted, markClonesTainted, markTainted, wrapUntrusted } from '../taint';
 import { argumentRepo, CREW_ORG, defaultRepo, endpointRepo, flagName, flagValues, inScope, positionals, REPO_FLAGS, scopeOf, targetsOf, type RepoScope } from './argv';
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
-import { authorCheck, ciRunVerdict, jobRunId, listVerdict, reshapes, restVerdict, type AuthorCheck } from './read-authors';
+import { authorCheck, ciRunVerdict, jobRunId, listVerdict, postedCalls, postedVerdict, reshapes, restVerdict, type AuthorCheck } from './read-authors';
 import { planWrite } from './write-plan';
 
 export const TOKEN_REUSE_MS = 5 * 60_000;
@@ -379,8 +379,16 @@ export class GithubGateway {
       log.warn(`[Crew] could not check who wrote a read of ${repos.join(', ')}, so it taints`, { code: broke.code, stderr: broke.stderr.slice(0, 200) });
       return 'check-failed';
     }
-    if (check.kind === 'list') return listVerdict(outs[0].stdout, repos, check);
+    if (check.kind === 'list') return listVerdict(outs[0].stdout, repos, check) ?? (check.viaApp ? this.postedVerdict(outs[0].stdout, token) : null);
     return outs.map((o) => restVerdict(o.stdout)).find((why) => why !== null) ?? null;
+  }
+
+  /** A person's list item may have been posted through another app, which gh's JSON does not say, so each is asked over REST. */
+  private async postedVerdict(list: string, token: string): Promise<string | null> {
+    const calls = postedCalls(list);
+    if (typeof calls === 'string') return calls;
+    const outs = await Promise.all(calls.map((c) => this.runGh(c, token).catch(failedRun)));
+    return outs.map((o) => (o.code === 0 ? postedVerdict(o.stdout) : 'check-failed')).find((why) => why !== null) ?? null;
   }
 
   private async ciVerdict(check: Extract<AuthorCheck, { kind: 'ci' }>, token: string): Promise<string | null> {
@@ -404,9 +412,8 @@ export class GithubGateway {
   private async untrusted(run: GatewayRun, result: GhResult, repos: readonly string[], token: string, verdict: () => Promise<string | null>): Promise<GhResult> {
     // Anything else on GitHub is written by other people, so the thread is tainted before the run sees it.
     const { db } = this.deps;
-    const prior = taintSource(db, run.hireId, run.threadKey);
-    if (prior !== null) {
-      markTainted(db, run.hireId, run.threadKey, prior);
+    if (isTainted(db, run.hireId, run.threadKey)) {
+      markClonesTainted(db, run.hireId, run.threadKey);
       return wrapped(result);
     }
     const why = repos.length === 0 ? 'no-repo' : await this.taintReason(repos, token, verdict);

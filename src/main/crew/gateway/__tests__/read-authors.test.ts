@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { authorCheck, listVerdict, restVerdict } from '../read-authors';
+import { authorCheck, listVerdict, postedCalls, postedVerdict, restVerdict } from '../read-authors';
 
 const R = 'software-development-llc/app';
 const item = (author: unknown, repo = R) => ({ author, url: `https://github.com/${repo}/pull/1` });
@@ -10,8 +10,25 @@ describe('authorCheck', () => {
       kind: 'list',
       args: ['pr', 'list', '-H', 'feat/x', '-R', R, '--json', 'author,url'],
       authors: true,
-      botsHarmless: false,
+      bots: 'none',
+      viaApp: true,
     });
+  });
+
+  test('a list asks for text unless every field is a number, state, url or author', () => {
+    const list = (args: string[]) => {
+      const c = authorCheck(args, R);
+      return c.kind === 'list' ? [c.bots, c.viaApp] : c.kind;
+    };
+    expect(list(['issue', 'list'])).toEqual(['none', true]);
+    expect(list(['pr', 'list'])).toEqual(['templated', true]);
+    expect(list(['pr', 'list', '--json', 'title,headRefName,labels'])).toEqual(['templated', true]);
+    expect(list(['pr', 'list', '--json', 'number,url'])).toEqual(['any', false]);
+    expect(list(['issue', 'list', '--json', 'state,author'])).toEqual(['any', false]);
+    expect(list(['pr', 'list', '--json', 'title,body'])).toEqual(['none', true]);
+    expect(list(['search', 'prs', 'x', '--json', 'number'])).toEqual(['none', false]);
+    expect(list(['search', 'commits', 'x'])).toEqual(['none', false]);
+    expect(list(['search', 'code', 'x'])).toEqual(['any', false]);
   });
 
   test('an api re-run drops what reshapes its answer, inline or spaced', () => {
@@ -48,7 +65,7 @@ describe('restVerdict', () => {
 });
 
 describe('listVerdict', () => {
-  const check = { authors: true, botsHarmless: false };
+  const check = { authors: true, bots: 'none' } as const;
 
   test('every item must be in the repos read', () => {
     expect(listVerdict(JSON.stringify([item({ login: 'alice' })]), [R], check)).toBeNull();
@@ -59,12 +76,37 @@ describe('listVerdict', () => {
 
   test('a bot author is named unless its fields are harmless; a missing author is never a person', () => {
     expect(listVerdict(JSON.stringify([item({ login: 'app/renovate', is_bot: true })]), [R], check)).toBe('bot');
-    expect(listVerdict(JSON.stringify([item({ login: 'app/renovate', is_bot: true })]), [R], { authors: true, botsHarmless: true })).toBeNull();
+    expect(listVerdict(JSON.stringify([item({ login: 'app/renovate', is_bot: true })]), [R], { authors: true, bots: 'any' })).toBeNull();
+    expect(listVerdict(JSON.stringify([item({ login: 'app/renovate', is_bot: true })]), [R], { authors: true, bots: 'templated' })).toBe('bot');
+    expect(listVerdict(JSON.stringify([item({ login: 'App/Dependabot', is_bot: true })]), [R], { authors: true, bots: 'templated' })).toBeNull();
+    expect(listVerdict(JSON.stringify([item({ login: 'app/dependabot', is_bot: true })]), [R], check)).toBe('bot');
     expect(listVerdict(JSON.stringify([item(null)]), [R], check)).toBe('bot');
     expect(listVerdict(JSON.stringify([item({ login: 'app/bodhi-crew', is_bot: true })]), [R], check)).toBeNull();
   });
 
   test('an answer that is not a JSON array is unreadable', () => {
     for (const out of ['', '{}', 'x']) expect(listVerdict(out, [R], check)).toBe('unreadable');
+  });
+});
+
+describe('postedCalls', () => {
+  test("asks for each item but Dependabot's, by its issue number, in either url form", () => {
+    const items = [item({ login: 'alice' }), { author: { login: 'bob' }, url: `https://api.github.com/repos/${R}/issues/4` }, { author: { login: 'app/dependabot' }, url: `https://github.com/${R}/pull/9` }];
+    expect(postedCalls(JSON.stringify(items))).toEqual([['api', `repos/${R}/issues/1`], ['api', `repos/${R}/issues/4`]]);
+  });
+
+  test('more than 30 items, or one that is not an issue or pull, cannot be asked', () => {
+    expect(postedCalls(JSON.stringify(Array.from({ length: 31 }, () => item({ login: 'alice' }))))).toBe('too-many-items');
+    expect(postedCalls(JSON.stringify(Array.from({ length: 30 }, () => item({ login: 'alice' }))))).toHaveLength(30);
+    expect(postedCalls(JSON.stringify([{ author: { login: 'alice' }, url: `https://github.com/${R}/commit/abc` }]))).toBe('unchecked-item');
+  });
+});
+
+describe('postedVerdict', () => {
+  test('only one JSON object, posted by no app or by the Crew App, reads clean', () => {
+    expect(postedVerdict(JSON.stringify({ user: { login: 'alice' }, performed_via_github_app: null }))).toBeNull();
+    expect(postedVerdict(JSON.stringify({ performed_via_github_app: { slug: 'bodhi-crew' } }))).toBeNull();
+    expect(postedVerdict(JSON.stringify({ performed_via_github_app: { slug: 'jira-sync' } }))).toBe('via-app');
+    for (const out of ['', 'x', '[]', '{}{}', 'null']) expect([out, postedVerdict(out)]).toEqual([out, 'unreadable']);
   });
 });

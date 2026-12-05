@@ -8,14 +8,22 @@ export type AuthorCheck =
   | { kind: 'ci'; repo: string; run?: string; job?: string }
   /** Raw REST answers to scan for a bot author. */
   | { kind: 'rest'; calls: string[][] }
-  /** The same list or search again, answering each item's repo and, unless `authors` is false, its author. */
-  | { kind: 'list'; args: string[]; authors: boolean; botsHarmless: boolean };
+  /**
+   * The same list or search again, answering each item's repo and, unless `authors` is false, its author.
+   * `bots` says which bots' items may come back; `viaApp` that each item must be asked over REST who posted it.
+   */
+  | { kind: 'list'; args: string[]; authors: boolean; bots: BotsAllowed; viaApp: boolean };
 
-/** The Crew GitHub App writes everything a hire writes, as `<slug>[bot]` over REST and `app/<slug>` in gh's JSON. */
+export type BotsAllowed = 'any' | 'templated' | 'none';
+
+/**
+ * The Crew GitHub App writes everything a hire writes, as `<slug>[bot]` over REST and `app/<slug>` in gh's JSON.
+ * This is the slug of app 5990827, which the Hub's `github.appId` mints tokens from; another app's writes taint.
+ */
 export const CREW_APP_SLUG = 'bodhi-crew';
 export const CREW_APP_LOGINS = new Set([`${CREW_APP_SLUG}[bot]`, `app/${CREW_APP_SLUG}`]);
 
-const REPO_PATH = String.raw`^\/?repos\/([^/]+\/[^/]+)\/`;
+const REPO_PATH = String.raw`^\/?repos\/([^/?#]+\/[^/?#]+)\/`;
 const PATH_END = String.raw`\/?(?:[?#].*)?$`;
 const ISSUES = String.raw`issues(?:\/\d+(?:\/(?:comments|events))?|\/(?:comments|events)(?:\/\d+)?)?`;
 const PULLS = String.raw`pulls(?:\/\d+(?:\/(?:reviews(?:\/\d+(?:\/comments)?)?|comments|commits))?|\/comments(?:\/\d+)?)?`;
@@ -30,11 +38,18 @@ const OUTPUT_FLAGS = new Set(['-q', '--jq', '-t', '--template', '--json']);
 const API_VALUE_FLAGS = new Set(['-H', '--header', '-p', '--preview', '--cache', '-X', '--method', '-q', '--jq', '-t', '--template', '-f', '--raw-field', '-F', '--field', '--input']);
 const LISTS = new Set(['issue list', 'pr list', 'search issues', 'search prs', 'search commits']);
 const BOT_HARMLESS_LISTS = new Set(['issue list', 'pr list']);
-const SAFE_FIELDS = new Set(['number', 'title', 'state', 'headRefName', 'labels', 'url', 'author']);
+const POSTED_LISTS = new Set(['issue list', 'pr list', 'search issues', 'search prs']);
+const NO_TEXT_FIELDS = new Set(['number', 'state', 'url', 'author']);
+/** Dependabot builds its pr titles, branches and labels from a template, so only those of its fields may come back. */
+const TEMPLATED_FIELDS = new Set([...NO_TEXT_FIELDS, 'title', 'headRefName', 'labels']);
+const TEMPLATED_BOTS = new Set(['app/dependabot', 'dependabot[bot]']);
 const CLEAN = new Set(['run list', 'pr checks', 'release list', 'label list', 'repo view']);
 const JOB_FLAGS = new Set(['-j', '--job']);
 const NESTED_AUTHORS = /(^|,)\s*(comments|reviews|latestReviews|commits)\s*(,|$)/;
 const ITEM_REPO = /^https:\/\/(?:github\.com|api\.github\.com\/repos)\/([^/]+\/[^/?#]+)\//i;
+const ITEM_NUMBER = /^https:\/\/(?:github\.com|api\.github\.com\/repos)\/([^/]+\/[^/?#]+)\/(?:issues|pulls?)\/(\d+)$/i;
+/** Each item is asked once over REST, so a longer list taints rather than fan out further. */
+export const MAX_POSTED_CHECKS = 30;
 
 const normalPath = (a: string): string => a.replace(/\/{2,}/g, '/');
 const REPO_NAME = /^[\w.-]+\/[\w.-]+$/;
@@ -90,8 +105,15 @@ function listCheck(args: string[], command: string, rest: string[]): AuthorCheck
   const asked = flagValues(rest, JSON_FLAG);
   if (asked.some((f) => NESTED_AUTHORS.test(f))) return UNCHECKED;
   const fields = asked.flatMap((f) => f.split(',')).map((f) => f.trim());
-  const botsHarmless = BOT_HARMLESS_LISTS.has(command) && fields.every((f) => SAFE_FIELDS.has(f));
-  return { kind: 'list', args: [...withoutFlags(args, OUTPUT_FLAGS), '--json', 'author,url'], authors: true, botsHarmless };
+  const text = fields.length === 0 || fields.some((f) => !NO_TEXT_FIELDS.has(f));
+  return { kind: 'list', args: [...withoutFlags(args, OUTPUT_FLAGS), '--json', 'author,url'], authors: true, bots: botsAllowed(command, fields, text), viaApp: text && POSTED_LISTS.has(command) };
+}
+
+/** With no `--json`, a list prints titles, so it is read as asking for text. */
+function botsAllowed(command: string, fields: string[], text: boolean): BotsAllowed {
+  if (BOT_HARMLESS_LISTS.has(command) && !text) return 'any';
+  if (command === 'pr list' && fields.every((f) => TEMPLATED_FIELDS.has(f))) return 'templated';
+  return 'none';
 }
 
 function runViewCheck(rest: string[], repo: string): AuthorCheck {
@@ -109,7 +131,7 @@ export function authorCheck(args: string[], repo: string | null): AuthorCheck {
   const command = `${group} ${sub}`;
   if (CLEAN.has(command)) return { kind: 'clean' };
   if (LISTS.has(command)) return listCheck(args, command, rest);
-  if (command === 'search code') return { kind: 'list', args: [...withoutFlags(args, OUTPUT_FLAGS), '--json', 'url'], authors: false, botsHarmless: true };
+  if (command === 'search code') return { kind: 'list', args: [...withoutFlags(args, OUTPUT_FLAGS), '--json', 'url'], authors: false, bots: 'any', viaApp: false };
   if (repo === null) return UNCHECKED;
   if (command === 'release view') return releaseCheck(rest, repo);
   if (command === 'run view') return runViewCheck(rest, repo);
@@ -218,8 +240,15 @@ export function jobRunId(stdout: string): string | null {
 
 const itemRepo = (url: unknown): string | null => (typeof url === 'string' ? (ITEM_REPO.exec(url)?.[1].toLowerCase() ?? null) : null);
 
+const templatedBot = (author: unknown): boolean => {
+  const login = (author as { login?: unknown } | null)?.login;
+  return typeof login === 'string' && TEMPLATED_BOTS.has(login.toLowerCase());
+};
+
+type ListItem = { author?: unknown; url?: unknown } | null;
+
 /** Why a re-run list answer may hold outside text: an item from another repo, or one a bot wrote where that matters. */
-export function listVerdict(stdout: string, repos: readonly string[], check: { authors: boolean; botsHarmless: boolean }): string | null {
+export function listVerdict(stdout: string, repos: readonly string[], check: { authors: boolean; bots: BotsAllowed }): string | null {
   let items: unknown;
   try {
     items = JSON.parse(stdout);
@@ -227,9 +256,30 @@ export function listVerdict(stdout: string, repos: readonly string[], check: { a
     return 'unreadable';
   }
   if (!Array.isArray(items)) return 'unreadable';
-  const fields = items as ({ author?: unknown; url?: unknown } | null)[];
+  const fields = items as ListItem[];
   if (!fields.every((item) => repos.includes(itemRepo(item?.url) ?? ''))) return 'outside-item';
-  if (!check.authors || check.botsHarmless) return null;
+  if (!check.authors || check.bots === 'any') return null;
   const person = (author: unknown): boolean => !!author && typeof (author as { login?: unknown }).login === 'string' && !untrustedBot(author as Record<string, unknown>);
-  return fields.every((item) => person(item?.author)) ? null : 'bot';
+  return fields.every((item) => person(item?.author) || (check.bots === 'templated' && templatedBot(item?.author))) ? null : 'bot';
+}
+
+/** The REST reads that say whether another app posted each item of a list `listVerdict` passed, or why they cannot be made. */
+export function postedCalls(stdout: string): string[][] | string {
+  const items = (JSON.parse(stdout) as ListItem[]).filter((item) => !templatedBot(item?.author));
+  if (items.length > MAX_POSTED_CHECKS) return 'too-many-items';
+  const calls: string[][] = [];
+  for (const item of items) {
+    const m = typeof item?.url === 'string' ? ITEM_NUMBER.exec(item.url) : null;
+    if (!m) return 'unchecked-item';
+    calls.push(['api', `repos/${m[1].toLowerCase()}/issues/${m[2]}`]);
+  }
+  return calls;
+}
+
+/** Why one item's REST answer may hold outside text: not one JSON object, or another app posted it. */
+export function postedVerdict(stdout: string): string | null {
+  const values = jsonValues(stdout);
+  const item = values?.length === 1 ? values[0] : null;
+  if (item === null || typeof item !== 'object' || Array.isArray(item)) return 'unreadable';
+  return viaOtherApp(item as Record<string, unknown>) ? 'via-app' : null;
 }
