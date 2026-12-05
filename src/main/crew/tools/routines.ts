@@ -12,7 +12,6 @@ import { parseCron } from '../schedule/cron';
 import { nextOccurrence, ownerPersonId } from '../schedule/scheduler';
 
 export const MAX_HIRE_ROUTINES = 10;
-const HOUR_MS = 60 * 60_000;
 const LISTED_TASK_CHARS = 200;
 
 export const ROUTINES_TOOL: McpTool = {
@@ -73,17 +72,9 @@ function nextRun(cron: string, tz: string, from: Date): Date | null {
   }
 }
 
-/** True when two runs in the coming week fall closer than an hour apart. */
-export function tooOften(cron: string, tz: string, from: Date): boolean {
-  const c = parseCron(cron);
-  const end = from.getTime() + 7 * 24 * HOUR_MS;
-  let prev = nextOccurrence(c, tz, from);
-  for (let i = 0; prev && prev.getTime() < end && i < 400; i++) {
-    const next = nextOccurrence(c, tz, prev);
-    if (next && next.getTime() - prev.getTime() < HOUR_MS) return true;
-    prev = next;
-  }
-  return false;
+/** Two minutes in one hour are always under an hour apart; one minute an hour never is. */
+export function tooOften(cron: string): boolean {
+  return parseCron(cron).minutes.size > 1;
 }
 
 function hireRoutines(db: Database.Database, hireId: string, now: Date): Routine[] {
@@ -156,9 +147,10 @@ export function routinesTool(deps: RoutineToolDeps, job: RoutineToolJob, tainted
     const tz = (typeof args.tz === 'string' && args.tz.trim()) || hireTimeZone(cachedHire(db, job.hireId)) || 'UTC';
     const fields = routineFields({ cron: args.cron, timezone: tz, prompt: typeof args.task === 'string' ? args.task.trim() : '' }, 'task');
     if (typeof fields === 'string') return textResult(fields, true);
-    if (tooOften(fields.cron, fields.timezone, now)) return textResult('A routine runs at most once an hour.', true);
+    if (tooOften(fields.cron)) return textResult('A routine runs at most once an hour.', true);
     const result = await edit({ op: 'create', hireId: job.hireId, input: fields });
     if (!result.ok) return textResult(result.error, true);
+    // A Hub that names no routine still has made one, so it still counts.
     added.add(result.routineId ?? `unnamed:${added.size}`);
     writeAudit(db, job.hireId, 'routine-added', { jobId: job.id, routineId: result.routineId ?? null, cron: fields.cron, timezone: fields.timezone });
     const next = nextRun(fields.cron, fields.timezone, now);

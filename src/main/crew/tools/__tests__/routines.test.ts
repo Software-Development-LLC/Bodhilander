@@ -139,11 +139,20 @@ describe('the routines tool', () => {
     expect(t.edits.filter((e) => e.op === 'create')).toHaveLength(3);
   });
 
-  test('the hourly limit holds across a daylight-saving change', () => {
-    const before = new Date('2026-10-30T12:00:00Z');
-    expect(tooOften('30 1 * * *', TZ, before)).toBe(false);
-    expect(tooOften('0 1,2 * * *', TZ, before)).toBe(false);
-    expect(tooOften('0,59 1 * * *', TZ, before)).toBe(true);
+  test('the hourly limit is any cron with more than one minute in an hour, however far off its first run', async () => {
+    for (const cron of ['* * 15 * *', '*/5 * 25 12 *', '0,59 1 * * *', '0-1 9 1 1 *']) expect(tooOften(cron)).toBe(true);
+    for (const cron of ['0 * * * *', '30 1 * * *', '0 1,2 * * *', '0 23 * * *', '15 0-23 29 2 *']) expect(tooOften(cron)).toBe(false);
+    expect((await setup().call({ action: 'add', cron: '* * 15 * *', task: 'Every minute, one day a month.' })).text).toBe('A routine runs at most once an hour.');
+  });
+
+  test('a run with no routine editor refuses add and stop, and still lists', async () => {
+    const { db } = crewDb();
+    db.prepare(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text) VALUES (?, ?, 1, 'owner', ?, 'hi')`).run(uuid(1), HIRE, PERSON);
+    db.prepare(`INSERT INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(HIRE, JSON.stringify({ ownerId: PERSON }));
+    const tools = crewTools({ db, raiseCard: () => true, sendMessage: () => true, writeNote: () => true }, { id: uuid(1), hireId: HIRE, scope: 'owner' }, 'chat:x');
+    const add = await tools.call('routines', { action: 'add', cron: '0 7 * * *', task: 'Triage.' });
+    expect(add).toEqual({ content: [{ type: 'text', text: 'Routines cannot be changed from this run.' }], isError: true });
+    expect((await tools.call('routines', { action: 'list' })).content[0].text).toBe('You have no routines.');
   });
 
   test('a bad cron, zone or task is refused with what is wrong, and nothing is sent', async () => {
