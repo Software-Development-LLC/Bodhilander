@@ -18,6 +18,19 @@ import { clearCloneTaint, isTainted, markTainted, wrapUntrusted } from '../../ta
 const posixOnly = test.skipIf(process.platform === 'win32');
 
 const REPOS = ['acme/app'];
+/** Waits for both pipes to drain as well as the exit: under load, Bun's child_process can emit 'close' before the last 'data'. */
+async function runToEnd(cmd: string[], o: { cwd?: string; env: Record<string, string>; timeoutMs?: number }) {
+  const proc = Bun.spawn(cmd, { cwd: o.cwd, env: o.env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+  let stuck = false;
+  const timer = setTimeout(() => {
+    stuck = true;
+    proc.kill('SIGKILL');
+  }, o.timeoutMs ?? 40_000);
+  const [stdout, stderr, status] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  clearTimeout(timer);
+  return { status: stuck ? null : status, stdout, stderr: stuck ? `${stderr}[stuck: ${cmd.join(' ')}]` : stderr };
+}
+
 const SHIM_DIR = path.join(import.meta.dir, '..', '..', '..', '..', '..', 'resources', 'crew', 'gh-shim');
 const OTHER = '55555555-5555-4555-8555-555555555555';
 
@@ -244,14 +257,7 @@ describe('GithubGateway', () => {
     await t.gw.listen(sock, t.run());
     expect(fs.statSync(sock).mode & 0o777).toBe(0o600);
     const env = { PATH: process.env.PATH ?? '', CREW_NODE: 'node', CREW_GH_SHIM_JS: path.join(SHIM_DIR, 'gh-shim.js'), CREW_GH_SOCKET: sock, CREW_GH_TOKEN: 'a'.repeat(64) };
-    const answer = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
-      const child = spawn(path.join(SHIM_DIR, 'gh'), ['pr', 'create'], { env });
-      let stdout = '';
-      let stderr = '';
-      child.stdout.on('data', (c) => (stdout += c));
-      child.stderr.on('data', (c) => (stderr += c));
-      child.on('close', (status) => resolve({ status, stdout, stderr }));
-    });
+    const answer = await runToEnd([path.join(SHIM_DIR, 'gh'), 'pr', 'create'], { env });
     t.gw.close(uuid(1));
     expect(answer).toEqual({ status: 1, stdout: '', stderr: `${WRITE_MESSAGE}\n` });
   }, 30_000);
@@ -629,19 +635,13 @@ describe('GithubGateway', () => {
       const sock = path.join(dir, 'gh.sock');
       await t.gw.listen(sock, run);
       const env = { PATH: process.env.PATH ?? '', CREW_NODE: 'node', CREW_GH_SHIM_JS: path.join(SHIM_DIR, 'gh-shim.js'), CREW_GH_SOCKET: sock, CREW_GH_TOKEN: T, CREW_GIT_DROP: paths.drop, CREW_REAL_GIT: 'git' };
-      const gitPush = (...args: string[]) => new Promise<{ status: number | null; stderr: string }>((resolve) => {
-        const child = spawn('sh', [path.join(SHIM_DIR, 'git'), 'push', ...args], { cwd: clone, env });
-        let stderr = '';
-        const stuck = setTimeout(() => (child.kill('SIGKILL'), resolve({ status: null, stderr: `${stderr}[stuck: push ${args.join(' ')}]` })), 40_000);
-        child.stderr.on('data', (c) => (stderr += c));
-        child.on('close', (status) => (clearTimeout(stuck), resolve({ status, stderr })));
-      });
+      const gitPush = (...args: string[]) => runToEnd(['sh', path.join(SHIM_DIR, 'git'), 'push', ...args], { cwd: clone, env });
       try {
         expect(await gitPush('origin', 'feat/x')).toMatchObject({ status: 0 });
         expect(sh(upstream, 'rev-parse', 'refs/heads/feat/x')).toBe(sh(clone, 'rev-parse', 'HEAD'));
         expect(await gitPush('origin', 'main:feat/y')).toMatchObject({ status: 0 });
         expect(sh(upstream, 'rev-parse', 'refs/heads/feat/y')).toBe(sh(clone, 'rev-parse', 'main'));
-        expect((await gitPush('origin', 'feat/x:main')).stderr).toContain('Hires never push to main');
+        expect(await gitPush('origin', 'feat/x:main')).toMatchObject({ status: 1, stderr: expect.stringContaining('Hires never push to main') });
         expect(fs.readdirSync(paths.drop)).toEqual([]);
         expect(fs.readdirSync(path.join(ud, 'crew-secrets'))).toEqual([]);
         expect(sh(git.mirror(HIRE, 'acme/app'), 'for-each-ref', 'refs/crew')).toBe('');
