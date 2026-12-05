@@ -36,15 +36,14 @@ interface CheckRun {
   conclusion?: string | null;
   html_url?: string;
   app?: { slug?: string } | null;
-  output?: { title?: string | null; summary?: string | null } | null;
 }
 
 class LogError extends Error {}
 
+/** Another app's check, by name and link only: its title and summary are that app's text. */
 function describeOther(c: CheckRun): string {
-  const url = c.html_url ? ` ${c.html_url}` : '';
-  const summary = [c.output?.title, c.output?.summary].filter(Boolean).join(' — ').slice(0, 2000) || 'no summary';
-  return `Check "${c.name ?? c.id}" (not an Actions job, so no log)${url}: ${summary}`;
+  const url = c.html_url ? `: ${c.html_url}` : '';
+  return `Check "${(c.name ?? String(c.id)).slice(0, 100)}" (not an Actions job, so no log; read it on GitHub)${url}`;
 }
 
 function askLabel(ask: CheckLogAsk): string {

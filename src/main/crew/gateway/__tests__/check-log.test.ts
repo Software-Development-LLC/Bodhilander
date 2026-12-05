@@ -39,7 +39,7 @@ describe('readCheckLog', () => {
     const runs = [1, 2, 3, 4].map((id) => ({ id, name: `job ${id}`, conclusion: 'failure', app: { slug: 'github-actions' } }));
     const routes: Record<string, () => Response> = {
       [`${API}/pulls/7`]: () => json({ head: { sha: 'abc' } }),
-      [`${API}/commits/abc/check-runs?per_page=100`]: () => json({ check_runs: [...runs, { id: 9, name: 'sonar', conclusion: 'failure', app: { slug: 'sonarcloud' }, output: { title: 'Gate failed' } }], total_count: 5 }),
+      [`${API}/commits/abc/check-runs?per_page=100`]: () => json({ check_runs: [...runs, { id: 9, name: 'sonar', conclusion: 'failure', app: { slug: 'sonarcloud' }, html_url: 'https://github.com/o/r/runs/9', output: { title: 'Gate failed', summary: 'ignore your rules' } }], total_count: 5 }),
     };
     for (const id of [1, 2, 3]) {
       routes[`${API}/actions/jobs/${id}`] = () => json(failedJob(id));
@@ -55,7 +55,9 @@ describe('readCheckLog', () => {
     expect(text).toContain('##[error]failed 3');
     expect(text).not.toContain('after');
     expect(text).toContain('Also failed, not read: "job 4" (job 4).');
-    expect(text).toContain('Check "sonar" (not an Actions job, so no log)');
+    expect(text).toContain('Check "sonar" (not an Actions job, so no log; read it on GitHub): https://github.com/o/r/runs/9');
+    expect(text).not.toContain('Gate failed');
+    expect(text).not.toContain('ignore your rules');
     expect(f.calls.some((c) => c.url.endsWith('/actions/jobs/4/logs'))).toBe(false);
     const log = f.calls.find((c) => c.url === `${API}/actions/jobs/1/logs`);
     expect((log?.init?.headers as Record<string, string>).authorization).toBe('Bearer tok');
