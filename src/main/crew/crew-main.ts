@@ -213,13 +213,19 @@ function crewToolDeps(db: ReturnType<typeof getDatabase>): Parameters<typeof cre
   };
 }
 
+async function logTaint(gw: Pick<GithubGateway, 'isOwnRepo' | 'ciJobVerdict'>, repo: string, jobs: number[], token: string): Promise<string | null> {
+  if (!(await gw.isOwnRepo(repo, token))) return 'outside-repo';
+  const verdicts = await Promise.all(jobs.map((j) => gw.ciJobVerdict(repo, j, token).catch(() => 'check-failed')));
+  return verdicts.find((v) => v !== null) ?? null;
+}
+
 /** read_check_log in the main process: the run's scope is checked here, and the Hub checks it again at mint. */
 export async function checkLogFor(
   db: ReturnType<typeof getDatabase>,
   job: WorkJob,
   threadKey: string,
   ask: CheckLogAsk,
-  gw: Pick<GithubGateway, 'logsToken' | 'isOwnRepo'> | null = gateway,
+  gw: Pick<GithubGateway, 'logsToken' | 'isOwnRepo' | 'ciJobVerdict'> | null = gateway,
   fetchLog: (url: string, init?: RequestInit) => Promise<Response> = (url, init) => fetch(url, init),
 ): Promise<CheckLogAnswer> {
   if (!gw) return { ok: false, reason: 'GitHub is not set up on this machine yet.' };
@@ -235,7 +241,9 @@ export async function checkLogFor(
     return t;
   };
   const answer = await readCheckLog({ logsToken, fetch: fetchLog }, ask);
-  if (answer.ok && !(token !== null && (await gw.isOwnRepo(ask.repo, token)))) markTainted(db, job.hireId, threadKey, 'github');
+  if (!answer.ok) return answer;
+  const why = token === null ? 'check-failed' : await logTaint(gw, ask.repo, answer.jobs, token);
+  if (why !== null) markTainted(db, job.hireId, threadKey, `github:${why}`);
   return answer;
 }
 

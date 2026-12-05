@@ -143,7 +143,7 @@ export async function readCheckLog(deps: CheckLogDeps, ask: CheckLogAsk): Promis
     const logs = await Promise.all(jobs.slice(0, MAX_LOG_JOBS).map(log));
     const skipped = jobs.slice(MAX_LOG_JOBS).map((j) => `Also failed, not read: "${j.name ?? j.id}" (job ${j.id}).`);
     const more = partial ? ['Some checks were not listed: GitHub returned only the first page.'] : [];
-    return { ok: true, text: wrapUntrusted(`ci-log:${repo}`, [...logs, ...others, ...skipped, ...more].join('\n\n')) };
+    return { ok: true, text: wrapUntrusted(`ci-log:${repo}`, [...logs, ...others, ...skipped, ...more].join('\n\n')), jobs: jobs.slice(0, MAX_LOG_JOBS).map((j) => j.id) };
   } catch (err) {
     if (err instanceof LogError) return { ok: false, reason: err.message };
     return { ok: false, reason: `The log could not be read (${err instanceof Error ? err.message : String(err)}).` };

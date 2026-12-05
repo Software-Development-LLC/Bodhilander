@@ -437,6 +437,11 @@ export class GithubGateway {
     return outs.map((o) => (o.code === 0 ? postedVerdict(o.stdout) : 'check-failed')).find((why) => why !== null) ?? null;
   }
 
+  /** Why the log of `job` is not clean to read, or null when its run is this repo's and no other bot started it. */
+  ciJobVerdict(repo: string, job: number, token: string): Promise<string | null> {
+    return this.ciVerdict({ kind: 'ci', repo: repo.toLowerCase(), job: String(job) }, token);
+  }
+
   private async ciVerdict(check: Extract<AuthorCheck, { kind: 'ci' }>, token: string): Promise<string | null> {
     let runId = check.run ?? null;
     if (check.job !== undefined) {

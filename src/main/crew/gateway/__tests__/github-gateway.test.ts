@@ -999,6 +999,16 @@ describe('GithubGateway', () => {
         }
       });
 
+      test("a check log's job is judged by the run it belongs to", async () => {
+        for (const [actor, want] of [[{ login: 'alice', type: 'User' }, null], [{ login: 'dependabot[bot]', type: 'Bot' }, 'bot']] as const) {
+          const t = own();
+          t.meta.set(`repos/${OWN}/actions/jobs/40`, json({ id: 40, run_id: 12 }));
+          t.meta.set(`repos/${OWN}/actions/runs/12`, ciRun(actor));
+          expect(await t.gw.ciJobVerdict(OWN.toUpperCase(), 40, 'tok')).toBe(want);
+        }
+        expect(await own().gw.ciJobVerdict(OWN, 40, 'tok')).toBe('check-failed');
+      });
+
       test('a taint records why, so a later clean write can be explained', async () => {
         const source = (t: ReturnType<typeof setup>) => (t.raw.query(`SELECT source FROM crew_taint WHERE thread_key = 'chat:owner'`).get() as { source: string } | null)?.source;
         const cases: [string, (t: ReturnType<typeof setup>) => void, string[]][] = [

@@ -225,8 +225,13 @@ describe('read_check_log taint', () => {
     raw.query(`INSERT OR REPLACE INTO crew_role_cache (role_id, rev, data) VALUES ('engineer', 1, ?)`).run(JSON.stringify({ role: 'engineer', roleMd: ENGINEER_MD, githubAccess: 'write' }));
   };
   const job = { id: 'job-cl', hireId: HIRE, scope: 'owner' as const };
-  const read = (own: boolean, thread: string) => {
-    const gw = { logsToken: async () => 'tok', isOwnRepo: async (_r: string, t: string) => own && t === 'tok' };
+  const asked: [string, number, string][] = [];
+  const read = (own: boolean, thread: string, verdict: () => Promise<string | null> = async () => null) => {
+    const gw = {
+      logsToken: async () => 'tok',
+      isOwnRepo: async (_r: string, t: string) => own && t === 'tok',
+      ciJobVerdict: (r: string, j: number, t: string) => (asked.push([r, j, t]), verdict()),
+    };
     return checkLogFor(db, job as never, thread, { repo: `${ORG}/app`, jobId: 5 }, gw as never, fetchLog);
   };
 
@@ -236,5 +241,17 @@ describe('read_check_log taint', () => {
     expect(isTainted(db, HIRE, 'chat:clean')).toBe(false);
     expect((await read(false, 'chat:outside')).ok).toBe(true);
     expect(isTainted(db, HIRE, 'chat:outside')).toBe(true);
+  });
+
+  test('a log from a run a bot started, or whose run cannot be checked, taints though the repo is the org own', async () => {
+    seedHire();
+    asked.length = 0;
+    expect((await read(true, 'chat:bot', async () => 'bot')).ok).toBe(true);
+    expect(asked).toEqual([[`${ORG}/app`, 5, 'tok']]);
+    expect(isTainted(db, HIRE, 'chat:bot')).toBe(true);
+    expect((await read(true, 'chat:fail', () => Promise.reject(new Error('down')))).ok).toBe(true);
+    expect(isTainted(db, HIRE, 'chat:fail')).toBe(true);
+    expect((await read(true, 'chat:person', async () => null)).ok).toBe(true);
+    expect(isTainted(db, HIRE, 'chat:person')).toBe(false);
   });
 });
