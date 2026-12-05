@@ -14,6 +14,8 @@ import { isTainted, markTainted, wrapUntrusted } from '../taint';
 import { findTeammate, teamHires, teamOf } from '../team';
 import { checkAndRead, type FileAccess, type FileCheckHooks } from './send-file';
 import { fetchPage, type FetchTransport } from './web-fetch';
+import { ROUTINES_TOOL, routinesTool } from './routines';
+import type { RoutineEditResult, RoutineRequest } from '../routines';
 
 export const SKILL_PROPOSAL_MAX_BYTES = 1024 * 1024;
 export const BUILD_MESSAGE = 'Builds arrive in phase 2.';
@@ -40,7 +42,10 @@ export interface ToolsDeps {
   fetchTransport?: FetchTransport;
   fetchHosts?(hireId: string): string[];
   fileHooks?: FileCheckHooks;
+  /** The Routines panel's edit; absent where routines cannot be changed, so add and stop are refused. */
+  editRoutine?(req: RoutineRequest): Promise<RoutineEditResult>;
   newId?(): string;
+  now?(): number;
 }
 
 const TOOLS: McpTool[] = [
@@ -82,6 +87,7 @@ const TOOLS: McpTool[] = [
       required: ['files'],
     },
   },
+  ROUTINES_TOOL,
   {
     name: 'start_build',
     description: 'Start a build on an issue.',
@@ -114,6 +120,7 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
   const newId = deps.newId ?? randomUUID;
   const sharedAtStart = snapshotShared(deps.db, job.hireId);
   const tainted = () => isTainted(deps.db, job.hireId, threadKey);
+  const routines = routinesTool(deps, job, tainted);
   /** The stamp is added later; the largest epoch stands in for it, so a frame that fits here still fits then. */
   const fitsFrame = (type: string, body: object): boolean =>
     Buffer.byteLength(JSON.stringify({ type, ...body, hireId: job.hireId, epoch: Number.MAX_SAFE_INTEGER }), 'utf8') <= MAX_FRAME_BYTES;
@@ -269,6 +276,7 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
       if (name === 'note_read') return noteRead(args);
       if (name === 'note_write') return noteWrite(args);
       if (name === 'skill_propose') return skillPropose(args);
+      if (name === 'routines') return routines(args);
       return textResult(BUILD_MESSAGE, true);
     },
   };

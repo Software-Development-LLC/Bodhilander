@@ -15,6 +15,7 @@ import type { CrewJob, Prepared, RunChild } from '../run/loop';
 import { initializeCrewTables } from '../crew-tables-sql';
 import { RunSlots } from '../run/slots';
 import { SCHEDULE_TICK_MS } from '../schedule/scheduler';
+import { markTainted } from '../taint';
 import { HIRE, MACHINE, PERSON, crewDb, uuid } from './crew-db';
 
 class Child implements RunChild {
@@ -73,6 +74,10 @@ function setup(over: { prepare?: (job: CrewJob) => Promise<Prepared> } = {}) {
     sendAudit: (e: string, d: Record<string, unknown>, h?: string) => (hub.audits.push([e, d, h]), 'au1'),
     typing: [] as string[],
     typingFails: false,
+    ownerUpn: 'owner@bodhi.test' as string | null,
+    sends: [] as [string, Record<string, unknown>][],
+    sendMessage: (id: string, send: Record<string, unknown>) => (hub.sends.push([id, send]), true),
+    owner: () => (hub.ownerUpn === null ? null : { name: 'Owner', upn: hub.ownerUpn }),
     sendTyping: (id: string) => {
       if (hub.typingFails) throw new Error('socket gone');
       hub.typing.push(id);
@@ -122,6 +127,24 @@ describe('crew runtime', () => {
     first.stop();
     startCrewRuntime(t.deps).stop();
     expect(t.hub.replies).toEqual([[uuid(90), ERROR_REPLY]]);
+  });
+
+  test("a crash-capped routine stays owed until the owner is known, then its notice is sent once at welcome", () => {
+    const t = setup();
+    t.rt.stop();
+    t.hub.ownerUpn = null;
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text, state, attempts, reply_owed) VALUES (?, ?, 'routine', 1, 'owner', ?, 'Triage.', 'dead', 2, 1)`).run(uuid(92), HIRE, PERSON);
+    const owed = () => (t.raw.query(`SELECT reply_owed FROM crew_job WHERE id = ?`).get(uuid(92)) as { reply_owed: number }).reply_owed;
+    const rt = startCrewRuntime(t.deps);
+    expect(t.hub.sends).toEqual([]);
+    expect(t.hub.replies).toEqual([]);
+    expect(owed()).toBe(1);
+    t.hub.ownerUpn = 'owner@bodhi.test';
+    t.hub.emit('welcome', {});
+    t.hub.emit('welcome', {});
+    expect(t.hub.sends).toEqual([[uuid(92), expect.objectContaining({ text: `Routine: Triage.\n\n${ERROR_REPLY}`, recipient: 'owner@bodhi.test' })]]);
+    expect(owed()).toBe(0);
+    rt.stop();
   });
 
   test("a move card's decision goes to the owner, not the approval broker", () => {
@@ -421,6 +444,39 @@ describe('crew runtime', () => {
     expect(t.children).toHaveLength(1);
     expect(t.hub.typing).toEqual([]);
     expect(t.timers.some((x) => x.ms === TYPING_EVERY_MS)).toBe(false);
+  });
+
+  test("a routine run's answer is sent to the owner's UPN, headed by the routine, and never as a reply", async () => {
+    const t = setup();
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, 'routine', 1, 'owner', ?, ?)`).run(uuid(2), HIRE, PERSON, 'Triage the board.\nPost what needs a decision.');
+    t.hub.emit('job', {});
+    await flush();
+    t.children[0].finish();
+    expect(t.hub.replies).toEqual([]);
+    expect(t.hub.sends).toEqual([[uuid(2), { id: expect.any(String), text: 'Routine: Triage the board.\n\nok', tainted: false, recipient: 'owner@bodhi.test' }]]);
+  });
+
+  test('a routine run that read untrusted content sends its answer marked tainted, for the Hub to card', async () => {
+    const t = setup();
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, 'routine', 1, 'owner', ?, 'Triage.')`).run(uuid(2), HIRE, PERSON);
+    t.hub.emit('job', {});
+    await flush();
+    const run = t.raw.query(`SELECT thread_key FROM crew_run WHERE job_id = ?`).get(uuid(2)) as { thread_key: string };
+    markTainted(t.db, HIRE, run.thread_key, 'web_fetch');
+    t.children[0].finish();
+    expect(t.hub.sends.map(([, s]) => s.tainted)).toEqual([true]);
+    expect(t.hub.replies).toEqual([]);
+  });
+
+  test("with the owner's UPN not yet known, a routine's answer is neither sent nor replied", async () => {
+    const t = setup();
+    t.hub.ownerUpn = null;
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, 'routine', 1, 'owner', ?, 'Triage.')`).run(uuid(2), HIRE, PERSON);
+    t.hub.emit('job', {});
+    await flush();
+    t.children[0].finish();
+    expect(t.hub.sends).toEqual([]);
+    expect(t.hub.replies).toEqual([]);
   });
 
   test('typing that fails never holds the run', async () => {

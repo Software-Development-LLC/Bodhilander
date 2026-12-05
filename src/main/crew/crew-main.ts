@@ -41,6 +41,7 @@ import { reapLeftoverRuns, systemReap } from './run/reap';
 import { socketRoot, sweepRunDirs } from './run/sockets';
 import { RunSlots } from './run/slots';
 import { crewTools } from './tools/server';
+import { routineHere } from './hub-edit';
 import { writeAudit } from './audit';
 import { createWindowsCrew, realWslExec, type WindowsCrew } from './wsl-runtime';
 import { windowsSetupDeps } from './wsl-main';
@@ -193,6 +194,7 @@ function crewToolDeps(db: ReturnType<typeof getDatabase>): Parameters<typeof cre
     },
     fetchTransport: httpsTransport,
     fetchHosts: (hireId) => roleFetchHosts(db, hireId),
+    editRoutine: routineHere,
   };
 }
 

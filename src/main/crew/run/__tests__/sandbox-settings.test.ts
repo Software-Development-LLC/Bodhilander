@@ -313,7 +313,7 @@ describe('reads denied by default on macOS', () => {
   });
 });
 
-const CREW_TOOLS = ['note_read', 'note_write', 'skill_propose', 'send', 'send_file', 'web_fetch'].map((t) => `mcp__crew_tools__${t}`);
+const CREW_TOOLS = ['note_read', 'note_write', 'skill_propose', 'send', 'send_file', 'web_fetch', 'routines'].map((t) => `mcp__crew_tools__${t}`);
 const SKILL_READS = (skills: string) => ['Read', 'Glob', 'Grep'].flatMap((t) => [`${t}(/${skills})`, `${t}(/${skills}/**)`]);
 
 describe('what a run may do without a card', () => {

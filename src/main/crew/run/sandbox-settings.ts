@@ -78,7 +78,7 @@ const readRules = (p: string): string[] => FILE_READERS.flatMap((t) => [`${t}(${
 const writeRules = (p: string): string[] => FILE_WRITERS.flatMap((t) => [`${t}(${rulePath(p)})`, `${t}(${rulePath(p)}/**)`]);
 
 /** The Crew tools that check scope, taint and recipients themselves, so they need no permission card. */
-export const SELF_CHECKED_TOOLS = ['note_read', 'note_write', 'skill_propose', 'send', 'send_file', 'web_fetch'] as const;
+export const SELF_CHECKED_TOOLS = ['note_read', 'note_write', 'skill_propose', 'send', 'send_file', 'web_fetch', 'routines'] as const;
 
 /** The self-checked Crew tools, and the file tools' reads of the hire's skills. */
 export function runAllow(skills: string): string[] {
