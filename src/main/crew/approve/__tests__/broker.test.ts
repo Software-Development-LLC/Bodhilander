@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from 'bun:test';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 
-const { ApproveBroker, buildInput, CARD_HOLD_MS, deployDecisionText, DENIED_MESSAGE, PARKED_MESSAGE, UNRAISED_MESSAGE, inputHash, permissionSummary } = await import('../broker');
+const { ApproveBroker, buildInput, CARD_HOLD_MS, decisionText, deployDecisionText, DENIED_MESSAGE, PARKED_MESSAGE, UNRAISED_MESSAGE, inputHash, permissionSummary } = await import('../broker');
 import type { CardRaise } from '../broker';
 import type { CardDecisionFrame } from '../../protocol';
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
@@ -243,7 +243,7 @@ describe('a build parked on a permission card', () => {
       expect(t.broker.decide(t.decision(uuid(101), 'approved'))).toBe('job');
       const resumed = t.raw.query(`SELECT kind, state, text FROM crew_job WHERE id = ?`).get(RUN.jobId) as Record<string, string>;
       expect([exited, resumed.kind, resumed.state]).toEqual([exited, 'build', 'queued']);
-      expect(resumed.text).toContain('approved');
+      expect(resumed.text).toBe(decisionText('Bash', 'approved'));
       expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_job`).get()).toEqual({ n: 1 });
       expect(t.raw.query(`SELECT state, decision FROM crew_card WHERE raise_id = ?`).get(uuid(101))).toEqual({ state: 'decided', decision: 'approved' });
       expect(t.broker.decide(t.decision(uuid(101), 'denied', uuid(202)))).toBeNull();
