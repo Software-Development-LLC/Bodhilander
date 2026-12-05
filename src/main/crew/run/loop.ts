@@ -73,6 +73,7 @@ export interface FinishedRun {
 
 export type BuildEnd = 'done' | 'failed' | 'timed_out' | 'stopped';
 export const BUILD_DEADLINE_MS = 8 * 60 * 60 * 1000;
+export const BUILD_KILL_GRACE_MS = 10_000;
 
 export type RunOutcome = 'done' | 'interrupted' | 'signed-out' | 'rate-limited' | 'lost-session' | 'held' | 'parked' | 'died' | 'dead';
 
@@ -102,6 +103,8 @@ export interface RunLoopDeps {
   /** A build ended; its final text is the report. A build is never retried or answered as a chat. */
   onBuildEnded?(job: CrewJob, state: BuildEnd, text: string): void;
   buildDeadlineMs?: number;
+  /** How long a build past its deadline has to exit on SIGINT before it is killed. */
+  buildKillGraceMs?: number;
   setTimer?(fn: () => void, ms: number): () => void;
   now?(): number;
   newId?(): string;
@@ -139,7 +142,8 @@ const defaultTimer = (fn: () => void, ms: number): (() => void) => {
   return () => clearTimeout(t);
 };
 
-const slotKind = (job: Pick<CrewJob, 'kind'>): SlotKind => (job.kind === 'build' ? 'build' : job.kind === 'routine' ? 'routine' : 'chat');
+const SLOT_OF: Record<CrewJob['kind'], SlotKind> = { build: 'build', routine: 'routine', message: 'chat', card: 'chat' };
+const slotKind = (job: Pick<CrewJob, 'kind'>): SlotKind => SLOT_OF[job.kind];
 
 /** One session per run scope, so a circle run never resumes an owner session. A build's job id is its build id. */
 export function threadKeyFor(job: Pick<CrewJob, 'kind' | 'scope' | 'fromHireId'> & { id?: string }): string {
@@ -283,12 +287,7 @@ export class RunLoop {
       child.onLine('stderr', (line) => this.onStderr(run, line));
       child.onClose(() => this.settle(run));
       child.write(prepared.input);
-      if (job.kind === 'build') {
-        run.clearDeadline = (this.deps.setTimer ?? defaultTimer)(() => {
-          run.timedOut = true;
-          this.interruptRun(run);
-        }, this.deps.buildDeadlineMs ?? BUILD_DEADLINE_MS);
-      }
+      if (job.kind === 'build') this.armDeadline(run);
     } catch (err) {
       log.warn('[Crew] could not start a run', err);
       try {
@@ -305,6 +304,20 @@ export class RunLoop {
       log.warn('[Crew] could not report a run working', err);
     }
     return 'started';
+  }
+
+  private armDeadline(run: Active): void {
+    const setTimer = this.deps.setTimer ?? defaultTimer;
+    let clearKill = (): void => undefined;
+    const clearDeadline = setTimer(() => {
+      run.timedOut = true;
+      this.interruptRun(run);
+      clearKill = setTimer(() => this.killRun(run), this.deps.buildKillGraceMs ?? BUILD_KILL_GRACE_MS);
+    }, this.deps.buildDeadlineMs ?? BUILD_DEADLINE_MS);
+    run.clearDeadline = () => {
+      clearDeadline();
+      clearKill();
+    };
   }
 
   /** Crew's own flag is set before the signal, so the exit is read as interrupted whatever its code. */
@@ -333,12 +346,15 @@ export class RunLoop {
   }
 
   kill(hireId: string, filter: RunFilter = {}): void {
-    for (const run of this.runsOf(hireId, filter)) {
-      try {
-        run.child?.kill('SIGKILL');
-      } catch (err) {
-        log.warn('[Crew] could not kill a run', err);
-      }
+    for (const run of this.runsOf(hireId, filter)) this.killRun(run);
+  }
+
+  private killRun(run: Active): void {
+    if (run.settled) return;
+    try {
+      run.child?.kill('SIGKILL');
+    } catch (err) {
+      log.warn('[Crew] could not kill a run', err);
     }
   }
 
@@ -412,17 +428,34 @@ export class RunLoop {
     this.sendReply(run.job.id, ERROR_REPLY);
   }
 
+  private signedOut(run: Active, result: Record<string, unknown> | null, resultText: string): boolean {
+    return (run.authFailed && (!result || result.is_error === true)) || (result?.is_error === true && isAuthFailure(resultText));
+  }
+
+  /** A build is never retried, but its account is held and its usage reported exactly as a chat's. */
   private settleBuild(run: Active, result: Record<string, unknown> | null, text: string): void {
-    const ok = !!result && result.is_error !== true && !!run.prepared;
+    const prepared = run.prepared;
+    const ok = !!result && result.is_error !== true && !!prepared;
     let state: BuildEnd = 'failed';
     if (ok && !run.interrupted) state = 'done';
     else if (run.timedOut) state = 'timed_out';
     else if (run.interrupted) state = 'stopped';
-    if (ok && result) {
-      const sessionId = this.keepSession(run, result);
-      this.deps.db.prepare(`UPDATE crew_run SET session_id = ?, reply_text = ?, usage = ? WHERE id = ?`).run(sessionId, text, JSON.stringify(runUsage(result)), run.runId);
+    if (prepared && run.limitedUntil !== null) this.deps.onRateLimited?.(prepared.accountId, run.limitedUntil);
+    const signedOut = !!prepared && !ok && !run.interrupted && this.signedOut(run, result, text);
+    let usage: RunUsage | null = null;
+    if (result && prepared) {
+      usage = runUsage(result);
+      const sessionId = ok ? this.keepSession(run, result) : prepared.sessionId;
+      this.deps.db.prepare(`UPDATE crew_run SET session_id = ?, reply_text = ?, usage = ? WHERE id = ?`).run(sessionId, text, JSON.stringify(usage), run.runId);
     }
-    this.finishAs(run, state === 'done' ? 'done' : run.interrupted ? 'interrupted' : 'died', {});
+    let outcome: RunOutcome = 'died';
+    if (state === 'done') outcome = 'done';
+    else if (run.interrupted) outcome = 'interrupted';
+    else if (signedOut) outcome = 'signed-out';
+    else if (run.limitedUntil !== null) outcome = 'rate-limited';
+    this.finishAs(run, outcome, {});
+    if (signedOut && prepared) this.deps.onSignedOut(run.job.hireId, prepared.accountId);
+    if (usage) this.reportFinished(run, usage);
     try {
       this.deps.onBuildEnded?.(run.job, state, text);
     } catch (err) {
@@ -436,7 +469,7 @@ export class RunLoop {
       this.finishAs(run, 'parked', { park: true });
     } else if (run.interrupted) {
       this.finishAs(run, 'interrupted', { requeue: true });
-    } else if ((run.authFailed && (!result || result.is_error === true)) || (result?.is_error === true && isAuthFailure(resultText))) {
+    } else if (this.signedOut(run, result, resultText)) {
       this.finishAs(run, 'signed-out', { requeue: true });
       if (run.prepared) this.deps.onSignedOut(run.job.hireId, run.prepared.accountId);
     } else {
@@ -458,13 +491,17 @@ export class RunLoop {
   }
 
   private finishDone(run: Active, result: Record<string, unknown>, text: string): void {
-    const prepared = run.prepared as PreparedRun;
     const db = this.deps.db;
     const sessionId = this.keepSession(run, result);
     const usage = runUsage(result);
     db.prepare(`UPDATE crew_run SET session_id = ?, reply_text = ?, usage = ? WHERE id = ?`).run(sessionId, text, JSON.stringify(usage), run.runId);
     this.finishAs(run, 'done', {});
     this.sendReply(run.job.id, text);
+    this.reportFinished(run, usage);
+  }
+
+  private reportFinished(run: Active, usage: RunUsage): void {
+    const prepared = run.prepared as PreparedRun;
     const startedAt = run.startedAt;
     try {
       this.deps.onFinished?.({

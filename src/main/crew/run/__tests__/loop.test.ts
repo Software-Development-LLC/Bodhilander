@@ -46,7 +46,7 @@ class FakeChild implements RunChild {
 function setup(opts: {
   maxRuns?: number; leased?: boolean; prepare?: (job: CrewJob) => Promise<Prepared>; replyThrows?: string; finishedThrows?: boolean;
   waitingOnCard?: (jobId: string) => boolean; onSettled?: (jobId: string, outcome: string) => void;
-  onHeld?: (hireId: string, hold: string) => void; writeThrows?: boolean; buildDeadlineMs?: number;
+  onHeld?: (hireId: string, hold: string) => void; writeThrows?: boolean; buildDeadlineMs?: number; buildKillGraceMs?: number;
 } = {}) {
   const { raw, db } = crewDb();
   const children: FakeChild[] = [];
@@ -90,6 +90,7 @@ function setup(opts: {
     onHeld: opts.onHeld,
     onBuildEnded: (job, state, text) => builds.push([job.id, state, text]),
     buildDeadlineMs: opts.buildDeadlineMs,
+    buildKillGraceMs: opts.buildKillGraceMs,
     setTimer: (fn, ms) => {
       const t = { ms, fn, cleared: false };
       timers.push(t);
@@ -546,6 +547,54 @@ describe('build runs', () => {
     expect(t.children[0].signals).toEqual(['SIGINT']);
     t.children[0].exit();
     expect(t.builds).toEqual([[uuid(1), 'timed_out', '']]);
+    expect(t.timers[1].cleared).toBe(true);
+  });
+
+  test('a build that ignores the deadline SIGINT is killed after the grace period', async () => {
+    const t = setup({ buildDeadlineMs: 8 * 3_600_000, buildKillGraceMs: 10_000 });
+    t.job(1, HIRE, 'build');
+    await t.loop.tick();
+    t.timers[0].fn();
+    expect(t.timers.map((x) => x.ms)).toEqual([8 * 3_600_000, 10_000]);
+    expect(t.children[0].signals).toEqual(['SIGINT']);
+    t.timers[1].fn();
+    expect(t.children[0].signals).toEqual(['SIGINT', 'SIGKILL']);
+    t.children[0].exit();
+    expect(t.builds).toEqual([[uuid(1), 'timed_out', '']]);
+  });
+
+  test('a finished build reports its usage, as a chat run does', async () => {
+    const t = setup();
+    t.job(1, HIRE, 'build');
+    await t.loop.tick();
+    t.children[0].finish('built');
+    expect(t.finished).toEqual([expect.objectContaining({ accountId: 'acct-a', usage: expect.objectContaining({ input_tokens: 10, output_tokens: 5 }) })]);
+    expect((t.finished[0] as FinishedRun).job.kind).toBe('build');
+  });
+
+  test('a build cut off by the usage limit holds its account, reports its usage, and fails without a retry', async () => {
+    const t = setup();
+    t.job(1, HIRE, 'build');
+    await t.loop.tick();
+    t.children[0].out({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1_787_767_200, rateLimitType: 'five_hour' } });
+    t.children[0].out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'limit', usage: { input_tokens: 3, output_tokens: 1 } });
+    t.children[0].exit();
+    expect(t.limited).toEqual([['acct-a', 1_787_767_200_000]]);
+    expect(t.finished).toEqual([expect.objectContaining({ usage: expect.objectContaining({ input_tokens: 3 }) })]);
+    expect(t.builds).toEqual([[uuid(1), 'failed', 'limit']]);
+    expect(t.lastRun().outcome).toBe('rate-limited');
+    expect(t.state(1).state).toBe('dead');
+  });
+
+  test('a build whose account is signed out reports the account and fails', async () => {
+    const t = setup();
+    t.job(1, HIRE, 'build');
+    await t.loop.tick();
+    t.children[0].err('API Error: 401 {"type":"error","error":{"type":"authentication_error"}} Unauthorized');
+    t.children[0].exit();
+    expect(t.signedOut).toEqual([[HIRE, 'acct-a']]);
+    expect(t.builds).toEqual([[uuid(1), 'failed', '']]);
+    expect(t.lastRun().outcome).toBe('signed-out');
   });
 
   test('stopping a hire with builds stops its build, which reports stopped; the deadline is cleared', async () => {

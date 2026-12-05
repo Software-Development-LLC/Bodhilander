@@ -6,14 +6,15 @@ const { crewTools } = await import('../server');
 import { HIRE, HIRE_B, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { HUB_FEATURES, type HubFeature } from '../../protocol';
 import { markTainted } from '../../taint';
-import { HUB_UPDATE, NOT_FOR_COMMANDS, TOO_MANY_NEEDS_YOU, WINDOWS_BUILD } from '../work-tools';
+import { HUB_UPDATE, NOT_FOR_COMMANDS, OWNER_ONLY_BUILD, TOO_MANY_NEEDS_YOU, WINDOWS_BUILD, looksLikeCommand } from '../work-tools';
+import type { RunScope } from '../../protocol';
 
 const ORG = 'software-development-llc';
 
-function setup(o: { features?: readonly HubFeature[]; access?: 'read' | 'write'; platform?: NodeJS.Platform; kind?: string; hireId?: string } = {}) {
+function setup(o: { features?: readonly HubFeature[]; access?: 'read' | 'write'; platform?: NodeJS.Platform; kind?: string; hireId?: string; scope?: RunScope } = {}) {
   const { raw, db } = crewDb();
   const hireId = o.hireId ?? HIRE;
-  raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, ?, 1, 'owner', ?, 'hi')`).run(uuid(1), hireId, o.kind ?? 'message', PERSON);
+  raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, ?, 1, ?, ?, 'hi')`).run(uuid(1), hireId, o.kind ?? 'message', o.scope ?? 'owner', PERSON);
   const cards: Record<string, unknown>[] = [];
   const sends: Record<string, unknown>[] = [];
   const logs: unknown[] = [];
@@ -30,8 +31,8 @@ function setup(o: { features?: readonly HubFeature[]; access?: 'read' | 'write';
       readCheckLog: async (_job, _thread, ask) => (logs.push(ask), { ok: true, text: 'log' }),
       platform: o.platform ?? 'darwin',
     },
-    { id: uuid(1), hireId, scope: 'owner' },
-    'chat:owner',
+    { id: uuid(1), hireId, scope: o.scope ?? 'owner' },
+    `chat:${o.scope ?? 'owner'}`,
   );
   const call = async (name: string, args: Record<string, unknown>) => {
     const r = await tools.call(name, args);
@@ -101,6 +102,11 @@ describe('raise_needs_you', () => {
     expect(t.cards).toHaveLength(1);
   });
 
+  test('a line that opens with a shell command reads as a command, and a word merely containing one does not', () => {
+    for (const text of ['git push origin main', 'Then:\n  python3 build.py', 'sudo reboot']) expect(looksLikeCommand(text)).toBe(true);
+    for (const text of ['github is down', 'Python is installed', 'gitlab push']) expect(looksLikeCommand(text)).toBe(false);
+  });
+
   test('at most five are open at once', async () => {
     const t = setup();
     for (let i = 0; i < 5; i++) expect((await t.call('raise_needs_you', { title: `Task ${i}` })).error).toBe(false);
@@ -143,6 +149,13 @@ describe('start_build', () => {
     expect((await setup().call('start_build', { ...ok, issue: 0 })).error).toBe(true);
     expect((await setup({ kind: 'build' }).call('start_build', ok)).text).toBe('A build cannot start another build.');
     expect(await setup({ platform: 'win32' }).call('start_build', ok)).toEqual({ text: WINDOWS_BUILD, error: true });
+  });
+
+  test('refused from a circle conversation, with no card raised and no build recorded', async () => {
+    const t = setup({ scope: 'circle' });
+    expect(await t.call('start_build', ok)).toEqual({ text: OWNER_ONLY_BUILD, error: true });
+    expect(t.cards).toEqual([]);
+    expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_build`).get()).toEqual({ n: 0 });
   });
 
   test('one open build per issue, per hire, and per machine', async () => {

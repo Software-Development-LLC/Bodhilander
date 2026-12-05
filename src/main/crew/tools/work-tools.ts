@@ -14,17 +14,18 @@ export const HUB_UPDATE = (what: string): string => `Crew Hub needs an update be
 export const NOT_FOR_COMMANDS = 'A command for the owner to run is a permission card, not a Needs-you task: run it yourself and the owner approves it.';
 export const TOO_MANY_NEEDS_YOU = `You already have ${MAX_OPEN_NEEDS_YOU} open Needs-you tasks. Wait for the owner to answer them.`;
 export const WINDOWS_BUILD = "Builds run on macOS for now; this machine is Windows, so the build can't start here. Tell the owner.";
+export const OWNER_ONLY_BUILD = "Builds can be started only from the owner's own conversation.";
 
-const COMMAND_LIKE = [
-  /`[^`]+`/,
-  /^\s*[$>#]\s+\S/m,
-  /^\s*(sudo|npm|npx|yarn|bun|git|gh|ssh|scp|curl|wget|docker|kubectl|brew|bash|sh|zsh|python3?|node|make|rm|mv|cp|chmod|launchctl|az)\s+\S/m,
-  /\b(run|execute|paste|type)\b[^.\n]{0,40}\b(command|terminal|shell|script)\b/i,
-];
+const COMMAND_LIKE = [/`[^`]+`/, /^\s*[$>#]\s+\S/m, /\b(run|execute|paste|type)\b[^.\n]{0,40}\b(command|terminal|shell|script)\b/i];
+const COMMAND_WORDS = new Set(
+  'sudo npm npx yarn bun git gh ssh scp curl wget docker kubectl brew bash sh zsh python python3 node make rm mv cp chmod launchctl az'.split(' '),
+);
+const LINE_LEAD = /^\s*(\w+)\s+\S/gm;
 
 /** A heuristic for the obvious cases, not a control: the owner reading the task keeps a command out of it. */
 export function looksLikeCommand(text: string): boolean {
-  return COMMAND_LIKE.some((re) => re.test(text));
+  if (COMMAND_LIKE.some((re) => re.test(text))) return true;
+  return [...text.matchAll(LINE_LEAD)].some((m) => COMMAND_WORDS.has(m[1]));
 }
 
 export const WORK_TOOLS: McpTool[] = [
@@ -183,6 +184,7 @@ export function workTools(deps: WorkDeps, job: WorkJob, threadKey: string, newId
   const startBuild = (args: Record<string, unknown>): McpToolResult => {
     if (!has('build')) return textResult(HUB_UPDATE('you can start builds'), true);
     if ((deps.platform ?? process.platform) === 'win32') return textResult(WINDOWS_BUILD, true);
+    if (job.scope !== 'owner') return textResult(OWNER_ONLY_BUILD, true);
     const caller = row();
     if (caller?.kind === 'build') return textResult('A build cannot start another build.', true);
     const github = deps.hireGithub?.(job.hireId);
