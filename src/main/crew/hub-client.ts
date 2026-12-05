@@ -853,6 +853,12 @@ export class HubClient extends EventEmitter {
     });
   }
 
+  private tokenKind(access: GithubAccess, extra: { logs?: boolean; buildId?: string }): { logs: true } | { buildId: string } | Record<string, never> {
+    if (extra.logs) return { logs: true };
+    if (extra.buildId && access === 'write' && this.has('build')) return { buildId: extra.buildId };
+    return {};
+  }
+
   /**
    * Ask for a read token for a job's requester; the answer arrives as a `token` or `refused` event with this id.
    * Sent only on an open connection and never queued: nobody is waiting for a token minted after a reconnect.
@@ -861,7 +867,7 @@ export class HubClient extends EventEmitter {
     const stamp = this.fence.stampFor(jobId);
     if (!stamp || this.phase !== 'open') return false;
     if (extra.logs && !this.has('check-logs')) return false;
-    const kind = extra.logs ? { logs: true } : extra.buildId && access === 'write' && this.has('build') ? { buildId: extra.buildId } : {};
+    const kind = this.tokenKind(access, extra);
     const frame: TokenRequestFrame = {
       type: 'token_request', id, hireId: stamp.hireId, epoch: stamp.epoch, requestedBy, repos,
       ...(access === 'write' && !extra.logs ? { access } : {}), ...(this.features.includes('token-taint') ? { tainted } : {}), ...kind,

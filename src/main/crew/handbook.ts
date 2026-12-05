@@ -312,7 +312,7 @@ export function handbookFor(db: Database.Database, hireId: string, catalog: Prod
 
 /** The hire's name as a branch segment; the id when the name leaves nothing. */
 export function hireSlug(name: string, hireId: string): string {
-  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30).replace(/-+$/, '');
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(?:^-+)|(?:-+$)/g, '').slice(0, 30).replace(/-+$/, '');
   return slug || hireId.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'hire';
 }
 

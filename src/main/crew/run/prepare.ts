@@ -230,40 +230,52 @@ async function prepareWindowsRun(deps: PrepareDeps, job: CrewJob, threadKey: str
   return held ? { hold: held } : windows.prepare(job, threadKey, runId);
 }
 
-export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: string, runId: string): Promise<Prepared> {
-  if ((deps.platform ?? process.platform) === 'win32') return prepareWindowsRun(deps, job, threadKey, runId);
-  const now = deps.now?.() ?? Date.now();
+type RunAccount = NonNullable<ReturnType<typeof resolveAccountRef>>;
+
+/** The hire's account, signed in and under its usage limits, with the Crew token when the sign-in mode uses one. */
+async function admitAccount(deps: PrepareDeps, job: CrewJob, now: number): Promise<{ hold: string } | { account: RunAccount; token: string | null }> {
   const ref = hireAccountRef(deps.db, job.hireId);
   const account = ref ? resolveAccountRef(ref, deps.accounts()) : null;
   if (!account) return { hold: HOLD_MISSING };
   if (!deps.signIn.signedIn(account.id, deps.loggedIn(account.configDir), now)) return { hold: HOLD_SIGNED_OUT };
-
-  const token = deps.signIn.mode() === 'token' ? deps.signIn.tokenFor(account.id, now) : null;
-  if (deps.signIn.mode() === 'token' && token === null) return { hold: HOLD_SIGNED_OUT };
+  const tokenMode = deps.signIn.mode() === 'token';
+  const token = tokenMode ? deps.signIn.tokenFor(account.id, now) : null;
+  if (tokenMode && token === null) return { hold: HOLD_SIGNED_OUT };
   const held = await usageHold(deps, job, account.id, now);
-  if (held) return { hold: held };
+  return held ? { hold: held } : { account, token };
+}
 
-  const paths = hirePaths(deps.userData, job.hireId);
-  const underTemp = deps.underTemp ?? ((dir: string) => underTempDir(dir, deps.env.TMPDIR));
-  if (underTemp(deps.userData) || underTemp(paths.root)) return { hold: HOLD_SETUP };
-
-  let services: RunServices;
+/** Null when the run's services cannot start yet, which holds the run as setup. */
+async function startServices(deps: PrepareDeps, job: CrewJob, threadKey: string, runId: string): Promise<RunServices | null> {
   try {
-    services = await deps.services(job, threadKey, runId);
+    return await deps.services(job, threadKey, runId);
   } catch (err) {
-    if (err instanceof SocketRootError || err instanceof ServicesNotReady) return { hold: HOLD_SETUP };
+    if (err instanceof SocketRootError || err instanceof ServicesNotReady) return null;
     throw err;
   }
-  const build = job.kind === 'build' ? { id: job.id, ...buildPaths(paths, job.id) } : null;
-  if (!build) remakeTaintedClones(deps.db, job, threadKey, paths.repos, now);
-  const cwd = build?.dir ?? cwdFor(paths, job.scope);
-  if (!steer(deps, job.hireId, paths, cwd, build)) return { hold: HOLD_SETUP };
+}
+
+function clonesFor(build: { repos: string } | null, paths: HirePaths, scope: CrewJob['scope']): string[] {
+  if (build) return [build.repos];
+  return scope === 'owner' ? [paths.repos] : [];
+}
+
+interface RunFilesInput {
+  job: CrewJob;
+  runId: string;
+  paths: HirePaths;
+  build: { id: string; dir: string; repos: string } | null;
+  services: RunServices;
+  configDir: string;
+}
+
+/** The run's sandbox settings and MCP config, each written owner-only, named per scope or per build. */
+function writeRunFiles(deps: PrepareDeps, { job, runId, paths, build, services, configDir }: RunFilesInput) {
   const fileTag = build ? `build-${build.id}` : job.scope;
   const settingsPath = build ? path.join(paths.run, `settings-${fileTag}.json`) : settingsPathFor(paths, job.scope);
-  const base = deps.sandbox(paths, job, account.configDir);
-  const clones = build ? [build.repos] : job.scope === 'owner' ? [paths.repos] : [];
+  const base = deps.sandbox(paths, job, configDir);
   const sandbox: SandboxInput = {
-    ...base, clones, sockets: [...base.sockets, ...services.sockets], paths, scope: job.scope, configDir: account.configDir, userData: deps.userData, home: deps.home,
+    ...base, clones: clonesFor(build, paths, job.scope), sockets: [...base.sockets, ...services.sockets], paths, scope: job.scope, configDir, userData: deps.userData, home: deps.home,
     ...(build ? { build: { dir: build.dir } } : {}),
   };
   const settings = settingsForRun({ hireId: job.hireId, runId }, () => buildRunSettings(sandbox));
@@ -272,6 +284,27 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
   const mcpTokenPath = path.join(paths.run, `mcp-${fileTag}.token`);
   fs.writeFileSync(mcpTokenPath, services.mcpToken, { mode: 0o600 });
   fs.writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: services.mcpServers(mcpTokenPath) }), { mode: 0o600 });
+  return { settings, settingsPath, mcpConfigPath };
+}
+
+export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: string, runId: string): Promise<Prepared> {
+  if ((deps.platform ?? process.platform) === 'win32') return prepareWindowsRun(deps, job, threadKey, runId);
+  const now = deps.now?.() ?? Date.now();
+  const admitted = await admitAccount(deps, job, now);
+  if ('hold' in admitted) return admitted;
+  const { account, token } = admitted;
+
+  const paths = hirePaths(deps.userData, job.hireId);
+  const underTemp = deps.underTemp ?? ((dir: string) => underTempDir(dir, deps.env.TMPDIR));
+  if (underTemp(deps.userData) || underTemp(paths.root)) return { hold: HOLD_SETUP };
+
+  const services = await startServices(deps, job, threadKey, runId);
+  if (!services) return { hold: HOLD_SETUP };
+  const build = job.kind === 'build' ? { id: job.id, ...buildPaths(paths, job.id) } : null;
+  if (!build) remakeTaintedClones(deps.db, job, threadKey, paths.repos, now);
+  const cwd = build?.dir ?? cwdFor(paths, job.scope);
+  if (!steer(deps, job.hireId, paths, cwd, build)) return { hold: HOLD_SETUP };
+  const { settings, settingsPath, mcpConfigPath } = writeRunFiles(deps, { job, runId, paths, build, services, configDir: account.configDir });
 
   const { sessionId, input } = chooseSession(deps.db, job, threadKey, now, deps.timeZone(job.hireId), account.id);
   return {

@@ -659,15 +659,19 @@ export function parseMachineFrame(raw: string): Parsed {
   const malformed = { ok: false as const, bad: 'malformed' as const, frameType: o.type, id };
   if (hasNul(o)) return malformed;
   if (!fits(o, SPECS[o.type])) return malformed;
-  if (o.type === 'card_raise' && !fits(o.payload as Record<string, unknown>, PAYLOADS[o.kind as MachineCardKind])) return malformed;
-  if (o.type === 'file' && !fileChunkFits(o)) return malformed;
-  if (o.type === 'send' && [o.inboundId, o.recipient, o.toHireId].filter(t => t !== undefined).length !== 1) return malformed;
-  if (o.type === 'send' && o.ask === true && o.recipient === undefined) return malformed;
-  if (o.type === 'token_request' && !tokenKindFits(o)) return malformed;
-  if (o.type === 'audit' && (GH_WRITE_EVENTS as readonly unknown[]).includes(o.event) && !ghWriteDetailFits(o.event, o.detail as Record<string, unknown>)) return malformed;
-  if (o.type === 'edit' && o.op !== 'create' && (o.objectId === undefined || o.rev === undefined)) return malformed;
+  if (!(FRAME_RULES[o.type]?.(o) ?? true)) return malformed;
   return { ok: true, frame: o as unknown as MachineFrame };
 }
+
+// What a frame's spec cannot say on its own: rules across keys, checked once the keys fit.
+const FRAME_RULES: Partial<Record<MachineFrameType, (o: Record<string, unknown>) => boolean>> = {
+  card_raise: o => fits(o.payload as Record<string, unknown>, PAYLOADS[o.kind as MachineCardKind]),
+  file: o => fileChunkFits(o),
+  send: o => [o.inboundId, o.recipient, o.toHireId].filter(t => t !== undefined).length === 1 && !(o.ask === true && o.recipient === undefined),
+  token_request: o => tokenKindFits(o),
+  audit: o => !(GH_WRITE_EVENTS as readonly unknown[]).includes(o.event) || ghWriteDetailFits(o.event, o.detail as Record<string, unknown>),
+  edit: o => o.op === 'create' || (o.objectId !== undefined && o.rev !== undefined),
+};
 
 // Postgres stores neither a NUL nor a lone UTF-16 surrogate in text or jsonb, so a frame carrying
 // one, in any key or string, could never be written: it is refused malformed, not failed on every resend.

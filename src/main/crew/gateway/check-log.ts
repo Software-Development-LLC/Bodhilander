@@ -41,6 +41,18 @@ interface CheckRun {
 
 class LogError extends Error {}
 
+function describeOther(c: CheckRun): string {
+  const url = c.html_url ? ` ${c.html_url}` : '';
+  const summary = [c.output?.title, c.output?.summary].filter(Boolean).join(' — ').slice(0, 2000) || 'no summary';
+  return `Check "${c.name ?? c.id}" (not an Actions job, so no log)${url}: ${summary}`;
+}
+
+function askLabel(ask: CheckLogAsk): string {
+  if (ask.runId) return `run ${ask.runId}`;
+  if (ask.jobId) return `job ${ask.jobId}`;
+  return `PR #${ask.prNumber}`;
+}
+
 const expired = (id: number) => new LogError(`The log of job ${id} has expired; GitHub no longer keeps it.`);
 
 /** Strips colour codes and runner timestamps; ends at the last `##[error]`, then keeps the tail within both bounds. */
@@ -120,13 +132,13 @@ export async function readCheckLog(deps: CheckLogDeps, ask: CheckLogAsk): Promis
     jobs.push(...actions.slice(MAX_LOG_JOBS).map((c): Job => ({ id: c.id, ...(c.name ? { name: c.name } : {}) })));
     const others = failed
       .filter((c) => c.app?.slug !== 'github-actions')
-      .map((c) => `Check "${c.name ?? c.id}" (not an Actions job, so no log)${c.html_url ? ` ${c.html_url}` : ''}: ${[c.output?.title, c.output?.summary].filter(Boolean).join(' — ').slice(0, 2000) || 'no summary'}`);
+      .map(describeOther);
     return { jobs, others, partial: (total_count ?? 0) > check_runs.length };
   };
 
   try {
     const { jobs, others, partial } = await failedJobs();
-    if (jobs.length === 0 && others.length === 0) return { ok: false, reason: `No failed job on ${repo} ${ask.runId ? `run ${ask.runId}` : ask.jobId ? `job ${ask.jobId}` : `PR #${ask.prNumber}`}.` };
+    if (jobs.length === 0 && others.length === 0) return { ok: false, reason: `No failed job on ${repo} ${askLabel(ask)}.` };
     const logs = await Promise.all(jobs.slice(0, MAX_LOG_JOBS).map(log));
     const skipped = jobs.slice(MAX_LOG_JOBS).map((j) => `Also failed, not read: "${j.name ?? j.id}" (job ${j.id}).`);
     const more = partial ? ['Some checks were not listed: GitHub returned only the first page.'] : [];
