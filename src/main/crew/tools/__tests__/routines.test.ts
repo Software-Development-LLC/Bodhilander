@@ -3,7 +3,7 @@ import { describe, expect, mock, test } from 'bun:test';
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 
 const { crewTools } = await import('../server');
-const { MAX_HIRE_ROUTINES, OWNER_ONLY, ROUTINES_TOOL, TAINTED, tooOften } = await import('../routines');
+const { LIST_OWNER_ONLY, MAX_HIRE_ROUTINES, OWNER_ONLY, ROUTINES_TOOL, TAINTED, tooOften } = await import('../routines');
 const { markTainted } = await import('../../taint');
 const { editRoutine } = await import('../../routines');
 import type { EditInput } from '../../sync';
@@ -20,6 +20,7 @@ interface Opts {
   requestedBy?: string;
   kind?: 'message' | 'routine' | 'card';
   tainted?: boolean;
+  fromHire?: string;
   owner?: string | null;
   online?: boolean;
   answer?: RoutineEditOutcome;
@@ -28,7 +29,7 @@ interface Opts {
 function setup(o: Opts = {}) {
   const { raw, db } = crewDb();
   const owner = o.owner === undefined ? PERSON : o.owner;
-  raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, ?, 1, ?, ?, 'hi')`).run(uuid(1), HIRE, o.kind ?? 'message', o.scope ?? 'owner', o.requestedBy ?? PERSON);
+  raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text, from_hire_id) VALUES (?, ?, ?, 1, ?, ?, 'hi', ?)`).run(uuid(1), HIRE, o.kind ?? 'message', o.scope ?? 'owner', o.requestedBy ?? PERSON, o.fromHire ?? null);
   if (o.tainted) markTainted(db, HIRE, 'chat:x', 'web_fetch');
   raw.query(`INSERT INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(HIRE, JSON.stringify({ ownerTimezone: TZ, ...(owner ? { ownerId: owner } : {}) }));
   const edits: Omit<EditInput, 'id'>[] = [];
@@ -85,13 +86,14 @@ describe('the routines tool', () => {
     expect(t.edits[0].fields).toMatchObject({ timezone: 'Europe/London' });
   });
 
-  test('add and stop are refused, with the reason, in a run that is not a conversation the owner started; list is not', async () => {
+  test('add and stop are refused, with the reason, in a run that is not a conversation the owner started', async () => {
     const cases: [Opts, string][] = [
       [{ scope: 'circle' }, OWNER_ONLY],
       [{ requestedBy: OTHER_PERSON }, OWNER_ONLY],
       [{ owner: null }, OWNER_ONLY],
       [{ kind: 'routine' }, OWNER_ONLY],
       [{ kind: 'card' }, OWNER_ONLY],
+      [{ fromHire: HIRE_B }, OWNER_ONLY],
       [{ tainted: true }, TAINTED],
     ];
     for (const [o, why] of cases) {
@@ -103,8 +105,16 @@ describe('the routines tool', () => {
       expect(t.edits).toEqual([]);
       expect(t.audits('routine-change-refused')).toBe(2);
       expect(t.audits('routine-added')).toBe(0);
-      expect((await t.call({ action: 'list' })).text).toContain(uuid(800));
     }
+  });
+
+  test("list is refused to a circle run, so a shared person never sees the owner's routines", async () => {
+    const t = setup({ scope: 'circle' });
+    t.cache(uuid(800), { cron: '0 8 * * *', timezone: TZ, prompt: 'Private morning task.' });
+    expect(await t.call({ action: 'list' })).toEqual({ text: LIST_OWNER_ONLY, error: true });
+    const hire = setup({ fromHire: HIRE_B });
+    hire.cache(uuid(800), { cron: '0 8 * * *', timezone: TZ, prompt: 'Morning.' });
+    expect((await hire.call({ action: 'list' })).text).toContain(uuid(800));
   });
 
   test('a routine runs at most once an hour', async () => {

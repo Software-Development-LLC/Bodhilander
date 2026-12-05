@@ -14,7 +14,8 @@ import type { CrewSignIn, Reminder } from './crew-token';
 import type { Holds } from './holds';
 import type { UsageInput } from './hub-client';
 import { hireBody, isMoveRaisedHere, moveDecided, type HomeDeps } from './home';
-import type { CardDecisionFrame, CardRaiseFrame, EditResultFrame, Unstamped } from './protocol';
+import type { CardDecisionFrame, CardRaiseFrame, EditResultFrame, SendFrame, Unstamped } from './protocol';
+import { deliverReply } from './routine-reply';
 import { HOLD_STATES } from './protocol';
 import { ERROR_REPLY, RunLoop, spawnRun, type CrewJob, type Prepared, type RunChild, type PreparedRun, type RunFilter } from './run/loop';
 import { RunSlots } from './run/slots';
@@ -35,6 +36,8 @@ export interface CrewHubPort extends Pick<EventEmitter, 'on' | 'off'> {
   sendEdit(input: EditInput): string;
   sendCard(jobId: string, raise: Unstamped<CardRaiseFrame>): boolean;
   sendTyping(jobId: string): boolean;
+  sendMessage(jobId: string, send: Unstamped<SendFrame>): boolean;
+  owner(): { name: string; upn: string } | null;
 }
 
 export interface CrewRuntimeDeps {
@@ -142,7 +145,7 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
     prepare: deps.prepare,
     threadKeyOf: (job) => (job.kind === 'card' ? broker.threadOf(job.id) : job.askId ? (askAnswered(deps.db, job.id)?.threadKey ?? null) : null),
     spawn: deps.spawn ?? spawnRun,
-    reply: (jobId, text) => deps.hub.sendReply(broker.replyIdOf(askAnswered(deps.db, jobId)?.jobId ?? jobId), text),
+    reply: (jobId, text) => deliverReply(deps.db, deps.hub, broker.replyIdOf(askAnswered(deps.db, jobId)?.jobId ?? jobId), jobId, text),
     onSignedOut: (_hireId, accountId) => deps.signIn.recordAuthFailure(accountId, now()),
     onRateLimited: (accountId, until) => deps.holds.recordRateLimit(accountId, until),
     onUsageObserved: (accountId: string, observation: UsageObservation) => {
@@ -248,7 +251,7 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
   const scheduleTimer = scheduler ? setInt(fireRoutines, SCHEDULE_TICK_MS) : null;
   for (const [event, fn] of listeners) deps.hub.on(event, fn);
   settle();
-  guard('replying for crash-capped jobs', () => replyForCrashCapped(deps.db, (jobId, text) => deps.hub.sendReply(broker.replyIdOf(jobId), text)));
+  guard('replying for crash-capped jobs', () => replyForCrashCapped(deps.db, (jobId, text) => deliverReply(deps.db, deps.hub, broker.replyIdOf(jobId), jobId, text)));
   const reminderTimer = setInt(() => {
     checkReminders();
   }, REMINDER_CHECK_MS);
