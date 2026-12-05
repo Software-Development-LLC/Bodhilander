@@ -30,12 +30,12 @@ function runTainted(db: Database.Database, hireId: string, runJobId: string): bo
   return !run || isTainted(db, hireId, run.thread_key);
 }
 
-/** `replyId` is the job the answer belongs to; `runJobId` the job whose run produced it. */
 export function isRoutineJob(db: Database.Database, jobId: string): boolean {
   const job = db.prepare(`SELECT kind FROM crew_job WHERE id = ?`).get(jobId) as { kind: string } | undefined;
   return job?.kind === 'routine';
 }
 
+/** `replyId` is the job the answer belongs to; `runJobId` the job whose run produced it. */
 export function deliverReply(db: Database.Database, hub: ReplyHub, replyId: string, runJobId: string, text: string): boolean {
   const job = db.prepare(`SELECT kind, hire_id, text FROM crew_job WHERE id = ?`).get(replyId) as { kind: string; hire_id: string; text: string } | undefined;
   if (job?.kind !== 'routine') return hub.sendReply(replyId, text);
