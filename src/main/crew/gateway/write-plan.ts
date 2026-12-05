@@ -14,7 +14,6 @@ export const HARD_LINE = 'Hires never merge, approve or delete, and never change
 
 /** What the hire's role adds to the allowlist. Merge and delete stay refused for every role. */
 export interface RoleWrites {
-  approvesPrs?: boolean;
   deploys?: boolean;
   /** An issues role writes issues, their labels and comments only. Absent means write. */
   level?: 'issues' | 'write';
@@ -65,7 +64,7 @@ function outsideText(args: string[]): string[] {
 function hardShape(group: string, sub: string, rest: string[], role: RoleWrites): boolean {
   const hard = HARD[group];
   if (hard && (hard.length === 0 || hard.includes(sub))) return true;
-  if (group === 'pr' && sub === 'review') return !role.approvesPrs && hasFlag(rest, ['--approve', '-a']);
+  if (group === 'pr' && sub === 'review') return hasFlag(rest, ['--approve', '-a']);
   if (group === 'pr' && sub === 'close' && hasFlag(rest, ['-d'])) return true;
   return hasFlag(rest, HARD_FLAGS.filter((f) => f !== '-a'));
 }
@@ -92,9 +91,8 @@ function prNumber(rest: string[]): number | undefined {
 
 const REVIEW_FLAGS = ['--comment', '-c', '--request-changes', '-r'];
 
-function reviewRefusal(rest: string[], role: RoleWrites): string | null {
-  if (hasFlag(rest, role.approvesPrs ? [...REVIEW_FLAGS, '--approve', '-a'] : REVIEW_FLAGS)) return null;
-  return role.approvesPrs ? 'A review needs --approve, --comment or --request-changes.' : 'A hire reviews with --comment or --request-changes.';
+function reviewRefusal(rest: string[]): string | null {
+  return hasFlag(rest, REVIEW_FLAGS) ? null : 'A hire reviews with --comment or --request-changes.';
 }
 
 /** Why a gh subcommand is refused before its repo is resolved, or null. */
@@ -104,7 +102,7 @@ function cliRefusal(group: string, sub: string, rest: string[], role: RoleWrites
   if (role.level === 'issues' && group !== 'issue') return ISSUES_ONLY;
   if (outsideText(rest).some((a) => /:\/\/|github\.com/i.test(a))) return 'Name the issue or PR by number, not by URL.';
   if (hasFlag(rest, LOCAL_FLAGS)) return FILE_FLAG;
-  return group === 'pr' && sub === 'review' ? reviewRefusal(rest, role) : null;
+  return group === 'pr' && sub === 'review' ? reviewRefusal(rest) : null;
 }
 
 function headRefusal(rest: string[]): string | null {
@@ -147,7 +145,6 @@ const API_FIELD_FLAGS = new Set(['-f', '--raw-field', '-F', '--field']);
 const API_VALUE_FLAGS = new Set(['-H', '--header', '-q', '--jq', '-t', '--template', '-p', '--preview', '--cache', '-X', '--method', ...API_FIELD_FLAGS]);
 const ISSUE_API = /^issues(?:\/|$)/;
 const DISPATCH_API = /^actions\/workflows\/([\w.-]+)\/dispatches$/;
-const NEVER_DELETED = /^actions\/(?:runs|artifacts)(?:\/|$)/;
 const REVIEW_EVENTS = new Set(['COMMENT', 'REQUEST_CHANGES']);
 
 /** The endpoint less its repos/<owner>/<repo>/ prefix and any query or fragment. */
@@ -173,19 +170,16 @@ function apiRequest(rest: string[]): ApiRequest {
 }
 
 function apiShapeRefusal(method: string, tail: string, role: RoleWrites): string | null {
-  if (method === 'DELETE' && NEVER_DELETED.test(tail)) return HARD_LINE;
   if (!(API_WRITES[method] ?? []).some((re) => re.test(tail))) {
     return method === 'DELETE' || method === 'PUT' ? HARD_LINE : `gh api ${method} ${tail || '/'} is not one of the GitHub writes a hire makes.`;
   }
   return role.level === 'issues' && !ISSUE_API.test(tail) ? ISSUES_ONLY : null;
 }
 
-function reviewEventRefusal(tail: string, fields: string[], role: RoleWrites): string | null {
+function reviewEventRefusal(tail: string, fields: string[]): string | null {
   if (!/^pulls\/\d+\/reviews$/.test(tail)) return null;
   const events = fields.filter((f) => f.startsWith('event=')).map((f) => f.slice(6).toUpperCase());
-  const ok = events.length === 1 && (REVIEW_EVENTS.has(events[0]) || (role.approvesPrs === true && events[0] === 'APPROVE'));
-  if (ok) return null;
-  return role.approvesPrs ? 'A review takes one event: APPROVE, COMMENT or REQUEST_CHANGES.' : 'A hire reviews with event=COMMENT or event=REQUEST_CHANGES, never APPROVE.';
+  return events.length === 1 && REVIEW_EVENTS.has(events[0]) ? null : 'A hire reviews with event=COMMENT or event=REQUEST_CHANGES, never APPROVE.';
 }
 
 /** POST actions/workflows/<file>/dispatches with one field, ref=<branch>: no inputs. */
@@ -208,7 +202,7 @@ function apiWrite(rest: string[], scope: RepoScope, role: RoleWrites): WritePlan
   const tail = endpointTail(endpoint);
   const dispatch = method === 'POST' ? DISPATCH_API.exec(tail) : null;
   if (dispatch) return apiDispatch(rest, repo, dispatch[1], fields, role);
-  const why = apiShapeRefusal(method, tail, role) ?? reviewEventRefusal(tail, fields, role);
+  const why = apiShapeRefusal(method, tail, role) ?? reviewEventRefusal(tail, fields);
   if (why !== null) return refuse(why, command);
   const pr = /^(?:pulls|issues)\/(\d+)/.exec(tail)?.[1];
   return written(['api', ...rest], repo.toLowerCase(), `api ${method} ${tail.replace(/\d+/g, 'N')}`, pr ? Number(pr) : undefined);

@@ -15,7 +15,7 @@ import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { clearCloneTaint, isTainted, markTainted, wrapUntrusted } from '../../taint';
 import { decideDeploy, DEPLOY_EXPIRED, DEPLOY_USED, NO_DEPLOY, recordDeployAsk } from '../../deploys';
 import { DEPLOY_WINDOW_MS } from '../../protocol';
-import { ISSUES_ONLY } from '../write-plan';
+import { DEPLOY_ONLY, ISSUES_ONLY } from '../write-plan';
 
 // Runs inside WSL2 on Windows, never natively, so native Windows CI skips it.
 const posixOnly = test.skipIf(process.platform === 'win32');
@@ -406,8 +406,11 @@ describe('GithubGateway', () => {
       const t = setup('token', ['acme/app']);
       const refused = await t.gw.handle(writer(t), { token: T, args: ['pr', 'review', '5', '--approve', '-R', 'acme/app'] });
       expect(refused.stderr).toContain('never merge, approve');
-      const ok = await t.gw.handle(writer(t, { roleWrites: { approvesPrs: true } }), { token: T, args: ['pr', 'review', '5', '--approve', '-R', 'acme/app'] });
-      expect(ok.code).toBe(0);
+      const dispatch = ['workflow', 'run', 'deploy.yml', '--ref', 'development', '-R', 'acme/app'];
+      expect((await t.gw.handle(writer(t), { token: T, args: dispatch })).stderr).toContain(DEPLOY_ONLY);
+      expect((await t.gw.handle(writer(t, { roleWrites: { deploys: true } }), { token: T, args: dispatch })).stderr).toContain(NO_DEPLOY);
+      const comment = await t.gw.handle(writer(t), { token: T, args: ['pr', 'review', '5', '--request-changes', '-b', 'x', '-R', 'acme/app'] });
+      expect(comment.code).toBe(0);
     });
 
     describe('deploy dispatch', () => {

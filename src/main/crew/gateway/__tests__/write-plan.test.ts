@@ -132,21 +132,30 @@ describe('role writes', () => {
     return plan.kind === 'refused' ? plan.why : null;
   };
 
-  test('a role that approves PRs approves and requests changes, by CLI and by API', () => {
-    expect(roleWhy(['pr', 'review', '5', '--approve'], { approvesPrs: true })).toBeNull();
-    expect(roleWhy(['pr', 'review', '5', '-a'], { approvesPrs: true })).toBeNull();
-    expect(roleWhy(['pr', 'review', '5', '--request-changes', '-b', 'x'], { approvesPrs: true })).toBeNull();
-    expect(roleWhy(['api', 'repos/acme/app/pulls/5/reviews', '-f', 'event=APPROVE'], { approvesPrs: true })).toBeNull();
+  test('no role approves a PR, by CLI or by API; comments and requested changes stay', () => {
+    for (const role of [{}, { deploys: true }, { level: 'write' as const }]) {
+      for (const argv of [['pr', 'review', '5', '--approve'], ['pr', 'review', '5', '-a', '-b', 'lgtm'], ['pr', 'review', '5', '--approve=true'], ['pr', 'review', '5', '--comment', '--approve']]) {
+        expect(roleWhy(argv, role)).toBe(HARD_LINE);
+      }
+      for (const fields of [['-f', 'event=APPROVE'], ['-f', 'event=approve'], ['-F', 'event=APPROVE', '-f', 'body=lgtm'], ['-f', 'body=Approved, ship it'], ['-f', 'event=COMMENT', '-f', 'event=APPROVE']]) {
+        expect(roleWhy(['api', 'repos/acme/app/pulls/5/reviews', ...fields], role)).toContain('never APPROVE');
+      }
+      expect(roleWhy(['api', '-X', 'POST', 'repos/acme/app/pulls/5/reviews/9/events', '-f', 'event=APPROVE'], role)).toContain('not one of the GitHub writes');
+      expect(roleWhy(['api', '-X', 'PUT', 'repos/acme/app/pulls/5/reviews/9', '-f', 'event=APPROVE'], role)).toBe(HARD_LINE);
+      expect(roleWhy(['pr', 'review', '5', '--request-changes', '-b', 'x'], role)).toBeNull();
+      expect(roleWhy(['pr', 'review', '5', '--comment', '-b', 'x'], role)).toBeNull();
+      expect(roleWhy(['api', 'repos/acme/app/pulls/5/reviews', '-f', 'event=REQUEST_CHANGES', '-f', 'body=x'], role)).toBeNull();
+      expect(roleWhy(['api', 'repos/acme/app/pulls/5/reviews', '-f', 'event=COMMENT', '-f', 'body=x'], role)).toBeNull();
+    }
   });
 
-  test('without it an approval is refused, and merge and delete stay refused for every role', () => {
-    expect(roleWhy(['pr', 'review', '5', '--approve'], {})).toBe(HARD_LINE);
-    expect(roleWhy(['api', 'repos/acme/app/pulls/5/reviews', '-f', 'event=APPROVE'], {})).toContain('never APPROVE');
-    const all = { approvesPrs: true, deploys: true };
+  test('merge and delete stay refused for every role, runs and artifacts included', () => {
+    const all = { deploys: true };
     expect(roleWhy(['pr', 'merge', '5'], all)).toBe(HARD_LINE);
     expect(roleWhy(['pr', 'close', '5', '--delete-branch'], all)).toBe(HARD_LINE);
     expect(roleWhy(['run', 'delete', '9'], all)).toBe(HARD_LINE);
     expect(roleWhy(['api', '-X', 'PUT', 'repos/acme/app/pulls/5/merge'], all)).toBe(HARD_LINE);
+    for (const path of ['actions/runs/9', 'actions/runs/9/logs', 'actions/artifacts/3']) expect(roleWhy(['api', '-X', 'DELETE', `repos/acme/app/${path}`], all)).toBe(HARD_LINE);
   });
 
   const DISPATCH = 'repos/acme/app/actions/workflows/deploy.yml/dispatches';
@@ -166,7 +175,7 @@ describe('role writes', () => {
   });
 
   test('only a write role that deploys dispatches at all', () => {
-    for (const role of [{}, { approvesPrs: true }, { deploys: false }, { deploys: true, level: 'issues' as const }]) {
+    for (const role of [{}, { deploys: false }, { deploys: true, level: 'issues' as const }]) {
       expect(roleWhy(['workflow', 'run', 'deploy.yml', '--ref', 'development'], role)).toBe(DEPLOY_ONLY);
       expect(roleWhy(['api', '-X', 'POST', DISPATCH, '-f', 'ref=development'], role)).toBe(DEPLOY_ONLY);
     }
@@ -206,7 +215,7 @@ describe('role writes', () => {
   });
 
   test('re-running or cancelling a run is refused for every role', () => {
-    const all = { approvesPrs: true, deploys: true };
+    const all = { deploys: true };
     expect(roleWhy(['run', 'rerun', '42', '-R', 'acme/app'], all)).toBe('gh run rerun is not one of the GitHub writes a hire makes.');
     expect(roleWhy(['run', 'cancel', '42'], all)).toBe('gh run cancel is not one of the GitHub writes a hire makes.');
     for (const tail of ['actions/runs/42/rerun', 'actions/runs/42/rerun-failed-jobs', 'actions/jobs/7/rerun', 'actions/runs/42/cancel']) {
@@ -231,7 +240,7 @@ describe('role writes', () => {
   });
 
   test('an issues role never writes a PR, a label of the repo, a workflow or a deletion', () => {
-    const issues = { level: 'issues' as const, approvesPrs: true, deploys: true };
+    const issues = { level: 'issues' as const, deploys: true };
     for (const argv of [
       ['pr', 'create', '--head', 'feat/x', '--title', 't', '--body', 'b'],
       ['pr', 'comment', '7', '--body', 'b'],
@@ -254,7 +263,7 @@ describe('role writes', () => {
   });
 
   test('runs, run logs and artifacts are never deleted, whatever the role', () => {
-    const all = { approvesPrs: true, deploys: true };
+    const all = { deploys: true };
     for (const tail of ['actions/runs/42', 'actions/runs/42/logs', 'actions/artifacts/7', 'actions/runs/42?x=1']) expect(roleWhy(['api', '-X', 'DELETE', `repos/acme/app/${tail}`], all)).toBe(HARD_LINE);
     expect(roleWhy(['run', 'delete', '42'], all)).toBe(HARD_LINE);
   });

@@ -47,7 +47,7 @@ function setup() {
   const broker = new ApproveBroker({ db, raiseCard: () => true, park: () => {} });
   const manager = new RunServiceManager({
     host, broker: () => broker, tools: () => ({ tools: () => [], call: async () => textResult('') }), gateway, repos: () => ['acme/app'],
-    github: () => ({ access: 'write' as const, products: [], roleWrites: { approvesPrs: true }, branchPrefix: 'crew/ann/' }),
+    github: () => ({ access: 'write' as const, products: [], roleWrites: { deploys: true }, branchPrefix: 'crew/ann/' }),
     buildClones: (hireId: string, buildId: string) => `/ud/crew/${hireId}/builds/${buildId}/repos`,
     uid: process.getuid!(), execPath: '/app/electron', relayScript: '/app/crew-mcp.js', shimDir: '/app/gh-shim', fsx: rootedFs(base),
   });
@@ -59,7 +59,7 @@ describe('run services', () => {
     const t = setup();
     await t.manager.start(job, 'chat:owner', 'run-1');
     await t.manager.start({ ...job, id: uuid(2), kind: 'build' }, `build:${uuid(2)}`, 'run-2');
-    expect(t.runs[0]).toMatchObject({ roleWrites: { approvesPrs: true }, branchPrefix: 'crew/ann/' });
+    expect(t.runs[0]).toMatchObject({ roleWrites: { deploys: true }, branchPrefix: 'crew/ann/' });
     expect(t.runs[0].buildId).toBeUndefined();
     expect(t.runs[0].clonesRoot).toBeUndefined();
     expect(t.runs[1]).toMatchObject({ buildId: uuid(2), clonesRoot: `/ud/crew/${HIRE}/builds/${uuid(2)}/repos`, branchPrefix: 'crew/ann/' });

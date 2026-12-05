@@ -316,13 +316,15 @@ describe('the tools section', () => {
     expect(onlyLogs).not.toContain('`ask_person`');
   });
 
-  test('a write role gets its branch prefix, and approval when the role grants it', () => {
+  test('a write role gets its branch prefix, and a reviewing role still never approves', () => {
     const md = generateHandbook({ ...base, githubAccess: 'write', branchPrefix: 'crew/eng/' });
     expect(md).toContain('`crew/eng/<issue>-<slug>`');
     expect(md).toContain('Never approve a PR');
-    const trusted = generateHandbook({ ...base, githubAccess: 'write', approvesPrs: true, deploys: true });
-    expect(trusted).toContain('You may approve a PR you reviewed');
-    expect(trusted).not.toContain('Never approve a PR');
+    expect(md).not.toContain('a person approves it');
+    const reviewer = generateHandbook({ ...base, githubAccess: 'write', approvesPrs: true, deploys: true });
+    expect(reviewer).toContain('Never approve a PR');
+    expect(reviewer).toContain('Review a PR with --comment or --request-changes; a person approves it.');
+    expect(reviewer).not.toContain('You may approve');
     expect(generateHandbook({ ...base, branchPrefix: 'crew/eng/', deploys: true })).not.toContain('crew/eng/');
   });
 

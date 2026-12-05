@@ -138,7 +138,7 @@ export function hireGithub(hireId: string): HireGithub {
   return {
     products,
     access: roleLevel(role.githubAccess),
-    roleWrites: { approvesPrs: role.approvesPrs === true, deploys: role.deploys === true },
+    roleWrites: { deploys: role.deploys === true },
     branchPrefix: branchPrefixFor(db, hireId),
   };
 }
