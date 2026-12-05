@@ -9,6 +9,7 @@ const { McpHost, textResult } = await import('../../mcp/host');
 const { GithubGateway } = await import('../../gateway/github-gateway');
 const { ApproveBroker } = await import('../../approve/broker');
 import type { CrewJob } from '../loop';
+import type { GatewayRun } from '../../gateway/github-gateway';
 import type { SocketFs } from '../sockets';
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 
@@ -41,16 +42,30 @@ function setup() {
   const host = new McpHost(db, path.join('/tmp', `crs-h-${process.pid}.sock`));
   const gateway = new GithubGateway({ db, requestToken: () => false, run: async () => ({ code: 0, stdout: '', stderr: '' }) });
   const listened: string[] = [];
-  gateway.listen = async (p) => void listened.push(p);
+  const runs: GatewayRun[] = [];
+  gateway.listen = async (p, run) => void (listened.push(p), runs.push(run));
   const broker = new ApproveBroker({ db, raiseCard: () => true, park: () => {} });
   const manager = new RunServiceManager({
     host, broker: () => broker, tools: () => ({ tools: () => [], call: async () => textResult('') }), gateway, repos: () => ['acme/app'],
+    github: () => ({ access: 'write' as const, products: [], roleWrites: { approvesPrs: true }, branchPrefix: 'crew/ann/' }),
+    buildClones: (hireId: string, buildId: string) => `/ud/crew/${hireId}/builds/${buildId}/repos`,
     uid: process.getuid!(), execPath: '/app/electron', relayScript: '/app/crew-mcp.js', shimDir: '/app/gh-shim', fsx: rootedFs(base),
   });
-  return { host, manager, listened, base };
+  return { host, manager, listened, runs, base };
 }
 
 describe('run services', () => {
+  posixOnly("a run's gateway gets the role's writes and branch prefix; a build's also its id and own clones", async () => {
+    const t = setup();
+    await t.manager.start(job, 'chat:owner', 'run-1');
+    await t.manager.start({ ...job, id: uuid(2), kind: 'build' }, `build:${uuid(2)}`, 'run-2');
+    expect(t.runs[0]).toMatchObject({ roleWrites: { approvesPrs: true }, branchPrefix: 'crew/ann/' });
+    expect(t.runs[0].buildId).toBeUndefined();
+    expect(t.runs[0].clonesRoot).toBeUndefined();
+    expect(t.runs[1]).toMatchObject({ buildId: uuid(2), clonesRoot: `/ud/crew/${HIRE}/builds/${uuid(2)}/repos`, branchPrefix: 'crew/ann/' });
+    t.manager.endAll();
+  });
+
   posixOnly('a run gets a private 0700 directory, its gateway socket, the MCP relay and the shim env; all of it ends with the run', async () => {
     const t = setup();
     const s = await t.manager.start(job, 'chat:owner', 'run-1');

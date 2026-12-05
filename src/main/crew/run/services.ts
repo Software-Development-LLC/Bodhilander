@@ -31,7 +31,9 @@ export interface RunServicesDeps {
   tools(job: CrewJob, threadKey: string): McpServerHandler;
   gateway: GithubGateway;
   repos(hireId: string): string[];
-  github?(hireId: string): Pick<GatewayRun, 'products' | 'access'>;
+  github?(hireId: string): Pick<GatewayRun, 'products' | 'access' | 'roleWrites' | 'branchPrefix'>;
+  /** A build's own clones folder. */
+  buildClones?(hireId: string, buildId: string): string;
   /** The hire's folder for push bundles. */
   drop?(hireId: string): string;
   uid: number;
@@ -85,7 +87,8 @@ export class RunServiceManager {
     try {
       const ghSocket = socketPath(dir, 'gh');
       const gatewayToken = newRunToken();
-      await this.deps.gateway.listen(ghSocket, { jobId: job.id, hireId: job.hireId, threadKey, requestedBy: job.requestedBy, repos: this.deps.repos(job.hireId), ...this.deps.github?.(job.hireId), token: gatewayToken });
+      const build = job.kind === 'build' ? { buildId: job.id, ...(this.deps.buildClones ? { clonesRoot: this.deps.buildClones(job.hireId, job.id) } : {}) } : {};
+      await this.deps.gateway.listen(ghSocket, { jobId: job.id, hireId: job.hireId, threadKey, requestedBy: job.requestedBy, repos: this.deps.repos(job.hireId), ...this.deps.github?.(job.hireId), ...build, token: gatewayToken });
       const mcpToken = this.deps.host.register({
         jobId: job.id,
         hireId: job.hireId,

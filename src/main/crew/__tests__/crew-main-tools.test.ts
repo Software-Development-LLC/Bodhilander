@@ -28,8 +28,16 @@ mock.module('../../run-engine/machine-config', () => ({ claudePath: () => 'claud
 const sentFiles: { jobId: string; name: string }[] = [];
 const edits: Record<string, unknown>[] = [];
 const MADE_ROUTINE = '99999999-9999-4999-8999-999999999999';
+const features: string[] = [];
+const cardsSent: Record<string, unknown>[] = [];
+const messagesSent: Record<string, unknown>[] = [];
+const tokenAsks: { id: string; repos: string[]; extra: unknown }[] = [];
 const hub = Object.assign(new EventEmitter(), {
   canStart: () => true, sendReply: () => true, sendUsage: () => true, sendAudit: () => 'a',
+  has: (f: string) => features.includes(f),
+  sendCard: (_jobId: string, raise: Record<string, unknown>) => (cardsSent.push(raise), true),
+  sendMessage: (_jobId: string, send: Record<string, unknown>) => (messagesSent.push(send), true),
+  sendTokenRequest: (_jobId: string, id: string, _by: string, repos: string[], _access: string, _tainted: boolean, extra: unknown) => (tokenAsks.push({ id, repos, extra }), true),
   getStatus: () => 'online',
   sendEdit: (edit: Record<string, unknown>) => {
     edits.push(edit);
@@ -58,12 +66,14 @@ type ToolsFactory = (job: { id: string; hireId: string; scope: 'owner' | 'circle
   call(name: string, args: Record<string, unknown>): Promise<{ content: { text: string }[]; isError?: boolean }>;
 };
 let tools: ToolsFactory | null = null;
+let servicesDeps: Record<string, (...a: string[]) => unknown> | null = null;
 class ServicesNotReady extends Error {}
 mock.module('../run/services', () => ({
   ServicesNotReady,
   RunServiceManager: class {
     constructor(deps: { tools: ToolsFactory }) {
       tools = deps.tools;
+      servicesDeps = deps as unknown as Record<string, (...a: string[]) => unknown>;
     }
     start = async () => ({});
     endAll() {}
@@ -129,4 +139,74 @@ describe('Crew tools as the main process builds them', () => {
       if (real) Object.defineProperty(process, 'platform', real);
     }
   });
+});
+
+const ORG = 'software-development-llc';
+const ENGINEER_MD = '---\nrole: engineer\n---\n# Engineer\n';
+
+describe('the work tools as the main process wires them', () => {
+  const BUILD = '77777777-7777-4777-8777-777777777777';
+  async function engineer(jobId: string) {
+    raw.query(`INSERT OR REPLACE INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(HIRE, JSON.stringify({ name: 'Ann Lee', roleId: 'engineer', repos: [`${ORG}/app`], ownerId: 'owner-1' }));
+    raw.query(`INSERT OR REPLACE INTO crew_role_cache (role_id, rev, data) VALUES ('engineer', 1, ?)`).run(JSON.stringify({ role: 'engineer', roleMd: ENGINEER_MD, githubAccess: 'write', approvesPrs: true }));
+    raw.query(`INSERT OR IGNORE INTO crew_job (id, hire_id, epoch, scope, requested_by, text) VALUES (?, ?, 1, 'owner', 'owner-1', 'hi')`).run(jobId, HIRE);
+    const job = { id: jobId, hireId: HIRE, scope: 'owner' as const };
+    await crewPrepareDeps({} as never).services(job as never, `t-${jobId}`, `r-${jobId}`);
+    return (tools as ToolsFactory)(job, `t-${jobId}`);
+  }
+  async function withCrew(fn: () => Promise<void>) {
+    const real = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    features.splice(0, features.length, 'repo-grant', 'people', 'needs-you', 'build', 'check-logs');
+    startCrew();
+    try {
+      await fn();
+    } finally {
+      stopCrew();
+      if (real) Object.defineProperty(process, 'platform', real);
+    }
+  }
+
+  test('request_repos, ask_person and raise_needs_you reach the Hub once it has the feature', () =>
+    withCrew(async () => {
+      const server = await engineer('job-w1');
+      expect((await server.call('request_repos', { repos: ['lib'], why: 'the fix spans it' })).isError).toBeUndefined();
+      expect(cardsSent.at(-1)).toMatchObject({ kind: 'grant', payload: { repos: [`${ORG}/lib`], why: 'the fix spans it' } });
+      expect((await server.call('ask_person', { person: 'Bo Diaz', ask: 'Which env?' })).isError).toBeUndefined();
+      expect(messagesSent.at(-1)).toMatchObject({ recipient: 'Bo Diaz', ask: true, text: 'Which env?' });
+      expect((await server.call('raise_needs_you', { title: 'Sign the vendor form' })).isError).toBeUndefined();
+      expect(cardsSent.at(-1)).toMatchObject({ kind: 'needs_you', payload: { title: 'Sign the vendor form', detail: '' } });
+    }));
+
+  test("start_build reads the role's write access and repos, and raises a build card", () =>
+    withCrew(async () => {
+      const server = await engineer('job-w2');
+      const out = await server.call('start_build', { repo: 'app', issue: 12, why: 'the owner asked' });
+      expect(out.isError).toBeUndefined();
+      expect(cardsSent.at(-1)).toMatchObject({ kind: 'build', payload: { repo: `${ORG}/app`, issue: 12, why: 'the owner asked' } });
+    }));
+
+  test("read_check_log asks the Hub for a logs token through the gateway and passes on the Hub's refusal", () =>
+    withCrew(async () => {
+      const server = await engineer('job-w3');
+      const asked = server.call('read_check_log', { repo: 'app', prNumber: 4 });
+      for (let i = 0; i < 20 && tokenAsks.length === 0; i++) await new Promise((r) => setTimeout(r, 1));
+      expect(tokenAsks.at(-1)).toMatchObject({ repos: [`${ORG}/app`], extra: { logs: true } });
+      hub.emit('refused', { type: 'refused', id: tokenAsks.at(-1)?.id, reason: 'scope', why: 'The Crew GitHub App does not have Actions: read' });
+      expect(await asked).toMatchObject({ isError: true, content: [{ text: 'The Crew GitHub App does not have Actions: read' }] });
+      const outside = await server.call('read_check_log', { repo: 'other', prNumber: 4 });
+      expect(outside.content[0].text).toBe(`${ORG}/other is not one of your repos.`);
+    }));
+
+  test("a run's gateway gets the role's writes and the hire's branch prefix; a build gets its own clones and handbook", () =>
+    withCrew(async () => {
+      await engineer('job-w4');
+      const deps = servicesDeps as Record<string, (...a: string[]) => unknown>;
+      expect(deps.github(HIRE)).toEqual({ products: [], access: 'write', roleWrites: { approvesPrs: true, deploys: false }, branchPrefix: 'crew/ann-lee/' });
+      expect(deps.buildClones(HIRE, BUILD)).toBe(path.join(hirePaths(userData, HIRE).root, 'builds', BUILD, 'repos'));
+      raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by) VALUES (?, ?, ?, 12, 'owner-1')`).run(BUILD, HIRE, `${ORG}/app`);
+      const handbook = crewPrepareDeps({} as never).buildHandbook?.(HIRE, BUILD) ?? '';
+      expect(handbook).toStartWith(`# Build of ${ORG}/app#12`);
+      expect(handbook).toContain('crew/ann-lee/12-<slug>');
+    }));
 });
