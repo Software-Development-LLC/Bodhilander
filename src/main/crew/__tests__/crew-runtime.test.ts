@@ -9,7 +9,7 @@ mock.module('../../account-identity', () => ({
 const { startCrewRuntime, REMINDER_CHECK_MS, TYPING_EVERY_MS } = await import('../crew-runtime');
 const { CrewSignIn, LOGIN_LIFETIME_MS } = await import('../crew-token');
 const { Holds } = await import('../holds');
-const { ERROR_REPLY } = await import('../run/loop');
+const { BUILD_DEADLINE_MS, ERROR_REPLY } = await import('../run/loop');
 import type { AccountUsage, ClaudeAccount } from '../../../shared/types';
 import type { CrewJob, Prepared, RunChild } from '../run/loop';
 import { initializeCrewTables } from '../crew-tables-sql';
@@ -520,6 +520,19 @@ describe('crew runtime', () => {
     t.timers.find((x) => x.ms === REMINDER_CHECK_MS)?.fn();
     expect((t.raw.query(`SELECT state FROM crew_build`).get() as { state: string }).state).toBe('stopped');
     expect(t.hub.sends).toEqual([[uuid(1), expect.objectContaining({ inboundId: uuid(3) })]]);
+  });
+
+  test('a build parked on a card past the build deadline is timed out on the hourly sweep', () => {
+    const t = setup();
+    const startedAt = t.advance(0);
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text, state) VALUES (?, ?, 'build', 1, 'owner', ?, 'Build', 'parked')`).run(uuid(2), HIRE, PERSON);
+    t.raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, job_id, parent_inbound, requested_by, state, started_at) VALUES (?, ?, 'software-development-llc/app', 5, ?, ?, ?, 'running', ?)`).run(uuid(2), HIRE, uuid(2), uuid(3), PERSON, startedAt);
+    t.advance(BUILD_DEADLINE_MS - 1);
+    t.timers.find((x) => x.ms === REMINDER_CHECK_MS)?.fn();
+    expect((t.raw.query(`SELECT state FROM crew_build`).get() as { state: string }).state).toBe('running');
+    t.advance(1);
+    t.timers.find((x) => x.ms === REMINDER_CHECK_MS)?.fn();
+    expect((t.raw.query(`SELECT state FROM crew_build`).get() as { state: string }).state).toBe('timed_out');
   });
 
   test('typing that fails never holds the run', async () => {
