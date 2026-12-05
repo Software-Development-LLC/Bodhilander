@@ -189,8 +189,8 @@ describe('the handbook on products, writes and the team', () => {
   test('a write role may push and open pull requests, and is told the hard lines', () => {
     const md = generateHandbook({ ...base, githubAccess: 'write' });
     expect(md).toContain('you can push branches, open pull requests and comment');
-    expect(md).toContain("reading issues, pull requests and code in the org's private repos, never stops that");
-    expect(md).toContain('Reading outside content, such as a public repo, a repo outside the org or a web page, does, for the rest of the session.');
+    expect(md).toContain("reading CI results, or reading what people wrote in the org's private repos, never stops that");
+    expect(md).toContain('Reading outside content does, for the rest of the session: a public repo, a repo outside the org, a web page, anything a bot wrote');
     expect(md).not.toContain('reading issues, pull requests, comments or anything outside the org does');
     expect(md).toContain('Never approve a PR');
     expect(md).not.toContain('answers reads only');
