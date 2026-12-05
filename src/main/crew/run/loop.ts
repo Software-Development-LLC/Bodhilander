@@ -326,11 +326,19 @@ export class RunLoop {
       run.timedOut = true;
       this.interruptRun(run);
       clearKill = setTimer(() => this.killRun(run), this.deps.buildKillGraceMs ?? BUILD_KILL_GRACE_MS);
-    }, this.deps.buildDeadlineMs ?? BUILD_DEADLINE_MS);
+    }, this.deadlineLeft(run));
     run.clearDeadline = () => {
       clearDeadline();
       clearKill();
     };
+  }
+
+  /** A resumed build has only what is left of the deadline since it first started. */
+  private deadlineLeft(run: Active): number {
+    const deadline = this.deps.buildDeadlineMs ?? BUILD_DEADLINE_MS;
+    const row = this.deps.db.prepare(`SELECT started_at FROM crew_build WHERE id = ?`).get(run.job.id) as { started_at: number | null } | undefined;
+    if (row?.started_at == null) return deadline;
+    return Math.max(0, deadline - (this.now() - row.started_at));
   }
 
   /** Crew's own flag is set before the signal, so the exit is read as interrupted whatever its code. */

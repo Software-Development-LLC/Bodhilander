@@ -262,7 +262,7 @@ export function initializeCrewTables(database: Database.Database): void {
          WHERE state = 'running' OR (state = 'queued' AND job_id IN (SELECT id FROM crew_job WHERE state = 'running' AND kind = 'build'))`,
       )
       .run(Date.now());
-    database.prepare(`UPDATE crew_job SET state = 'dead', updated_at = CURRENT_TIMESTAMP WHERE state IN ('running', 'parked') AND kind = 'build'`).run();
+    database.prepare(`UPDATE crew_job SET state = 'dead', updated_at = CURRENT_TIMESTAMP WHERE kind = 'build' AND (state IN ('running', 'parked') OR (state = 'queued' AND id IN (SELECT job_id FROM crew_build WHERE state = 'failed' AND report_owed = 1)))`).run();
     database.prepare(`UPDATE crew_card SET state = 'closed' WHERE state IN ('waiting', 'parked') AND job_id IN (SELECT id FROM crew_job WHERE kind = 'build' AND state = 'dead')`).run();
     database
       .prepare(

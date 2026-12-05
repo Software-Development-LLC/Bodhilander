@@ -189,6 +189,21 @@ describe('crew tables', () => {
     expect(raw.query(`SELECT state FROM crew_job WHERE id = 'j1'`).get()).toEqual({ state: 'dead' });
   });
 
+  test('a resumed build queued again at restart has failed, and its job does not run; an approved build waiting for a slot still runs', () => {
+    const { raw, db } = crewDb();
+    raw.exec(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, state) VALUES ('j1', 'h', 'build', 1, 'owner', 'p', 'queued')`);
+    raw.exec(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state, job_id) VALUES ('j1', 'h', 'o/r', 7, 'p', 'running', 'j1')`);
+    raw.exec(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, state) VALUES ('j2', 'h', 'build', 1, 'owner', 'p', 'queued')`);
+    raw.exec(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state, job_id) VALUES ('j2', 'h', 'o/r', 8, 'p', 'queued', 'j2')`);
+    raw.exec(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, state) VALUES ('j3', 'h', 'message', 1, 'owner', 'p', 'queued')`);
+    initializeCrewTables(db);
+    expect(raw.query(`SELECT id, state, report_owed FROM crew_build ORDER BY id`).all()).toEqual([
+      { id: 'j1', state: 'failed', report_owed: 1 },
+      { id: 'j2', state: 'queued', report_owed: 0 },
+    ]);
+    expect(raw.query(`SELECT id, state FROM crew_job ORDER BY id`).all()).toEqual([{ id: 'j1', state: 'dead' }, { id: 'j2', state: 'queued' }, { id: 'j3', state: 'queued' }]);
+  });
+
   test('a build parked on a card at restart has failed, and neither its job nor its card can resume it', () => {
     const { raw, db } = crewDb();
     raw.exec(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, state) VALUES ('j1', 'h', 'build', 1, 'owner', 'p', 'parked')`);

@@ -581,6 +581,22 @@ describe('build runs', () => {
     expect(t.timers[1].cleared).toBe(true);
   });
 
+  test('a resumed build gets only what is left of its deadline since it first started', async () => {
+    const t = setup({ buildDeadlineMs: 8 * 3_600_000 });
+    t.job(1, HIRE, 'build');
+    t.raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, job_id, state, started_at) VALUES (?, ?, 'o/r', 1, 'p', ?, 'running', ?)`).run(uuid(1), HIRE, uuid(1), 1_000 - 3 * 3_600_000);
+    await t.loop.tick();
+    expect(t.timers.map((x) => x.ms)).toEqual([5 * 3_600_000]);
+  });
+
+  test('a build resumed after its deadline has passed is stopped at once', async () => {
+    const t = setup({ buildDeadlineMs: 8 * 3_600_000 });
+    t.job(1, HIRE, 'build');
+    t.raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, job_id, state, started_at) VALUES (?, ?, 'o/r', 1, 'p', ?, 'running', ?)`).run(uuid(1), HIRE, uuid(1), 1_000 - 9 * 3_600_000);
+    await t.loop.tick();
+    expect(t.timers.map((x) => x.ms)).toEqual([0]);
+  });
+
   test('a build that ignores the deadline SIGINT is killed after the grace period', async () => {
     const t = setup({ buildDeadlineMs: 8 * 3_600_000, buildKillGraceMs: 10_000 });
     t.job(1, HIRE, 'build');
