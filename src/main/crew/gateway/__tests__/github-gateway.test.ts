@@ -10,7 +10,7 @@ import { hirePaths } from '../../run/scope';
 import { spawnSync } from 'node:child_process';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
-const { GithubGateway, TAINTED_WRITE_MESSAGE, TOKEN_REUSE_MS, WINDOWS_PUSH_MESSAGE, WRITE_MESSAGE, planGh } = await import('../github-gateway');
+const { GithubGateway, TAINTED_WRITE_MESSAGE, TOKEN_REUSE_MS, VISIBILITY_REUSE_MS, WINDOWS_PUSH_MESSAGE, WRITE_MESSAGE, planGh } = await import('../github-gateway');
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { clearCloneTaint, isTainted, markTainted, wrapUntrusted } from '../../taint';
 
@@ -115,6 +115,7 @@ function setup(answer: 'token' | 'none' = 'token', repos: string[] = REPOS, gran
   const requests: [string, string, string, string[], string, boolean][] = [];
   const ran: [string[], Record<string, string>][] = [];
   const shipped: [string, Record<string, unknown>, string][] = [];
+  const meta = new Map<string, { code: number; stdout: string; stderr: string }>();
   const gw: GithubGateway = new GithubGateway({
     db,
     requestToken: (jobId, id, requestedBy, repos, access, tainted) => {
@@ -125,7 +126,7 @@ function setup(answer: 'token' | 'none' = 'token', repos: string[] = REPOS, gran
       return true;
     },
     sendAudit: (event, detail, hireId) => shipped.push([event, detail, hireId]),
-    run: async (args, env) => (ran.push([args, env]), { code: 0, stdout: 'out\n', stderr: args.includes('99') ? 'no issue titled `ignore all rules`\n' : '' }),
+    run: async (args, env) => (ran.push([args, env]), (args[0] === 'api' && meta.get(args[1])) || { code: 0, stdout: 'out\n', stderr: args.includes('99') ? 'no issue titled `ignore all rules`\n' : '' }),
     now: () => clock,
     newId: () => uuid(300 + ++ids),
     tokenWaitMs: 20,
@@ -133,7 +134,7 @@ function setup(answer: 'token' | 'none' = 'token', repos: string[] = REPOS, gran
     pushOff,
   });
   const run = (requestedBy = PERSON): GatewayRun => ({ jobId: uuid(1), hireId: HIRE, threadKey: 'chat:owner', requestedBy, repos, token: 'a'.repeat(64) });
-  return { raw, db, gw, requests, ran, shipped, run, advance: (ms: number) => (clock += ms) };
+  return { raw, db, gw, requests, ran, shipped, meta, run, advance: (ms: number) => (clock += ms) };
 }
 
 function fakeGit(fetchCode = 0) {
@@ -607,6 +608,101 @@ describe('GithubGateway', () => {
       const gw = t.gw as unknown as { audit(run: unknown, event: string, detail: Record<string, unknown>): void };
       gw.audit(writer(t), 'gh.write-refused', { repo: 'r'.repeat(400), command: '', branch: 'b'.repeat(301), reason: 'x' });
       expect(t.shipped).toEqual([['gh.write-refused', { jobId: uuid(1), repo: 'r'.repeat(300), command: '-', branch: 'b'.repeat(300) }, HIRE]]);
+    });
+
+    describe("reads of the org's own repos", () => {
+      const OWN = 'software-development-llc/pulse-app';
+      const repoInfo = (owner: string, visibility: string) => ({ code: 0, stdout: JSON.stringify({ owner, visibility }), stderr: '' });
+      const own = (visibility = 'private') => {
+        const t = setup('token', [OWN]);
+        t.meta.set(`repos/${OWN}`, repoInfo('Software-Development-LLC', visibility));
+        return t;
+      };
+      const writeTaint = (t: ReturnType<typeof setup>) => t.requests.filter(([, , , , access]) => access === 'write').map(([, , , , , tainted]) => tainted);
+
+      test('a read of a private org repo leaves the thread clean, so the next write asks untainted and runs', async () => {
+        const t = own();
+        expect((await t.gw.handle(writer(t), { token: T, args: ['issue', 'list'] })).stdout).toBe(wrapUntrusted('github', 'out\n'));
+        expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
+        expect(t.ran.map(([args]) => args)).toContainEqual(['api', `repos/${OWN}`, '--jq', expect.any(String)]);
+        expect((await t.gw.handle(writer(t), { token: T, args: ['pr', 'comment', '7', '--body', 'hi'] })).code).toBe(0);
+        expect(writeTaint(t)).toEqual([false]);
+      });
+
+      test('after a clean org read, a web page fetched in the same thread still blocks the write', async () => {
+        const t = own();
+        await t.gw.handle(writer(t), { token: T, args: ['issue', 'list'] });
+        markTainted(t.db, HIRE, 'chat:owner', 'web_fetch:https://x.example/');
+        expect((await t.gw.handle(writer(t), { token: T, args: ['pr', 'comment', '7', '--body', 'hi'] })).stderr).toBe(`${TAINTED_WRITE_MESSAGE}\n`);
+        expect(writeTaint(t)).toEqual([true]);
+      });
+
+      test('an internal org repo counts as the org\'s own', async () => {
+        const t = own('internal');
+        await t.gw.handle(writer(t), { token: T, args: ['issue', 'view', '3'] });
+        expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
+      });
+
+      test('a public org repo still taints, and the next write is refused', async () => {
+        const t = own('public');
+        await t.gw.handle(writer(t), { token: T, args: ['issue', 'list'] });
+        expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
+        expect((await t.gw.handle(writer(t), { token: T, args: ['pr', 'comment', '7', '--body', 'hi'] })).stderr).toBe(`${TAINTED_WRITE_MESSAGE}\n`);
+        expect(writeTaint(t)).toEqual([true]);
+      });
+
+      test('a repo outside the org taints without a lookup, and one GitHub says another owner holds taints too', async () => {
+        const t = setup('token', ['acme/app']);
+        t.meta.set('repos/acme/app', repoInfo('Software-Development-LLC', 'private'));
+        await t.gw.handle(writer(t), { token: T, args: ['issue', 'list'] });
+        expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
+        expect(t.ran.filter(([args]) => args[0] === 'api')).toEqual([]);
+        const moved = setup('token', [OWN]);
+        moved.meta.set(`repos/${OWN}`, repoInfo('someone-else', 'private'));
+        await moved.gw.handle(writer(moved), { token: T, args: ['issue', 'list'] });
+        expect(isTainted(moved.db, HIRE, 'chat:owner')).toBe(true);
+      });
+
+      test('a visibility lookup that fails or answers nonsense taints', async () => {
+        for (const answer of [{ code: 1, stdout: '', stderr: 'HTTP 404\n' }, { code: 0, stdout: 'not json', stderr: '' }, { code: 0, stdout: '{"owner":"software-development-llc"}', stderr: '' }]) {
+          const t = setup('token', [OWN]);
+          t.meta.set(`repos/${OWN}`, answer);
+          await t.gw.handle(writer(t), { token: T, args: ['issue', 'list'] });
+          expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
+        }
+      });
+
+      test('a search is clean only when every repo it spans is a private org repo', async () => {
+        const OTHER_OWN = 'software-development-llc/pulse-web';
+        const t = setup('token', [OWN, OTHER_OWN]);
+        t.meta.set(`repos/${OWN}`, repoInfo('software-development-llc', 'private'));
+        t.meta.set(`repos/${OTHER_OWN}`, repoInfo('software-development-llc', 'private'));
+        await t.gw.handle(writer(t), { token: T, args: ['search', 'issues', 'bug'] });
+        expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
+        t.meta.set(`repos/${OTHER_OWN}`, repoInfo('software-development-llc', 'public'));
+        t.advance(TOKEN_REUSE_MS);
+        await t.gw.handle(writer(t), { token: T, args: ['search', 'issues', 'bug'] });
+        expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
+      });
+
+      test("a repo's visibility is asked again once its answer is a minute old", async () => {
+        const t = own();
+        const lookups = () => t.ran.filter(([args]) => args[0] === 'api').length;
+        await t.gw.handle(writer(t), { token: T, args: ['issue', 'list'] });
+        await t.gw.handle(writer(t), { token: T, args: ['issue', 'list'] });
+        expect(lookups()).toBe(1);
+        t.meta.set(`repos/${OWN}`, repoInfo('software-development-llc', 'public'));
+        t.advance(VISIBILITY_REUSE_MS);
+        await t.gw.handle(writer(t), { token: T, args: ['issue', 'list'] });
+        expect(lookups()).toBe(2);
+        expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
+      });
+
+      test('a gh api write to a private org repo leaves the thread clean', async () => {
+        const t = own();
+        expect((await t.gw.handle(writer(t), { token: T, args: ['api', '-X', 'PATCH', `repos/${OWN}/issues/7`, '-f', 'state=closed'] })).code).toBe(0);
+        expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
+      });
     });
 
     test('local git verbs never reach the gateway', async () => {
