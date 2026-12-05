@@ -173,7 +173,7 @@ function toolLines(input: HandbookInput, writes: boolean): string[] {
   if (has('check-logs')) lines.push('- `read_check_log`: why a CI check failed, from the failing job\'s log. Use it before guessing at a red check.');
   if (has('build') && writes) lines.push('- `start_build`: when the owner asks you to build, fix or implement an issue end to end. It runs on its own, opens a PR, and its report comes back here.');
   if (has('deploy') && writes && input.deploys) {
-    lines.push('- `request_deploy`: when the owner asks for a deploy. Name the workflow file and the branch; once the owner approves the card, run `gh workflow run <file> --ref <branch>` once, within 30 minutes. A person still approves the run on GitHub, so say it is waiting on them until it succeeds. Never re-run or cancel a run.');
+    lines.push('- `request_deploy`: when the owner asks for a deploy. Name the workflow file and the branch; once the owner approves the card, the Hub dispatches it and tells this thread whether it started. A person may still approve the run on GitHub, so say it is waiting on them until it succeeds. You never start, re-run or cancel a workflow yourself.');
   }
   return lines;
 }

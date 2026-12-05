@@ -8,7 +8,6 @@ import type { CardDecisionFrame } from '../../protocol';
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { markTainted } from '../../taint';
 import { initializeCrewTables } from '../../crew-tables-sql';
-import { decideDeploy, recordDeployAsk } from '../../deploys';
 
 const RUN = { jobId: uuid(1), hireId: HIRE, threadKey: 'chat:owner', scope: 'owner' as const, requestedBy: PERSON };
 
@@ -313,47 +312,37 @@ describe('decisions on grant, needs_you and build cards', () => {
   });
 
   describe('deploy cards', () => {
-    const deployCard = (t: ReturnType<typeof setup>, raiseId: string) => {
-      card(t, raiseId, 'deploy', 'deploy.yml on acme/app at development');
-      recordDeployAsk(t.db, { id: raiseId, hireId: HIRE, repo: 'acme/app', workflow: 'deploy.yml', ref: 'development' });
-    };
-    const deploy = (t: ReturnType<typeof setup>, id: string) => t.raw.query(`SELECT state, decided_at FROM crew_deploy WHERE id = ?`).get(id) as { state: string; decided_at: number | null };
+    const label = 'deploy.yml on acme/app at development';
 
-    test('an approval arms the deploy and tells the thread the one command it allows', () => {
+    test('an approval says the Hub dispatched it and a person still approves the run', () => {
       const t = setup();
-      deployCard(t, uuid(20));
-      const before = Date.now();
+      card(t, uuid(20), 'deploy', label);
       expect(t.broker.decide(t.decision(uuid(20), 'approved', uuid(210)))).toBe('job');
-      expect(job(t, uuid(210))?.text).toBe(deployDecisionText({ id: uuid(20), hireId: HIRE, repo: 'acme/app', workflow: 'deploy.yml', ref: 'development' }, 'x', { decision: 'approved' }));
-      expect(job(t, uuid(210))?.text).toContain('gh workflow run deploy.yml --ref development -R acme/app');
-      expect(job(t, uuid(210))?.text).toContain('within 30 minutes');
-      expect(deploy(t, uuid(20)).state).toBe('approved');
-      expect(deploy(t, uuid(20)).decided_at).toBeGreaterThanOrEqual(before);
+      const text = job(t, uuid(210))?.text ?? '';
+      expect(text).toBe(`The owner approved the deploy of ${label}, and the Hub dispatched it; you did not. The crew environment reviewer still approves the run on GitHub, so say it is waiting on them until it succeeds.`);
+      expect(text).not.toContain('gh workflow run');
       expect(job(t, RUN.jobId)?.state).toBe('running');
     });
 
-    test('a denial disarms it and tells the thread why', () => {
+    test("a denial with text is the Hub's failed dispatch, and its text says why", () => {
       const t = setup();
-      deployCard(t, uuid(21));
-      t.broker.decide({ ...t.decision(uuid(21), 'denied', uuid(211)), text: 'not today' });
-      expect(job(t, uuid(211))?.text).toBe('The owner declined the deploy of deploy.yml on acme/app at development. They said: not today');
-      expect(deploy(t, uuid(21)).state).toBe('denied');
+      card(t, uuid(21), 'deploy', label);
+      t.broker.decide({ ...t.decision(uuid(21), 'denied', uuid(211)), text: 'GitHub answered 422: Workflow does not have a workflow_dispatch trigger.' });
+      expect(job(t, uuid(211))?.text).toBe(`The owner approved the deploy of ${label}, but the Hub did not dispatch it: GitHub answered 422: Workflow does not have a workflow_dispatch trigger. Nothing is running; tell the owner why.`);
     });
 
-    test('a second decision on the same card changes nothing', () => {
+    test('a denial with no text is the owner declining', () => {
       const t = setup();
-      deployCard(t, uuid(22));
+      card(t, uuid(22), 'deploy', label);
       t.broker.decide(t.decision(uuid(22), 'denied', uuid(212)));
-      expect(t.broker.decide(t.decision(uuid(22), 'approved', uuid(213)))).toBeNull();
-      expect(decideDeploy(t.db, uuid(22), 'approved', 1)).toBeNull();
-      expect(deploy(t, uuid(22)).state).toBe('denied');
+      expect(job(t, uuid(212))?.text).toBe(`The owner declined the deploy of ${label}. Nothing was dispatched.`);
     });
 
-    test('a refused raise drops the deploy', () => {
+    test('a refused raise answers the waiting call and leaves no card', () => {
       const t = setup();
-      deployCard(t, uuid(23));
+      card(t, uuid(23), 'deploy', label);
       expect(t.broker.refused(uuid(23))).toBe(true);
-      expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_deploy`).get()).toEqual({ n: 0 });
+      expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_card WHERE raise_id = ?`).get(uuid(23))).toEqual({ n: 0 });
     });
   });
 });

@@ -13,7 +13,6 @@ import {
   HUB_FEATURES,
   NEEDS_YOU_CHOICES,
   PROTOCOL_VERSION,
-  DEPLOY_WINDOW_MS,
   ROLE_GITHUB_ACCESS,
   GITHUB_ACCESS,
   roleLevel,
@@ -87,7 +86,6 @@ describe('the copied protocol', () => {
   test('the deploy and role-level additions match amendment 1', () => {
     expect([...ROLE_GITHUB_ACCESS]).toEqual(['read', 'issues', 'write']);
     expect([...GITHUB_ACCESS]).toEqual(['read', 'write']);
-    expect(DEPLOY_WINDOW_MS).toBe(30 * 60_000);
     expect(['read', 'issues', 'write', 'admin', undefined, 3].map(roleLevel)).toEqual(['read', 'issues', 'write', 'read', 'read', 'read']);
   });
 
@@ -109,14 +107,10 @@ describe('the copied protocol', () => {
     expect(() => assertSendable({ ...card, payload: { ...ok, workflow: 'x'.repeat(96) + '.yml' } } as MachineFrame)).not.toThrow();
   });
 
-  test('a deploy token is one repo, a write, and never a build or logs token', () => {
-    const token = { type: 'token_request', id: uuid(1), hireId: HIRE, epoch: 1, requestedBy: PERSON, repos: ['o/r'], tainted: true };
-    expect(() => assertSendable({ ...token, access: 'write', deployId: uuid(5) } as MachineFrame)).not.toThrow();
+  test('a token request never carries a deploy: the Hub dispatches an approved deploy itself', () => {
+    const token = { type: 'token_request', id: uuid(1), hireId: HIRE, epoch: 1, requestedBy: PERSON, repos: ['o/r'], tainted: true, access: 'write' };
+    expect(() => assertSendable(token as MachineFrame)).not.toThrow();
     expect(() => assertSendable({ ...token, deployId: uuid(5) } as MachineFrame)).toThrow(/malformed/);
-    expect(() => assertSendable({ ...token, access: 'write', deployId: uuid(5), repos: ['o/r', 'o/s'] } as MachineFrame)).toThrow(/malformed/);
-    expect(() => assertSendable({ ...token, access: 'write', deployId: uuid(5), buildId: uuid(6) } as MachineFrame)).toThrow(/malformed/);
-    expect(() => assertSendable({ ...token, logs: true, deployId: uuid(5) } as MachineFrame)).toThrow(/malformed/);
-    expect(() => assertSendable({ ...token, access: 'write', deployId: 'x' } as MachineFrame)).toThrow(/malformed/);
   });
 
   test('an ask names a recipient; a logs token is one repo and never a build write', () => {

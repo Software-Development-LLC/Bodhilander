@@ -86,7 +86,7 @@ export function derivedUuid(seed: string): string {
 
 const CARD_FEATURE: Partial<Record<CardRaiseFrame['kind'], HubFeature>> = { grant: 'repo-grant', needs_you: 'needs-you', build: 'build', deploy: 'deploy' };
 
-type TokenKindExtra = { logs?: boolean; buildId?: string; deployId?: string };
+type TokenKindExtra = { logs?: boolean; buildId?: string };
 
 /** The features this machine understands, of those the challenge advertised. */
 export function advertisedFeatures(raw: unknown): HubFeature[] {
@@ -855,9 +855,8 @@ export class HubClient extends EventEmitter {
     });
   }
 
-  private tokenKind(access: GithubAccess, extra: TokenKindExtra): { logs: true } | { buildId: string } | { deployId: string } | Record<string, never> {
+  private tokenKind(access: GithubAccess, extra: TokenKindExtra): { logs: true } | { buildId: string } | Record<string, never> {
     if (extra.logs) return { logs: true };
-    if (extra.deployId) return { deployId: extra.deployId };
     if (extra.buildId && access === 'write' && this.has('build')) return { buildId: extra.buildId };
     return {};
   }
@@ -870,7 +869,6 @@ export class HubClient extends EventEmitter {
     const stamp = this.fence.stampFor(jobId);
     if (!stamp || this.phase !== 'open') return false;
     if (extra.logs && !this.has('check-logs')) return false;
-    if (extra.deployId && (access !== 'write' || repos.length !== 1 || !this.has('deploy'))) return false;
     const kind = this.tokenKind(access, extra);
     const frame: TokenRequestFrame = {
       type: 'token_request', id, hireId: stamp.hireId, epoch: stamp.epoch, requestedBy, repos,

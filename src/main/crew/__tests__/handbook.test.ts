@@ -331,8 +331,9 @@ describe('the tools section', () => {
   test('request_deploy is named only for a write role that deploys, on a Hub that takes deploys, and nothing offers a re-run', () => {
     const deployer = generateHandbook({ ...base, githubAccess: 'write', deploys: true, has: all });
     expect(deployer).toContain('`request_deploy`');
-    expect(deployer).toContain('run `gh workflow run <file> --ref <branch>` once, within 30 minutes');
-    expect(deployer).not.toContain('gh run rerun');
+    expect(deployer).toContain('the Hub dispatches it and tells this thread whether it started');
+    expect(deployer).toContain('You never start, re-run or cancel a workflow yourself.');
+    expect(deployer).not.toContain('gh workflow run');
     for (const md of [
       generateHandbook({ ...base, githubAccess: 'write', deploys: true }),
       generateHandbook({ ...base, githubAccess: 'write', deploys: true, has: (f) => f !== 'deploy' }),

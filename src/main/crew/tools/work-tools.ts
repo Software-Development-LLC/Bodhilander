@@ -5,7 +5,6 @@
 import type Database from 'better-sqlite3';
 import { writeAudit } from '../audit';
 import { recordAsk } from '../asks';
-import { recordDeployAsk } from '../deploys';
 import { CREW_ORG } from '../gateway/argv';
 import { textResult, type McpCallResult as McpToolResult, type McpTool } from '../mcp/host';
 import { isDeployRef, isWorkflowFile, MAX_GRANT_REPOS, MAX_OPEN_NEEDS_YOU, MAX_TEXT, type CardRaiseFrame, type HubFeature, type RoleGithubAccess, type RunScope, type SendFrame, type Unstamped } from '../protocol';
@@ -16,6 +15,8 @@ export const NOT_FOR_COMMANDS = 'A command for the owner to run is a permission 
 export const TOO_MANY_NEEDS_YOU = `You already have ${MAX_OPEN_NEEDS_YOU} open Needs-you tasks. Wait for the owner to answer them.`;
 export const WINDOWS_BUILD = "Builds run on macOS for now; this machine is Windows, so the build can't start here. Tell the owner.";
 export const OWNER_ONLY_BUILD = "Builds can be started only from the owner's own conversation.";
+export const NOT_IN_BUILD = 'A build works on its own: it cannot ask for repos, ask people questions, give the owner tasks or ask for deploys. Put what it needs in the build report.';
+const ANSWERED_TOOLS = new Set(['request_repos', 'ask_person', 'raise_needs_you', 'request_deploy']);
 export const NO_DEPLOYS = "Your role doesn't deploy. Tell the owner what should be deployed and why.";
 
 const COMMAND_LIKE = [/`[^`]+`/, /\b(run|execute|paste|type)\b[^.\n]{0,40}\b(command|terminal|shell|script)\b/i];
@@ -83,7 +84,7 @@ export const WORK_TOOLS: McpTool[] = [
   {
     name: 'request_deploy',
     description:
-      "Ask the owner, on a card, to let you dispatch one deploy workflow. Once approved, run `gh workflow run <workflow> --ref <ref>` once, within 30 minutes. The answer comes back to this thread.",
+      'Ask the owner, on a card, to deploy: once they approve, the Hub dispatches the workflow on that branch itself, and whether it started comes back to this thread.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -229,8 +230,7 @@ export function workTools(deps: WorkDeps, job: WorkJob, threadKey: string, newId
     if (!why || why.length > 4000) return textResult('why must say, in up to 4000 characters, what the deploy ships and why now.', true);
     const id = raise('deploy', { repo, workflow, ref, why }, `${workflow} on ${repo} at ${ref}`);
     if (!id) return textResult('The deploy could not be queued.', true);
-    recordDeployAsk(deps.db, { id, hireId: job.hireId, repo, workflow, ref });
-    return textResult(`Asked the owner to deploy ${repo} with ${workflow} on ${ref}. Their answer comes back to this thread; dispatch nothing until then.`);
+    return textResult(`Asked the owner to deploy ${repo} with ${workflow} on ${ref}. If they approve, the Hub dispatches it and the outcome comes back to this thread.`);
   };
 
   const startBuild = (args: Record<string, unknown>): McpToolResult => {
@@ -262,6 +262,7 @@ export function workTools(deps: WorkDeps, job: WorkJob, threadKey: string, newId
   };
 
   return async (name: string, args: Record<string, unknown>): Promise<McpToolResult | null> => {
+    if (ANSWERED_TOOLS.has(name) && row()?.kind === 'build') return textResult(NOT_IN_BUILD, true);
     if (name === 'request_repos') return requestRepos(args);
     if (name === 'ask_person') return toPerson(args, typeof args.ask === 'string' ? args.ask : '', true);
     if (name === 'message_person') return toPerson(args, typeof args.text === 'string' ? args.text : '', false);

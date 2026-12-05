@@ -6,7 +6,7 @@ const { crewTools } = await import('../server');
 import { HIRE, HIRE_B, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { HUB_FEATURES, type HubFeature } from '../../protocol';
 import { markTainted } from '../../taint';
-import { HUB_UPDATE, NO_DEPLOYS, NOT_FOR_COMMANDS, OWNER_ONLY_BUILD, TOO_MANY_NEEDS_YOU, WINDOWS_BUILD, looksLikeCommand } from '../work-tools';
+import { HUB_UPDATE, NO_DEPLOYS, NOT_FOR_COMMANDS, NOT_IN_BUILD, OWNER_ONLY_BUILD, TOO_MANY_NEEDS_YOU, WINDOWS_BUILD, looksLikeCommand } from '../work-tools';
 import type { RoleGithubAccess, RunScope } from '../../protocol';
 
 const ORG = 'software-development-llc';
@@ -182,13 +182,10 @@ describe('start_build', () => {
 describe('request_deploy', () => {
   const ok = { repo: 'app', workflow: 'deploy.yml', ref: 'development', why: 'ships the fix' };
 
-  test('raises a deploy card and records the deploy as asked', async () => {
+  test('raises a deploy card the Hub dispatches on approval', async () => {
     const t = setup();
-    expect(await t.call('request_deploy', ok)).toEqual({ text: expect.stringContaining('dispatch nothing until then') as unknown as string, error: false });
+    expect(await t.call('request_deploy', ok)).toEqual({ text: expect.stringContaining('the Hub dispatches it and the outcome comes back to this thread') as unknown as string, error: false });
     expect(t.cards).toEqual([{ id: uuid(51), kind: 'deploy', tainted: false, payload: { repo: `${ORG}/app`, workflow: 'deploy.yml', ref: 'development', why: 'ships the fix' }, inboundId: uuid(1) }]);
-    expect(t.raw.query(`SELECT hire_id, repo, workflow, ref, state, decided_at FROM crew_deploy WHERE id = ?`).get(uuid(51))).toEqual({
-      hire_id: HIRE, repo: `${ORG}/app`, workflow: 'deploy.yml', ref: 'development', state: 'asked', decided_at: null,
-    });
     expect(t.raw.query(`SELECT kind, state, tool FROM crew_card WHERE raise_id = ?`).get(uuid(51))).toEqual({ kind: 'deploy', state: 'parked', tool: `deploy.yml on ${ORG}/app at development` });
   });
 
@@ -224,13 +221,31 @@ describe('request_deploy', () => {
     expect(out.error).toBe(true);
     expect(out.text).toContain(text);
     expect(t.cards).toEqual([]);
-    expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_deploy`).get()).toEqual({ n: 0 });
   });
 
-  test('a card that could not be queued leaves no deploy behind', async () => {
+  test('a card that could not be queued leaves no card behind', async () => {
     const t = setup({ raises: false });
     expect(await t.call('request_deploy', ok)).toEqual({ text: 'The deploy could not be queued.', error: true });
-    expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_deploy`).get()).toEqual({ n: 0 });
     expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_card`).get()).toEqual({ n: 0 });
+  });
+});
+
+describe('a build run', () => {
+  test('cannot use a tool whose answer comes back to its thread', async () => {
+    const args: Record<string, Record<string, unknown>> = {
+      request_repos: { repos: ['app'], why: 'w' },
+      ask_person: { person: 'Bo', ask: 'q?' },
+      raise_needs_you: { title: 'Sign', detail: '' },
+      request_deploy: { repo: 'app', workflow: 'deploy.yml', ref: 'development', why: 'w' },
+    };
+    for (const [name, a] of Object.entries(args)) {
+      const build = setup({ kind: 'build' });
+      expect([name, await build.call(name, a)]).toEqual([name, { text: NOT_IN_BUILD, error: true }]);
+      expect(build.cards).toEqual([]);
+      expect(build.sends).toEqual([]);
+      const chat = setup();
+      expect([name, (await chat.call(name, a)).error]).toEqual([name, false]);
+    }
+    expect((await setup({ kind: 'build' }).call('message_person', { person: 'Bo', text: 'fyi' })).error).toBe(false);
   });
 });

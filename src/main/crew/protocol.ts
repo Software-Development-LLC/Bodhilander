@@ -176,8 +176,6 @@ export type GithubAccess = (typeof GITHUB_ACCESS)[number];
 export const ROLE_GITHUB_ACCESS = ['read', 'issues', 'write'] as const;
 export type RoleGithubAccess = (typeof ROLE_GITHUB_ACCESS)[number];
 export const roleLevel = (v: unknown): RoleGithubAccess => (ROLE_GITHUB_ACCESS as readonly unknown[]).includes(v) ? (v as RoleGithubAccess) : 'read';
-// A deploy card's token is minted, and its dispatch allowed, this long after the owner approved it.
-export const DEPLOY_WINDOW_MS = 30 * 60_000;
 
 // What a Hub advertises on `challenge`; a machine echoes on `auth` the ones it understands.
 export const HUB_FEATURES = ['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy'] as const;
@@ -384,8 +382,6 @@ export type TokenRequestFrame = {
   logs?: boolean;
   // On a write from a build run: the approved build card's raise id.
   buildId?: string;
-  // On the one write that dispatches an approved deploy card's workflow: that card's raise id.
-  deployId?: string;
 };
 // Local audit shipped to the Hub. Event `hold` with detail.state reports an automatic hold or its release.
 export type AuditFrame = {
@@ -643,7 +639,7 @@ const SPECS: Record<MachineFrameType, Spec> = {
     deleted: [bool],
   },
   routine_fired: { type: [bool], id: [uuid], ...hireFrame, routineId: [uuid], dueAt: [int], startedAt: [int] },
-  token_request: { type: [bool], id: [uuid], ...hireFrame, requestedBy: [uuid], repos: [list(repo, MAX_TOKEN_REPOS)], access: [oneOf(GITHUB_ACCESS), OPT], tainted: [bool, OPT], logs: [bool, OPT], buildId: [uuid, OPT], deployId: [uuid, OPT] },
+  token_request: { type: [bool], id: [uuid], ...hireFrame, requestedBy: [uuid], repos: [list(repo, MAX_TOKEN_REPOS)], access: [oneOf(GITHUB_ACCESS), OPT], tainted: [bool, OPT], logs: [bool, OPT], buildId: [uuid, OPT] },
   audit: { type: [bool], id: [uuid], hireId: [uuid, OPT], epoch: [int, OPT], event: [nonEmpty(64)], at: [int], detail: [record] },
   unlink: { type: [bool], id: [uuid], machineId: [uuid] },
   artifact_request: { type: [bool], id: [uuid], name: [nonEmpty(200)] },
@@ -718,8 +714,7 @@ function ghWriteDetailFits(event: unknown, d: Record<string, unknown>): boolean 
 
 // A logs token is one repo, read, and never for a build; a build's token is a write.
 function tokenKindFits(o: Record<string, unknown>): boolean {
-  if (o.logs === true) return o.buildId === undefined && o.deployId === undefined && o.access === undefined && (o.repos as unknown[]).length === 1;
-  if (o.deployId !== undefined) return o.buildId === undefined && o.access === 'write' && (o.repos as unknown[]).length === 1;
+  if (o.logs === true) return o.buildId === undefined && o.access === undefined && (o.repos as unknown[]).length === 1;
   return o.buildId === undefined || o.access === 'write';
 }
 

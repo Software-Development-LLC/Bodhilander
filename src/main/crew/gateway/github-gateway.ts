@@ -12,7 +12,6 @@ import type { Duplex } from 'stream';
 import type Database from 'better-sqlite3';
 import log from 'electron-log';
 import { writeAudit } from '../audit';
-import { takeDeploy } from '../deploys';
 import { GH_WRITE_DETAIL_KEYS, GH_WRITE_DETAIL_MAX, MAX_TOKEN_REPOS, type GithubAccess, type RoleGithubAccess, type TokenFrame } from '../protocol';
 import { tokenMatches } from '../run/sockets';
 import { clonesTainted, isTainted, markTainted, wrapUntrusted } from '../taint';
@@ -183,7 +182,6 @@ export interface GatewayRun {
 export interface TokenExtra {
   buildId?: string;
   logs?: boolean;
-  deployId?: string;
 }
 
 function tokenExtra(logs: boolean, access: GithubAccess, buildId: string | undefined): TokenExtra | undefined {
@@ -322,6 +320,18 @@ export class GithubGateway {
     return { token: entry.token, repos: entry.repos, access };
   }
 
+  /** Whether an issue or issue comment is an issue's, read fresh: GitHub takes issues:write on a PR's too. */
+  private async notPullRequest(repo: string, path: string, token: string): Promise<boolean> {
+    const read = await this.runGh(['api', `repos/${repo}/${path}`], token);
+    if (read.code !== 0) return false;
+    try {
+      const item = JSON.parse(read.stdout) as { pull_request?: unknown; html_url?: unknown };
+      return item.pull_request === undefined && typeof item.html_url === 'string' && !/\/pull\/\d+/.test(item.html_url);
+    } catch {
+      return false;
+    }
+  }
+
   /** One token request to the Hub and its answer, or null when none came in time. */
   private mint(run: GatewayRun, repos: string[], access: GithubAccess, tainted: boolean, extra: TokenExtra | undefined): Promise<GrantAnswer> {
     const id = this.newId();
@@ -330,7 +340,7 @@ export class GithubGateway {
         this.pending.delete(id);
         resolve(null);
       }, this.deps.tokenWaitMs ?? TOKEN_WAIT_MS);
-      this.pending.set(id, { resolve, timer, tainted: tainted && extra?.deployId === undefined });
+      this.pending.set(id, { resolve, timer, tainted });
       if (!this.deps.requestToken(run.jobId, id, run.requestedBy, repos, access, tainted, extra)) this.onRefused(id);
     });
   }
@@ -460,42 +470,21 @@ export class GithubGateway {
       this.audit(run, 'gh.write-refused', { command: plan.command, reason: plan.why });
       return refusedResult(plan.why);
     }
-    if (plan.kind === 'dispatch') return this.handleDispatch(run, plan);
     const detail = { repo: plan.repo, command: plan.command, ...(plan.pr === undefined ? {} : { pr: plan.pr }) };
     const token = await this.writeToken(run, plan.repo);
     if (typeof token !== 'string') {
       this.audit(run, 'gh.write-refused', { ...detail, reason: token.why === TAINTED_WRITE_MESSAGE ? 'tainted' : 'no write grant' });
       return refusedResult(token.why);
     }
+    if (plan.issue !== undefined && !(await this.notPullRequest(plan.repo, plan.issue, token))) {
+      this.audit(run, 'gh.write-refused', { ...detail, reason: 'pull request' });
+      return refusedResult(ISSUES_ONLY);
+    }
     const result = await this.runGh(plan.args, token);
     this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });
     if (plan.args[0] !== 'api') return wrapped(result);
     const unfiltered = !plan.args.some((a) => ['-q', '--jq', '-t', '--template', '-H', '--header', '-i', '--include', '--silent'].includes(flagName(a)));
     return this.untrusted(run, result, [plan.repo], token, async () => unfiltered && result.code === 0 && restHasNoBot(result.stdout));
-  }
-
-  /**
-   * An approved deploy card's one dispatch, under a token minted for that card alone and never cached.
-   * The card is used up before the token is asked for, so a refused mint or a failed dispatch spends it.
-   */
-  private async handleDispatch(run: GatewayRun, plan: Extract<WritePlan, { kind: 'dispatch' }>): Promise<GhResult> {
-    const detail = { repo: plan.repo, command: plan.command };
-    const deploy = takeDeploy(this.deps.db, { hireId: run.hireId, repo: plan.repo, workflow: plan.workflow, ref: plan.ref }, this.now());
-    if ('why' in deploy) {
-      this.audit(run, 'gh.write-refused', { ...detail, reason: deploy.why });
-      return refusedResult(deploy.why);
-    }
-    const tainted = isTainted(this.deps.db, run.hireId, run.threadKey) || clonesTainted(this.deps.db, run.hireId);
-    const grant = await this.mint(run, [plan.repo], 'write', tainted, { deployId: deploy.id });
-    const token = grant && 'token' in grant && grant.access === 'write' && grant.repos.includes(plan.repo) ? grant.token : null;
-    if (token === null) {
-      const why = grant && 'refused' in grant ? grant.refused : `No deploy token for ${plan.repo} right now.`;
-      this.audit(run, 'gh.write-refused', { ...detail, reason: why });
-      return refusedResult(`${why} The deploy is used up; raise a new one with request_deploy.`);
-    }
-    const result = await this.runGh(plan.args, token);
-    this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });
-    return wrapped(result);
   }
 
   /** A hire's mirror work runs one at a time, so two runs never fetch into the same bare repo at once. */

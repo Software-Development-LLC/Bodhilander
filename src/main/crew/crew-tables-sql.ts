@@ -209,18 +209,6 @@ export const CREW_TABLES_SQL = `
     );
     CREATE INDEX IF NOT EXISTS idx_crew_build_hire_state ON crew_build(hire_id, state);
 
-    -- A deploy card this machine raised; id is its raise id. Approved, its one dispatch runs within DEPLOY_WINDOW_MS.
-    CREATE TABLE IF NOT EXISTS crew_deploy (
-      id TEXT PRIMARY KEY,
-      hire_id TEXT NOT NULL,
-      repo TEXT NOT NULL,
-      workflow TEXT NOT NULL,
-      ref TEXT NOT NULL,
-      state TEXT NOT NULL DEFAULT 'asked' CHECK (state IN ('asked', 'approved', 'denied', 'used')),
-      decided_at INTEGER DEFAULT NULL,
-      used_at INTEGER DEFAULT NULL
-    );
-
     -- A question this machine sent; id is the send's id, which the answer carries as askId.
     CREATE TABLE IF NOT EXISTS crew_ask (
       id TEXT PRIMARY KEY,

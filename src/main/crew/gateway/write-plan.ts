@@ -2,12 +2,10 @@
  * The GitHub writes a write or issues role may make, as an allowlist. Merging, approving,
  * deleting and settings stay a person's: no installation permission can split them off.
  */
-import { isDeployRef, isWorkflowFile } from '../protocol';
 import { argumentRepo, defaultRepo, endpointRepo, flagName, flagValues, hasFlag, inScope, positionals, REPO_FLAGS, WRITE_VALUE_FLAGS, type RepoScope } from './argv';
 
 export type WritePlan =
-  | { kind: 'write'; args: string[]; repo: string; command: string; pr?: number }
-  | { kind: 'dispatch'; args: string[]; repo: string; command: string; workflow: string; ref: string }
+  | { kind: 'write'; args: string[]; repo: string; command: string; pr?: number; issue?: string }
   | { kind: 'refused'; why: string; command: string };
 
 export const HARD_LINE = 'Hires never merge, approve or delete, and never change repo settings. A person does that.';
@@ -19,8 +17,7 @@ export interface RoleWrites {
   level?: 'issues' | 'write';
 }
 export const ISSUES_ONLY = "This hire's role writes issues, labels on them and comments only. This command was not run.";
-export const DEPLOY_ONLY = 'A workflow is started only by a role that deploys, after the owner approves a deploy card.';
-export const DISPATCH_SHAPE = 'Dispatch an approved deploy as gh workflow run <file>.yml --ref <branch>, with no inputs.';
+export const NO_WORKFLOWS = 'A hire never starts, re-runs or cancels a workflow. Ask for a deploy with request_deploy; the Hub dispatches it once the owner approves.';
 export const FILE_FLAG = "Give the text with --body or -f; the gateway can't read your files.";
 
 const WRITES: Record<string, readonly string[]> = {
@@ -47,9 +44,12 @@ const HARD_FLAGS = ['--approve', '-a', '--delete-branch', '--delete-last', '--ad
 
 const refuse = (why: string, command: string): WritePlan => ({ kind: 'refused', why, command });
 
-function written(args: string[], repo: string, command: string, pr: number | undefined): WritePlan {
-  return { kind: 'write', args, repo, command, ...(pr === undefined ? {} : { pr }) };
+function written(args: string[], repo: string, command: string, pr: number | undefined, issue?: string): WritePlan {
+  return { kind: 'write', args, repo, command, ...(pr === undefined ? {} : { pr }), ...(issue === undefined ? {} : { issue }) };
 }
+
+/** The issue or issue comment an issues role writes to, which the gateway checks is no pull request's. */
+const ISSUE_TARGET = /^issues\/(?:comments\/)?\d+/;
 
 const TEXT_FLAGS = new Set(['--body', '-b', '--title', '-t']);
 
@@ -85,7 +85,7 @@ function repoOf(group: string, rest: string[], scope: RepoScope, command: string
 }
 
 function prNumber(rest: string[]): number | undefined {
-  const n = positionals(rest, WRITE_VALUE_FLAGS).map((p) => /^(?:[\w.-]+\/[\w.-]+#)?(\d+)$/.exec(p)?.[1]).find((p) => p !== undefined);
+  const n = positionals(rest, WRITE_VALUE_FLAGS).map((p) => /^(?:[\w.-]+\/[\w.-]+#|#)?(\d+)$/.exec(p)?.[1]).find((p) => p !== undefined);
   return n === undefined ? undefined : Number(n);
 }
 
@@ -110,31 +110,20 @@ function headRefusal(rest: string[]): string | null {
   return head.length !== 1 || head[0] === '' || head[0].includes(':') ? 'Name the pushed branch with --head <branch>.' : null;
 }
 
-const DISPATCH_FLAGS = new Set(['-R', '--repo', '-r', '--ref']);
-
-/** gh workflow run <file> --ref <branch> [-R repo], nothing else: a deploy card carries no inputs. */
-function cliDispatch(rest: string[], scope: RepoScope, role: RoleWrites): WritePlan {
-  const command = 'workflow run';
-  if (role.deploys !== true || role.level === 'issues') return refuse(DEPLOY_ONLY, command);
-  if (rest.some((a, i) => a.startsWith('-') && !DISPATCH_FLAGS.has(flagName(a)) && !DISPATCH_FLAGS.has(rest[i - 1]))) return refuse(DISPATCH_SHAPE, command);
-  const [workflow, ...extra] = positionals(rest, DISPATCH_FLAGS);
-  const refs = flagValues(rest, new Set(['-r', '--ref']));
-  if (extra.length > 0 || !isWorkflowFile(workflow) || refs.length !== 1 || !isDeployRef(refs[0])) return refuse(DISPATCH_SHAPE, command);
-  const target = repoOf('workflow', rest, scope, command);
-  if ('kind' in target) return target;
-  return { kind: 'dispatch', args: ['workflow', 'run', ...target.args], repo: target.repo, command, workflow, ref: refs[0] };
-}
+const WORKFLOW_RUNS = new Set(['workflow run', 'run rerun', 'run cancel']);
 
 function cliWrite(group: string, sub: string, rest: string[], scope: RepoScope, role: RoleWrites): WritePlan {
   const command = `${group} ${sub}`;
-  if (group === 'workflow' && sub === 'run') return cliDispatch(rest, scope, role);
+  if (WORKFLOW_RUNS.has(command)) return refuse(NO_WORKFLOWS, command);
   const why = cliRefusal(group, sub, rest, role);
   if (why !== null) return refuse(why, command);
   const target = repoOf(group, rest, scope, command);
   if ('kind' in target) return target;
   const head = group === 'pr' && sub === 'create' ? headRefusal(rest) : null;
   if (head !== null) return refuse(head, command);
-  return written([group, sub, ...target.args], target.repo, command, group === 'pr' ? prNumber(rest) : undefined);
+  const n = role.level === 'issues' && group === 'issue' && sub !== 'create' ? prNumber(rest) : undefined;
+  if (role.level === 'issues' && group === 'issue' && sub !== 'create' && n === undefined) return refuse('Name the issue by its number.', command);
+  return written([group, sub, ...target.args], target.repo, command, group === 'pr' ? prNumber(rest) : undefined, n === undefined ? undefined : `issues/${n}`);
 }
 
 const API_WRITES: Record<string, readonly RegExp[]> = {
@@ -144,7 +133,7 @@ const API_WRITES: Record<string, readonly RegExp[]> = {
 const API_FIELD_FLAGS = new Set(['-f', '--raw-field', '-F', '--field']);
 const API_VALUE_FLAGS = new Set(['-H', '--header', '-q', '--jq', '-t', '--template', '-p', '--preview', '--cache', '-X', '--method', ...API_FIELD_FLAGS]);
 const ISSUE_API = /^issues(?:\/|$)/;
-const DISPATCH_API = /^actions\/workflows\/([\w.-]+)\/dispatches$/;
+const WORKFLOW_API = /^actions\/(?:workflows\/[^/]+\/dispatches|runs\/\d+\/(?:rerun|rerun-failed-jobs|cancel|force-cancel)|jobs\/\d+\/rerun)$/;
 const REVIEW_EVENTS = new Set(['COMMENT', 'REQUEST_CHANGES']);
 
 /** The endpoint less its repos/<owner>/<repo>/ prefix and any query or fragment. */
@@ -182,15 +171,6 @@ function reviewEventRefusal(tail: string, fields: string[]): string | null {
   return events.length === 1 && REVIEW_EVENTS.has(events[0]) ? null : 'A hire reviews with event=COMMENT or event=REQUEST_CHANGES, never APPROVE.';
 }
 
-/** POST actions/workflows/<file>/dispatches with one field, ref=<branch>: no inputs. */
-function apiDispatch(rest: string[], repo: string, workflow: string, fields: string[], role: RoleWrites): WritePlan {
-  const command = 'api POST actions/workflows/dispatches';
-  if (role.deploys !== true || role.level === 'issues') return refuse(DEPLOY_ONLY, command);
-  const ref = fields.length === 1 && fields[0].startsWith('ref=') ? fields[0].slice(4) : '';
-  if (!isWorkflowFile(workflow) || !isDeployRef(ref)) return refuse('Dispatch an approved deploy with -f ref=<branch> as its only field, on the workflow file name.', command);
-  return { kind: 'dispatch', args: ['api', ...rest], repo: repo.toLowerCase(), command, workflow, ref };
-}
-
 function apiWrite(rest: string[], scope: RepoScope, role: RoleWrites): WritePlan {
   const command = 'api';
   const req = apiRequest(rest);
@@ -200,12 +180,12 @@ function apiWrite(rest: string[], scope: RepoScope, role: RoleWrites): WritePlan
   if (!repo) return refuse('gh api writes go under repos/<owner>/<repo>/ only.', command);
   if (!inScope(scope, repo)) return refuse(`${repo} is not one of this hire's repos.`, command);
   const tail = endpointTail(endpoint);
-  const dispatch = method === 'POST' ? DISPATCH_API.exec(tail) : null;
-  if (dispatch) return apiDispatch(rest, repo, dispatch[1], fields, role);
+  if (WORKFLOW_API.test(tail)) return refuse(NO_WORKFLOWS, command);
   const why = apiShapeRefusal(method, tail, role) ?? reviewEventRefusal(tail, fields);
   if (why !== null) return refuse(why, command);
   const pr = /^(?:pulls|issues)\/(\d+)/.exec(tail)?.[1];
-  return written(['api', ...rest], repo.toLowerCase(), `api ${method} ${tail.replace(/\d+/g, 'N')}`, pr ? Number(pr) : undefined);
+  const issue = role.level === 'issues' ? ISSUE_TARGET.exec(tail)?.[0] : undefined;
+  return written(['api', ...rest], repo.toLowerCase(), `api ${method} ${tail.replace(/\d+/g, 'N')}`, pr ? Number(pr) : undefined, issue);
 }
 
 /** Plan an argv the read planner called a write. Every write names exactly one repo. */
