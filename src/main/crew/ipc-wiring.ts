@@ -1,5 +1,4 @@
 /** The Crew IPC channels joined to the running Hub client and runtime. */
-import { randomUUID } from 'crypto';
 import { app, safeStorage, shell } from 'electron';
 import log from 'electron-log';
 import type { CrewCardList, CrewEditResult, CrewHireAccount, CrewHireInput, CrewHireResult, CrewLinkView, CrewOfficeImportResult } from '../../shared/types';
@@ -19,12 +18,11 @@ import { accountsToCheck, createHire, HIRE_ANSWER_MS, hireAccounts, loginEvidenc
 import { crewStatusFrom, KEYCHAIN_NEEDED, linkViewFrom, registerCrewIpc } from './ipc';
 import { LET_GO_ANSWER_MS, letGoHire as letGo, moveHireAside } from './let-go';
 import type { EditResultFrame, UsageFrame } from './protocol';
-import type { EditInput } from './sync';
 import { findOfficeData, importFromOffice, officeEmployees, type EditOutcome } from './import-office';
 import { cachedNote, parseNotePath } from './notes';
 import { hirePaths } from './run/scope';
 import { hireTimeZone } from './holds';
-import { editRoutine, type RoutineRequest } from './routines';
+import { editAnswer, editResultFrom, routineHere } from './hub-edit';
 
 export function hubUsageRead(hub: HubClient, hireId: string, epoch: number, since: number): Promise<UsageFrame | null> {
   return hub.usageRead(hireId, epoch, since);
@@ -44,22 +42,6 @@ export function hubCards(): CrewCardList {
 export function openHubCard(_raiseId: string): boolean {
   shell.openExternal('msteams:/').catch(() => shell.openExternal('https://teams.microsoft.com/').catch((err) => log.warn('[Crew] could not open Teams', err)));
   return true;
-}
-
-function editResultFrom(hub: HubClient, id: string, timeoutMs: number): Promise<EditResultFrame | null> {
-  return new Promise((resolve) => {
-    const onResult = (frame: EditResultFrame) => {
-      if (frame.id !== id) return;
-      clearTimeout(timer);
-      hub.off('edit-result', onResult);
-      resolve(frame);
-    };
-    const timer = setTimeout(() => {
-      hub.off('edit-result', onResult);
-      resolve(null);
-    }, timeoutMs);
-    hub.on('edit-result', onResult);
-  });
 }
 
 /** Waits with no timeout for one edit's answer, for as long as this Hub client lives. */
@@ -120,22 +102,6 @@ function hireBody(hireId: string): Record<string, unknown> {
   } catch {
     return {};
   }
-}
-
-/** Send an edit and wait for the Hub's answer to it. */
-export async function editAnswer(hub: HubClient, input: Omit<EditInput, 'id'>): Promise<EditOutcome> {
-  const id = randomUUID();
-  const answer = editResultFrom(hub, id, HIRE_ANSWER_MS);
-  try {
-    hub.sendEdit({ ...input, id });
-  } catch (err) {
-    log.warn('[Crew] could not queue an edit', err);
-    return { ok: false, why: 'not queued' };
-  }
-  const frame = await answer;
-  if (!frame) return { ok: false, why: 'no answer from Crew' };
-  if (frame.result === 'applied') return { ok: true, objectId: frame.objectId };
-  return { ok: false, why: frame.why ? `${frame.result}: ${frame.why}` : frame.result };
 }
 
 /** The bundle's hash as the Hub computed it; fetched when the cache has no body for it yet. */
@@ -214,21 +180,6 @@ export async function letGoHire(hireId: string): Promise<CrewEditResult> {
       moveAside: (id) => moveHireAside(app.getPath('userData'), id, Date.now()),
     },
     hireId,
-  );
-}
-
-function routineHere(req: RoutineRequest): Promise<CrewEditResult> {
-  const hub = getCrewHub();
-  return editRoutine(
-    {
-      online: () => hub?.getStatus() === 'online',
-      routineHire: (routineId) => {
-        const row = getDatabase().prepare(`SELECT hire_id FROM crew_routine_cache WHERE routine_id = ?`).get(routineId) as { hire_id: string } | undefined;
-        return row?.hire_id ?? null;
-      },
-      edit: (input) => (hub ? editAnswer(hub, input) : Promise.resolve({ ok: false, why: 'not queued' })),
-    },
-    req,
   );
 }
 

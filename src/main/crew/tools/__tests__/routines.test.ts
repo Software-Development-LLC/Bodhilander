@@ -1,0 +1,161 @@
+import { describe, expect, mock, test } from 'bun:test';
+
+mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
+
+const { crewTools } = await import('../server');
+const { MAX_HIRE_ROUTINES, ROUTINES_TOOL } = await import('../routines');
+const { editRoutine } = await import('../../routines');
+import type { EditInput } from '../../sync';
+import type { RoutineEditOutcome } from '../../routines';
+import { HIRE, HIRE_B, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
+
+const TZ = 'America/Chicago';
+const NOW = Date.parse('2026-12-07T12:00:00Z');
+const OTHER_PERSON = '55555555-5555-4555-8555-555555555555';
+const MADE = uuid(900);
+
+interface Opts {
+  scope?: 'owner' | 'circle';
+  requestedBy?: string;
+  owner?: string | null;
+  online?: boolean;
+  answer?: RoutineEditOutcome;
+}
+
+function setup(o: Opts = {}) {
+  const { raw, db } = crewDb();
+  const owner = o.owner === undefined ? PERSON : o.owner;
+  raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text) VALUES (?, ?, 1, ?, ?, 'hi')`).run(uuid(1), HIRE, o.scope ?? 'owner', o.requestedBy ?? PERSON);
+  raw.query(`INSERT INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(HIRE, JSON.stringify({ ownerTimezone: TZ, ...(owner ? { ownerId: owner } : {}) }));
+  const edits: Omit<EditInput, 'id'>[] = [];
+  const tools = crewTools(
+    {
+      db,
+      raiseCard: () => true,
+      sendMessage: () => true,
+      writeNote: () => true,
+      now: () => NOW,
+      editRoutine: (req) =>
+        editRoutine(
+          {
+            online: () => o.online ?? true,
+            routineHire: (id) => (raw.query(`SELECT hire_id FROM crew_routine_cache WHERE routine_id = ?`).get(id) as { hire_id: string } | null)?.hire_id ?? null,
+            edit: async (input) => (edits.push(input), o.answer ?? { ok: true, objectId: MADE }),
+          },
+          req,
+        ),
+    },
+    { id: uuid(1), hireId: HIRE, scope: o.scope ?? 'owner' },
+    'chat:x',
+  );
+  const call = async (args: Record<string, unknown>) => {
+    const r = await tools.call('routines', args);
+    return { text: r.content[0].text, error: r.isError === true };
+  };
+  const cache = (id: string, body: Record<string, unknown>, hire = HIRE) =>
+    raw.query(`INSERT INTO crew_routine_cache (routine_id, hire_id, rev, data) VALUES (?, ?, 1, ?)`).run(id, hire, JSON.stringify({ hireId: hire, ...body }));
+  const audits = (event: string) => (raw.query(`SELECT COUNT(*) AS n FROM crew_audit WHERE event = ?`).get(event) as { n: number }).n;
+  return { tools, call, cache, edits, audits };
+}
+
+describe('the routines tool', () => {
+  test('is advertised to every run, and its description sends the hire to it instead of an admin', () => {
+    const tool = setup().tools.tools().find((t) => t.name === 'routines');
+    expect(tool).toBe(ROUTINES_TOOL);
+    expect(tool?.description).toContain('every weekday at 7am');
+    expect(tool?.description).toContain('never send them to an admin');
+    expect(tool?.inputSchema).toMatchObject({ required: ['action'], properties: { action: { enum: ['add', 'list', 'stop'] } } });
+  });
+
+  test("add creates the routine through the Routines panel's edit, in the owner's zone, and says when it next runs", async () => {
+    const t = setup();
+    const r = await t.call({ action: 'add', cron: '0 7 * * 1-5', task: '  Triage the board.  ' });
+    expect(r).toEqual({ text: expect.stringContaining(`Routine ${MADE} added: "Triage the board.". Next run Mon 7:00 am (${TZ}).`), error: false });
+    expect(t.edits).toEqual([{ op: 'create', kind: 'routine', hireId: HIRE, fields: { cron: '0 7 * * 1-5', timezone: TZ, prompt: 'Triage the board.' } }]);
+    expect(t.audits('routine-added')).toBe(1);
+  });
+
+  test('add takes a zone when one is given', async () => {
+    const t = setup();
+    expect((await t.call({ action: 'add', cron: '0 9 * * 1', task: 'Post the summary.', tz: 'Europe/London' })).text).toContain('Next run Mon 9:00 am (Europe/London)');
+    expect(t.edits[0].fields).toMatchObject({ timezone: 'Europe/London' });
+  });
+
+  test('add and stop are refused, with the reason, in a run the owner did not ask for; list is not', async () => {
+    for (const o of [{ scope: 'circle' as const }, { requestedBy: OTHER_PERSON }, { owner: null }]) {
+      const t = setup(o);
+      t.cache(uuid(800), { cron: '0 8 * * *', timezone: TZ, prompt: 'Morning.' });
+      const add = await t.call({ action: 'add', cron: '0 7 * * 1-5', task: 'Triage.' });
+      const stop = await t.call({ action: 'stop', id: uuid(800) });
+      for (const r of [add, stop]) expect(r).toEqual({ text: expect.stringContaining('Only a conversation your owner started'), error: true });
+      expect(t.edits).toEqual([]);
+      expect(t.audits('routine-scope-refused')).toBe(2);
+      expect((await t.call({ action: 'list' })).text).toContain(uuid(800));
+    }
+  });
+
+  test('a routine runs at most once an hour', async () => {
+    const t = setup();
+    for (const cron of ['*/30 * * * *', '0,30 9 * * *', '* 9 * * *']) {
+      expect(await t.call({ action: 'add', cron, task: 'Too often.' })).toEqual({ text: 'A routine runs at most once an hour.', error: true });
+    }
+    expect(t.edits).toEqual([]);
+    expect((await t.call({ action: 'add', cron: '0 * * * *', task: 'Hourly.' })).error).toBe(false);
+    expect(t.edits).toHaveLength(1);
+  });
+
+  test(`a hire runs at most ${MAX_HIRE_ROUTINES} routines, and another hire's do not count`, async () => {
+    const t = setup();
+    for (let i = 0; i < MAX_HIRE_ROUTINES - 1; i++) t.cache(uuid(800 + i), { cron: '0 8 * * *', timezone: TZ, prompt: `Job ${i}` });
+    t.cache(uuid(850), { cron: '0 8 * * *', timezone: TZ, prompt: 'Not mine' }, HIRE_B);
+    expect((await t.call({ action: 'add', cron: '0 7 * * *', task: 'Tenth.' })).error).toBe(false);
+    t.cache(uuid(899), { cron: '0 8 * * *', timezone: TZ, prompt: 'Job 9' });
+    expect(await t.call({ action: 'add', cron: '0 7 * * *', task: 'Eleventh.' })).toEqual({ text: `You already have ${MAX_HIRE_ROUTINES} routines. Stop one first.`, error: true });
+    expect(t.edits).toHaveLength(1);
+  });
+
+  test('a bad cron, zone or task is refused with what is wrong, and nothing is sent', async () => {
+    const t = setup();
+    for (const cron of ['daily', '0 7 * *', '0 7 * * * *', '99 7 * * *', undefined]) {
+      expect(await t.call({ action: 'add', cron, task: 'Triage.' })).toEqual({ text: expect.stringContaining('five cron fields'), error: true });
+    }
+    expect((await t.call({ action: 'add', cron: '0 7 * * *', task: 'Triage.', tz: 'Mars/Olympus' })).text).toContain('time zone');
+    expect((await t.call({ action: 'add', cron: '0 7 * * *', task: '   ' })).text).toContain('The task is 1 to');
+    expect((await t.call({ action: 'nap' })).text).toBe('action must be add, list or stop.');
+    expect(t.edits).toEqual([]);
+  });
+
+  test("offline, or refused by the Hub, add and stop answer with the edit's own reason", async () => {
+    const off = setup({ online: false });
+    off.cache(uuid(800), { cron: '0 8 * * *', timezone: TZ, prompt: 'Morning.' });
+    expect(await off.call({ action: 'add', cron: '0 7 * * *', task: 'Triage.' })).toEqual({ text: 'Crew is offline; try again once it reconnects.', error: true });
+    expect(await off.call({ action: 'stop', id: uuid(800) })).toEqual({ text: 'Crew is offline; try again once it reconnects.', error: true });
+    expect(off.edits).toEqual([]);
+    const refused = setup({ answer: { ok: false, why: 'refused: not the owner' } });
+    expect(await refused.call({ action: 'add', cron: '0 7 * * *', task: 'Triage.' })).toEqual({ text: 'Crew refused the routine (refused: not the owner).', error: true });
+    expect(refused.audits('routine-added')).toBe(0);
+  });
+
+  test("list shows this hire's routines soonest first, with id, task, cron, zone and next run", async () => {
+    const t = setup();
+    expect((await t.call({ action: 'list' })).text).toBe('You have no routines.');
+    t.cache(uuid(801), { cron: '0 9 * * 1', timezone: 'Europe/London', prompt: 'Weekly summary.' });
+    t.cache(uuid(802), { cron: '0 7 * * 1-5', timezone: TZ, prompt: 'Triage\n  the board.' });
+    t.cache(uuid(803), { cron: '0 8 * * *', timezone: TZ, prompt: 'Not mine' }, HIRE_B);
+    expect((await t.call({ action: 'list' })).text).toBe(
+      [`- ${uuid(802)}: "Triage the board." — 0 7 * * 1-5 (${TZ}), next Mon 7:00 am`, `- ${uuid(801)}: "Weekly summary." — 0 9 * * 1 (Europe/London), next Mon 9:00 am`].join('\n'),
+    );
+  });
+
+  test("stop deletes one of this hire's routines by id, and refuses any other id", async () => {
+    const t = setup();
+    t.cache(uuid(801), { cron: '0 7 * * 1-5', timezone: TZ, prompt: 'Triage.' });
+    t.cache(uuid(803), { cron: '0 8 * * *', timezone: TZ, prompt: 'Not mine' }, HIRE_B);
+    for (const id of [uuid(803), 'nope', undefined]) {
+      expect(await t.call({ action: 'stop', id })).toEqual({ text: 'No routine of yours has that id. List them first.', error: true });
+    }
+    expect(await t.call({ action: 'stop', id: ` ${uuid(801)} ` })).toEqual({ text: 'Stopped "Triage.".', error: false });
+    expect(t.edits).toEqual([{ op: 'delete', kind: 'routine', objectId: uuid(801), hireId: HIRE, fields: {} }]);
+    expect(t.audits('routine-stopped')).toBe(1);
+  });
+});

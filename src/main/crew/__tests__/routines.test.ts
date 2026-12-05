@@ -50,7 +50,7 @@ describe('routine fields', () => {
 describe('routine edits', () => {
   test('create sends the three fields under the hire, with no rev', async () => {
     const t = setup();
-    expect(await editRoutine(t.deps, { op: 'create', hireId: HIRE, input: TRIAGE })).toEqual({ ok: true });
+    expect(await editRoutine(t.deps, { op: 'create', hireId: HIRE, input: TRIAGE })).toEqual({ ok: true, routineId: ROUTINE });
     expect(t.frames).toEqual([{ type: 'edit', id: uuid(700), op: 'create', kind: 'routine', fields: TRIAGE, hireId: HIRE }]);
   });
 
@@ -80,7 +80,7 @@ describe('routine edits', () => {
 
   test('the 8:00 triage routine, once created and synced, fires through the scheduler at 8:00 in its zone', async () => {
     const t = setup();
-    expect(await editRoutine(t.deps, { op: 'create', hireId: HIRE, input: TRIAGE })).toEqual({ ok: true });
+    expect(await editRoutine(t.deps, { op: 'create', hireId: HIRE, input: TRIAGE })).toEqual({ ok: true, routineId: ROUTINE });
     cacheRoutine(t.db, 1, t.frames[0].fields);
     const now = { at: zonedToUtc('2026-11-30', '07:59', TZ).getTime() };
     const fired: string[] = [];

@@ -114,6 +114,14 @@ describe('the handbook', () => {
   test('every GitHub write is signed', () => {
     expect(md).toContain(signature('Fresh PO'));
   });
+
+  test('recurring work is set up with the routines tool, never through an admin or the session\'s own scheduler', () => {
+    const section = md.slice(md.indexOf('## Recurring work'));
+    expect(section).toContain('`routines` tool');
+    expect(section).toContain('every weekday at 7am');
+    expect(section).toContain('Never send your owner to an admin');
+    expect(section).toContain("your session's own scheduler, cron or cloud agents");
+  });
 });
 
 describe('the handbook on products, writes and the team', () => {

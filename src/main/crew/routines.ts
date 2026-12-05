@@ -1,7 +1,7 @@
 /**
  * The owner's routine edits: create, update and delete, each sent as an edit
- * at the routine's cached rev and answered by the Hub. Only the owner's own
- * machine sends them; a run never does.
+ * at the routine's cached rev and answered by the Hub. They come from the
+ * Routines panel, or from a run its owner started, through the routines tool.
  */
 import type { CrewEditResult, CrewRoutineInput } from '../../shared/types';
 import { parseCron } from './schedule/cron';
@@ -9,6 +9,9 @@ import { isZone } from './schedule/zoned';
 import type { EditInput } from './sync';
 
 export const ROUTINE_PROMPT_MAX = 20_000;
+
+/** A create's answer names the routine the Hub made. */
+export type RoutineEditResult = CrewEditResult & { routineId?: string };
 
 export type RoutineEditOutcome = { ok: true; objectId?: string } | { ok: false; why: string };
 
@@ -44,7 +47,7 @@ function answerText(why: string): string {
   return `Crew refused the routine (${why}).`;
 }
 
-export async function editRoutine(deps: RoutineEditDeps, req: RoutineRequest): Promise<CrewEditResult> {
+export async function editRoutine(deps: RoutineEditDeps, req: RoutineRequest): Promise<RoutineEditResult> {
   if (!deps.online()) return { ok: false, error: 'Crew is offline; try again once it reconnects.' };
   if (req.op !== 'create' && deps.routineHire(req.routineId) !== req.hireId) return { ok: false, error: 'That routine is not on this machine.' };
   let edit: Omit<EditInput, 'id'>;
@@ -57,5 +60,6 @@ export async function editRoutine(deps: RoutineEditDeps, req: RoutineRequest): P
     edit = req.op === 'create' ? { op: 'create', kind: 'routine', hireId: req.hireId, fields: sent } : { op: 'update', kind: 'routine', objectId: req.routineId, hireId: req.hireId, fields: sent };
   }
   const outcome = await deps.edit(edit);
-  return outcome.ok ? { ok: true } : { ok: false, error: answerText(outcome.why) };
+  if (!outcome.ok) return { ok: false, error: answerText(outcome.why) };
+  return req.op === 'create' && outcome.objectId ? { ok: true, routineId: outcome.objectId } : { ok: true };
 }
