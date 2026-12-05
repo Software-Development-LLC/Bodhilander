@@ -206,7 +206,7 @@ export class ApproveBroker {
       return null;
     }
     const job = db.prepare(`SELECT state, kind FROM crew_job WHERE id = ?`).get(card.job_id) as { state: string; kind: string } | undefined;
-    if (job?.state === 'dropped') {
+    if (job?.state === 'dropped' && card.kind !== 'build') {
       writeAudit(db, frame.hireId, 'card-decision-fenced', { raiseId: frame.raiseId, jobId: card.job_id });
       return null;
     }

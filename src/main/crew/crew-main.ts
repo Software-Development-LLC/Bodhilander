@@ -37,7 +37,7 @@ import { HireDayUsage } from './run/hire-usage';
 import { hireAccountRef, prepareRun, type PrepareDeps } from './run/prepare';
 import { sendFileAccess } from './run/sandbox-settings';
 import { absoluteBin } from './run/claude-bin';
-import { buildPaths, hirePaths } from './run/scope';
+import { buildPaths, hirePaths, sweepBuildDirs } from './run/scope';
 import { listDir } from './list-dir';
 import { httpsTransport } from './tools/web-fetch';
 import { RunServiceManager, runGit, ServicesNotReady } from './run/services';
@@ -390,6 +390,10 @@ function attach(hub: HubClient): CrewRuntime {
       tellOwner: tellOwnerHere,
     },
     home: crewHomeDeps(hub, signIn),
+    buildDirs: {
+      remove: (hireId, buildId) => fs.rmSync(buildPaths(hirePaths(app.getPath('userData'), hireId), buildId).dir, { recursive: true, force: true }),
+      sweep: (live) => void sweepBuildDirs(path.join(app.getPath('userData'), 'crew'), live),
+    },
   });
   const onToken = (frame: TokenFrame) => gateway?.onToken(frame);
   const onRefused = (frame: RefusedFrame) => gateway && forwardRefused(gateway, frame);

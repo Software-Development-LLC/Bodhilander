@@ -40,10 +40,11 @@ interface CheckRun {
 
 class LogError extends Error {}
 
-/** Another app's check, by name and link only: its title and summary are that app's text. */
+/** Another app's check, by GitHub's own slug and link only: its name, title and summary are that app's text. */
 function describeOther(c: CheckRun): string {
-  const url = c.html_url ? `: ${c.html_url}` : '';
-  return `Check "${(c.name ?? String(c.id)).slice(0, 100)}" (not an Actions job, so no log; read it on GitHub)${url}`;
+  const slug = (c.app?.slug ?? '').replace(/[^a-z0-9-]/g, '').slice(0, 40) || 'unknown';
+  const url = c.html_url?.startsWith('https://github.com/') ? `: ${c.html_url}` : '';
+  return `A check by the app "${slug}" failed (not an Actions job, so no log; read it on GitHub)${url}`;
 }
 
 function askLabel(ask: CheckLogAsk): string {

@@ -23,7 +23,7 @@ import { RoutineScheduler, SCHEDULE_TICK_MS, type SchedulerHub } from './schedul
 import type { EditInput } from './sync';
 import { mergeRunObservation, usageRecordFor } from './usage-report';
 import { askAnswered } from './asks';
-import { buildEnded, buildStarted, expireParkedBuilds, expireStaleBuilds, reportCutOffBuilds } from './run/build';
+import { buildEnded, buildLive, buildStarted, expireParkedBuilds, expireStaleBuilds, reportCutOffBuilds } from './run/build';
 
 export const REMINDER_CHECK_MS = 60 * 60_000;
 /** Just over the Hub's 3 s floor per conversation, so network jitter never makes it drop one. */
@@ -68,6 +68,8 @@ export interface CrewRuntimeDeps {
   schedule?: { hub: SchedulerHub; machineId(): string | null; tellOwner(text: string): void };
   /** Tells the owner how a move card raised here was decided. */
   home?: HomeDeps;
+  /** Build folders: one removed as its build ends, and the rest swept against the builds still live. */
+  buildDirs?: { remove(hireId: string, buildId: string): void; sweep(live: (buildId: string) => boolean): void };
 }
 
 export interface CrewRuntime {
@@ -179,7 +181,7 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
       typingTimers.set(job.id, setInt(() => typing(job.id), TYPING_EVERY_MS));
     },
     onBuildEnded: (job, state, text) => {
-      buildEnded(deps.db, deps.hub, job, state, text, now());
+      if (buildEnded(deps.db, deps.hub, job, state, text, now())) guard('removing a build folder', () => deps.buildDirs?.remove(job.hireId, job.id));
     },
     onSettled: (jobId, outcome) => {
       stopTyping(jobId);
@@ -238,6 +240,7 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
     guard('reporting builds a restart cut off', () => reportCutOffBuilds(deps.db, deps.hub));
     guard('expiring undecided builds', () => expireStaleBuilds(deps.db, deps.hub, now()));
     guard('timing out parked builds', () => expireParkedBuilds(deps.db, deps.hub, now(), BUILD_DEADLINE_MS));
+    guard('sweeping build folders', () => deps.buildDirs?.sweep((id) => buildLive(deps.db, id)));
   };
 
   const listeners: [string, Parameters<EventEmitter['on']>[1]][] = [

@@ -46,6 +46,9 @@ const buildOf = (db: Database.Database, job: Pick<CrewJob, 'id' | 'kind'>): Buil
 
 const buildTainted = (db: Database.Database, build: BuildRow): boolean => isTainted(db, build.hire_id, `build:${build.id}`);
 
+export const buildLive = (db: Database.Database, buildId: string): boolean =>
+  !!db.prepare(`SELECT 1 FROM crew_build WHERE id = ? AND state IN ('queued', 'running')`).get(buildId);
+
 export function buildStarted(db: Database.Database, hub: BuildHub, job: CrewJob, now: number): boolean {
   const build = buildOf(db, job);
   if (!build || build.state !== 'queued') return false;

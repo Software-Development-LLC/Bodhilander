@@ -91,6 +91,7 @@ function setup(over: { prepare?: (job: CrewJob) => Promise<Prepared> } = {}) {
   const loggedIn: { a1: boolean | undefined } = { a1: undefined };
   const timers: { fn: () => void; ms: number; live: boolean }[] = [];
   let clock = Date.parse('2026-11-27T12:00:00Z');
+  const dirs = { removed: [] as string[], swept: [] as string[][], present: [] as string[] };
   const deps: Parameters<typeof startCrewRuntime>[0] = {
     db, hub, signIn, holds, accounts: () => accounts,
     prepare: over.prepare ?? (async (job) => ({ command: 'claude', args: [], cwd: '/', env: {}, input: job.text, accountId: 'a1', sessionId: null, token: null })),
@@ -103,6 +104,10 @@ function setup(over: { prepare?: (job: CrewJob) => Promise<Prepared> } = {}) {
       return c;
     },
     runEnded: (jobId) => void ended.push(jobId),
+    buildDirs: {
+      remove: (hireId, buildId) => void dirs.removed.push(`${hireId}/${buildId}`),
+      sweep: (live) => void dirs.swept.push(dirs.present.filter((id) => !live(id))),
+    },
     now: () => clock,
     setInterval: (fn, ms) => {
       const t = { fn, ms, live: true };
@@ -113,7 +118,7 @@ function setup(over: { prepare?: (job: CrewJob) => Promise<Prepared> } = {}) {
   };
   const rt = startCrewRuntime(deps);
   const job = (n: number) => raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text) VALUES (?, ?, 1, 'owner', ?, 'hi')`).run(uuid(n), HIRE, PERSON);
-  return { deps, raw, db, hub, rt, children, records, reminders, timers, signIn, holds, job, ended, loggedIn, advance: (ms: number) => (clock += ms) };
+  return { deps, raw, db, hub, rt, children, records, reminders, timers, signIn, holds, job, ended, loggedIn, dirs, advance: (ms: number) => (clock += ms) };
 }
 
 describe('crew runtime', () => {
@@ -492,6 +497,17 @@ describe('crew runtime', () => {
     expect(t.hub.audits.map(([e]) => e)).toContain('build.end');
     expect(t.hub.replies).toEqual([]);
     expect(t.hub.sends).toEqual([[uuid(2), expect.objectContaining({ inboundId: uuid(3), tainted: false })]]);
+    expect(t.dirs.removed).toEqual([`${HIRE}/${uuid(2)}`]);
+  });
+
+  test('the hourly sweep removes only the folders of builds no longer live', async () => {
+    const t = setup();
+    t.raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state) VALUES (?, ?, 'o/r', 1, ?, 'queued'), (?, ?, 'o/r', 2, ?, 'running'), (?, ?, 'o/r', 3, ?, 'done'), (?, ?, 'o/r', 4, ?, 'failed')`)
+      .run(uuid(20), HIRE, PERSON, uuid(21), HIRE, PERSON, uuid(22), HIRE, PERSON, uuid(23), HIRE, PERSON);
+    t.dirs.present.push(uuid(20), uuid(21), uuid(22), uuid(23), uuid(24));
+    t.timers.find((x) => x.ms === REMINDER_CHECK_MS)?.fn();
+    expect(t.dirs.swept.at(-1)).toEqual([uuid(22), uuid(23), uuid(24)]);
+    expect(t.dirs.removed).toEqual([]);
   });
 
   test('a build a restart cut off is reported at start, or at welcome once the owner is known', () => {

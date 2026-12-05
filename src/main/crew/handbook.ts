@@ -85,6 +85,8 @@ export interface HandbookInput {
   has?: (feature: HubFeature) => boolean;
   /** The hire's builds still waiting or running, and the latest ended ones. */
   builds?: BuildLine[];
+  /** False where start_build always refuses, such as Windows. */
+  canBuild?: boolean;
 }
 
 export interface BuildLine {
@@ -171,7 +173,7 @@ function toolLines(input: HandbookInput, writes: boolean): string[] {
   }
   if (has('needs-you')) lines.push('- `raise_needs_you`: something only your owner can do outside Crew, such as signing a form or calling a vendor. Never a command to run.');
   if (has('check-logs')) lines.push('- `read_check_log`: why a CI check failed, from the failing job\'s log. Use it before guessing at a red check.');
-  if (has('build') && writes) lines.push('- `start_build`: when the owner asks you to build, fix or implement an issue end to end. It runs on its own, opens a PR, and its report comes back here.');
+  if (has('build') && writes && input.canBuild !== false) lines.push('- `start_build`: when the owner asks you to build, fix or implement an issue end to end. It runs on its own, opens a PR, and its report comes back here.');
   if (has('deploy') && writes && input.deploys) {
     lines.push('- `request_deploy`: when the owner asks for a deploy. Name the workflow file and the branch; once the owner approves the card, the Hub dispatches it and tells this thread whether it started. A person may still approve the run on GitHub, so say it is waiting on them until it succeeds. You never start, re-run or cancel a workflow yourself.');
   }
@@ -301,7 +303,13 @@ function hireBuilds(db: Database.Database, hireId: string): BuildLine[] {
   });
 }
 
-export function handbookFor(db: Database.Database, hireId: string, catalog: Product[] | null, has?: (feature: HubFeature) => boolean): string {
+export function handbookFor(
+  db: Database.Database,
+  hireId: string,
+  catalog: Product[] | null,
+  has?: (feature: HubFeature) => boolean,
+  platform: NodeJS.Platform = process.platform,
+): string {
   const hire = hireOf(db, hireId);
   const roleId = typeof hire.roleId === 'string' ? hire.roleId : '';
   const role = roleId ? row(db, `SELECT data FROM crew_role_cache WHERE role_id = ?`, roleId) : null;
@@ -320,6 +328,7 @@ export function handbookFor(db: Database.Database, hireId: string, catalog: Prod
     team: teamOf(teamHires(db), hireId),
     has,
     builds: hireBuilds(db, hireId),
+    canBuild: platform !== 'win32',
   });
 }
 
@@ -331,10 +340,11 @@ function trimDashes(s: string): string {
   return s.slice(start, end);
 }
 
-/** The hire's name as a branch segment; the id when the name leaves nothing. */
+/** The hire's name as a branch segment, with a short id so two hires of one name never share it. */
 export function hireSlug(name: string, hireId: string): string {
   const slug = trimDashes(trimDashes(name.toLowerCase().replace(/[^a-z0-9]+/g, '-')).slice(0, 30));
-  return slug || hireId.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'hire';
+  const id = hireId.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'hire';
+  return slug ? `${slug}-${id}` : id;
 }
 
 /** Every branch the hire pushes starts with this. */

@@ -62,7 +62,7 @@ function outsideText(args: string[]): string[] {
   });
 }
 
-function hardShape(group: string, sub: string, rest: string[], role: RoleWrites): boolean {
+function hardShape(group: string, sub: string, rest: string[]): boolean {
   const hard = HARD[group];
   if (hard && (hard.length === 0 || hard.includes(sub))) return true;
   if (group === 'pr' && sub === 'review') return hasFlag(rest, ['--approve', '-a']);
@@ -98,7 +98,7 @@ function reviewRefusal(rest: string[]): string | null {
 
 /** Why a gh subcommand is refused before its repo is resolved, or null. */
 function cliRefusal(group: string, sub: string, rest: string[], role: RoleWrites): string | null {
-  if (hardShape(group, sub, rest, role)) return HARD_LINE;
+  if (hardShape(group, sub, rest)) return HARD_LINE;
   if (!WRITES[group]?.includes(sub)) return `gh ${group} ${sub} is not one of the GitHub writes a hire makes.`;
   if (role.level === 'issues' && group !== 'issue') return ISSUES_ONLY;
   if (outsideText(rest).some((a) => /:\/\/|github\.com/i.test(a))) return 'Name the issue or PR by number, not by URL.';

@@ -321,6 +321,24 @@ describe('decisions on grant, needs_you and build cards', () => {
     expect(job(t, uuid(202))?.text).toBe('The owner declined the build of acme/app#5.');
   });
 
+  test('a build card is decided from its build row even when the chat job that raised it was dropped', () => {
+    const t = setup();
+    t.raw.query(`UPDATE crew_job SET state = 'dropped' WHERE id = ?`).run(RUN.jobId);
+    const build = t.raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, why, requested_by) VALUES (?, ?, 'acme/app', ?, 'w', ?)`);
+    card(t, uuid(10), 'build', 'acme/app#4');
+    build.run(uuid(10), HIRE, 4, PERSON);
+    expect(t.broker.decide(t.decision(uuid(10), 'approved', uuid(201)))).toBe('job');
+    expect(job(t, uuid(10))).toMatchObject({ kind: 'build', state: 'queued' });
+    card(t, uuid(11), 'build', 'acme/app#5');
+    build.run(uuid(11), HIRE, 5, PERSON);
+    expect(t.broker.decide(t.decision(uuid(11), 'denied', uuid(202)))).toBe('job');
+    expect(t.raw.query(`SELECT state FROM crew_build WHERE id = ?`).get(uuid(11))).toEqual({ state: 'stopped' });
+    expect(job(t, uuid(202))?.text).toBe('The owner declined the build of acme/app#5.');
+    card(t, uuid(12), 'grant', 'acme/x');
+    expect(t.broker.decide(t.decision(uuid(12), 'approved', uuid(203)))).toBeNull();
+    expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_audit WHERE event = 'card-decision-fenced'`).get()).toEqual({ n: 1 });
+  });
+
   test('a decision on a build no longer waiting changes nothing and is audited', () => {
     const t = setup();
     t.raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, why, requested_by, state) VALUES (?, ?, 'acme/app', 4, 'w', ?, 'stopped')`).run(uuid(13), HIRE, PERSON);
