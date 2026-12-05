@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { FILE_FLAG, HARD_LINE, planWrite } from '../write-plan';
+import { DISPATCH_REF_REFUSED, FILE_FLAG, HARD_LINE, planWrite } from '../write-plan';
 import type { RepoScope } from '../argv';
 
 const ONE: RepoScope = { repos: ['acme/app'], open: false };
@@ -156,5 +156,31 @@ describe('role writes', () => {
     expect(roleWhy(['workflow', 'run', 'deploy.yml', '-R', 'acme/other'], { deploys: true })).toContain('not one of');
     expect(roleWhy(['workflow', 'run', 'deploy.yml', '-R', 'acme/app'], {})).toContain('not one of the GitHub writes');
     expect(roleWhy(['run', 'rerun', '42', '-R', 'acme/app'], { approvesPrs: true })).toContain('not one of the GitHub writes');
+  });
+
+  test('a workflow starts on development or production outright, on another branch only if it is the default, never on a crew branch', () => {
+    const d = { deploys: true };
+    const plan = (argv: string[]) => planWrite(argv, ONE, d);
+    for (const ref of ['development', 'production', 'refs/heads/production']) {
+      expect(plan(['workflow', 'run', 'deploy.yml', '--ref', ref])).toMatchObject({ kind: 'write' });
+      expect(plan(['workflow', 'run', 'deploy.yml', '--ref', ref])).not.toHaveProperty('defaultRef');
+      expect(plan(['api', '-X', 'POST', 'repos/acme/app/actions/workflows/deploy.yml/dispatches', '-f', `ref=${ref}`])).not.toHaveProperty('defaultRef');
+    }
+    expect(plan(['workflow', 'run', 'deploy.yml'])).not.toHaveProperty('defaultRef');
+    expect(plan(['workflow', 'run', 'deploy.yml', '-r', 'main'])).toMatchObject({ kind: 'write', defaultRef: 'main' });
+    expect(plan(['api', '-X', 'POST', 'repos/acme/app/actions/workflows/deploy.yml/dispatches', '-f', 'ref=main'])).toMatchObject({ kind: 'write', defaultRef: 'main' });
+    for (const ref of ['crew/ann/12-fix', 'refs/heads/crew/ann/x', 'refs/tags/v1', 'refs/pull/4/head']) {
+      expect(roleWhy(['workflow', 'run', 'deploy.yml', '--ref', ref], d)).toBe(DISPATCH_REF_REFUSED);
+      expect(roleWhy(['api', '-X', 'POST', 'repos/acme/app/actions/workflows/deploy.yml/dispatches', '-f', `ref=${ref}`], d)).toBe(DISPATCH_REF_REFUSED);
+    }
+    expect(roleWhy(['api', '-X', 'POST', 'repos/acme/app/actions/workflows/deploy.yml/dispatches'], d)).toContain('names one ref');
+    expect(roleWhy(['workflow', 'run', 'deploy.yml', '--ref', 'development', '--ref', 'production'], d)).toBe('Name one --ref.');
+    expect(plan(['run', 'rerun', '42'])).not.toHaveProperty('defaultRef');
+  });
+
+  test('runs, run logs and artifacts are never deleted, whatever the role', () => {
+    const all = { approvesPrs: true, deploys: true };
+    for (const tail of ['actions/runs/42', 'actions/runs/42/logs', 'actions/artifacts/7', 'actions/runs/42?x=1']) expect(roleWhy(['api', '-X', 'DELETE', `repos/acme/app/${tail}`], all)).toBe(HARD_LINE);
+    expect(roleWhy(['run', 'delete', '42'], all)).toBe(HARD_LINE);
   });
 });

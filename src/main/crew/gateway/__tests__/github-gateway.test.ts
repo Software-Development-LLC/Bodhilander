@@ -401,6 +401,20 @@ describe('GithubGateway', () => {
       expect(ok.code).toBe(0);
     });
 
+    test("a workflow on another branch starts only if that branch is the repo's default", async () => {
+      const t = setup('token', ['acme/app']);
+      t.meta.set('repos/acme/app', { code: 0, stdout: 'main\n', stderr: '' });
+      const deployer = writer(t, { roleWrites: { deploys: true } });
+      const ok = await t.gw.handle(deployer, { token: T, args: ['workflow', 'run', 'deploy.yml', '--ref', 'main', '-R', 'acme/app'] });
+      expect(ok.code).toBe(0);
+      expect(t.ran.at(-1)?.[0].slice(0, 2)).toEqual(['workflow', 'run']);
+      const before = t.ran.length;
+      const refused = await t.gw.handle(deployer, { token: T, args: ['workflow', 'run', 'deploy.yml', '--ref', 'feature-x', '-R', 'acme/app'] });
+      expect(refused.stderr).toContain("the repo's default branch, development or production");
+      expect(t.ran.slice(before).map(([a]) => a[0])).toEqual(['api']);
+      expect(t.shipped.filter(([e]) => e === 'gh.write-refused').at(-1)?.[1]).toMatchObject({ command: 'workflow run', repo: 'acme/app' });
+    });
+
     test('a logs token is asked for with logs set, and kept apart from read tokens', async () => {
       const t = setup('token', ['acme/app']);
       expect(await t.gw.logsToken(t.run(), 'acme/app')).toBe('tok-1');

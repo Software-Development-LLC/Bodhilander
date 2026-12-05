@@ -18,7 +18,7 @@ import { clonesTainted, isTainted, markTainted, wrapUntrusted } from '../taint';
 import { argumentRepo, CREW_ORG, defaultRepo, endpointRepo, flagName, flagValues, inScope, positionals, REPO_FLAGS, scopeOf, targetsOf, type RepoScope } from './argv';
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
 import { authorCheck, listHasNoBot, restHasNoBot } from './read-authors';
-import { planWrite, type RoleWrites } from './write-plan';
+import { DISPATCH_REF_REFUSED, planWrite, type RoleWrites } from './write-plan';
 
 export const TOKEN_REUSE_MS = 5 * 60_000;
 export const VISIBILITY_REUSE_MS = 60_000;
@@ -454,6 +454,13 @@ export class GithubGateway {
     if (typeof token !== 'string') {
       this.audit(run, 'gh.write-refused', { ...detail, reason: token.why === TAINTED_WRITE_MESSAGE ? 'tainted' : 'no write grant' });
       return refusedResult(token.why);
+    }
+    if (plan.defaultRef !== undefined) {
+      const repo = await this.runGh(['api', `repos/${plan.repo}`, '--jq', '.default_branch'], token);
+      if (repo.code !== 0 || repo.stdout.trim() !== plan.defaultRef) {
+        this.audit(run, 'gh.write-refused', { ...detail, reason: 'dispatch ref' });
+        return refusedResult(DISPATCH_REF_REFUSED);
+      }
     }
     const result = await this.runGh(plan.args, token);
     this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });
