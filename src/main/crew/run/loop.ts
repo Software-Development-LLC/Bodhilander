@@ -152,6 +152,19 @@ export function threadKeyFor(job: Pick<CrewJob, 'kind' | 'scope' | 'fromHireId'>
   return `${slotKind(job)}:${job.scope}`;
 }
 
+function buildEndState(run: Pick<Active, 'interrupted' | 'timedOut'>, ok: boolean): BuildEnd {
+  if (ok && !run.interrupted) return 'done';
+  if (run.timedOut) return 'timed_out';
+  return run.interrupted ? 'stopped' : 'failed';
+}
+
+function buildOutcome(run: Pick<Active, 'interrupted' | 'limitedUntil'>, state: BuildEnd, signedOut: boolean): RunOutcome {
+  if (state === 'done') return 'done';
+  if (run.interrupted) return 'interrupted';
+  if (signedOut) return 'signed-out';
+  return run.limitedUntil === null ? 'died' : 'rate-limited';
+}
+
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 export class RunLoop {
@@ -440,10 +453,7 @@ export class RunLoop {
       return this.finishAs(run, 'parked', { park: true });
     }
     const ok = !!result && result.is_error !== true && !!prepared;
-    let state: BuildEnd = 'failed';
-    if (ok && !run.interrupted) state = 'done';
-    else if (run.timedOut) state = 'timed_out';
-    else if (run.interrupted) state = 'stopped';
+    const state = buildEndState(run, ok);
     if (prepared && run.limitedUntil !== null) this.deps.onRateLimited?.(prepared.accountId, run.limitedUntil);
     const signedOut = !!prepared && !ok && !run.interrupted && this.signedOut(run, result, text);
     let usage: RunUsage | null = null;
@@ -452,12 +462,7 @@ export class RunLoop {
       const sessionId = ok ? this.keepSession(run, result) : prepared.sessionId;
       this.deps.db.prepare(`UPDATE crew_run SET session_id = ?, reply_text = ?, usage = ? WHERE id = ?`).run(sessionId, text, JSON.stringify(usage), run.runId);
     }
-    let outcome: RunOutcome = 'died';
-    if (state === 'done') outcome = 'done';
-    else if (run.interrupted) outcome = 'interrupted';
-    else if (signedOut) outcome = 'signed-out';
-    else if (run.limitedUntil !== null) outcome = 'rate-limited';
-    this.finishAs(run, outcome, {});
+    this.finishAs(run, buildOutcome(run, state, signedOut), {});
     if (signedOut && prepared) this.deps.onSignedOut(run.job.hireId, prepared.accountId);
     if (usage) this.reportFinished(run, usage);
     try {

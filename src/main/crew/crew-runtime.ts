@@ -17,13 +17,13 @@ import { hireBody, isMoveRaisedHere, moveDecided, type HomeDeps } from './home';
 import type { CardDecisionFrame, CardRaiseFrame, EditResultFrame, SendFrame, Unstamped } from './protocol';
 import { deliverReply, isRoutineJob } from './routine-reply';
 import { HOLD_STATES } from './protocol';
-import { ERROR_REPLY, RunLoop, spawnRun, type CrewJob, type Prepared, type RunChild, type PreparedRun, type RunFilter } from './run/loop';
+import { BUILD_DEADLINE_MS, ERROR_REPLY, RunLoop, spawnRun, type CrewJob, type Prepared, type RunChild, type PreparedRun, type RunFilter } from './run/loop';
 import { RunSlots } from './run/slots';
 import { RoutineScheduler, SCHEDULE_TICK_MS, type SchedulerHub } from './schedule/scheduler';
 import type { EditInput } from './sync';
 import { mergeRunObservation, usageRecordFor } from './usage-report';
 import { askAnswered } from './asks';
-import { buildEnded, buildStarted, expireStaleBuilds, reportCutOffBuilds } from './run/build';
+import { buildEnded, buildStarted, expireParkedBuilds, expireStaleBuilds, reportCutOffBuilds } from './run/build';
 
 export const REMINDER_CHECK_MS = 60 * 60_000;
 /** Just over the Hub's 3 s floor per conversation, so network jitter never makes it drop one. */
@@ -237,6 +237,7 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
   const sweepBuilds = () => {
     guard('reporting builds a restart cut off', () => reportCutOffBuilds(deps.db, deps.hub));
     guard('expiring undecided builds', () => expireStaleBuilds(deps.db, deps.hub, now()));
+    guard('timing out parked builds', () => expireParkedBuilds(deps.db, deps.hub, now(), BUILD_DEADLINE_MS));
   };
 
   const listeners: [string, Parameters<EventEmitter['on']>[1]][] = [

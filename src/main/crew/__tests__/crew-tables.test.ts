@@ -189,6 +189,25 @@ describe('crew tables', () => {
     expect(raw.query(`SELECT state FROM crew_job WHERE id = 'j1'`).get()).toEqual({ state: 'dead' });
   });
 
+  test('a build parked on a card at restart has failed, and neither its job nor its card can resume it', () => {
+    const { raw, db } = crewDb();
+    raw.exec(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, state) VALUES ('j1', 'h', 'build', 1, 'owner', 'p', 'parked')`);
+    raw.exec(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state, job_id) VALUES ('j1', 'h', 'o/r', 7, 'p', 'running', 'j1')`);
+    raw.exec(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, state) VALUES ('j2', 'h', 'message', 1, 'owner', 'p', 'parked')`);
+    for (const [raise, job, state] of [['r1', 'j1', 'parked'], ['r2', 'j1', 'waiting'], ['r3', 'j2', 'parked'], ['r4', 'j1', 'decided']]) {
+      raw.query(`INSERT INTO crew_card (raise_id, job_id, hire_id, thread_key, scope, requested_by, kind, tool, state) VALUES (?, ?, 'h', 't', 'owner', 'p', 'permission', 'Bash', ?)`).run(raise, job, state);
+    }
+    initializeCrewTables(db);
+    expect(raw.query(`SELECT state, report_owed FROM crew_build WHERE id = 'j1'`).get()).toEqual({ state: 'failed', report_owed: 1 });
+    expect(raw.query(`SELECT id, state FROM crew_job ORDER BY id`).all()).toEqual([{ id: 'j1', state: 'dead' }, { id: 'j2', state: 'parked' }]);
+    expect(raw.query(`SELECT raise_id, state FROM crew_card ORDER BY raise_id`).all()).toEqual([
+      { raise_id: 'r1', state: 'closed' },
+      { raise_id: 'r2', state: 'closed' },
+      { raise_id: 'r3', state: 'parked' },
+      { raise_id: 'r4', state: 'decided' },
+    ]);
+  });
+
   test('an existing crew_build gains report_owed', () => {
     const raw = new Database(':memory:');
     raw.exec(`CREATE TABLE claude_accounts (id TEXT PRIMARY KEY, label TEXT NOT NULL, config_dir TEXT NOT NULL UNIQUE, email TEXT)`);

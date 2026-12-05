@@ -120,6 +120,31 @@ export function expireStaleBuilds(db: Database.Database, hub: BuildHub, now: num
   return expired;
 }
 
+export const PARKED_TOO_LONG_TEXT = 'The build waited on an approval past its time limit, so it was stopped.';
+
+/** A build parked on a card has no run, so no run deadline: past `deadlineMs` from its start it is timed out here. */
+export function expireParkedBuilds(db: Database.Database, hub: BuildHub, now: number, deadlineMs: number): number {
+  const stale = db
+    .prepare(
+      `SELECT b.id, b.hire_id, b.repo, b.issue, b.parent_inbound, b.state FROM crew_build b JOIN crew_job j ON j.id = b.job_id
+       WHERE b.state = 'running' AND j.state = 'parked' AND b.started_at <= ?`,
+    )
+    .all(now - deadlineMs) as BuildRow[];
+  let expired = 0;
+  for (const build of stale) {
+    const ended = db.transaction(() => {
+      if (db.prepare(`UPDATE crew_build SET state = 'timed_out', ended_at = ? WHERE id = ? AND state = 'running'`).run(now, build.id).changes === 0) return false;
+      db.prepare(`UPDATE crew_job SET state = 'dead', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND state = 'parked'`).run(build.id);
+      db.prepare(`UPDATE crew_card SET state = 'closed' WHERE job_id = ? AND state IN ('waiting', 'parked')`).run(build.id);
+      return true;
+    })();
+    if (!ended) continue;
+    expired += 1;
+    reportEnd(db, hub, build, 'timed_out', [], PARKED_TOO_LONG_TEXT, build.id);
+  }
+  return expired;
+}
+
 /** A build a restart cut off was marked failed before the Hub was reachable; its audit and report go once the owner is known. */
 export function reportCutOffBuilds(db: Database.Database, hub: BuildHub): number {
   const owed = db.prepare(`SELECT id, hire_id, repo, issue, parent_inbound, state FROM crew_build WHERE report_owed = 1`).all() as BuildRow[];

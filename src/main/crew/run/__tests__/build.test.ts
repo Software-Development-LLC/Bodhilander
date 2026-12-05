@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from 'bun:test';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 
-const { BUILD_CARD_MAX_AGE_MS, EXPIRED_TEXT, RESTARTED_TEXT, buildEnded, buildReport, buildStarted, expireStaleBuilds, prUrlsIn, reportCutOffBuilds } = await import('../build');
+const { BUILD_CARD_MAX_AGE_MS, EXPIRED_TEXT, RESTARTED_TEXT, buildEnded, buildReport, buildStarted, expireParkedBuilds, expireStaleBuilds, PARKED_TOO_LONG_TEXT, prUrlsIn, reportCutOffBuilds } = await import('../build');
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { markTainted } from '../../taint';
 import type { CrewJob } from '../loop';
@@ -111,6 +111,33 @@ describe('builds that never reach the end of a run', () => {
     expect(s.audits).toEqual([{ event: 'build.end', detail: { build: uuid(20), repo: ORG_REPO, issue: 30, prs: [], state: 'stopped', tainted: false } }]);
     expect(s.sends).toEqual([{ jobId: uuid(1), send: expect.objectContaining({ inboundId: uuid(4), text: buildReport(ORG_REPO, 30, 'stopped', [], EXPIRED_TEXT) }) }]);
     expect(expireStaleBuilds(s.db, s.hub, NOW)).toBe(0);
+  });
+
+  test('a build parked on a card past its deadline times out, is reported, and its card can no longer resume it', () => {
+    const s = setup();
+    const DEADLINE = 1000;
+    s.raw.query(`UPDATE crew_build SET state = 'running', started_at = ?`).run(NOW - DEADLINE);
+    s.raw.query(`UPDATE crew_job SET state = 'parked'`).run();
+    s.raw.query(`INSERT INTO crew_card (raise_id, job_id, hire_id, thread_key, scope, requested_by, kind, tool, state) VALUES (?, ?, ?, 't', 'owner', ?, 'permission', 'Bash', 'parked')`).run(uuid(50), BUILD, HIRE, PERSON);
+    expect(expireParkedBuilds(s.db, s.hub, NOW - 1, DEADLINE)).toBe(0);
+    expect(expireParkedBuilds(s.db, s.hub, NOW, DEADLINE)).toBe(1);
+    expect(s.row()).toMatchObject({ state: 'timed_out', ended_at: NOW });
+    expect(s.raw.query(`SELECT state FROM crew_job WHERE id = ?`).get(BUILD)).toEqual({ state: 'dead' });
+    expect(s.raw.query(`SELECT state FROM crew_card WHERE raise_id = ?`).get(uuid(50))).toEqual({ state: 'closed' });
+    expect(s.audits).toEqual([{ event: 'build.end', detail: { build: BUILD, repo: ORG_REPO, issue: 12, prs: [], state: 'timed_out', tainted: false } }]);
+    expect(s.sends).toEqual([{ jobId: BUILD, send: expect.objectContaining({ inboundId: uuid(3), text: buildReport(ORG_REPO, 12, 'timed_out', [], PARKED_TOO_LONG_TEXT) }) }]);
+    expect(expireParkedBuilds(s.db, s.hub, NOW, DEADLINE)).toBe(0);
+  });
+
+  test('a running build that is not parked, or a parked one inside its deadline, is left alone', () => {
+    const s = setup();
+    s.raw.query(`UPDATE crew_build SET state = 'running', started_at = ?`).run(NOW - 5000);
+    s.raw.query(`UPDATE crew_job SET state = 'running'`).run();
+    expect(expireParkedBuilds(s.db, s.hub, NOW, 1000)).toBe(0);
+    s.raw.query(`UPDATE crew_job SET state = 'parked'`).run();
+    expect(expireParkedBuilds(s.db, s.hub, NOW, 6000)).toBe(0);
+    expect(s.row().state).toBe('running');
+    expect(s.sends).toEqual([]);
   });
 
   test('an approved build waiting for its slot is not expired', () => {

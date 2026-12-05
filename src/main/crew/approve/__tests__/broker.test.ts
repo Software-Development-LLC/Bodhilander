@@ -236,6 +236,7 @@ describe('a build parked on a permission card', () => {
     for (const exited of [true, false]) {
       const t = setup();
       t.raw.query(`UPDATE crew_job SET kind = 'build' WHERE id = ?`).run(RUN.jobId);
+      t.raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, why, requested_by, job_id, state) VALUES (?, ?, 'acme/app', 3, 'w', ?, ?, 'running')`).run(RUN.jobId, HIRE, PERSON, RUN.jobId);
       const answer = t.broker.ask({ ...RUN, threadKey: `build:${RUN.jobId}` }, ASK);
       t.timers[0]();
       await answer;
@@ -247,6 +248,22 @@ describe('a build parked on a permission card', () => {
       expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_job`).get()).toEqual({ n: 1 });
       expect(t.raw.query(`SELECT state, decision FROM crew_card WHERE raise_id = ?`).get(uuid(101))).toEqual({ state: 'decided', decision: 'approved' });
       expect(t.broker.decide(t.decision(uuid(101), 'denied', uuid(202)))).toBeNull();
+    }
+  });
+
+  test('a decision for a build that has already ended is audited and never resumes it', async () => {
+    for (const ended of ['failed', 'stopped', 'timed_out', 'done', 'queued']) {
+      const t = setup();
+      t.raw.query(`UPDATE crew_job SET kind = 'build' WHERE id = ?`).run(RUN.jobId);
+      t.raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, why, requested_by, job_id, state) VALUES (?, ?, 'acme/app', 3, 'w', ?, ?, ?)`).run(RUN.jobId, HIRE, PERSON, RUN.jobId, ended);
+      const answer = t.broker.ask({ ...RUN, threadKey: `build:${RUN.jobId}` }, ASK);
+      t.timers[0]();
+      await answer;
+      t.raw.query(`UPDATE crew_job SET state = 'parked' WHERE id = ?`).run(RUN.jobId);
+      expect(t.broker.decide(t.decision(uuid(101), 'approved'))).toBeNull();
+      expect(t.raw.query(`SELECT state, text FROM crew_job WHERE id = ?`).get(RUN.jobId)).not.toMatchObject({ state: 'queued' });
+      expect(t.raw.query(`SELECT state FROM crew_card WHERE raise_id = ?`).get(uuid(101))).toEqual({ state: 'closed' });
+      expect(t.raw.query(`SELECT detail FROM crew_audit WHERE event = 'build-decision-ignored'`).all()).toEqual([{ detail: JSON.stringify({ raiseId: uuid(101), decision: 'approved' }) }]);
     }
   });
 });

@@ -229,8 +229,14 @@ export class ApproveBroker {
   }
 
   /** A parked build resumes as itself, in a build slot on its own thread, with the decision as its next turn. */
-  private resumeBuild(card: CardRow, frame: CardDecisionFrame): 'job' {
+  private resumeBuild(card: CardRow, frame: CardDecisionFrame): 'job' | null {
     const db = this.deps.db;
+    const running = db.prepare(`SELECT 1 FROM crew_build WHERE id = ? AND state = 'running'`).get(card.job_id);
+    if (!running) {
+      db.prepare(`UPDATE crew_card SET state = 'closed', decision = ? WHERE raise_id = ?`).run(frame.decision, card.raise_id);
+      writeAudit(db, card.hire_id, 'build-decision-ignored', { raiseId: card.raise_id, decision: frame.decision });
+      return null;
+    }
     db.transaction(() => {
       db.prepare(`UPDATE crew_card SET state = 'decided', decision = ? WHERE raise_id = ?`).run(frame.decision, card.raise_id);
       db.prepare(`UPDATE crew_job SET state = 'queued', text = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND state IN ('parked', 'running')`).run(
