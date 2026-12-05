@@ -3,7 +3,8 @@ import { describe, expect, mock, test } from 'bun:test';
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 
 const { crewTools } = await import('../server');
-const { MAX_HIRE_ROUTINES, ROUTINES_TOOL } = await import('../routines');
+const { MAX_HIRE_ROUTINES, OWNER_ONLY, ROUTINES_TOOL, TAINTED, tooOften } = await import('../routines');
+const { markTainted } = await import('../../taint');
 const { editRoutine } = await import('../../routines');
 import type { EditInput } from '../../sync';
 import type { RoutineEditOutcome } from '../../routines';
@@ -17,6 +18,8 @@ const MADE = uuid(900);
 interface Opts {
   scope?: 'owner' | 'circle';
   requestedBy?: string;
+  kind?: 'message' | 'routine' | 'card';
+  tainted?: boolean;
   owner?: string | null;
   online?: boolean;
   answer?: RoutineEditOutcome;
@@ -25,7 +28,8 @@ interface Opts {
 function setup(o: Opts = {}) {
   const { raw, db } = crewDb();
   const owner = o.owner === undefined ? PERSON : o.owner;
-  raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text) VALUES (?, ?, 1, ?, ?, 'hi')`).run(uuid(1), HIRE, o.scope ?? 'owner', o.requestedBy ?? PERSON);
+  raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, ?, 1, ?, ?, 'hi')`).run(uuid(1), HIRE, o.kind ?? 'message', o.scope ?? 'owner', o.requestedBy ?? PERSON);
+  if (o.tainted) markTainted(db, HIRE, 'chat:x', 'web_fetch');
   raw.query(`INSERT INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(HIRE, JSON.stringify({ ownerTimezone: TZ, ...(owner ? { ownerId: owner } : {}) }));
   const edits: Omit<EditInput, 'id'>[] = [];
   const tools = crewTools(
@@ -40,7 +44,7 @@ function setup(o: Opts = {}) {
           {
             online: () => o.online ?? true,
             routineHire: (id) => (raw.query(`SELECT hire_id FROM crew_routine_cache WHERE routine_id = ?`).get(id) as { hire_id: string } | null)?.hire_id ?? null,
-            edit: async (input) => (edits.push(input), o.answer ?? { ok: true, objectId: MADE }),
+            edit: async (input) => (edits.push(input), o.answer ?? { ok: true, objectId: uuid(899 + edits.length) }),
           },
           req,
         ),
@@ -81,15 +85,24 @@ describe('the routines tool', () => {
     expect(t.edits[0].fields).toMatchObject({ timezone: 'Europe/London' });
   });
 
-  test('add and stop are refused, with the reason, in a run the owner did not ask for; list is not', async () => {
-    for (const o of [{ scope: 'circle' as const }, { requestedBy: OTHER_PERSON }, { owner: null }]) {
+  test('add and stop are refused, with the reason, in a run that is not a conversation the owner started; list is not', async () => {
+    const cases: [Opts, string][] = [
+      [{ scope: 'circle' }, OWNER_ONLY],
+      [{ requestedBy: OTHER_PERSON }, OWNER_ONLY],
+      [{ owner: null }, OWNER_ONLY],
+      [{ kind: 'routine' }, OWNER_ONLY],
+      [{ kind: 'card' }, OWNER_ONLY],
+      [{ tainted: true }, TAINTED],
+    ];
+    for (const [o, why] of cases) {
       const t = setup(o);
       t.cache(uuid(800), { cron: '0 8 * * *', timezone: TZ, prompt: 'Morning.' });
       const add = await t.call({ action: 'add', cron: '0 7 * * 1-5', task: 'Triage.' });
       const stop = await t.call({ action: 'stop', id: uuid(800) });
-      for (const r of [add, stop]) expect(r).toEqual({ text: expect.stringContaining('Only a conversation your owner started'), error: true });
+      for (const r of [add, stop]) expect(r).toEqual({ text: why, error: true });
       expect(t.edits).toEqual([]);
-      expect(t.audits('routine-scope-refused')).toBe(2);
+      expect(t.audits('routine-change-refused')).toBe(2);
+      expect(t.audits('routine-added')).toBe(0);
       expect((await t.call({ action: 'list' })).text).toContain(uuid(800));
     }
   });
@@ -112,6 +125,25 @@ describe('the routines tool', () => {
     t.cache(uuid(899), { cron: '0 8 * * *', timezone: TZ, prompt: 'Job 9' });
     expect(await t.call({ action: 'add', cron: '0 7 * * *', task: 'Eleventh.' })).toEqual({ text: `You already have ${MAX_HIRE_ROUTINES} routines. Stop one first.`, error: true });
     expect(t.edits).toHaveLength(1);
+  });
+
+  test('routines added in this run count against the cap before the Hub syncs them back, and stopped ones stop counting', async () => {
+    const t = setup();
+    for (let i = 0; i < MAX_HIRE_ROUTINES - 2; i++) t.cache(uuid(800 + i), { cron: '0 8 * * *', timezone: TZ, prompt: `Job ${i}` });
+    const add = async (task: string) => t.call({ action: 'add', cron: '0 7 * * *', task });
+    expect((await add('Ninth.')).error).toBe(false);
+    expect((await add('Tenth.')).error).toBe(false);
+    expect((await add('Eleventh.')).text).toContain('Stop one first');
+    expect((await t.call({ action: 'stop', id: uuid(800) })).error).toBe(false);
+    expect((await add('Eleventh.')).error).toBe(false);
+    expect(t.edits.filter((e) => e.op === 'create')).toHaveLength(3);
+  });
+
+  test('the hourly limit holds across a daylight-saving change', () => {
+    const before = new Date('2026-10-30T12:00:00Z');
+    expect(tooOften('30 1 * * *', TZ, before)).toBe(false);
+    expect(tooOften('0 1,2 * * *', TZ, before)).toBe(false);
+    expect(tooOften('0,59 1 * * *', TZ, before)).toBe(true);
   });
 
   test('a bad cron, zone or task is refused with what is wrong, and nothing is sent', async () => {

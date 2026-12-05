@@ -46,6 +46,9 @@ export interface RoutineToolJob {
   scope: string;
 }
 
+export const OWNER_ONLY = 'Only a conversation your owner started can add or stop a routine. Your owner can ask you for it directly.';
+export const TAINTED = 'This conversation read untrusted content, so it cannot add or stop a routine. Your owner can ask for it again in a new conversation.';
+
 interface Routine {
   id: string;
   task: string;
@@ -105,45 +108,75 @@ const shortTask = (task: string): string => {
   return line.length > LISTED_TASK_CHARS ? `${line.slice(0, LISTED_TASK_CHARS)}…` : line;
 };
 
-export async function routinesTool(deps: RoutineToolDeps, job: RoutineToolJob, args: Record<string, unknown>): Promise<McpCallResult> {
-  const { db } = deps;
-  const now = new Date(deps.now?.() ?? Date.now());
-  const action = args.action;
-  if (action !== 'add' && action !== 'list' && action !== 'stop') return textResult('action must be add, list or stop.', true);
+function listLine(r: Routine): string {
+  const next = r.next ? `, next ${runLabel(r.next, r.tz)}` : '';
+  return `- ${r.id}: "${shortTask(r.task)}" — ${r.cron} (${r.tz})${next}`;
+}
 
-  if (action === 'list') {
-    const lines = hireRoutines(db, job.hireId, now).map((r) => `- ${r.id}: "${shortTask(r.task)}" — ${r.cron} (${r.tz})${r.next ? `, next ${runLabel(r.next, r.tz)}` : ''}`);
-    return textResult(lines.length ? lines.join('\n') : 'You have no routines.');
-  }
-
-  const requestedBy = (db.prepare(`SELECT requested_by FROM crew_job WHERE id = ?`).get(job.id) as { requested_by: string } | undefined)?.requested_by;
+/** Why this run may not add or stop a routine, or null when it may. */
+function changeRefusal(db: Database.Database, job: RoutineToolJob, tainted: boolean): string | null {
+  const row = db.prepare(`SELECT kind, requested_by FROM crew_job WHERE id = ?`).get(job.id) as { kind: string; requested_by: string } | undefined;
   const owner = ownerPersonId(db, job.hireId);
-  if (job.scope !== 'owner' || !owner || requestedBy !== owner) {
-    writeAudit(db, job.hireId, 'routine-scope-refused', { jobId: job.id, action });
-    return textResult('Only a conversation your owner started can add or stop a routine. Your owner can ask you for it directly.', true);
-  }
-  if (!deps.editRoutine) return textResult('Routines cannot be changed from this run.', true);
+  if (job.scope !== 'owner' || row?.kind !== 'message' || !owner || row.requested_by !== owner) return OWNER_ONLY;
+  return tainted ? TAINTED : null;
+}
 
-  if (action === 'stop') {
+/**
+ * The tool for one run. Routines it adds or stops count against the cap at
+ * once, before the Hub's sync brings the change into the cache.
+ */
+export function routinesTool(deps: RoutineToolDeps, job: RoutineToolJob, tainted: () => boolean): (args: Record<string, unknown>) => Promise<McpCallResult> {
+  const { db } = deps;
+  const added = new Set<string>();
+  const stopped = new Set<string>();
+  const clock = () => new Date(deps.now?.() ?? Date.now());
+  const mine = () => hireRoutines(db, job.hireId, clock());
+
+  const list = () => {
+    const lines = mine().map(listLine);
+    return textResult(lines.length ? lines.join('\n') : 'You have no routines.');
+  };
+
+  const stop = async (edit: NonNullable<RoutineToolDeps['editRoutine']>, args: Record<string, unknown>) => {
     const id = typeof args.id === 'string' ? args.id.trim() : '';
-    const routine = hireRoutines(db, job.hireId, now).find((r) => r.id === id);
+    const routine = mine().find((r) => r.id === id);
     if (!routine) return textResult('No routine of yours has that id. List them first.', true);
-    const result = await deps.editRoutine({ op: 'delete', hireId: job.hireId, routineId: id });
+    const result = await edit({ op: 'delete', hireId: job.hireId, routineId: id });
     if (!result.ok) return textResult(result.error, true);
+    stopped.add(id);
     writeAudit(db, job.hireId, 'routine-stopped', { jobId: job.id, routineId: id });
     return textResult(`Stopped "${shortTask(routine.task)}".`);
-  }
+  };
 
-  if (hireRoutines(db, job.hireId, now).length >= MAX_HIRE_ROUTINES) return textResult(`You already have ${MAX_HIRE_ROUTINES} routines. Stop one first.`, true);
-  const tz = (typeof args.tz === 'string' && args.tz.trim()) || hireTimeZone(cachedHire(db, job.hireId)) || 'UTC';
-  const fields = routineFields({ cron: args.cron, timezone: tz, prompt: typeof args.task === 'string' ? args.task.trim() : '' });
-  if (typeof fields === 'string') return textResult(fields.replace('The prompt', 'The task'), true);
-  if (tooOften(fields.cron, fields.timezone, now)) return textResult('A routine runs at most once an hour.', true);
-  const result = await deps.editRoutine({ op: 'create', hireId: job.hireId, input: fields });
-  if (!result.ok) return textResult(result.error, true);
-  writeAudit(db, job.hireId, 'routine-added', { jobId: job.id, routineId: result.routineId ?? null, cron: fields.cron, timezone: fields.timezone });
-  const next = nextRun(fields.cron, fields.timezone, now);
-  const when = next ? ` Next run ${runLabel(next, fields.timezone)} (${fields.timezone}).` : '';
-  const named = result.routineId ? ` ${result.routineId}` : '';
-  return textResult(`Routine${named} added: "${shortTask(fields.prompt)}".${when} Each run's reply goes to your owner's chat, and it shows in Bodhilander's Routines panel.`);
+  const add = async (edit: NonNullable<RoutineToolDeps['editRoutine']>, args: Record<string, unknown>) => {
+    const now = clock();
+    const held = new Set([...mine().map((r) => r.id), ...added]);
+    for (const id of stopped) held.delete(id);
+    if (held.size >= MAX_HIRE_ROUTINES) return textResult(`You already have ${MAX_HIRE_ROUTINES} routines. Stop one first.`, true);
+    const tz = (typeof args.tz === 'string' && args.tz.trim()) || hireTimeZone(cachedHire(db, job.hireId)) || 'UTC';
+    const fields = routineFields({ cron: args.cron, timezone: tz, prompt: typeof args.task === 'string' ? args.task.trim() : '' }, 'task');
+    if (typeof fields === 'string') return textResult(fields, true);
+    if (tooOften(fields.cron, fields.timezone, now)) return textResult('A routine runs at most once an hour.', true);
+    const result = await edit({ op: 'create', hireId: job.hireId, input: fields });
+    if (!result.ok) return textResult(result.error, true);
+    added.add(result.routineId ?? `unnamed:${added.size}`);
+    writeAudit(db, job.hireId, 'routine-added', { jobId: job.id, routineId: result.routineId ?? null, cron: fields.cron, timezone: fields.timezone });
+    const next = nextRun(fields.cron, fields.timezone, now);
+    const when = next ? ` Next run ${runLabel(next, fields.timezone)} (${fields.timezone}).` : '';
+    const named = result.routineId ? ` ${result.routineId}` : '';
+    return textResult(`Routine${named} added: "${shortTask(fields.prompt)}".${when} Each run's reply goes to your owner's chat, and it shows in Bodhilander's Routines panel.`);
+  };
+
+  return async (args) => {
+    const action = args.action;
+    if (action === 'list') return list();
+    if (action !== 'add' && action !== 'stop') return textResult('action must be add, list or stop.', true);
+    const refusal = changeRefusal(db, job, tainted());
+    if (refusal) {
+      writeAudit(db, job.hireId, 'routine-change-refused', { jobId: job.id, action, tainted: refusal === TAINTED });
+      return textResult(refusal, true);
+    }
+    if (!deps.editRoutine) return textResult('Routines cannot be changed from this run.', true);
+    return action === 'stop' ? stop(deps.editRoutine, args) : add(deps.editRoutine, args);
+  };
 }

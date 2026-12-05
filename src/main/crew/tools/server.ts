@@ -120,6 +120,7 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
   const newId = deps.newId ?? randomUUID;
   const sharedAtStart = snapshotShared(deps.db, job.hireId);
   const tainted = () => isTainted(deps.db, job.hireId, threadKey);
+  const routines = routinesTool(deps, job, tainted);
   /** The stamp is added later; the largest epoch stands in for it, so a frame that fits here still fits then. */
   const fitsFrame = (type: string, body: object): boolean =>
     Buffer.byteLength(JSON.stringify({ type, ...body, hireId: job.hireId, epoch: Number.MAX_SAFE_INTEGER }), 'utf8') <= MAX_FRAME_BYTES;
@@ -275,7 +276,7 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
       if (name === 'note_read') return noteRead(args);
       if (name === 'note_write') return noteWrite(args);
       if (name === 'skill_propose') return skillPropose(args);
-      if (name === 'routines') return routinesTool(deps, job, args);
+      if (name === 'routines') return routines(args);
       return textResult(BUILD_MESSAGE, true);
     },
   };

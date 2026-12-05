@@ -25,7 +25,7 @@ export interface RoutineEditDeps {
 export type RoutineRequest = { op: 'create'; hireId: string; input: unknown } | { op: 'update'; hireId: string; routineId: string; input: unknown } | { op: 'delete'; hireId: string; routineId: string };
 
 /** The fields as the Hub takes them, or what is wrong with them. */
-export function routineFields(input: unknown): CrewRoutineInput | string {
+export function routineFields(input: unknown, promptLabel = 'prompt'): CrewRoutineInput | string {
   const o = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
   const cron = typeof o.cron === 'string' ? o.cron.trim().replace(/\s+/g, ' ') : '';
   const timezone = typeof o.timezone === 'string' ? o.timezone.trim() : '';
@@ -37,7 +37,7 @@ export function routineFields(input: unknown): CrewRoutineInput | string {
     return 'The schedule is five cron fields, for example 0 8 * * 1-5 for 8:00 on weekdays.';
   }
   if (!timezone || !isZone(timezone)) return 'Choose a time zone, for example America/Chicago.';
-  if (!prompt.trim() || prompt.length > ROUTINE_PROMPT_MAX) return `The prompt is 1 to ${ROUTINE_PROMPT_MAX} characters.`;
+  if (!prompt.trim() || prompt.length > ROUTINE_PROMPT_MAX) return `The ${promptLabel} is 1 to ${ROUTINE_PROMPT_MAX} characters.`;
   return { cron, timezone, prompt };
 }
 
