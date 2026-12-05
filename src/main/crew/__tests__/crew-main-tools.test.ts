@@ -150,7 +150,7 @@ describe('the work tools as the main process wires them', () => {
   const BUILD = '77777777-7777-4777-8777-777777777777';
   async function engineer(jobId: string) {
     raw.query(`INSERT OR REPLACE INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(HIRE, JSON.stringify({ name: 'Ann Lee', roleId: 'engineer', repos: [`${ORG}/app`], ownerId: 'owner-1' }));
-    raw.query(`INSERT OR REPLACE INTO crew_role_cache (role_id, rev, data) VALUES ('engineer', 1, ?)`).run(JSON.stringify({ role: 'engineer', roleMd: ENGINEER_MD, githubAccess: 'write', approvesPrs: true }));
+    raw.query(`INSERT OR REPLACE INTO crew_role_cache (role_id, rev, data) VALUES ('engineer', 1, ?)`).run(JSON.stringify({ role: 'engineer', roleMd: ENGINEER_MD, githubAccess: 'write', approvesPrs: true, deploys: true }));
     raw.query(`INSERT OR IGNORE INTO crew_job (id, hire_id, epoch, scope, requested_by, text) VALUES (?, ?, 1, 'owner', 'owner-1', 'hi')`).run(jobId, HIRE);
     const job = { id: jobId, hireId: HIRE, scope: 'owner' as const };
     await crewPrepareDeps({} as never).services(job as never, `t-${jobId}`, `r-${jobId}`);
@@ -204,7 +204,7 @@ describe('the work tools as the main process wires them', () => {
     withCrew(async () => {
       await engineer('job-w4');
       const deps = servicesDeps as Record<string, (...a: string[]) => unknown>;
-      expect(deps.github(HIRE)).toEqual({ products: [], access: 'write', roleWrites: { deploys: false }, branchPrefix: 'crew/ann-lee/' });
+      expect(deps.github(HIRE)).toEqual({ products: [], access: 'write', roleWrites: { deploys: true }, branchPrefix: 'crew/ann-lee/' });
       expect(deps.buildClones(HIRE, BUILD)).toBe(path.join(hirePaths(userData, HIRE).root, 'builds', BUILD, 'repos'));
       raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by) VALUES (?, ?, ?, 12, 'owner-1')`).run(BUILD, HIRE, `${ORG}/app`);
       const handbook = crewPrepareDeps({} as never).buildHandbook?.(HIRE, BUILD) ?? '';
