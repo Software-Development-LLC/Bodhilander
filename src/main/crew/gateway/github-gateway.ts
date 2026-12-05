@@ -220,6 +220,9 @@ const wrapped = (result: GhResult): GhResult => ({ ...result, stdout: wrapUntrus
 const GIT_NETWORK = new Set(['push', 'fetch', 'pull']);
 const OWN_VISIBILITY = new Set(['private', 'internal']);
 const REPO_INFO_JQ = '{owner: .owner.login, visibility: .visibility}';
+/** A timeline quotes the issues that mention this one, from any repo. */
+const QUOTES_ELSEWHERE = /^\/?repos\/[^/]+\/[^/]+\/issues\/\d+\/timeline(?:[/?#]|$)/i;
+const readRepos = (args: string[]): string[] => (args[0] === 'api' && args.some((a) => QUOTES_ELSEWHERE.test(a)) ? [] : targetsOf(args));
 
 /** True only for GitHub's own answer that the org owns the repo and it is not public. */
 function ownRepoAnswer(result: GhResult): boolean | null {
@@ -398,7 +401,7 @@ export class GithubGateway {
     if (grant === null || 'refused' in grant) return refusedResult('No GitHub read access for this request right now.');
     const granted = grantedPlan(args, plan, targets, grant.repos);
     if (granted.kind !== 'read') return refusedResult(granted.why);
-    return this.untrusted(run, await this.runGh(granted.args, grant.token), targetsOf(granted.args), grant.token);
+    return this.untrusted(run, await this.runGh(granted.args, grant.token), readRepos(granted.args), grant.token);
   }
 
   private async handleWrite(run: GatewayRun, args: string[], scope: RepoScope): Promise<GhResult> {

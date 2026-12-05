@@ -707,6 +707,19 @@ describe('GithubGateway', () => {
         expect(isTainted(pub.db, HIRE, 'chat:owner')).toBe(true);
       });
 
+      test("an issue timeline taints even on a private org repo, since it quotes issues from anywhere that mention it", async () => {
+        const t = own();
+        await t.gw.handle(writer(t), { token: T, args: ['api', `repos/${OWN}/issues/3/timeline`] });
+        expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
+      });
+
+      test('a repo named in mixed case is looked up and judged the same', async () => {
+        const t = own();
+        await t.gw.handle(writer(t), { token: T, args: ['issue', 'list', '-R', 'Software-Development-LLC/Pulse-App'] });
+        expect(t.ran.filter(([args]) => args[0] === 'api').map(([args]) => args[1])).toEqual([`repos/${OWN}`]);
+        expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
+      });
+
       test('a lookup that throws taints', async () => {
         const t = own();
         const gw = t.gw as unknown as { runGh(args: string[], token: string): Promise<unknown> };
