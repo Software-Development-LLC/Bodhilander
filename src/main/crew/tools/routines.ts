@@ -13,6 +13,7 @@ import { nextOccurrence, ownerPersonId } from '../schedule/scheduler';
 
 export const MAX_HIRE_ROUTINES = 10;
 const LISTED_TASK_CHARS = 200;
+const WEEK_MS = 7 * 24 * 60 * 60_000;
 
 export const ROUTINES_TOOL: McpTool = {
   name: 'routines',
@@ -56,12 +57,15 @@ interface Routine {
   next: Date | null;
 }
 
-/** "Mon 7:00 am", in the given zone. */
-export function runLabel(at: Date, tz: string): string {
+/** "Mon 7:00 am" in the given zone, with the date when it is a week or more away. */
+export function runLabel(at: Date, tz: string, now: Date): string {
   const parts = Object.fromEntries(
-    new Intl.DateTimeFormat('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit', hour12: true, timeZone: tz }).formatToParts(at).map((p) => [p.type, p.value]),
+    new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true, timeZone: tz })
+      .formatToParts(at)
+      .map((p) => [p.type, p.value]),
   );
-  return `${parts.weekday} ${parts.hour}:${parts.minute} ${String(parts.dayPeriod).toLowerCase()}`;
+  const day = at.getTime() - now.getTime() < WEEK_MS ? parts.weekday : `${parts.weekday} ${parts.month} ${parts.day},`;
+  return `${day} ${parts.hour}:${parts.minute} ${String(parts.dayPeriod).toLowerCase()}`;
 }
 
 function nextRun(cron: string, tz: string, from: Date): Date | null {
@@ -99,8 +103,8 @@ const shortTask = (task: string): string => {
   return line.length > LISTED_TASK_CHARS ? `${line.slice(0, LISTED_TASK_CHARS)}…` : line;
 };
 
-function listLine(r: Routine): string {
-  const next = r.next ? `, next ${runLabel(r.next, r.tz)}` : '';
+function listLine(r: Routine, now: Date): string {
+  const next = r.next ? `, next ${runLabel(r.next, r.tz, now)}` : '';
   return `- ${r.id}: "${shortTask(r.task)}" — ${r.cron} (${r.tz})${next}`;
 }
 
@@ -120,11 +124,13 @@ export function routinesTool(deps: RoutineToolDeps, job: RoutineToolJob, tainted
   const { db } = deps;
   const added = new Set<string>();
   const stopped = new Set<string>();
+  let reserved = 0;
   const clock = () => new Date(deps.now?.() ?? Date.now());
   const mine = () => hireRoutines(db, job.hireId, clock());
 
   const list = () => {
-    const lines = mine().map(listLine);
+    const now = clock();
+    const lines = hireRoutines(db, job.hireId, now).map((r) => listLine(r, now));
     return textResult(lines.length ? lines.join('\n') : 'You have no routines.');
   };
 
@@ -148,13 +154,15 @@ export function routinesTool(deps: RoutineToolDeps, job: RoutineToolJob, tainted
     const fields = routineFields({ cron: args.cron, timezone: tz, prompt: typeof args.task === 'string' ? args.task.trim() : '' }, 'task');
     if (typeof fields === 'string') return textResult(fields, true);
     if (tooOften(fields.cron)) return textResult('A routine runs at most once an hour.', true);
+    const slot = `pending:${++reserved}`;
+    added.add(slot);
     const result = await edit({ op: 'create', hireId: job.hireId, input: fields });
+    added.delete(slot);
     if (!result.ok) return textResult(result.error, true);
-    // A Hub that names no routine still has made one, so it still counts.
-    added.add(result.routineId ?? `unnamed:${added.size}`);
+    added.add(result.routineId ?? slot);
     writeAudit(db, job.hireId, 'routine-added', { jobId: job.id, routineId: result.routineId ?? null, cron: fields.cron, timezone: fields.timezone });
     const next = nextRun(fields.cron, fields.timezone, now);
-    const when = next ? ` Next run ${runLabel(next, fields.timezone)} (${fields.timezone}).` : '';
+    const when = next ? ` Next run ${runLabel(next, fields.timezone, now)} (${fields.timezone}).` : '';
     const named = result.routineId ? ` ${result.routineId}` : '';
     return textResult(`Routine${named} added: "${shortTask(fields.prompt)}".${when} Each run's reply goes to your owner's chat, and it shows in Bodhilander's Routines panel.`);
   };

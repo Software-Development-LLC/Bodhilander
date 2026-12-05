@@ -139,6 +139,21 @@ describe('the routines tool', () => {
     expect(t.edits.filter((e) => e.op === 'create')).toHaveLength(3);
   });
 
+  test('two adds at once both count against the cap', async () => {
+    const t = setup();
+    for (let i = 0; i < MAX_HIRE_ROUTINES - 1; i++) t.cache(uuid(800 + i), { cron: '0 8 * * *', timezone: TZ, prompt: `Job ${i}` });
+    const both = await Promise.all([t.call({ action: 'add', cron: '0 7 * * *', task: 'A.' }), t.call({ action: 'add', cron: '0 7 * * *', task: 'B.' })]);
+    expect(both.map((r) => r.error)).toEqual([false, true]);
+    expect(t.edits).toHaveLength(1);
+  });
+
+  test('a next run a week or more away carries its date', async () => {
+    const t = setup();
+    expect((await t.call({ action: 'add', cron: '0 9 1 1 *', task: 'New year review.' })).text).toContain(`Next run Fri Jan 1, 9:00 am (${TZ}).`);
+    t.cache(uuid(801), { cron: '0 9 1 1 *', timezone: TZ, prompt: 'New year review.' });
+    expect((await t.call({ action: 'list' })).text).toContain('next Fri Jan 1, 9:00 am');
+  });
+
   test('the hourly limit is any cron with more than one minute in an hour, however far off its first run', async () => {
     for (const cron of ['* * 15 * *', '*/5 * 25 12 *', '0,59 1 * * *', '0-1 9 1 1 *']) expect(tooOften(cron)).toBe(true);
     for (const cron of ['0 * * * *', '30 1 * * *', '0 1,2 * * *', '0 23 * * *', '15 0-23 29 2 *']) expect(tooOften(cron)).toBe(false);
