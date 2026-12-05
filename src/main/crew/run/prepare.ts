@@ -180,7 +180,7 @@ export function remakeTaintedClones(db: Database.Database, job: CrewJob, threadK
 /** The thread's session resumed, or a fresh one carrying the last turns when it can't be. A card decision resumes a tainted session, mark and all. */
 export function chooseSession(db: Database.Database, job: CrewJob, threadKey: string, now: number, timeZone: string | null, accountId: string): { sessionId: string | null; input: string } {
   const chosen = pickSession(db, job, threadKey, now, timeZone, accountId);
-  if (job.tainted) markTainted(db, job.hireId, threadKey, `hire:${job.fromHireId ?? 'unknown'}`);
+  if (job.tainted) markTainted(db, job.hireId, threadKey, job.askId ? 'ask' : `hire:${job.fromHireId ?? 'unknown'}`);
   return takeRemadeNotice(db, job.hireId) ? { ...chosen, input: `${CLONES_REMADE}\n\n${chosen.input}` } : chosen;
 }
 

@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { CREW_TOOL_NAMES } from '../../protocol';
 import { buildRunSettings, isUnder, namedDenyCovers, projectsEntry } from '../sandbox-settings';
 import * as path from 'path';
 import { hirePaths } from '../scope';
@@ -313,7 +314,7 @@ describe('reads denied by default on macOS', () => {
   });
 });
 
-const CREW_TOOLS = ['note_read', 'note_write', 'skill_propose', 'send', 'send_file', 'web_fetch', 'routines'].map((t) => `mcp__crew_tools__${t}`);
+const CREW_TOOLS = CREW_TOOL_NAMES.map((t) => `mcp__crew_tools__${t}`);
 const SKILL_READS = (skills: string) => ['Read', 'Glob', 'Grep'].flatMap((t) => [`${t}(/${skills})`, `${t}(/${skills}/**)`]);
 
 describe('what a run may do without a card', () => {
@@ -323,9 +324,9 @@ describe('what a run may do without a card', () => {
     }
   });
 
-  test('start_build still goes to the approve broker', () => {
+  test('start_build is self-checked: it raises its own build card, and no wildcard rule is allowed', () => {
     const { allow } = buildRunSettings(input('owner')).permissions;
-    expect(allow).not.toContain('mcp__crew_tools__start_build');
+    expect(allow).toContain('mcp__crew_tools__start_build');
     expect(allow.some((r) => r.includes('*') && !r.endsWith('/**)'))).toBe(false);
   });
 

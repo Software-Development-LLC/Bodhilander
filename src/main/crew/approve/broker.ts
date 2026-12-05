@@ -78,8 +78,21 @@ interface CardRow {
   thread_key: string;
   scope: RunScope;
   requested_by: string;
+  kind: string;
   tool: string | null;
   state: string;
+}
+
+const WORK_CARDS = new Set(['grant', 'needs_you', 'build']);
+
+/** The turn a grant or needs_you decision resumes its thread with; `label` is what the card named. */
+export function workDecisionText(kind: string, label: string, frame: Pick<CardDecisionFrame, 'decision' | 'choice' | 'text'>): string {
+  const said = frame.text ? ` They said: ${frame.text}` : '';
+  if (kind === 'grant') return frame.decision === 'approved' ? `The owner gave you access to ${label}. Carry on.${said}` : `The owner did not give you access to ${label}.${said}`;
+  if (kind === 'build') return `The owner declined the build of ${label}.${said}`;
+  if (frame.choice === 'reply') return `The owner answered your task "${label}": ${frame.text ?? ''}`;
+  if (frame.choice === 'cant' || frame.decision === 'denied') return `The owner can't do your task "${label}".${said}`;
+  return `The owner did your task "${label}".${said}`;
 }
 
 export class ApproveBroker {
@@ -185,6 +198,7 @@ export class ApproveBroker {
       writeAudit(db, frame.hireId, 'card-decision-fenced', { raiseId: frame.raiseId, jobId: card.job_id });
       return null;
     }
+    if (WORK_CARDS.has(card.kind)) return this.decideWork(card, frame);
     const waiter = this.waiting.get(card.raise_id);
     if (waiter && card.state === 'waiting') {
       db.prepare(`UPDATE crew_card SET state = 'used', decision = ? WHERE raise_id = ?`).run(frame.decision, card.raise_id);
@@ -199,6 +213,34 @@ export class ApproveBroker {
       db.prepare(`UPDATE crew_job SET state = 'done', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND state IN ('parked', 'running')`).run(card.job_id);
     })();
     return 'job';
+  }
+
+  /** A card the raising run did not wait on: its decision is a new turn on that thread, or for an approved build, the build. */
+  private decideWork(card: CardRow, frame: CardDecisionFrame): 'job' | null {
+    const db = this.deps.db;
+    const label = card.tool ?? '';
+    return db.transaction((): 'job' | null => {
+      db.prepare(`UPDATE crew_card SET state = 'decided', decision = ? WHERE raise_id = ?`).run(frame.decision, card.raise_id);
+      if (card.kind === 'build') {
+        const build = db.prepare(`SELECT repo, issue, why, requested_by FROM crew_build WHERE id = ? AND state = 'queued' AND job_id IS NULL`).get(card.raise_id) as
+          | { repo: string; issue: number; why: string; requested_by: string }
+          | undefined;
+        if (!build) return null;
+        if (frame.decision === 'approved') {
+          db.prepare(`INSERT OR IGNORE INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, sender, text) VALUES (?, ?, 'build', ?, 'owner', ?, ?, ?)`).run(
+            card.raise_id, card.hire_id, frame.epoch, build.requested_by, frame.decidedBy, `Build ${build.repo}#${build.issue}.\n\nWhy: ${build.why}`,
+          );
+          db.prepare(`UPDATE crew_build SET job_id = ? WHERE id = ?`).run(card.raise_id, card.raise_id);
+          return 'job';
+        }
+        db.prepare(`UPDATE crew_build SET state = 'stopped', ended_at = ? WHERE id = ?`).run(Date.now(), card.raise_id);
+      }
+      db.prepare(`UPDATE crew_card SET decision_job_id = ? WHERE raise_id = ?`).run(frame.id, card.raise_id);
+      db.prepare(`INSERT OR IGNORE INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, sender, text) VALUES (?, ?, 'card', ?, ?, ?, ?, ?)`).run(
+        frame.id, card.hire_id, frame.epoch, card.scope, card.requested_by, frame.decidedBy, workDecisionText(card.kind, label, frame),
+      );
+      return 'job';
+    })();
   }
 
   /** The Hub refused the raise: the waiting call is answered now rather than after the hold. */

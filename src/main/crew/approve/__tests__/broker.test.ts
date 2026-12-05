@@ -230,3 +230,56 @@ describe('approve broker', () => {
     expect(summary.isWellFormed()).toBe(true);
   });
 });
+
+describe('decisions on grant, needs_you and build cards', () => {
+  const card = (t: ReturnType<typeof setup>, raiseId: string, kind: string, label: string) =>
+    t.raw.query(`INSERT INTO crew_card (raise_id, job_id, hire_id, thread_key, scope, requested_by, kind, tool, state) VALUES (?, ?, ?, 'chat:owner', 'owner', ?, ?, ?, 'parked')`)
+      .run(raiseId, RUN.jobId, HIRE, PERSON, kind, label);
+  const job = (t: ReturnType<typeof setup>, id: string) => t.raw.query(`SELECT kind, scope, text, state FROM crew_job WHERE id = ?`).get(id) as Record<string, string> | null;
+
+  test('a needs_you answer resumes the thread with the choice and the words, and leaves the raising run alone', () => {
+    const t = setup();
+    card(t, uuid(10), 'needs_you', 'Sign the form');
+    expect(t.broker.decide({ ...t.decision(uuid(10), 'approved'), choice: 'reply', text: 'Signed and sent' })).toBe('job');
+    expect(job(t, uuid(200))).toEqual({ kind: 'card', scope: 'owner', state: 'queued', text: 'The owner answered your task "Sign the form": Signed and sent' });
+    expect(t.broker.threadOf(uuid(200))).toBe('chat:owner');
+    expect(job(t, RUN.jobId)?.state).toBe('running');
+  });
+
+  test('done and cant read as such', () => {
+    const t = setup();
+    card(t, uuid(10), 'needs_you', 'Call the vendor');
+    card(t, uuid(11), 'needs_you', 'Sign');
+    t.broker.decide({ ...t.decision(uuid(10), 'approved', uuid(201)), choice: 'done' });
+    t.broker.decide({ ...t.decision(uuid(11), 'denied', uuid(202)), choice: 'cant' });
+    expect(job(t, uuid(201))?.text).toBe('The owner did your task "Call the vendor".');
+    expect(job(t, uuid(202))?.text).toBe('The owner can\'t do your task "Sign".');
+  });
+
+  test('a grant decision tells the thread which repos', () => {
+    const t = setup();
+    card(t, uuid(10), 'grant', 'acme/app, acme/lib');
+    t.broker.decide(t.decision(uuid(10), 'approved', uuid(201)));
+    card(t, uuid(11), 'grant', 'acme/x');
+    t.broker.decide({ ...t.decision(uuid(11), 'denied', uuid(202)), text: 'not yours' });
+    expect(job(t, uuid(201))?.text).toBe('The owner gave you access to acme/app, acme/lib. Carry on.');
+    expect(job(t, uuid(202))?.text).toBe('The owner did not give you access to acme/x. They said: not yours');
+  });
+
+  test('an approved build queues a build job under the build id; a denied one stops it and tells the thread', () => {
+    const t = setup();
+    const build = t.raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, why, requested_by) VALUES (?, ?, 'acme/app', ?, 'w', ?)`);
+    card(t, uuid(10), 'build', 'acme/app#4');
+    build.run(uuid(10), HIRE, 4, PERSON);
+    expect(t.broker.decide(t.decision(uuid(10), 'approved', uuid(201)))).toBe('job');
+    expect(job(t, uuid(10))).toEqual({ kind: 'build', scope: 'owner', state: 'queued', text: 'Build acme/app#4.\n\nWhy: w' });
+    expect(t.raw.query(`SELECT job_id, state FROM crew_build WHERE id = ?`).get(uuid(10))).toEqual({ job_id: uuid(10), state: 'queued' });
+    expect(job(t, uuid(201))).toBeNull();
+
+    card(t, uuid(11), 'build', 'acme/app#5');
+    build.run(uuid(11), HIRE, 5, PERSON);
+    t.broker.decide(t.decision(uuid(11), 'denied', uuid(202)));
+    expect(t.raw.query(`SELECT state FROM crew_build WHERE id = ?`).get(uuid(11))).toEqual({ state: 'stopped' });
+    expect(job(t, uuid(202))?.text).toBe('The owner declined the build of acme/app#5.');
+  });
+});

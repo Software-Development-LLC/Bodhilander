@@ -84,6 +84,8 @@ export function derivedUuid(seed: string): string {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
+const CARD_FEATURE: Partial<Record<CardRaiseFrame['kind'], HubFeature>> = { grant: 'repo-grant', needs_you: 'needs-you', build: 'build' };
+
 /** The features this machine understands, of those the challenge advertised. */
 export function advertisedFeatures(raw: unknown): HubFeature[] {
   if (!Array.isArray(raw)) return [];
@@ -289,6 +291,11 @@ export class HubClient extends EventEmitter {
   /** The Hub's product catalog from the latest welcome; null when it sent none or does not take products on a hire edit. */
   products(): Product[] | null {
     return this.hireProducts() ? this.catalog : null;
+  }
+
+  /** Whether the connected Hub advertised `feature` on its challenge. */
+  has(feature: HubFeature): boolean {
+    return this.features.includes(feature);
   }
 
   /** Whether the connected Hub advertised hire-to-hire sends on its challenge. */
@@ -755,6 +762,8 @@ export class HubClient extends EventEmitter {
 
   /** Queue a card raised by a job's run, stamped with the job's epoch. False when fenced or gone. */
   sendCard(jobId: string, raise: Unstamped<CardRaiseFrame>): boolean {
+    const needs = CARD_FEATURE[raise.kind];
+    if (needs && !this.has(needs)) return false;
     const stamp = this.fence.stampFor(jobId);
     if (!stamp) return false;
     const frame: CardRaiseFrame = { type: 'card_raise', ...raise, hireId: stamp.hireId, epoch: stamp.epoch };
@@ -804,6 +813,7 @@ export class HubClient extends EventEmitter {
   /** Queue a run's send through the outbox, stamped with its job's epoch. False when fenced or gone. */
   sendMessage(jobId: string, send: Unstamped<SendFrame>): boolean {
     if (send.toHireId !== undefined && !this.hireSend()) return false;
+    if (send.ask && !this.has('people')) return false;
     const stamp = this.fence.stampFor(jobId);
     if (!stamp) return false;
     const frame: SendFrame = { type: 'send', ...send, text: cutText(send.text), hireId: stamp.hireId, epoch: stamp.epoch };
@@ -847,10 +857,15 @@ export class HubClient extends EventEmitter {
    * Ask for a read token for a job's requester; the answer arrives as a `token` or `refused` event with this id.
    * Sent only on an open connection and never queued: nobody is waiting for a token minted after a reconnect.
    */
-  sendTokenRequest(jobId: string, id: string, requestedBy: string, repos: string[], access: GithubAccess = 'read', tainted = true): boolean {
+  sendTokenRequest(jobId: string, id: string, requestedBy: string, repos: string[], access: GithubAccess = 'read', tainted = true, extra: { logs?: boolean; buildId?: string } = {}): boolean {
     const stamp = this.fence.stampFor(jobId);
     if (!stamp || this.phase !== 'open') return false;
-    const frame: TokenRequestFrame = { type: 'token_request', id, hireId: stamp.hireId, epoch: stamp.epoch, requestedBy, repos, ...(access === 'write' ? { access } : {}), ...(this.features.includes('token-taint') ? { tainted } : {}) };
+    if (extra.logs && !this.has('check-logs')) return false;
+    const kind = extra.logs ? { logs: true } : extra.buildId && access === 'write' && this.has('build') ? { buildId: extra.buildId } : {};
+    const frame: TokenRequestFrame = {
+      type: 'token_request', id, hireId: stamp.hireId, epoch: stamp.epoch, requestedBy, repos,
+      ...(access === 'write' && !extra.logs ? { access } : {}), ...(this.features.includes('token-taint') ? { tainted } : {}), ...kind,
+    };
     this.send(frame);
     return true;
   }

@@ -100,7 +100,7 @@ describe('preparing a run', () => {
     const written = JSON.parse(fs.readFileSync(settings, 'utf8'));
     expect(written.autoMemoryEnabled).toBe(false);
     expect(written.permissions.allow).toEqual(expect.arrayContaining(['mcp__crew_tools__note_read', `Read(/${path.join(t.root, 'skills')}/**)`]));
-    expect(written.permissions.allow).not.toContain('mcp__crew_tools__start_build');
+    expect(written.permissions.allow).toContain('mcp__crew_tools__start_build');
     const tokenFile = path.join(t.root, 'run', 'mcp-owner.token');
     const mcpConfig = fs.readFileSync(p.args[p.args.indexOf('--mcp-config') + 1], 'utf8');
     expect(JSON.parse(mcpConfig)).toEqual({ mcpServers: { crew_approve: { command: 'x', args: [tokenFile] } } });

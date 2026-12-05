@@ -21,6 +21,7 @@ import { RunSlots } from './run/slots';
 import { RoutineScheduler, SCHEDULE_TICK_MS, type SchedulerHub } from './schedule/scheduler';
 import type { EditInput } from './sync';
 import { mergeRunObservation, usageRecordFor } from './usage-report';
+import { askAnswered } from './asks';
 
 export const REMINDER_CHECK_MS = 60 * 60_000;
 /** Just over the Hub's 3 s floor per conversation, so network jitter never makes it drop one. */
@@ -139,9 +140,9 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
     slots: deps.slots ?? new RunSlots(deps.maxRuns),
     canStart: (hireId, epoch) => deps.hub.canStart(hireId, epoch),
     prepare: deps.prepare,
-    threadKeyOf: (job) => (job.kind === 'card' ? broker.threadOf(job.id) : null),
+    threadKeyOf: (job) => (job.kind === 'card' ? broker.threadOf(job.id) : job.askId ? (askAnswered(deps.db, job.id)?.threadKey ?? null) : null),
     spawn: deps.spawn ?? spawnRun,
-    reply: (jobId, text) => deps.hub.sendReply(broker.replyIdOf(jobId), text),
+    reply: (jobId, text) => deps.hub.sendReply(broker.replyIdOf(askAnswered(deps.db, jobId)?.jobId ?? jobId), text),
     onSignedOut: (_hireId, accountId) => deps.signIn.recordAuthFailure(accountId, now()),
     onRateLimited: (accountId, until) => deps.holds.recordRateLimit(accountId, until),
     onUsageObserved: (accountId: string, observation: UsageObservation) => {

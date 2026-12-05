@@ -1165,6 +1165,35 @@ describe('HubClient features and products', () => {
     expect(t.client.hireSend()).toBe(true);
   });
 
+  test('grant, needs_you and build cards, asks, and logs or build tokens go only to a Hub that advertised them', () => {
+    const raise = (kind: 'grant' | 'needs_you' | 'build', n: number) => ({
+      id: uuid(n), kind, tainted: false,
+      payload: kind === 'grant' ? { repos: ['o/r'], why: 'w' } : kind === 'build' ? { repo: 'o/r', issue: 2, why: 'w' } : { title: 'Sign', detail: '' },
+    });
+    const old = setup();
+    connect(old, {});
+    old.sock().hub(deliver(1, 1));
+    expect(old.client.sendCard(uuid(1), raise('grant', 40))).toBe(false);
+    expect(old.client.sendCard(uuid(1), raise('needs_you', 41))).toBe(false);
+    expect(old.client.sendCard(uuid(1), raise('build', 42))).toBe(false);
+    expect(old.client.sendMessage(uuid(1), { id: uuid(43), text: 'q?', tainted: false, recipient: 'Bo', ask: true })).toBe(false);
+    expect(old.client.sendTokenRequest(uuid(1), uuid(44), PERSON, ['o/r'], 'read', true, { logs: true })).toBe(false);
+    old.client.sendTokenRequest(uuid(1), uuid(45), PERSON, ['o/r'], 'write', false, { buildId: uuid(46) });
+    expect(old.sock().sent.find((f) => f.id === uuid(45))).not.toHaveProperty('buildId');
+
+    const t = setup();
+    connect(t, { features: ['repo-grant', 'people', 'needs-you', 'build', 'check-logs'] });
+    t.sock().hub(deliver(1, 1));
+    expect(t.client.has('people')).toBe(true);
+    expect(t.client.sendCard(uuid(1), raise('grant', 40))).toBe(true);
+    expect(t.client.sendCard(uuid(1), raise('build', 42))).toBe(true);
+    expect(t.client.sendMessage(uuid(1), { id: uuid(43), text: 'q?', tainted: false, recipient: 'Bo', ask: true })).toBe(true);
+    expect(t.client.sendTokenRequest(uuid(1), uuid(44), PERSON, ['o/r'], 'read', true, { logs: true })).toBe(true);
+    expect(t.sock().sent.find((f) => f.id === uuid(44))).toEqual({ type: 'token_request', id: uuid(44), hireId: HIRE, epoch: 1, requestedBy: PERSON, repos: ['o/r'], logs: true });
+    t.client.sendTokenRequest(uuid(1), uuid(45), PERSON, ['o/r'], 'write', false, { buildId: uuid(46) });
+    expect(t.sock().sent.find((f) => f.id === uuid(45))).toMatchObject({ access: 'write', buildId: uuid(46) });
+  });
+
   test('an old Hub that advertises nothing gets an auth with no features key', () => {
     for (const challenge of [{}, { features: [] }, { features: ['something-else'] }, { features: 'hire-send' }]) {
       const t = setup();

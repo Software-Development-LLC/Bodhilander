@@ -1,0 +1,158 @@
+import { describe, expect, mock, test } from 'bun:test';
+
+mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
+
+const { crewTools } = await import('../server');
+import { HIRE, HIRE_B, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
+import { HUB_FEATURES, type HubFeature } from '../../protocol';
+import { markTainted } from '../../taint';
+import { HUB_UPDATE, NOT_FOR_COMMANDS, TOO_MANY_NEEDS_YOU, WINDOWS_BUILD } from '../work-tools';
+
+const ORG = 'software-development-llc';
+
+function setup(o: { features?: readonly HubFeature[]; access?: 'read' | 'write'; platform?: NodeJS.Platform; kind?: string; hireId?: string } = {}) {
+  const { raw, db } = crewDb();
+  const hireId = o.hireId ?? HIRE;
+  raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, ?, 1, 'owner', ?, 'hi')`).run(uuid(1), hireId, o.kind ?? 'message', PERSON);
+  const cards: Record<string, unknown>[] = [];
+  const sends: Record<string, unknown>[] = [];
+  const logs: unknown[] = [];
+  let ids = 0;
+  const tools = crewTools(
+    {
+      db,
+      raiseCard: (_j, raise) => (cards.push(raise as unknown as Record<string, unknown>), true),
+      sendMessage: (_j, send) => (sends.push(send as unknown as Record<string, unknown>), true),
+      writeNote: () => true,
+      newId: () => uuid(50 + ++ids),
+      has: (f) => (o.features ?? HUB_FEATURES).includes(f),
+      hireGithub: () => ({ access: o.access ?? 'write', repos: [`${ORG}/app`] }),
+      readCheckLog: async (_job, _thread, ask) => (logs.push(ask), { ok: true, text: 'log' }),
+      platform: o.platform ?? 'darwin',
+    },
+    { id: uuid(1), hireId, scope: 'owner' },
+    'chat:owner',
+  );
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const r = await tools.call(name, args);
+    return { text: r.content[0].text, error: r.isError === true };
+  };
+  return { raw, db, cards, sends, logs, call };
+}
+
+describe('tools that need a newer Hub', () => {
+  test.each([
+    ['request_repos', { repos: ['app'], why: 'w' }, 'you can ask for repos'],
+    ['ask_person', { person: 'Bo', ask: 'q?' }, 'you can ask people questions'],
+    ['message_person', { person: 'Bo', text: 'hi' }, 'you can message people by name'],
+    ['raise_needs_you', { title: 'Sign the lease' }, 'you can give the owner a task'],
+    ['read_check_log', { repo: 'app', prNumber: 3 }, 'you can read CI logs'],
+    ['start_build', { repo: 'app', issue: 3, why: 'w' }, 'you can start builds'],
+  ])('%s answers that the Hub needs an update when its feature was not advertised', async (name, args, what) => {
+    const t = setup({ features: [] });
+    expect(await t.call(name, args)).toEqual({ text: HUB_UPDATE(what), error: true });
+    expect(t.cards).toEqual([]);
+    expect(t.sends).toEqual([]);
+  });
+});
+
+describe('request_repos', () => {
+  test('raises a grant card with org-prefixed names, recorded so the decision resumes this thread', async () => {
+    const t = setup();
+    expect((await t.call('request_repos', { repos: ['app', 'Acme/Lib', 'app'], why: 'fix the build' })).error).toBe(false);
+    expect(t.cards).toEqual([{ id: uuid(51), kind: 'grant', tainted: false, payload: { repos: [`${ORG}/app`, 'acme/lib'], why: 'fix the build' }, inboundId: uuid(1) }]);
+    expect(t.raw.query(`SELECT kind, state, thread_key, job_id FROM crew_card WHERE raise_id = ?`).get(uuid(51))).toEqual({ kind: 'grant', state: 'parked', thread_key: 'chat:owner', job_id: uuid(1) });
+  });
+
+  test('refuses no repos, more than ten, or a bad name', async () => {
+    const t = setup();
+    expect((await t.call('request_repos', { repos: [], why: 'w' })).error).toBe(true);
+    expect((await t.call('request_repos', { repos: Array.from({ length: 11 }, (_, i) => `r${i}`), why: 'w' })).error).toBe(true);
+    expect((await t.call('request_repos', { repos: ['../x'], why: 'w' })).error).toBe(true);
+    expect(t.cards).toEqual([]);
+  });
+});
+
+describe('ask_person and message_person', () => {
+  test('an ask is a send marked ask, recorded against this thread', async () => {
+    const t = setup();
+    await t.call('ask_person', { person: 'Bo Lee', ask: 'Which env?' });
+    expect(t.sends).toEqual([{ id: uuid(51), text: 'Which env?', tainted: false, recipient: 'Bo Lee', ask: true }]);
+    expect(t.raw.query(`SELECT job_id, thread_key, scope FROM crew_ask WHERE id = ?`).get(uuid(51))).toEqual({ job_id: uuid(1), thread_key: 'chat:owner', scope: 'owner' });
+  });
+
+  test('a message is a plain send, with the thread taint, and records no ask', async () => {
+    const t = setup();
+    markTainted(t.db, HIRE, 'chat:owner', 'web');
+    await t.call('message_person', { person: 'bo@x.com', text: 'heads up' });
+    expect(t.sends).toEqual([{ id: uuid(51), text: 'heads up', tainted: true, recipient: 'bo@x.com' }]);
+    expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_ask`).get()).toEqual({ n: 0 });
+  });
+});
+
+describe('raise_needs_you', () => {
+  test('raises a task card; a command-looking ask is refused locally', async () => {
+    const t = setup();
+    expect((await t.call('raise_needs_you', { title: 'Sign the vendor form', detail: 'It is in your inbox.' })).error).toBe(false);
+    expect(t.cards[0]).toMatchObject({ kind: 'needs_you', payload: { title: 'Sign the vendor form', detail: 'It is in your inbox.' } });
+    for (const detail of ['Run `npm install` for me', '$ brew install jq', 'please paste this into your terminal command line']) {
+      expect(await t.call('raise_needs_you', { title: 'Help', detail })).toEqual({ text: NOT_FOR_COMMANDS, error: true });
+    }
+    expect(t.cards).toHaveLength(1);
+  });
+
+  test('at most five are open at once', async () => {
+    const t = setup();
+    for (let i = 0; i < 5; i++) expect((await t.call('raise_needs_you', { title: `Task ${i}` })).error).toBe(false);
+    expect(await t.call('raise_needs_you', { title: 'One more' })).toEqual({ text: TOO_MANY_NEEDS_YOU, error: true });
+  });
+});
+
+describe('read_check_log', () => {
+  test('takes exactly one positive id and an org repo', async () => {
+    const t = setup();
+    expect((await t.call('read_check_log', { repo: 'app', prNumber: 4 })).text).toBe('log');
+    expect(t.logs).toEqual([{ repo: `${ORG}/app`, prNumber: 4 }]);
+    expect((await t.call('read_check_log', { repo: 'app', prNumber: 4, runId: 2 })).error).toBe(true);
+    expect((await t.call('read_check_log', { repo: 'app', jobId: -1 })).error).toBe(true);
+  });
+});
+
+describe('start_build', () => {
+  const ok = { repo: 'app', issue: 12, why: 'the owner asked' };
+
+  test('raises a build card and records the build, waiting on the owner', async () => {
+    const t = setup();
+    expect((await t.call('start_build', ok)).error).toBe(false);
+    expect(t.cards).toEqual([{ id: uuid(51), kind: 'build', tainted: false, payload: { repo: `${ORG}/app`, issue: 12, why: 'the owner asked' }, inboundId: uuid(1) }]);
+    expect(t.raw.query(`SELECT hire_id, repo, issue, state, parent_job, parent_thread, parent_inbound, requested_by FROM crew_build WHERE id = ?`).get(uuid(51))).toEqual({
+      hire_id: HIRE, repo: `${ORG}/app`, issue: 12, state: 'queued', parent_job: uuid(1), parent_thread: 'chat:owner', parent_inbound: uuid(1), requested_by: PERSON,
+    });
+  });
+
+  test('a tainted caller still raises the card, marked tainted, for the owner to decide', async () => {
+    const t = setup();
+    markTainted(t.db, HIRE, 'chat:owner', 'web');
+    await t.call('start_build', ok);
+    expect(t.cards[0]).toMatchObject({ kind: 'build', tainted: true });
+  });
+
+  test('refused for a read role, a repo out of scope, a bad issue, a build caller, or on Windows', async () => {
+    expect((await setup({ access: 'read' }).call('start_build', ok)).error).toBe(true);
+    expect((await setup().call('start_build', { ...ok, repo: 'other' })).text).toContain('not one of your repos');
+    expect((await setup().call('start_build', { ...ok, issue: 0 })).error).toBe(true);
+    expect((await setup({ kind: 'build' }).call('start_build', ok)).text).toBe('A build cannot start another build.');
+    expect(await setup({ platform: 'win32' }).call('start_build', ok)).toEqual({ text: WINDOWS_BUILD, error: true });
+  });
+
+  test('one open build per issue, per hire, and per machine', async () => {
+    const t = setup();
+    await t.call('start_build', ok);
+    expect((await t.call('start_build', ok)).text).toContain('already waiting or running');
+    expect((await t.call('start_build', { ...ok, issue: 13 })).text).toContain('One at a time');
+    t.raw.query(`UPDATE crew_build SET hire_id = ?, issue = 99`).run(HIRE_B);
+    expect((await t.call('start_build', { ...ok, issue: 14 })).text).toContain('already running a build');
+    t.raw.query(`UPDATE crew_build SET state = 'done'`).run();
+    expect((await t.call('start_build', { ...ok, issue: 14 })).error).toBe(false);
+  });
+});

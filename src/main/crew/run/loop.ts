@@ -34,6 +34,8 @@ export interface CrewJob {
   fromHireId?: string | null;
   /** The sending run had read untrusted content. */
   tainted?: boolean;
+  /** An answer to a question this hire asked. */
+  askId?: string | null;
 }
 
 export interface PreparedRun {
@@ -203,13 +205,13 @@ export class RunLoop {
   private queued(): CrewJob[] {
     const rows = this.deps.db
       .prepare(
-        `SELECT id, hire_id, kind, epoch, scope, requested_by, sender, text, attempts, from_hire_id, tainted FROM crew_job
+        `SELECT id, hire_id, kind, epoch, scope, requested_by, sender, text, attempts, from_hire_id, tainted, ask_id FROM crew_job
          WHERE state = 'queued' ORDER BY created_at, rowid`,
       )
-      .all() as { id: string; hire_id: string; kind: CrewJob['kind']; epoch: number; scope: RunScope; requested_by: string; sender: string; text: string; attempts: number; from_hire_id: string | null; tainted: number }[];
+      .all() as { id: string; hire_id: string; kind: CrewJob['kind']; epoch: number; scope: RunScope; requested_by: string; sender: string; text: string; attempts: number; from_hire_id: string | null; tainted: number; ask_id: string | null }[];
     return rows.map((r) => ({
       id: r.id, hireId: r.hire_id, kind: r.kind, epoch: r.epoch, scope: r.scope, requestedBy: r.requested_by, sender: r.sender, text: r.text, attempts: r.attempts,
-      fromHireId: r.from_hire_id, tainted: r.tainted === 1,
+      fromHireId: r.from_hire_id, tainted: r.tainted === 1, askId: r.ask_id,
     }));
   }
 
