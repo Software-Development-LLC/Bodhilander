@@ -13,6 +13,10 @@ import {
   HUB_FEATURES,
   NEEDS_YOU_CHOICES,
   PROTOCOL_VERSION,
+  DEPLOY_WINDOW_MS,
+  ROLE_GITHUB_ACCESS,
+  GITHUB_ACCESS,
+  roleLevel,
   REFUSED_REASONS,
   authMessage,
   linkMessage,
@@ -72,11 +76,47 @@ describe('the copied protocol', () => {
   });
 
   test('the people, grant, needs-you, build and check-log additions match the contract', () => {
-    expect([...HUB_FEATURES]).toEqual(['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs']);
-    expect([...MACHINE_CARD_KINDS]).toEqual(['permission', 'skill_change', 'note_patch', 'move', 'grant', 'needs_you', 'build']);
+    expect([...HUB_FEATURES]).toEqual(['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy']);
+    expect([...MACHINE_CARD_KINDS]).toEqual(['permission', 'skill_change', 'note_patch', 'move', 'grant', 'needs_you', 'build', 'deploy']);
     expect([...NEEDS_YOU_CHOICES]).toEqual(['done', 'cant', 'reply']);
     expect(CREW_TOOL_NAMES).toContain('raise_needs_you');
-    expect(CREW_TOOL_NAMES).toHaveLength(13);
+    expect(CREW_TOOL_NAMES.at(-1)).toBe('request_deploy');
+    expect(CREW_TOOL_NAMES).toHaveLength(14);
+  });
+
+  test('the deploy and role-level additions match amendment 1', () => {
+    expect([...ROLE_GITHUB_ACCESS]).toEqual(['read', 'issues', 'write']);
+    expect([...GITHUB_ACCESS]).toEqual(['read', 'write']);
+    expect(DEPLOY_WINDOW_MS).toBe(30 * 60_000);
+    expect(['read', 'issues', 'write', 'admin', undefined, 3].map(roleLevel)).toEqual(['read', 'issues', 'write', 'read', 'read', 'read']);
+  });
+
+  test('a deploy card names one workflow file and one bare branch', () => {
+    const card = { type: 'card_raise', id: uuid(1), hireId: HIRE, epoch: 1, tainted: false, kind: 'deploy' };
+    const ok = { repo: 'o/r', workflow: 'deploy.yml', ref: 'development', why: 'w' };
+    expect(() => assertSendable({ ...card, payload: ok } as MachineFrame)).not.toThrow();
+    for (const good of [{ workflow: 'release-prod.yaml' }, { ref: 'production' }, { ref: 'release/2.1' }, { ref: 'main' }]) {
+      expect(() => assertSendable({ ...card, payload: { ...ok, ...good } } as MachineFrame)).not.toThrow();
+    }
+    for (const bad of [
+      { workflow: 'deploy' }, { workflow: '.yml' }, { workflow: 'a/deploy.yml' }, { workflow: '123' }, { workflow: 'x'.repeat(98) + '.yml' }, { workflow: 3 },
+      { ref: 'refs/heads/main' }, { ref: 'crew/ann/1' }, { ref: '' }, { ref: '-f' }, { ref: '/x' }, { ref: '.x' }, { ref: 'x/' }, { ref: 'a//b' }, { ref: 'a/../b' }, { ref: 'a b' },
+      { ref: 'x'.repeat(256) }, { why: 'x'.repeat(4001) }, { inputs: {} }, { repo: 'o' },
+    ]) {
+      expect(() => assertSendable({ ...card, payload: { ...ok, ...bad } } as MachineFrame)).toThrow(/malformed/);
+    }
+    expect(() => assertSendable({ ...card, payload: { ...ok, ref: 'x'.repeat(255) } } as MachineFrame)).not.toThrow();
+    expect(() => assertSendable({ ...card, payload: { ...ok, workflow: 'x'.repeat(96) + '.yml' } } as MachineFrame)).not.toThrow();
+  });
+
+  test('a deploy token is one repo, a write, and never a build or logs token', () => {
+    const token = { type: 'token_request', id: uuid(1), hireId: HIRE, epoch: 1, requestedBy: PERSON, repos: ['o/r'], tainted: true };
+    expect(() => assertSendable({ ...token, access: 'write', deployId: uuid(5) } as MachineFrame)).not.toThrow();
+    expect(() => assertSendable({ ...token, deployId: uuid(5) } as MachineFrame)).toThrow(/malformed/);
+    expect(() => assertSendable({ ...token, access: 'write', deployId: uuid(5), repos: ['o/r', 'o/s'] } as MachineFrame)).toThrow(/malformed/);
+    expect(() => assertSendable({ ...token, access: 'write', deployId: uuid(5), buildId: uuid(6) } as MachineFrame)).toThrow(/malformed/);
+    expect(() => assertSendable({ ...token, logs: true, deployId: uuid(5) } as MachineFrame)).toThrow(/malformed/);
+    expect(() => assertSendable({ ...token, access: 'write', deployId: 'x' } as MachineFrame)).toThrow(/malformed/);
   });
 
   test('an ask names a recipient; a logs token is one repo and never a build write', () => {

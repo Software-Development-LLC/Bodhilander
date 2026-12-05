@@ -2,12 +2,13 @@ import { describe, expect, mock, test } from 'bun:test';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 
-const { ApproveBroker, buildInput, CARD_HOLD_MS, DENIED_MESSAGE, PARKED_MESSAGE, UNRAISED_MESSAGE, inputHash, permissionSummary } = await import('../broker');
+const { ApproveBroker, buildInput, CARD_HOLD_MS, deployDecisionText, DENIED_MESSAGE, PARKED_MESSAGE, UNRAISED_MESSAGE, inputHash, permissionSummary } = await import('../broker');
 import type { CardRaise } from '../broker';
 import type { CardDecisionFrame } from '../../protocol';
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { markTainted } from '../../taint';
 import { initializeCrewTables } from '../../crew-tables-sql';
+import { decideDeploy, recordDeployAsk } from '../../deploys';
 
 const RUN = { jobId: uuid(1), hireId: HIRE, threadKey: 'chat:owner', scope: 'owner' as const, requestedBy: PERSON };
 
@@ -309,5 +310,50 @@ describe('decisions on grant, needs_you and build cards', () => {
     expect(job(t, uuid(14))).toBeNull();
     expect(job(t, uuid(203))).toBeNull();
     expect(t.raw.query(`SELECT job_id, state FROM crew_build WHERE id = ?`).get(uuid(14))).toEqual({ job_id: null, state: 'stopped' });
+  });
+
+  describe('deploy cards', () => {
+    const deployCard = (t: ReturnType<typeof setup>, raiseId: string) => {
+      card(t, raiseId, 'deploy', 'deploy.yml on acme/app at development');
+      recordDeployAsk(t.db, { id: raiseId, hireId: HIRE, repo: 'acme/app', workflow: 'deploy.yml', ref: 'development' });
+    };
+    const deploy = (t: ReturnType<typeof setup>, id: string) => t.raw.query(`SELECT state, decided_at FROM crew_deploy WHERE id = ?`).get(id) as { state: string; decided_at: number | null };
+
+    test('an approval arms the deploy and tells the thread the one command it allows', () => {
+      const t = setup();
+      deployCard(t, uuid(20));
+      const before = Date.now();
+      expect(t.broker.decide(t.decision(uuid(20), 'approved', uuid(210)))).toBe('job');
+      expect(job(t, uuid(210))?.text).toBe(deployDecisionText({ id: uuid(20), hireId: HIRE, repo: 'acme/app', workflow: 'deploy.yml', ref: 'development' }, 'x', { decision: 'approved' }));
+      expect(job(t, uuid(210))?.text).toContain('gh workflow run deploy.yml --ref development -R acme/app');
+      expect(job(t, uuid(210))?.text).toContain('within 30 minutes');
+      expect(deploy(t, uuid(20)).state).toBe('approved');
+      expect(deploy(t, uuid(20)).decided_at).toBeGreaterThanOrEqual(before);
+      expect(job(t, RUN.jobId)?.state).toBe('running');
+    });
+
+    test('a denial disarms it and tells the thread why', () => {
+      const t = setup();
+      deployCard(t, uuid(21));
+      t.broker.decide({ ...t.decision(uuid(21), 'denied', uuid(211)), text: 'not today' });
+      expect(job(t, uuid(211))?.text).toBe('The owner declined the deploy of deploy.yml on acme/app at development. They said: not today');
+      expect(deploy(t, uuid(21)).state).toBe('denied');
+    });
+
+    test('a second decision on the same card changes nothing', () => {
+      const t = setup();
+      deployCard(t, uuid(22));
+      t.broker.decide(t.decision(uuid(22), 'denied', uuid(212)));
+      expect(t.broker.decide(t.decision(uuid(22), 'approved', uuid(213)))).toBeNull();
+      expect(decideDeploy(t.db, uuid(22), 'approved', 1)).toBeNull();
+      expect(deploy(t, uuid(22)).state).toBe('denied');
+    });
+
+    test('a refused raise drops the deploy', () => {
+      const t = setup();
+      deployCard(t, uuid(23));
+      expect(t.broker.refused(uuid(23))).toBe(true);
+      expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_deploy`).get()).toEqual({ n: 0 });
+    });
   });
 });

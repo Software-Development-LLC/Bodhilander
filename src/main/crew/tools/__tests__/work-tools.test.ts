@@ -6,12 +6,12 @@ const { crewTools } = await import('../server');
 import { HIRE, HIRE_B, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { HUB_FEATURES, type HubFeature } from '../../protocol';
 import { markTainted } from '../../taint';
-import { HUB_UPDATE, NOT_FOR_COMMANDS, OWNER_ONLY_BUILD, TOO_MANY_NEEDS_YOU, WINDOWS_BUILD, looksLikeCommand } from '../work-tools';
-import type { RunScope } from '../../protocol';
+import { HUB_UPDATE, NO_DEPLOYS, NOT_FOR_COMMANDS, OWNER_ONLY_BUILD, TOO_MANY_NEEDS_YOU, WINDOWS_BUILD, looksLikeCommand } from '../work-tools';
+import type { RoleGithubAccess, RunScope } from '../../protocol';
 
 const ORG = 'software-development-llc';
 
-function setup(o: { features?: readonly HubFeature[]; access?: 'read' | 'write'; platform?: NodeJS.Platform; kind?: string; hireId?: string; scope?: RunScope } = {}) {
+function setup(o: { features?: readonly HubFeature[]; access?: RoleGithubAccess; deploys?: boolean; raises?: boolean; platform?: NodeJS.Platform; kind?: string; hireId?: string; scope?: RunScope } = {}) {
   const { raw, db } = crewDb();
   const hireId = o.hireId ?? HIRE;
   raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, ?, 1, ?, ?, 'hi')`).run(uuid(1), hireId, o.kind ?? 'message', o.scope ?? 'owner', PERSON);
@@ -22,12 +22,12 @@ function setup(o: { features?: readonly HubFeature[]; access?: 'read' | 'write';
   const tools = crewTools(
     {
       db,
-      raiseCard: (_j, raise) => (cards.push(raise as unknown as Record<string, unknown>), true),
+      raiseCard: (_j, raise) => (cards.push(raise as unknown as Record<string, unknown>), o.raises ?? true),
       sendMessage: (_j, send) => (sends.push(send as unknown as Record<string, unknown>), true),
       writeNote: () => true,
       newId: () => uuid(50 + ++ids),
       has: (f) => (o.features ?? HUB_FEATURES).includes(f),
-      hireGithub: () => ({ access: o.access ?? 'write', repos: [`${ORG}/app`] }),
+      hireGithub: () => ({ access: o.access ?? 'write', repos: [`${ORG}/app`], roleWrites: { deploys: o.deploys ?? true } }),
       readCheckLog: async (_job, _thread, ask) => (logs.push(ask), { ok: true, text: 'log' }),
       platform: o.platform ?? 'darwin',
     },
@@ -49,6 +49,7 @@ describe('tools that need a newer Hub', () => {
     ['raise_needs_you', { title: 'Sign the lease' }, 'you can give the owner a task'],
     ['read_check_log', { repo: 'app', prNumber: 3 }, 'you can read CI logs'],
     ['start_build', { repo: 'app', issue: 3, why: 'w' }, 'you can start builds'],
+    ['request_deploy', { repo: 'app', workflow: 'deploy.yml', ref: 'development', why: 'w' }, 'you can deploy'],
   ])('%s answers that the Hub needs an update when its feature was not advertised', async (name, args, what) => {
     const t = setup({ features: [] });
     expect(await t.call(name, args)).toEqual({ text: HUB_UPDATE(what), error: true });
@@ -175,5 +176,61 @@ describe('start_build', () => {
     await t.call('start_build', ok);
     t.raw.query(`UPDATE crew_build SET hire_id = ?, issue = 99`).run(HIRE_B);
     expect((await t.call('start_build', { ...ok, issue: 14 })).error).toBe(false);
+  });
+});
+
+describe('request_deploy', () => {
+  const ok = { repo: 'app', workflow: 'deploy.yml', ref: 'development', why: 'ships the fix' };
+
+  test('raises a deploy card and records the deploy as asked', async () => {
+    const t = setup();
+    expect(await t.call('request_deploy', ok)).toEqual({ text: expect.stringContaining('dispatch nothing until then') as unknown as string, error: false });
+    expect(t.cards).toEqual([{ id: uuid(51), kind: 'deploy', tainted: false, payload: { repo: `${ORG}/app`, workflow: 'deploy.yml', ref: 'development', why: 'ships the fix' }, inboundId: uuid(1) }]);
+    expect(t.raw.query(`SELECT hire_id, repo, workflow, ref, state, decided_at FROM crew_deploy WHERE id = ?`).get(uuid(51))).toEqual({
+      hire_id: HIRE, repo: `${ORG}/app`, workflow: 'deploy.yml', ref: 'development', state: 'asked', decided_at: null,
+    });
+    expect(t.raw.query(`SELECT kind, state, tool FROM crew_card WHERE raise_id = ?`).get(uuid(51))).toEqual({ kind: 'deploy', state: 'parked', tool: `deploy.yml on ${ORG}/app at development` });
+  });
+
+  test('a tainted caller still raises the card, marked tainted', async () => {
+    const t = setup();
+    markTainted(t.db, HIRE, 'chat:owner', 'web');
+    await t.call('request_deploy', ok);
+    expect(t.cards[0]).toMatchObject({ kind: 'deploy', tainted: true });
+  });
+
+  test('only a write role that deploys may ask', async () => {
+    for (const o of [{ deploys: false }, { access: 'read' as const }, { access: 'issues' as const }]) {
+      const t = setup(o);
+      expect(await t.call('request_deploy', ok)).toEqual({ text: NO_DEPLOYS, error: true });
+      expect(t.cards).toEqual([]);
+    }
+  });
+
+  test.each([
+    [{ repo: 'other/x' }, 'not one of your repos'],
+    [{ repo: 'bad repo' }, 'repo must be'],
+    [{ workflow: 'Deploy' }, 'workflow must be'],
+    [{ workflow: '.github/workflows/deploy.yml' }, 'workflow must be'],
+    [{ workflow: '42' }, 'workflow must be'],
+    [{ ref: 'refs/heads/production' }, 'ref must be'],
+    [{ ref: 'crew/ann/1-fix' }, 'ref must be'],
+    [{ ref: '' }, 'ref must be'],
+    [{ why: '' }, 'why must say'],
+    [{ why: 'x'.repeat(4001) }, 'why must say'],
+  ])('%j is refused before any card', async (bad, text) => {
+    const t = setup();
+    const out = await t.call('request_deploy', { ...ok, ...bad });
+    expect(out.error).toBe(true);
+    expect(out.text).toContain(text);
+    expect(t.cards).toEqual([]);
+    expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_deploy`).get()).toEqual({ n: 0 });
+  });
+
+  test('a card that could not be queued leaves no deploy behind', async () => {
+    const t = setup({ raises: false });
+    expect(await t.call('request_deploy', ok)).toEqual({ text: 'The deploy could not be queued.', error: true });
+    expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_deploy`).get()).toEqual({ n: 0 });
+    expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_card`).get()).toEqual({ n: 0 });
   });
 });

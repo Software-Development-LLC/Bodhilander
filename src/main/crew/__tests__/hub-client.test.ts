@@ -1194,6 +1194,27 @@ describe('HubClient features and products', () => {
     expect(t.sock().sent.find((f) => f.id === uuid(45))).toMatchObject({ access: 'write', buildId: uuid(46) });
   });
 
+  test('a deploy card and a deploy token go only to a Hub that advertised deploy, and the token is one repo and a write', () => {
+    const raise = { id: uuid(40), kind: 'deploy' as const, tainted: true, payload: { repo: 'o/r', workflow: 'deploy.yml', ref: 'development', why: 'w' } };
+    const old = setup();
+    connect(old, { features: ['build', 'token-taint'] });
+    old.sock().hub(deliver(1, 1));
+    expect(old.client.sendCard(uuid(1), raise)).toBe(false);
+    expect(old.client.sendTokenRequest(uuid(1), uuid(45), PERSON, ['o/r'], 'write', true, { deployId: uuid(46) })).toBe(false);
+    expect(old.sock().sent.find((f) => f.id === uuid(45))).toBeUndefined();
+
+    const t = setup();
+    connect(t, { features: ['deploy', 'token-taint'] });
+    t.sock().hub(deliver(1, 1));
+    expect(t.client.sendCard(uuid(1), raise)).toBe(true);
+    expect(t.sock().sent.find((f) => f.id === uuid(40))).toMatchObject({ type: 'card_raise', kind: 'deploy', payload: raise.payload });
+    expect(t.client.sendTokenRequest(uuid(1), uuid(45), PERSON, ['o/r'], 'write', true, { deployId: uuid(46) })).toBe(true);
+    expect(t.sock().sent.find((f) => f.id === uuid(45))).toEqual({ type: 'token_request', id: uuid(45), hireId: HIRE, epoch: 1, requestedBy: PERSON, repos: ['o/r'], access: 'write', tainted: true, deployId: uuid(46) });
+    expect(t.client.sendTokenRequest(uuid(1), uuid(47), PERSON, ['o/r'], 'read', true, { deployId: uuid(46) })).toBe(false);
+    expect(t.client.sendTokenRequest(uuid(1), uuid(48), PERSON, ['o/r', 'o/s'], 'write', true, { deployId: uuid(46) })).toBe(false);
+    expect(t.sock().sent.filter((f) => f.id === uuid(47) || f.id === uuid(48))).toEqual([]);
+  });
+
   test('an old Hub that advertises nothing gets an auth with no features key', () => {
     for (const challenge of [{}, { features: [] }, { features: ['something-else'] }, { features: 'hire-send' }]) {
       const t = setup();

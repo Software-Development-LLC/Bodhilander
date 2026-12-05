@@ -26,7 +26,7 @@ import type { CheckLogAnswer, CheckLogAsk, WorkJob } from './tools/work-tools';
 import { Holds, hireTimeZone } from './holds';
 import { MACHINE_ID_PREF, type HubClient } from './hub-client';
 import { getCrewHub, setCrewHubReplaced, setCrewInterrupt, startCrewHub, stopCrewHub } from './hub-service';
-import type { RefusedFrame, TokenFrame } from './protocol';
+import { roleLevel, type RefusedFrame, type TokenFrame } from './protocol';
 import type { CrewJob, Prepared } from './run/loop';
 import { sweepLetGo } from './let-go';
 import { cachedHire, type HomeDeps } from './home';
@@ -137,7 +137,7 @@ export function hireGithub(hireId: string): HireGithub {
   const products = Array.isArray(hire.products) ? hire.products.filter((p): p is string => typeof p === 'string') : [];
   return {
     products,
-    access: role.githubAccess === 'write' ? 'write' : 'read',
+    access: roleLevel(role.githubAccess),
     roleWrites: { approvesPrs: role.approvesPrs === true, deploys: role.deploys === true },
     branchPrefix: branchPrefixFor(db, hireId),
   };

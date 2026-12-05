@@ -84,7 +84,9 @@ export function derivedUuid(seed: string): string {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
-const CARD_FEATURE: Partial<Record<CardRaiseFrame['kind'], HubFeature>> = { grant: 'repo-grant', needs_you: 'needs-you', build: 'build' };
+const CARD_FEATURE: Partial<Record<CardRaiseFrame['kind'], HubFeature>> = { grant: 'repo-grant', needs_you: 'needs-you', build: 'build', deploy: 'deploy' };
+
+type TokenKindExtra = { logs?: boolean; buildId?: string; deployId?: string };
 
 /** The features this machine understands, of those the challenge advertised. */
 export function advertisedFeatures(raw: unknown): HubFeature[] {
@@ -853,8 +855,9 @@ export class HubClient extends EventEmitter {
     });
   }
 
-  private tokenKind(access: GithubAccess, extra: { logs?: boolean; buildId?: string }): { logs: true } | { buildId: string } | Record<string, never> {
+  private tokenKind(access: GithubAccess, extra: TokenKindExtra): { logs: true } | { buildId: string } | { deployId: string } | Record<string, never> {
     if (extra.logs) return { logs: true };
+    if (extra.deployId) return { deployId: extra.deployId };
     if (extra.buildId && access === 'write' && this.has('build')) return { buildId: extra.buildId };
     return {};
   }
@@ -863,10 +866,11 @@ export class HubClient extends EventEmitter {
    * Ask for a read token for a job's requester; the answer arrives as a `token` or `refused` event with this id.
    * Sent only on an open connection and never queued: nobody is waiting for a token minted after a reconnect.
    */
-  sendTokenRequest(jobId: string, id: string, requestedBy: string, repos: string[], access: GithubAccess = 'read', tainted = true, extra: { logs?: boolean; buildId?: string } = {}): boolean {
+  sendTokenRequest(jobId: string, id: string, requestedBy: string, repos: string[], access: GithubAccess = 'read', tainted = true, extra: TokenKindExtra = {}): boolean {
     const stamp = this.fence.stampFor(jobId);
     if (!stamp || this.phase !== 'open') return false;
     if (extra.logs && !this.has('check-logs')) return false;
+    if (extra.deployId && (access !== 'write' || repos.length !== 1 || !this.has('deploy'))) return false;
     const kind = this.tokenKind(access, extra);
     const frame: TokenRequestFrame = {
       type: 'token_request', id, hireId: stamp.hireId, epoch: stamp.epoch, requestedBy, repos,

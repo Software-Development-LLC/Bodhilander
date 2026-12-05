@@ -28,6 +28,7 @@ function summaryOf(frame: CardRaiseFrame): string {
   if ('repos' in p) return `Access to ${p.repos.join(', ')}`;
   if ('title' in p) return p.title;
   if ('issue' in p) return `Build ${p.repo}#${p.issue}`;
+  if ('workflow' in p) return `Deploy ${p.repo} ${p.workflow} on ${p.ref}`;
   return p.accountLabel;
 }
 

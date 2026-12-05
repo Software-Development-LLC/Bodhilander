@@ -13,6 +13,9 @@ mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, 
 const { GithubGateway, TAINTED_WRITE_MESSAGE, TOKEN_REUSE_MS, VISIBILITY_REUSE_MS, FAILED_LOOKUP_REUSE_MS, WINDOWS_PUSH_MESSAGE, WRITE_MESSAGE, planGh } = await import('../github-gateway');
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { clearCloneTaint, isTainted, markTainted, wrapUntrusted } from '../../taint';
+import { decideDeploy, DEPLOY_EXPIRED, DEPLOY_USED, NO_DEPLOY, recordDeployAsk } from '../../deploys';
+import { DEPLOY_WINDOW_MS } from '../../protocol';
+import { ISSUES_ONLY } from '../write-plan';
 
 // Runs inside WSL2 on Windows, never natively, so native Windows CI skips it.
 const posixOnly = test.skipIf(process.platform === 'win32');
@@ -136,7 +139,7 @@ function setup(answer: 'token' | 'none' = 'token', repos: string[] = REPOS, gran
       requests.push([jobId, id, requestedBy, repos, access, tainted]);
       extras.push(extra);
       const n = requests.length;
-      if (answer === 'token' && access === 'write' && tainted) queueMicrotask(() => gw.onRefused(id, 'tainted'));
+      if (answer === 'token' && access === 'write' && tainted && !extra?.deployId) queueMicrotask(() => gw.onRefused(id, 'tainted'));
       else if (answer === 'token') queueMicrotask(() => gw.onToken({ type: 'token', id, token: `tok-${n}`, expiresAt: 0, repos: grant(repos), ...(access === 'write' ? { access } : {}) }));
       return true;
     },
@@ -407,18 +410,163 @@ describe('GithubGateway', () => {
       expect(ok.code).toBe(0);
     });
 
-    test("a workflow on another branch starts only if that branch is the repo's default", async () => {
-      const t = setup('token', ['acme/app']);
-      t.meta.set('repos/acme/app', { code: 0, stdout: 'main\n', stderr: '' });
-      const deployer = writer(t, { roleWrites: { deploys: true } });
-      const ok = await t.gw.handle(deployer, { token: T, args: ['workflow', 'run', 'deploy.yml', '--ref', 'main', '-R', 'acme/app'] });
-      expect(ok.code).toBe(0);
-      expect(t.ran.at(-1)?.[0].slice(0, 2)).toEqual(['workflow', 'run']);
-      const before = t.ran.length;
-      const refused = await t.gw.handle(deployer, { token: T, args: ['workflow', 'run', 'deploy.yml', '--ref', 'feature-x', '-R', 'acme/app'] });
-      expect(refused.stderr).toContain("the repo's default branch, development or production");
-      expect(t.ran.slice(before).map(([a]) => a[0])).toEqual(['api']);
-      expect(t.shipped.filter(([e]) => e === 'gh.write-refused').at(-1)?.[1]).toMatchObject({ command: 'workflow run', repo: 'acme/app' });
+    describe('deploy dispatch', () => {
+      const DEPLOY = uuid(70);
+      const dispatch = ['workflow', 'run', 'deploy.yml', '--ref', 'development', '-R', 'acme/app'];
+      const approve = (t: ReturnType<typeof setup>, over: { id?: string; hireId?: string; workflow?: string; ref?: string } = {}) => {
+        const id = over.id ?? DEPLOY;
+        recordDeployAsk(t.db, { id, hireId: over.hireId ?? HIRE, repo: 'acme/app', workflow: over.workflow ?? 'deploy.yml', ref: over.ref ?? 'development' });
+        decideDeploy(t.db, id, 'approved', 1_000);
+      };
+      const deployer = (t: ReturnType<typeof setup>, over: Partial<GatewayRun> = {}) => writer(t, { roleWrites: { deploys: true }, ...over });
+      const refusals = (t: ReturnType<typeof setup>) =>
+        (t.raw.query(`SELECT detail FROM crew_audit WHERE event = 'gh.write-refused'`).all() as { detail: string }[]).map((r) => (JSON.parse(r.detail) as { reason: string }).reason);
+
+      test('without an approved deploy card nothing is dispatched and no token is asked for', async () => {
+        const t = setup('token', ['acme/app']);
+        const out = await t.gw.handle(deployer(t), { token: T, args: dispatch });
+        expect(out.stderr).toBe(`${NO_DEPLOY}\n`);
+        expect(t.requests).toEqual([]);
+        expect(t.ran).toEqual([]);
+        expect(refusals(t)).toEqual([NO_DEPLOY]);
+      });
+
+      test("an approved card's exact workflow and ref dispatch once, under a token minted for that card", async () => {
+        const t = setup('token', ['acme/app']);
+        approve(t);
+        const out = await t.gw.handle(deployer(t), { token: T, args: dispatch });
+        expect(out.code).toBe(0);
+        expect(t.requests.map(([, , , repos, access]) => [repos, access])).toEqual([[['acme/app'], 'write']]);
+        expect(t.extras).toEqual([{ deployId: DEPLOY }]);
+        expect(t.ran).toHaveLength(1);
+        expect(t.ran[0][0]).toEqual(dispatch);
+        expect(t.ran[0][1].GH_TOKEN).toBe('tok-1');
+        expect(t.shipped).toEqual([['gh.write', { jobId: uuid(1), repo: 'acme/app', command: 'workflow run' }, HIRE]]);
+        const again = await t.gw.handle(deployer(t), { token: T, args: dispatch });
+        expect(again.stderr).toBe(`${DEPLOY_USED}\n`);
+        expect(t.requests).toHaveLength(1);
+        expect(t.ran).toHaveLength(1);
+      });
+
+      test('the dispatch API is held to the same card', async () => {
+        const t = setup('token', ['acme/app']);
+        approve(t, { ref: 'production' });
+        const api = ['api', '-X', 'POST', 'repos/acme/app/actions/workflows/deploy.yml/dispatches', '-f', 'ref=production'];
+        expect((await t.gw.handle(deployer(t), { token: T, args: api })).code).toBe(0);
+        expect(t.extras).toEqual([{ deployId: DEPLOY }]);
+        expect((await t.gw.handle(deployer(t), { token: T, args: api })).stderr).toBe(`${DEPLOY_USED}\n`);
+      });
+
+      test('another workflow, ref, repo or hire does not match the card, which stays usable', async () => {
+        const t = setup('token', ['acme/app', 'acme/api']);
+        approve(t);
+        approve(t, { id: uuid(71), hireId: OTHER, ref: 'production' });
+        for (const args of [
+          ['workflow', 'run', 'release.yml', '--ref', 'development', '-R', 'acme/app'],
+          ['workflow', 'run', 'deploy.yml', '--ref', 'production', '-R', 'acme/app'],
+          ['workflow', 'run', 'deploy.yml', '--ref', 'development', '-R', 'acme/api'],
+        ]) expect((await t.gw.handle(deployer(t), { token: T, args })).stderr).toBe(`${NO_DEPLOY}\n`);
+        expect(t.requests).toEqual([]);
+        expect((await t.gw.handle(deployer(t), { token: T, args: dispatch })).code).toBe(0);
+      });
+
+      test('a card expires 30 minutes after the decision', async () => {
+        const t = setup('token', ['acme/app']);
+        approve(t);
+        t.advance(DEPLOY_WINDOW_MS + 1);
+        expect((await t.gw.handle(deployer(t), { token: T, args: dispatch })).stderr).toBe(`${DEPLOY_EXPIRED}\n`);
+        expect(t.requests).toEqual([]);
+        const edge = setup('token', ['acme/app']);
+        approve(edge);
+        edge.advance(DEPLOY_WINDOW_MS);
+        expect((await edge.gw.handle(deployer(edge), { token: T, args: dispatch })).code).toBe(0);
+      });
+
+      test('a denied card allows nothing', async () => {
+        const t = setup('token', ['acme/app']);
+        recordDeployAsk(t.db, { id: DEPLOY, hireId: HIRE, repo: 'acme/app', workflow: 'deploy.yml', ref: 'development' });
+        decideDeploy(t.db, DEPLOY, 'denied', 1_000);
+        expect((await t.gw.handle(deployer(t), { token: T, args: dispatch })).stderr).toBe(`${NO_DEPLOY}\n`);
+      });
+
+      test('taint does not stop an approved dispatch; the request still says it is tainted', async () => {
+        const t = setup('token', ['acme/app']);
+        approve(t);
+        markTainted(t.db, HIRE, 'chat:owner', 'web');
+        expect((await t.gw.handle(deployer(t), { token: T, args: dispatch })).code).toBe(0);
+        expect(t.requests[0][5]).toBe(true);
+      });
+
+      test("a refused mint keeps the Hub's reason, even for a tainted run, and uses the deploy up", async () => {
+        const t = setup('none', ['acme/app']);
+        approve(t);
+        markTainted(t.db, HIRE, 'chat:owner', 'web');
+        const pending = t.gw.handle(deployer(t), { token: T, args: dispatch });
+        for (let i = 0; i < 5 && t.requests.length === 0; i += 1) await Promise.resolve();
+        t.gw.onRefused(t.requests[0][1], 'The Crew GitHub App does not have Actions: write', 'denied');
+        const out = await pending;
+        expect(out.stderr).toContain('The Crew GitHub App does not have Actions: write');
+        expect(out.stderr).toContain('The deploy is used up');
+        expect(t.ran).toEqual([]);
+        expect((await t.gw.handle(deployer(t), { token: T, args: dispatch })).stderr).toBe(`${DEPLOY_USED}\n`);
+      });
+
+      test('a dispatch GitHub refuses uses the deploy up', async () => {
+        const t = setup('token', ['acme/app']);
+        approve(t);
+        t.meta.set('repos/acme/app/actions/workflows/deploy.yml/dispatches', { code: 1, stdout: '', stderr: 'HTTP 422' });
+        const api = ['api', '-X', 'POST', 'repos/acme/app/actions/workflows/deploy.yml/dispatches', '-f', 'ref=development'];
+        expect((await t.gw.handle(deployer(t), { token: T, args: api })).code).toBe(1);
+        expect(refusals(t)).toEqual(['gh exit 1']);
+        expect((await t.gw.handle(deployer(t), { token: T, args: dispatch })).stderr).toBe(`${DEPLOY_USED}\n`);
+      });
+
+      test('a deploy token is never cached: the next write asks again without the deploy id', async () => {
+        const t = setup('token', ['acme/app']);
+        approve(t);
+        await t.gw.handle(deployer(t), { token: T, args: ['issue', 'comment', '5', '-b', 'hi', '-R', 'acme/app'] });
+        await t.gw.handle(deployer(t), { token: T, args: dispatch });
+        await t.gw.handle(deployer(t), { token: T, args: ['issue', 'comment', '5', '-b', 'hi', '-R', 'acme/app'] });
+        expect(t.extras).toEqual([undefined, { deployId: DEPLOY }]);
+        expect(t.ran.map(([, env]) => env.GH_TOKEN)).toEqual(['tok-1', 'tok-2', 'tok-1']);
+      });
+
+      test('a role that does not deploy, or reads only, never reaches the card', async () => {
+        const t = setup('token', ['acme/app']);
+        approve(t);
+        expect((await t.gw.handle(writer(t), { token: T, args: dispatch })).stderr).toContain('only by a role that deploys');
+        expect((await t.gw.handle({ ...t.run(), access: 'read', roleWrites: { deploys: true } }, { token: T, args: dispatch })).stderr).toBe(`${WRITE_MESSAGE}\n`);
+        expect(t.requests).toEqual([]);
+        expect((await t.gw.handle(deployer(t), { token: T, args: dispatch })).code).toBe(0);
+      });
+
+      test('re-running a run is refused even for a role that deploys', async () => {
+        const t = setup('token', ['acme/app']);
+        approve(t);
+        const out = await t.gw.handle(deployer(t), { token: T, args: ['run', 'rerun', '42', '-R', 'acme/app'] });
+        expect(out.stderr).toContain('gh run rerun is not one of the GitHub writes');
+        expect(t.requests).toEqual([]);
+      });
+    });
+
+    describe('issues level', () => {
+      const triage = (t: ReturnType<typeof setup>) => writer(t, { access: 'issues' });
+
+      test('issue writes run under a write token', async () => {
+        const t = setup('token', ['acme/app']);
+        const out = await t.gw.handle(triage(t), { token: T, args: ['issue', 'edit', '5', '--add-label', 'bug', '-R', 'acme/app'] });
+        expect(out.code).toBe(0);
+        expect(t.requests.map(([, , , repos, access]) => [repos, access])).toEqual([[['acme/app'], 'write']]);
+      });
+
+      test('a PR write or a push is refused before any token', async () => {
+        const { git } = fakeGit();
+        const t = setup('token', ['acme/app'], undefined, git);
+        expect((await t.gw.handle(triage(t), { token: T, args: ['pr', 'comment', '5', '-b', 'hi', '-R', 'acme/app'] })).stderr).toBe(`${ISSUES_ONLY}\n`);
+        expect((await t.gw.handle(triage(t), { token: T, git: ['push', 'origin', 'x'], cwd: '/hire/repos/acme/app' })).stderr).toBe(`${ISSUES_ONLY}\n`);
+        expect(t.requests).toEqual([]);
+        expect(t.ran).toEqual([]);
+      });
     });
 
     test('a logs token is asked for with logs set, and kept apart from read tokens', async () => {

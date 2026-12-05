@@ -1106,7 +1106,7 @@ export type CrewHireUsage =
   | { available: true; since: number; inputTokens: number; outputTokens: number; cacheCreationTokens: number; records: number }
   | { available: false; reason: 'offline' | 'unreachable' | 'failed' };
 
-export type CrewCardKind = 'permission' | 'outbound' | 'skill_change' | 'note_patch' | 'move' | 'grant' | 'needs_you' | 'build';
+export type CrewCardKind = 'permission' | 'outbound' | 'skill_change' | 'note_patch' | 'move' | 'grant' | 'needs_you' | 'build' | 'deploy';
 
 export interface CrewCard {
   raiseId: string;

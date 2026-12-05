@@ -5,9 +5,10 @@
 import type Database from 'better-sqlite3';
 import { writeAudit } from '../audit';
 import { recordAsk } from '../asks';
+import { recordDeployAsk } from '../deploys';
 import { CREW_ORG } from '../gateway/argv';
 import { textResult, type McpCallResult as McpToolResult, type McpTool } from '../mcp/host';
-import { MAX_GRANT_REPOS, MAX_OPEN_NEEDS_YOU, MAX_TEXT, type CardRaiseFrame, type GithubAccess, type HubFeature, type RunScope, type SendFrame, type Unstamped } from '../protocol';
+import { isDeployRef, isWorkflowFile, MAX_GRANT_REPOS, MAX_OPEN_NEEDS_YOU, MAX_TEXT, type CardRaiseFrame, type HubFeature, type RoleGithubAccess, type RunScope, type SendFrame, type Unstamped } from '../protocol';
 import { MAX_BUILD_RUNS } from '../run/slots';
 
 export const HUB_UPDATE = (what: string): string => `Crew Hub needs an update before ${what}.`;
@@ -15,6 +16,7 @@ export const NOT_FOR_COMMANDS = 'A command for the owner to run is a permission 
 export const TOO_MANY_NEEDS_YOU = `You already have ${MAX_OPEN_NEEDS_YOU} open Needs-you tasks. Wait for the owner to answer them.`;
 export const WINDOWS_BUILD = "Builds run on macOS for now; this machine is Windows, so the build can't start here. Tell the owner.";
 export const OWNER_ONLY_BUILD = "Builds can be started only from the owner's own conversation.";
+export const NO_DEPLOYS = "Your role doesn't deploy. Tell the owner what should be deployed and why.";
 
 const COMMAND_LIKE = [/`[^`]+`/, /\b(run|execute|paste|type)\b[^.\n]{0,40}\b(command|terminal|shell|script)\b/i];
 const COMMAND_WORDS = new Set(
@@ -78,6 +80,21 @@ export const WORK_TOOLS: McpTool[] = [
     description: 'Give the owner a task only they can do outside Crew, such as signing a form or calling a vendor. Never a command to run. Their answer comes back to this thread.',
     inputSchema: { type: 'object', properties: { title: { type: 'string' }, detail: { type: 'string' } }, required: ['title'] },
   },
+  {
+    name: 'request_deploy',
+    description:
+      "Ask the owner, on a card, to let you dispatch one deploy workflow. Once approved, run `gh workflow run <workflow> --ref <ref>` once, within 30 minutes. The answer comes back to this thread.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repo: { type: 'string', description: 'owner/name, or a bare name in the org' },
+        workflow: { type: 'string', description: 'The file name in .github/workflows, such as deploy.yml' },
+        ref: { type: 'string', description: "The branch: development, production or the repo's default branch" },
+        why: { type: 'string' },
+      },
+      required: ['repo', 'workflow', 'ref', 'why'],
+    },
+  },
 ];
 
 export interface CheckLogAsk {
@@ -101,7 +118,7 @@ export interface WorkDeps {
   /** Whether the connected Hub advertised a feature. */
   has?(feature: HubFeature): boolean;
   /** The hire's GitHub role and repos, from the cache. */
-  hireGithub?(hireId: string): { access: GithubAccess; repos: string[]; products?: string[] };
+  hireGithub?(hireId: string): { access: RoleGithubAccess; repos: string[]; products?: string[]; roleWrites?: { deploys?: boolean } };
   readCheckLog?(job: WorkJob, threadKey: string, ask: CheckLogAsk): Promise<CheckLogAnswer>;
   platform?: NodeJS.Platform;
   maxBuildRuns?: number;
@@ -121,7 +138,7 @@ export function workTools(deps: WorkDeps, job: WorkJob, threadKey: string, newId
   const row = () => deps.db.prepare(`SELECT kind, requested_by FROM crew_job WHERE id = ?`).get(job.id) as JobRow | undefined;
 
   /** A card whose decision comes back to this thread as a new turn; the raising run carries on meanwhile. */
-  const raise = (kind: 'grant' | 'needs_you' | 'build', payload: CardRaiseFrame['payload'], label: string): string | null => {
+  const raise = (kind: 'grant' | 'needs_you' | 'build' | 'deploy', payload: CardRaiseFrame['payload'], label: string): string | null => {
     const id = newId();
     const card: Unstamped<CardRaiseFrame> = { id, kind, tainted: tainted(), payload, ...inbound() };
     deps.db
@@ -192,6 +209,28 @@ export function workTools(deps: WorkDeps, job: WorkJob, threadKey: string, newId
     return answer.ok ? textResult(answer.text) : textResult(answer.reason, true);
   };
 
+  const inHireScope = (github: { repos: string[]; products?: string[] }, repo: string): boolean =>
+    github.repos.includes(repo) || (repo.startsWith(`${CREW_ORG}/`) && (github.products?.length ?? 0) > 0);
+
+  const requestDeploy = (args: Record<string, unknown>): McpToolResult => {
+    if (!has('deploy')) return textResult(HUB_UPDATE('you can deploy'), true);
+    const github = deps.hireGithub?.(job.hireId);
+    if (github?.access !== 'write' || github.roleWrites?.deploys !== true) return textResult(NO_DEPLOYS, true);
+    const repo = fullRepo(str(args.repo));
+    if (!REPO.test(repo)) return textResult('repo must be owner/name, or a bare name in the org.', true);
+    if (!inHireScope(github, repo)) return textResult(`${repo} is not one of your repos.`, true);
+    const workflow = str(args.workflow);
+    if (!isWorkflowFile(workflow)) return textResult('workflow must be the file name in .github/workflows, such as deploy.yml.', true);
+    const ref = str(args.ref);
+    if (!isDeployRef(ref)) return textResult("ref must be a bare branch name: development, production or the repo's default branch.", true);
+    const why = str(args.why);
+    if (!why || why.length > 4000) return textResult('why must say, in up to 4000 characters, what the deploy ships and why now.', true);
+    const id = raise('deploy', { repo, workflow, ref, why }, `${workflow} on ${repo} at ${ref}`);
+    if (!id) return textResult('The deploy could not be queued.', true);
+    recordDeployAsk(deps.db, { id, hireId: job.hireId, repo, workflow, ref });
+    return textResult(`Asked the owner to deploy ${repo} with ${workflow} on ${ref}. Their answer comes back to this thread; dispatch nothing until then.`);
+  };
+
   const startBuild = (args: Record<string, unknown>): McpToolResult => {
     if (!has('build')) return textResult(HUB_UPDATE('you can start builds'), true);
     if ((deps.platform ?? process.platform) === 'win32') return textResult(WINDOWS_BUILD, true);
@@ -204,8 +243,7 @@ export function workTools(deps: WorkDeps, job: WorkJob, threadKey: string, newId
     const issue = args.issue;
     if (!REPO.test(repo)) return textResult('repo must be owner/name, or a bare name in the org.', true);
     if (!Number.isSafeInteger(issue) || (issue as number) <= 0) return textResult('issue must be the issue number.', true);
-    const inScope = github.repos.includes(repo) || (repo.startsWith(`${CREW_ORG}/`) && (github.products?.length ?? 0) > 0);
-    if (!inScope) return textResult(`${repo} is not one of your repos.`, true);
+    if (!inHireScope(github, repo)) return textResult(`${repo} is not one of your repos.`, true);
     const why = str(args.why);
     if (!why || why.length > 4000) return textResult('why must say, in up to 4000 characters, why the owner wants this built.', true);
     const open = (where: string, ...params: unknown[]) =>
@@ -228,6 +266,7 @@ export function workTools(deps: WorkDeps, job: WorkJob, threadKey: string, newId
     if (name === 'raise_needs_you') return needsYou(args);
     if (name === 'read_check_log') return checkLog(args);
     if (name === 'start_build') return startBuild(args);
+    if (name === 'request_deploy') return requestDeploy(args);
     return null;
   };
 }

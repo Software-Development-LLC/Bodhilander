@@ -12,13 +12,14 @@ import type { Duplex } from 'stream';
 import type Database from 'better-sqlite3';
 import log from 'electron-log';
 import { writeAudit } from '../audit';
-import { GH_WRITE_DETAIL_KEYS, GH_WRITE_DETAIL_MAX, MAX_TOKEN_REPOS, type GithubAccess, type TokenFrame } from '../protocol';
+import { takeDeploy } from '../deploys';
+import { GH_WRITE_DETAIL_KEYS, GH_WRITE_DETAIL_MAX, MAX_TOKEN_REPOS, type GithubAccess, type RoleGithubAccess, type TokenFrame } from '../protocol';
 import { tokenMatches } from '../run/sockets';
 import { clonesTainted, isTainted, markTainted, wrapUntrusted } from '../taint';
 import { argumentRepo, CREW_ORG, defaultRepo, endpointRepo, flagName, flagValues, inScope, positionals, REPO_FLAGS, scopeOf, targetsOf, type RepoScope } from './argv';
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
 import { authorCheck, listHasNoBot, restHasNoBot } from './read-authors';
-import { DISPATCH_REF_REFUSED, planWrite, type RoleWrites } from './write-plan';
+import { ISSUES_ONLY, planWrite, type RoleWrites, type WritePlan } from './write-plan';
 
 export const TOKEN_REUSE_MS = 5 * 60_000;
 export const VISIBILITY_REUSE_MS = 60_000;
@@ -166,8 +167,8 @@ export interface GatewayRun {
   repos: string[];
   /** A products hire: any org repo passes locally and the Hub decides at mint. */
   products?: string[];
-  /** The role's GitHub access; only a write role's writes are planned at all. */
-  access?: GithubAccess;
+  /** The role's GitHub level; a read role's writes are not planned at all. */
+  access?: RoleGithubAccess;
   /** What the role adds to the write allowlist. */
   roleWrites?: RoleWrites;
   /** A build run: its write tokens carry this build id. */
@@ -182,6 +183,7 @@ export interface GatewayRun {
 export interface TokenExtra {
   buildId?: string;
   logs?: boolean;
+  deployId?: string;
 }
 
 function tokenExtra(logs: boolean, access: GithubAccess, buildId: string | undefined): TokenExtra | undefined {
@@ -310,16 +312,7 @@ export class GithubGateway {
     const cached = access === 'write' && tainted ? undefined : this.cache.get(key);
     if (cached && this.now() - cached.mintedAt < TOKEN_REUSE_MS) return { token: cached.token, repos: cached.repos, access: cached.access };
     this.cache.delete(key);
-    const id = this.newId();
-    const grant = await new Promise<GrantAnswer>((resolve) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        resolve(null);
-      }, this.deps.tokenWaitMs ?? TOKEN_WAIT_MS);
-      this.pending.set(id, { resolve, timer, tainted });
-      const extra = tokenExtra(logs, access, run.buildId);
-      if (!this.deps.requestToken(run.jobId, id, run.requestedBy, repos, access, tainted, extra)) this.onRefused(id);
-    });
+    const grant = await this.mint(run, repos, access, tainted, tokenExtra(logs, access, run.buildId));
     if (grant === null || 'refused' in grant) return grant;
     if (grant.access !== access) return null;
     const asked = new Set(repos.map((r) => r.toLowerCase()));
@@ -327,6 +320,19 @@ export class GithubGateway {
     if (!logs) this.cache.set(this.key(run, entry.repos, access), entry);
     this.cache.set(key, entry);
     return { token: entry.token, repos: entry.repos, access };
+  }
+
+  /** One token request to the Hub and its answer, or null when none came in time. */
+  private mint(run: GatewayRun, repos: string[], access: GithubAccess, tainted: boolean, extra: TokenExtra | undefined): Promise<GrantAnswer> {
+    const id = this.newId();
+    return new Promise<GrantAnswer>((resolve) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        resolve(null);
+      }, this.deps.tokenWaitMs ?? TOKEN_WAIT_MS);
+      this.pending.set(id, { resolve, timer, tainted: tainted && extra?.deployId === undefined });
+      if (!this.deps.requestToken(run.jobId, id, run.requestedBy, repos, access, tainted, extra)) this.onRefused(id);
+    });
   }
 
   /** A token that reads one repo's Actions logs, the Hub's reason for none, or null. */
@@ -445,33 +451,51 @@ export class GithubGateway {
 
   private async handleWrite(run: GatewayRun, args: string[], scope: RepoScope): Promise<GhResult> {
     const command = args.slice(0, 2).join(' ');
-    if (run.access !== 'write') {
+    if (run.access !== 'write' && run.access !== 'issues') {
       this.audit(run, 'gh.write-refused', { command, reason: 'role' });
       return refusedResult(WRITE_MESSAGE);
     }
-    const plan = planWrite(args, scope, run.roleWrites ?? {});
+    const plan = planWrite(args, scope, { ...run.roleWrites, level: run.access });
     if (plan.kind === 'refused') {
       this.audit(run, 'gh.write-refused', { command: plan.command, reason: plan.why });
       return refusedResult(plan.why);
     }
+    if (plan.kind === 'dispatch') return this.handleDispatch(run, plan);
     const detail = { repo: plan.repo, command: plan.command, ...(plan.pr === undefined ? {} : { pr: plan.pr }) };
     const token = await this.writeToken(run, plan.repo);
     if (typeof token !== 'string') {
       this.audit(run, 'gh.write-refused', { ...detail, reason: token.why === TAINTED_WRITE_MESSAGE ? 'tainted' : 'no write grant' });
       return refusedResult(token.why);
     }
-    if (plan.defaultRef !== undefined) {
-      const repo = await this.runGh(['api', `repos/${plan.repo}`, '--jq', '.default_branch'], token);
-      if (repo.code !== 0 || repo.stdout.trim() !== plan.defaultRef) {
-        this.audit(run, 'gh.write-refused', { ...detail, reason: 'dispatch ref' });
-        return refusedResult(DISPATCH_REF_REFUSED);
-      }
-    }
     const result = await this.runGh(plan.args, token);
     this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });
     if (plan.args[0] !== 'api') return wrapped(result);
     const unfiltered = !plan.args.some((a) => ['-q', '--jq', '-t', '--template', '-H', '--header', '-i', '--include', '--silent'].includes(flagName(a)));
     return this.untrusted(run, result, [plan.repo], token, async () => unfiltered && result.code === 0 && restHasNoBot(result.stdout));
+  }
+
+  /**
+   * An approved deploy card's one dispatch, under a token minted for that card alone and never cached.
+   * The card is used up before the token is asked for, so a refused mint or a failed dispatch spends it.
+   */
+  private async handleDispatch(run: GatewayRun, plan: Extract<WritePlan, { kind: 'dispatch' }>): Promise<GhResult> {
+    const detail = { repo: plan.repo, command: plan.command };
+    const deploy = takeDeploy(this.deps.db, { hireId: run.hireId, repo: plan.repo, workflow: plan.workflow, ref: plan.ref }, this.now());
+    if ('why' in deploy) {
+      this.audit(run, 'gh.write-refused', { ...detail, reason: deploy.why });
+      return refusedResult(deploy.why);
+    }
+    const tainted = isTainted(this.deps.db, run.hireId, run.threadKey) || clonesTainted(this.deps.db, run.hireId);
+    const grant = await this.mint(run, [plan.repo], 'write', tainted, { deployId: deploy.id });
+    const token = grant && 'token' in grant && grant.access === 'write' && grant.repos.includes(plan.repo) ? grant.token : null;
+    if (token === null) {
+      const why = grant && 'refused' in grant ? grant.refused : `No deploy token for ${plan.repo} right now.`;
+      this.audit(run, 'gh.write-refused', { ...detail, reason: why });
+      return refusedResult(`${why} The deploy is used up; raise a new one with request_deploy.`);
+    }
+    const result = await this.runGh(plan.args, token);
+    this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });
+    return wrapped(result);
   }
 
   /** A hire's mirror work runs one at a time, so two runs never fetch into the same bare repo at once. */
@@ -525,7 +549,7 @@ export class GithubGateway {
     const git = this.deps.git;
     if (run.access !== 'write') {
       this.audit(run, 'gh.write-refused', { command: 'git push', reason: 'role' });
-      return refusedResult(WRITE_MESSAGE);
+      return refusedResult(run.access === 'issues' ? ISSUES_ONLY : WRITE_MESSAGE);
     }
     if (this.deps.pushOff) {
       this.audit(run, 'gh.write-refused', { command: 'git push', reason: 'platform' });

@@ -226,6 +226,10 @@ describe('reading the handbook and skills for a hire', () => {
     expect(md).toContain('every organization repo');
     expect(md).toContain('you can push branches');
     expect(md).toContain('- Your lead: Boss.');
+    db.prepare(`UPDATE crew_role_cache SET data = json_set(data, '$.githubAccess', 'issues')`).run();
+    expect(handbookFor(db, HIRE, null)).toContain('you can file, edit, label and comment on issues');
+    db.prepare(`UPDATE crew_role_cache SET data = json_set(data, '$.githubAccess', 'admin')`).run();
+    expect(handbookFor(db, HIRE, null)).toContain('answers reads only');
   });
 
   test('the handbook comes from the hire and its synced role', () => {
@@ -312,16 +316,42 @@ describe('the tools section', () => {
     expect(onlyLogs).not.toContain('`ask_person`');
   });
 
-  test('a write role gets its branch prefix, and approval or deploys when the role grants them', () => {
+  test('a write role gets its branch prefix, and approval when the role grants it', () => {
     const md = generateHandbook({ ...base, githubAccess: 'write', branchPrefix: 'crew/eng/' });
     expect(md).toContain('`crew/eng/<issue>-<slug>`');
     expect(md).toContain('Never approve a PR');
-    expect(md).not.toContain('gh workflow run');
     const trusted = generateHandbook({ ...base, githubAccess: 'write', approvesPrs: true, deploys: true });
     expect(trusted).toContain('You may approve a PR you reviewed');
     expect(trusted).not.toContain('Never approve a PR');
-    expect(trusted).toContain('gh workflow run');
     expect(generateHandbook({ ...base, branchPrefix: 'crew/eng/', deploys: true })).not.toContain('crew/eng/');
+  });
+
+  test('request_deploy is named only for a write role that deploys, on a Hub that takes deploys, and nothing offers a re-run', () => {
+    const deployer = generateHandbook({ ...base, githubAccess: 'write', deploys: true, has: all });
+    expect(deployer).toContain('`request_deploy`');
+    expect(deployer).toContain('run `gh workflow run <file> --ref <branch>` once, within 30 minutes');
+    expect(deployer).not.toContain('gh run rerun');
+    for (const md of [
+      generateHandbook({ ...base, githubAccess: 'write', deploys: true }),
+      generateHandbook({ ...base, githubAccess: 'write', deploys: true, has: (f) => f !== 'deploy' }),
+      generateHandbook({ ...base, githubAccess: 'write', has: all }),
+      generateHandbook({ ...base, githubAccess: 'issues', deploys: true, has: all }),
+      generateHandbook({ ...base, deploys: true, has: all }),
+    ]) {
+      expect(md).not.toContain('`request_deploy`');
+      expect(md).not.toContain('gh workflow run');
+    }
+  });
+
+  test('an issues role is told it writes issues only, with no branches, builds or PR approvals', () => {
+    const md = generateHandbook({ ...base, githubAccess: 'issues', branchPrefix: 'crew/tri/', approvesPrs: true, has: all });
+    expect(md).toContain('you can file, edit, label and comment on issues, never push or open pull requests');
+    expect(md).toContain('Reading outside content does, for the rest of the session');
+    expect(md).not.toContain('you can push branches');
+    expect(md).not.toContain('answers reads only');
+    expect(md).not.toContain('crew/tri/');
+    expect(md).not.toContain('`start_build`');
+    expect(md).not.toContain('You may approve a PR');
   });
 
   test('builds are listed with their state and PRs', () => {

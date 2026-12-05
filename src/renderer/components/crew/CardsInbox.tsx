@@ -11,6 +11,7 @@ const KIND_TEXT: Record<CrewCardKind, string> = {
   grant: 'Repo access',
   needs_you: 'Needs you',
   build: 'Build',
+  deploy: 'Deploy',
 };
 
 type ShownState = NonNullable<CrewCard['state']>;

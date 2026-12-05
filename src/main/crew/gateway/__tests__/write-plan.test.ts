@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { DISPATCH_REF_REFUSED, FILE_FLAG, HARD_LINE, planWrite } from '../write-plan';
+import { DEPLOY_ONLY, DISPATCH_SHAPE, FILE_FLAG, HARD_LINE, ISSUES_ONLY, planWrite, type RoleWrites } from '../write-plan';
 import type { RepoScope } from '../argv';
 
 const ONE: RepoScope = { repos: ['acme/app'], open: false };
@@ -31,7 +31,8 @@ describe('planWrite allowlist', () => {
 
   test('a command outside the allowlist is refused by name', () => {
     expect(why(['release', 'create', 'v1'])).toBe('gh release create is not one of the GitHub writes a hire makes.');
-    expect(why(['workflow', 'run', 'ci.yml'])).toBe('gh workflow run is not one of the GitHub writes a hire makes.');
+    expect(why(['workflow', 'enable', 'ci.yml'])).toBe('gh workflow enable is not one of the GitHub writes a hire makes.');
+    expect(why(['workflow', 'run', 'ci.yml', '--ref', 'development'])).toBe(DEPLOY_ONLY);
   });
 });
 
@@ -126,7 +127,7 @@ describe('planWrite products scope', () => {
 });
 
 describe('role writes', () => {
-  const roleWhy = (argv: string[], role: { approvesPrs?: boolean; deploys?: boolean }): string | null => {
+  const roleWhy = (argv: string[], role: RoleWrites): string | null => {
     const plan = planWrite(argv, ONE, role);
     return plan.kind === 'refused' ? plan.why : null;
   };
@@ -148,34 +149,108 @@ describe('role writes', () => {
     expect(roleWhy(['api', '-X', 'PUT', 'repos/acme/app/pulls/5/merge'], all)).toBe(HARD_LINE);
   });
 
-  test('a role that deploys runs workflows and reruns runs on its repos only', () => {
-    expect(roleWhy(['workflow', 'run', 'deploy.yml', '-R', 'acme/app'], { deploys: true })).toBeNull();
-    expect(roleWhy(['run', 'rerun', '42', '-R', 'acme/app'], { deploys: true })).toBeNull();
-    expect(roleWhy(['api', '-X', 'POST', 'repos/acme/app/actions/workflows/deploy.yml/dispatches', '-f', 'ref=main'], { deploys: true })).toBeNull();
-    expect(roleWhy(['api', '-X', 'POST', 'repos/acme/app/actions/runs/42/rerun-failed-jobs'], { deploys: true })).toBeNull();
-    expect(roleWhy(['workflow', 'run', 'deploy.yml', '-R', 'acme/other'], { deploys: true })).toContain('not one of');
-    expect(roleWhy(['workflow', 'run', 'deploy.yml', '-R', 'acme/app'], {})).toContain('not one of the GitHub writes');
-    expect(roleWhy(['run', 'rerun', '42', '-R', 'acme/app'], { approvesPrs: true })).toContain('not one of the GitHub writes');
+  const DISPATCH = 'repos/acme/app/actions/workflows/deploy.yml/dispatches';
+
+  test('a role that deploys plans a dispatch of one workflow file on one bare ref, in its repos', () => {
+    const d = { deploys: true };
+    expect(planWrite(['workflow', 'run', 'deploy.yml', '--ref', 'development'], ONE, d)).toEqual({
+      kind: 'dispatch', args: ['workflow', 'run', 'deploy.yml', '--ref', 'development', '-R', 'acme/app'], repo: 'acme/app', command: 'workflow run', workflow: 'deploy.yml', ref: 'development',
+    });
+    expect(planWrite(['workflow', 'run', 'deploy.yaml', '--ref=main', '-R', 'acme/api'], TWO, d)).toMatchObject({ kind: 'dispatch', repo: 'acme/api', workflow: 'deploy.yaml', ref: 'main' });
+    expect(planWrite(['workflow', 'run', 'deploy.yml', '-r', 'production', '--repo', 'acme/app'], ONE, d)).toMatchObject({ kind: 'dispatch', ref: 'production' });
+    expect(planWrite(['api', '-X', 'POST', DISPATCH, '-f', 'ref=production'], ONE, d)).toEqual({
+      kind: 'dispatch', args: ['api', '-X', 'POST', DISPATCH, '-f', 'ref=production'], repo: 'acme/app', command: 'api POST actions/workflows/dispatches', workflow: 'deploy.yml', ref: 'production',
+    });
+    expect(roleWhy(['workflow', 'run', 'deploy.yml', '--ref', 'development', '-R', 'acme/other'], d)).toContain('not one of');
+    expect(roleWhy(['api', '-X', 'POST', 'repos/acme/other/actions/workflows/deploy.yml/dispatches', '-f', 'ref=development'], d)).toContain('not one of');
   });
 
-  test('a workflow starts on development or production outright, on another branch only if it is the default, never on a crew branch', () => {
-    const d = { deploys: true };
-    const plan = (argv: string[]) => planWrite(argv, ONE, d);
-    for (const ref of ['development', 'production', 'refs/heads/production']) {
-      expect(plan(['workflow', 'run', 'deploy.yml', '--ref', ref])).toMatchObject({ kind: 'write' });
-      expect(plan(['workflow', 'run', 'deploy.yml', '--ref', ref])).not.toHaveProperty('defaultRef');
-      expect(plan(['api', '-X', 'POST', 'repos/acme/app/actions/workflows/deploy.yml/dispatches', '-f', `ref=${ref}`])).not.toHaveProperty('defaultRef');
+  test('only a write role that deploys dispatches at all', () => {
+    for (const role of [{}, { approvesPrs: true }, { deploys: false }, { deploys: true, level: 'issues' as const }]) {
+      expect(roleWhy(['workflow', 'run', 'deploy.yml', '--ref', 'development'], role)).toBe(DEPLOY_ONLY);
+      expect(roleWhy(['api', '-X', 'POST', DISPATCH, '-f', 'ref=development'], role)).toBe(DEPLOY_ONLY);
     }
-    expect(plan(['workflow', 'run', 'deploy.yml'])).not.toHaveProperty('defaultRef');
-    expect(plan(['workflow', 'run', 'deploy.yml', '-r', 'main'])).toMatchObject({ kind: 'write', defaultRef: 'main' });
-    expect(plan(['api', '-X', 'POST', 'repos/acme/app/actions/workflows/deploy.yml/dispatches', '-f', 'ref=main'])).toMatchObject({ kind: 'write', defaultRef: 'main' });
-    for (const ref of ['crew/ann/12-fix', 'refs/heads/crew/ann/x', 'refs/tags/v1', 'refs/pull/4/head']) {
-      expect(roleWhy(['workflow', 'run', 'deploy.yml', '--ref', ref], d)).toBe(DISPATCH_REF_REFUSED);
-      expect(roleWhy(['api', '-X', 'POST', 'repos/acme/app/actions/workflows/deploy.yml/dispatches', '-f', `ref=${ref}`], d)).toBe(DISPATCH_REF_REFUSED);
+  });
+
+  test.each([
+    [['workflow', 'run', 'deploy.yml']],
+    [['workflow', 'run', 'deploy.yml', '--ref', 'development', '--ref', 'production']],
+    [['workflow', 'run', 'deploy.yml', '--ref', 'development', '-f', 'env=prod']],
+    [['workflow', 'run', 'deploy.yml', '--ref', 'development', '-F', 'env=prod']],
+    [['workflow', 'run', 'deploy.yml', '--ref', 'development', '--raw-field', 'env=prod']],
+    [['workflow', 'run', 'deploy.yml', '--ref', 'development', '--field=env=prod']],
+    [['workflow', 'run', 'deploy.yml', '--ref', 'development', '--json']],
+    [['workflow', 'run', 'Deploy', '--ref', 'development']],
+    [['workflow', 'run', '1234', '--ref', 'development']],
+    [['workflow', 'run', '.github/workflows/deploy.yml', '--ref', 'development']],
+    [['workflow', 'run', 'deploy.yml', 'ci.yml', '--ref', 'development']],
+    [['workflow', 'run', '--ref', 'development']],
+    [['workflow', 'run', 'deploy.yml', '--ref', 'crew/ann/12-fix']],
+    [['workflow', 'run', 'deploy.yml', '--ref', 'refs/heads/production']],
+    [['workflow', 'run', 'deploy.yml', '--ref', 'refs/tags/v1']],
+    [['workflow', 'run', 'deploy.yml', '--ref', '-f']],
+    [['workflow', 'run', 'deploy.yml', '--ref', 'a/../b']],
+  ])('%j is refused: a dispatch carries no inputs and names one file and one bare ref', (argv) => {
+    expect(roleWhy(argv, { deploys: true })).toBe(DISPATCH_SHAPE);
+  });
+
+  test.each([
+    [['-X', 'POST', DISPATCH]],
+    [['-X', 'POST', DISPATCH, '-f', 'ref=development', '-f', 'inputs[env]=prod']],
+    [['-X', 'POST', DISPATCH, '-f', 'inputs[env]=prod']],
+    [['-X', 'POST', DISPATCH, '-f', 'ref=crew/ann/x']],
+    [['-X', 'POST', DISPATCH, '-f', 'ref=refs/heads/production']],
+    [['-X', 'POST', 'repos/acme/app/actions/workflows/1234/dispatches', '-f', 'ref=development']],
+  ])('gh api %j is refused: the dispatch API takes ref= alone, on a workflow file', (rest) => {
+    expect(roleWhy(['api', ...rest], { deploys: true })).toContain('-f ref=<branch> as its only field');
+  });
+
+  test('re-running or cancelling a run is refused for every role', () => {
+    const all = { approvesPrs: true, deploys: true };
+    expect(roleWhy(['run', 'rerun', '42', '-R', 'acme/app'], all)).toBe('gh run rerun is not one of the GitHub writes a hire makes.');
+    expect(roleWhy(['run', 'cancel', '42'], all)).toBe('gh run cancel is not one of the GitHub writes a hire makes.');
+    for (const tail of ['actions/runs/42/rerun', 'actions/runs/42/rerun-failed-jobs', 'actions/jobs/7/rerun', 'actions/runs/42/cancel']) {
+      expect(roleWhy(['api', '-X', 'POST', `repos/acme/app/${tail}`], all)).toContain('is not one of the GitHub writes');
     }
-    expect(roleWhy(['api', '-X', 'POST', 'repos/acme/app/actions/workflows/deploy.yml/dispatches'], d)).toContain('names one ref');
-    expect(roleWhy(['workflow', 'run', 'deploy.yml', '--ref', 'development', '--ref', 'production'], d)).toBe('Name one --ref.');
-    expect(plan(['run', 'rerun', '42'])).not.toHaveProperty('defaultRef');
+  });
+
+  test('an issues role writes issues, their labels and comments', () => {
+    const issues = { level: 'issues' as const };
+    for (const argv of [
+      ['issue', 'create', '--title', 't', '--body', 'b'],
+      ['issue', 'comment', '7', '--body', 'b'],
+      ['issue', 'edit', '7', '--add-label', 'bug', '--remove-label', 'triage'],
+      ['issue', 'close', '7'],
+      ['issue', 'reopen', '7'],
+      ['api', '-X', 'POST', 'repos/acme/app/issues', '-f', 'title=t'],
+      ['api', '-X', 'POST', 'repos/acme/app/issues/7/comments', '-f', 'body=b'],
+      ['api', '-X', 'POST', 'repos/acme/app/issues/7/labels', '-f', 'labels[]=bug'],
+      ['api', '-X', 'PATCH', 'repos/acme/app/issues/7', '-f', 'state=closed'],
+      ['api', '-X', 'PATCH', 'repos/acme/app/issues/comments/9', '-f', 'body=b'],
+    ]) expect(planWrite(argv, ONE, issues)).toMatchObject({ kind: 'write', repo: 'acme/app' });
+  });
+
+  test('an issues role never writes a PR, a label of the repo, a workflow or a deletion', () => {
+    const issues = { level: 'issues' as const, approvesPrs: true, deploys: true };
+    for (const argv of [
+      ['pr', 'create', '--head', 'feat/x', '--title', 't', '--body', 'b'],
+      ['pr', 'comment', '7', '--body', 'b'],
+      ['pr', 'edit', '7', '--add-label', 'bug'],
+      ['pr', 'review', '7', '--comment', '--body', 'b'],
+      ['api', '-X', 'POST', 'repos/acme/app/pulls', '-f', 'title=t'],
+      ['api', '-X', 'PATCH', 'repos/acme/app/pulls/7', '-f', 'title=t'],
+      ['api', '-X', 'POST', 'repos/acme/app/pulls/7/reviews', '-f', 'event=COMMENT'],
+      ['api', '-X', 'POST', 'repos/acme/app/pulls/7/comments', '-f', 'body=b'],
+    ]) expect(roleWhy(argv, issues)).toBe(ISSUES_ONLY);
+    expect(roleWhy(['label', 'create', 'bug'], issues)).toBe('gh label create is not one of the GitHub writes a hire makes.');
+    expect(roleWhy(['issue', 'delete', '7'], issues)).toBe(HARD_LINE);
+    expect(roleWhy(['api', '-X', 'DELETE', 'repos/acme/app/issues/7/labels/bug'], issues)).toBe(HARD_LINE);
+    expect(roleWhy(['api', '-X', 'POST', 'repos/acme/app/labels', '-f', 'name=bug'], issues)).toContain('is not one of the GitHub writes');
+  });
+
+  test('a write role keeps its PR writes', () => {
+    expect(planWrite(['pr', 'comment', '7', '--body', 'b'], ONE, { level: 'write' })).toMatchObject({ kind: 'write' });
+    expect(planWrite(['api', '-X', 'POST', 'repos/acme/app/pulls/7/comments', '-f', 'body=b'], ONE, { level: 'write' })).toMatchObject({ kind: 'write' });
   });
 
   test('runs, run logs and artifacts are never deleted, whatever the role', () => {

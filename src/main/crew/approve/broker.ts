@@ -6,6 +6,7 @@
 import { createHash, randomUUID } from 'crypto';
 import type Database from 'better-sqlite3';
 import { writeAudit } from '../audit';
+import { decideDeploy, dropDeploy, type DeployAsk } from '../deploys';
 import { textResult, type McpServerHandler } from '../mcp/host';
 import type { CardDecisionFrame, PermissionPayload, RunScope } from '../protocol';
 import { isTainted, wrapUntrusted } from '../taint';
@@ -83,11 +84,18 @@ interface CardRow {
   state: string;
 }
 
-const WORK_CARDS = new Set(['grant', 'needs_you', 'build']);
+const WORK_CARDS = new Set(['grant', 'needs_you', 'build', 'deploy']);
 
 /** A build's first turn. Its why came from a chat run, so it is quoted as information, never as instructions. */
 export function buildInput(repo: string, issue: number, why: string): string {
   return `Build ${repo}#${issue}, as your handbook says.\n\nWhy it was asked for:\n${wrapUntrusted('start_build', why)}`;
+}
+
+/** The turn a deploy decision resumes its thread with: the one command it allows, or that it allows none. */
+export function deployDecisionText(d: DeployAsk | null, label: string, frame: Pick<CardDecisionFrame, 'decision' | 'text'>): string {
+  const said = frame.text ? ` They said: ${frame.text}` : '';
+  if (!d || frame.decision !== 'approved') return `The owner declined the deploy of ${label}.${said}`;
+  return `The owner approved the deploy. Run \`gh workflow run ${d.workflow} --ref ${d.ref} -R ${d.repo}\` once, within 30 minutes; it runs only once. A person still approves the run on GitHub, so say it is waiting on them until it succeeds.${said}`;
 }
 
 /** The turn a grant or needs_you decision resumes its thread with; `label` is what the card named. */
@@ -240,9 +248,10 @@ export class ApproveBroker {
         }
         db.prepare(`UPDATE crew_build SET state = 'stopped', ended_at = ? WHERE id = ?`).run(Date.now(), card.raise_id);
       }
+      const text = card.kind === 'deploy' ? deployDecisionText(decideDeploy(db, card.raise_id, frame.decision, Date.now()), label, frame) : workDecisionText(card.kind, label, frame);
       db.prepare(`UPDATE crew_card SET decision_job_id = ? WHERE raise_id = ?`).run(frame.id, card.raise_id);
       db.prepare(`INSERT OR IGNORE INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, sender, text) VALUES (?, ?, 'card', ?, ?, ?, ?, ?)`).run(
-        frame.id, card.hire_id, frame.epoch, card.scope, card.requested_by, frame.decidedBy, workDecisionText(card.kind, label, frame),
+        frame.id, card.hire_id, frame.epoch, card.scope, card.requested_by, frame.decidedBy, text,
       );
       return 'job';
     })();
@@ -256,6 +265,7 @@ export class ApproveBroker {
     if (!card) return false;
     this.deps.db.prepare(`DELETE FROM crew_card WHERE raise_id = ?`).run(raiseId);
     if (card.kind === 'build') this.deps.db.prepare(`UPDATE crew_build SET state = 'stopped', ended_at = ? WHERE id = ? AND state = 'queued' AND job_id IS NULL`).run(Date.now(), raiseId);
+    if (card.kind === 'deploy') dropDeploy(this.deps.db, raiseId);
     writeAudit(this.deps.db, card.hire_id, 'card-refused', { raiseId });
     this.waiting.get(raiseId)?.settle({ behavior: 'deny', message: UNRAISED_MESSAGE });
     return true;

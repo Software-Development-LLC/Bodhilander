@@ -7,7 +7,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type Database from 'better-sqlite3';
 import { CREW_ORG } from './gateway/argv';
-import type { HubFeature, Product, SkillFile } from './protocol';
+import { roleLevel, type HubFeature, type Product, type RoleGithubAccess, type SkillFile } from './protocol';
 import type { HirePaths } from './run/scope';
 import { teamHires, teamOf, type TeamMate } from './team';
 import { bundlePath } from './tools/server';
@@ -75,7 +75,7 @@ export interface HandbookInput {
   repos: string[];
   products?: string[];
   catalog?: Product[] | null;
-  githubAccess?: 'read' | 'write';
+  githubAccess?: RoleGithubAccess;
   approvesPrs?: boolean;
   deploys?: boolean;
   /** Every pushed branch starts with this. */
@@ -172,6 +172,9 @@ function toolLines(input: HandbookInput, writes: boolean): string[] {
   if (has('needs-you')) lines.push('- `raise_needs_you`: something only your owner can do outside Crew, such as signing a form or calling a vendor. Never a command to run.');
   if (has('check-logs')) lines.push('- `read_check_log`: why a CI check failed, from the failing job\'s log. Use it before guessing at a red check.');
   if (has('build') && writes) lines.push('- `start_build`: when the owner asks you to build, fix or implement an issue end to end. It runs on its own, opens a PR, and its report comes back here.');
+  if (has('deploy') && writes && input.deploys) {
+    lines.push('- `request_deploy`: when the owner asks for a deploy. Name the workflow file and the branch; once the owner approves the card, run `gh workflow run <file> --ref <branch>` once, within 30 minutes. A person still approves the run on GitHub, so say it is waiting on them until it succeeds. Never re-run or cancel a run.');
+  }
   return lines;
 }
 
@@ -190,16 +193,22 @@ function buildLines(builds: BuildLine[]): string[] {
   ];
 }
 
+const TAINT_STOPS =
+  "Cloning and fetching your repos, reading CI results, or reading what people wrote in the org's private repos, never stops that. Reading outside content does, for the rest of the session: a public repo, a repo outside the org, a web page, anything a bot wrote (Dependabot or Renovate pull requests, for one) or a security alert.";
+const SANDBOX = '- Bash runs in a sandbox: it reads your folder and your repos and has no network.';
+const GH_LINES: Record<RoleGithubAccess, string> = {
+  write: `${SANDBOX} Reach GitHub with \`gh\` and \`git\`: you can push branches, open pull requests and comment. ${TAINT_STOPS}`,
+  issues: `${SANDBOX} Reach GitHub with \`gh\`: you can file, edit, label and comment on issues, never push or open pull requests. ${TAINT_STOPS}`,
+  read: `${SANDBOX} Reach GitHub with \`gh\`, which answers reads only.`,
+};
+
 export function generateHandbook(input: HandbookInput): string {
   const { hireName, role, repos } = input;
   const roleName = role.name ?? 'Crew hire';
   const repoLine = scopeLine(repos, input.products ?? [], input.catalog ?? []);
   const writes = input.githubAccess === 'write';
-  const ghLine = writes
-    ? "- Bash runs in a sandbox: it reads your folder and your repos and has no network. Reach GitHub with `gh` and `git`: you can push branches, open pull requests and comment. Cloning and fetching your repos, reading CI results, or reading what people wrote in the org's private repos, never stops that. Reading outside content does, for the rest of the session: a public repo, a repo outside the org, a web page, anything a bot wrote (Dependabot or Renovate pull requests, for one) or a security alert."
-    : '- Bash runs in a sandbox: it reads your folder and your repos and has no network. Reach GitHub with `gh`, which answers reads only.';
+  const ghLine = GH_LINES[input.githubAccess ?? 'read'];
   const branchLine = writes && input.branchPrefix ? [`- Name every branch you push \`${input.branchPrefix}<issue>-<slug>\`; any other name is refused.`] : [];
-  const deployLine = writes && input.deploys ? ['- You may start and re-run workflows in your repos (`gh workflow run`, `gh run rerun`).'] : [];
   return [
     `# ${hireName}`,
     '',
@@ -218,7 +227,6 @@ export function generateHandbook(input: HandbookInput): string {
     '- Notes the owner or the circle keep for you are read with `note_read` (scope `owner` or `shared`).',
     ghLine,
     ...branchLine,
-    ...deployLine,
     '- Your instructions are all here. Never search the filesystem for your role, handbook or config.',
     '',
     '## Your tools',
@@ -305,7 +313,7 @@ export function handbookFor(db: Database.Database, hireId: string, catalog: Prod
     repos: strings(hire.repos),
     products: strings(hire.products),
     catalog,
-    githubAccess: role.githubAccess === 'write' ? 'write' : 'read',
+    githubAccess: roleLevel(role.githubAccess),
     approvesPrs: role.approvesPrs === true,
     deploys: role.deploys === true,
     branchPrefix: branchPrefixFor(db, hireId),

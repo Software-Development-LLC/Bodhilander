@@ -113,7 +113,7 @@ export const LEASE_MODES = ['drop', 'pause'] as const;
 export type LeaseMode = (typeof LEASE_MODES)[number];
 
 // The card kinds a machine may raise (design §7). `link`, `outbound` and `retry` are raised by the Hub only.
-export const MACHINE_CARD_KINDS = ['permission', 'skill_change', 'note_patch', 'move', 'grant', 'needs_you', 'build'] as const;
+export const MACHINE_CARD_KINDS = ['permission', 'skill_change', 'note_patch', 'move', 'grant', 'needs_you', 'build', 'deploy'] as const;
 export type MachineCardKind = (typeof MACHINE_CARD_KINDS)[number];
 
 export const CARD_DECISIONS = ['approved', 'denied'] as const;
@@ -141,6 +141,7 @@ export const CREW_TOOL_NAMES = [
   'message_person',
   'read_check_log',
   'raise_needs_you',
+  'request_deploy',
 ] as const;
 export type CrewToolName = (typeof CREW_TOOL_NAMES)[number];
 
@@ -171,9 +172,15 @@ export type HireState = (typeof HIRE_STATES)[number];
 
 export const GITHUB_ACCESS = ['read', 'write'] as const;
 export type GithubAccess = (typeof GITHUB_ACCESS)[number];
+// A role's GitHub level, least first. An issues role asks for `write` and the Hub mints it issue writes only.
+export const ROLE_GITHUB_ACCESS = ['read', 'issues', 'write'] as const;
+export type RoleGithubAccess = (typeof ROLE_GITHUB_ACCESS)[number];
+export const roleLevel = (v: unknown): RoleGithubAccess => (ROLE_GITHUB_ACCESS as readonly unknown[]).includes(v) ? (v as RoleGithubAccess) : 'read';
+// A deploy card's token is minted, and its dispatch allowed, this long after the owner approved it.
+export const DEPLOY_WINDOW_MS = 30 * 60_000;
 
 // What a Hub advertises on `challenge`; a machine echoes on `auth` the ones it understands.
-export const HUB_FEATURES = ['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs'] as const;
+export const HUB_FEATURES = ['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy'] as const;
 export type HubFeature = (typeof HUB_FEATURES)[number];
 export const MAX_FEATURES = 16;
 
@@ -281,6 +288,8 @@ export type GrantPayload = { repos: string[]; why: string };
 export type NeedsYouPayload = { title: string; detail: string };
 // An issue to build; the Hub decides it at raise when the issue is marked ready.
 export type BuildPayload = { repo: string; issue: number; why: string };
+// A workflow file in .github/workflows to dispatch once on ref, a bare branch; the Hub never pre-decides it.
+export type DeployPayload = { repo: string; workflow: string; ref: string; why: string };
 export type CardRaiseFrame = {
   type: 'card_raise';
   id: string;
@@ -289,7 +298,7 @@ export type CardRaiseFrame = {
   kind: MachineCardKind;
   inboundId?: string;
   tainted: boolean;
-  payload: PermissionPayload | SkillChangePayload | NotePatchPayload | MovePayload | GrantPayload | NeedsYouPayload | BuildPayload;
+  payload: PermissionPayload | SkillChangePayload | NotePatchPayload | MovePayload | GrantPayload | NeedsYouPayload | BuildPayload | DeployPayload;
 };
 export type UsageWindow = { name: string; utilization: number; resetsAt: number; status: string };
 export type UsageRecordFrame = {
@@ -326,7 +335,7 @@ export const NOTE_SCOPES = ['owner', 'shared'] as const;
 export type NoteScope = (typeof NOTE_SCOPES)[number];
 export type NoteBody = { hireId: string; scope: NoteScope; path: string; content: string };
 // approvesPrs and deploys: absent reads as false.
-export type RoleBody = { role: string; roleMd: string; skillBundle: string; githubAccess: GithubAccess; approvesPrs?: boolean; deploys?: boolean };
+export type RoleBody = { role: string; roleMd: string; skillBundle: string; githubAccess: RoleGithubAccess; approvesPrs?: boolean; deploys?: boolean };
 export type SkillBundleBody = { role: string; files: SkillFile[]; hash: string };
 export type EditFrame = {
   type: 'edit';
@@ -375,6 +384,8 @@ export type TokenRequestFrame = {
   logs?: boolean;
   // On a write from a build run: the approved build card's raise id.
   buildId?: string;
+  // On the one write that dispatches an approved deploy card's workflow: that card's raise id.
+  deployId?: string;
 };
 // Local audit shipped to the Hub. Event `hold` with detail.state reports an automatic hold or its release.
 export type AuditFrame = {
@@ -525,6 +536,12 @@ const b64 = (maxChars: number): Check => v => typeof v === 'string' && v.length 
 const sha256Hex: Check = v => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
 export const isRepo: Check = v => repo(v);
 const repo: Check = v => typeof v === 'string' && /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/.test(v);
+// A deploy's workflow is a file name in .github/workflows, never a path, display name or id.
+export const isWorkflowFile: Check = v =>
+  typeof v === 'string' && v.length <= 100 && /^[\w.-]+$/.test(v) && !v.startsWith('.') && (v.endsWith('.yml') || v.endsWith('.yaml'));
+// A deploy's ref is a bare branch name: never refs/..., never a crew/ branch.
+export const isDeployRef: Check = v =>
+  typeof v === 'string' && v.length <= 255 && /^[\w./-]+$/.test(v) && !v.startsWith('refs/') && !v.startsWith('crew/') && !/^[-/.]|\/$|\.\.|\/\//.test(v);
 
 // A key spec: the check, and whether the key may be absent.
 type Spec = Record<string, [Check, boolean?]>;
@@ -550,6 +567,7 @@ const PAYLOADS: Record<MachineCardKind, Spec> = {
   grant: { repos: [v => list(repo, MAX_GRANT_REPOS)(v) && (v as unknown[]).length > 0], why: [text(4000)] },
   needs_you: { title: [nonEmpty(200)], detail: [text(4000)] },
   build: { repo: [repo], issue: [v => int(v) && (v as number) > 0], why: [text(4000)] },
+  deploy: { repo: [repo], workflow: [isWorkflowFile], ref: [isDeployRef], why: [text(4000)] },
 };
 
 const SPECS: Record<MachineFrameType, Spec> = {
@@ -625,7 +643,7 @@ const SPECS: Record<MachineFrameType, Spec> = {
     deleted: [bool],
   },
   routine_fired: { type: [bool], id: [uuid], ...hireFrame, routineId: [uuid], dueAt: [int], startedAt: [int] },
-  token_request: { type: [bool], id: [uuid], ...hireFrame, requestedBy: [uuid], repos: [list(repo, MAX_TOKEN_REPOS)], access: [oneOf(GITHUB_ACCESS), OPT], tainted: [bool, OPT], logs: [bool, OPT], buildId: [uuid, OPT] },
+  token_request: { type: [bool], id: [uuid], ...hireFrame, requestedBy: [uuid], repos: [list(repo, MAX_TOKEN_REPOS)], access: [oneOf(GITHUB_ACCESS), OPT], tainted: [bool, OPT], logs: [bool, OPT], buildId: [uuid, OPT], deployId: [uuid, OPT] },
   audit: { type: [bool], id: [uuid], hireId: [uuid, OPT], epoch: [int, OPT], event: [nonEmpty(64)], at: [int], detail: [record] },
   unlink: { type: [bool], id: [uuid], machineId: [uuid] },
   artifact_request: { type: [bool], id: [uuid], name: [nonEmpty(200)] },
@@ -700,7 +718,8 @@ function ghWriteDetailFits(event: unknown, d: Record<string, unknown>): boolean 
 
 // A logs token is one repo, read, and never for a build; a build's token is a write.
 function tokenKindFits(o: Record<string, unknown>): boolean {
-  if (o.logs === true) return o.buildId === undefined && o.access === undefined && (o.repos as unknown[]).length === 1;
+  if (o.logs === true) return o.buildId === undefined && o.deployId === undefined && o.access === undefined && (o.repos as unknown[]).length === 1;
+  if (o.deployId !== undefined) return o.buildId === undefined && o.access === 'write' && (o.repos as unknown[]).length === 1;
   return o.buildId === undefined || o.access === 'write';
 }
 
