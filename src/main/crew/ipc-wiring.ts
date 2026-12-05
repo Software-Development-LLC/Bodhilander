@@ -23,6 +23,7 @@ import { cachedNote, parseNotePath } from './notes';
 import { hirePaths } from './run/scope';
 import { hireTimeZone } from './holds';
 import { editAnswer, editResultFrom, routineHere } from './hub-edit';
+import type { RoutineRequest } from './routines';
 
 export function hubUsageRead(hub: HubClient, hireId: string, epoch: number, since: number): Promise<UsageFrame | null> {
   return hub.usageRead(hireId, epoch, since);
@@ -183,6 +184,11 @@ export async function letGoHire(hireId: string): Promise<CrewEditResult> {
   );
 }
 
+async function routineForPanel(req: RoutineRequest): Promise<CrewEditResult> {
+  const result = await routineHere(req);
+  return result.ok ? { ok: true } : { ok: false, error: result.error };
+}
+
 const CHANGE_EVENTS = ['status', 'synced', 'job', 'renewed', 'epoch', 'revoked', 'edit-result', 'lapsed', 'welcome'] as const;
 
 const ACCOUNT_REFUSALS: Record<string, string> = {
@@ -278,9 +284,9 @@ export function wireCrewIpc(handle: (channel: string, handler: (...args: unknown
     },
     importFromOffice: (hireId, handle) => importOfficeHere(hireId, handle).finally(notify),
     pinSkillBundle: (hireId, bundleId) => pinSkillBundle(hireId, bundleId).finally(notify),
-    createRoutine: (hireId, input) => routineHere({ op: 'create', hireId, input }).finally(notify),
-    updateRoutine: (hireId, routineId, input) => routineHere({ op: 'update', hireId, routineId, input }).finally(notify),
-    deleteRoutine: (hireId, routineId) => routineHere({ op: 'delete', hireId, routineId }).finally(notify),
+    createRoutine: (hireId, input) => routineForPanel({ op: 'create', hireId, input }).finally(notify),
+    updateRoutine: (hireId, routineId, input) => routineForPanel({ op: 'update', hireId, routineId, input }).finally(notify),
+    deleteRoutine: (hireId, routineId) => routineForPanel({ op: 'delete', hireId, routineId }).finally(notify),
     products: () => hub()?.products() ?? null,
     defaultTimezone: (hireId) => hireTimeZone(cachedHire(getDatabase(), hireId)),
     confirmLinkOwner: (isMe) => {

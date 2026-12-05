@@ -129,6 +129,24 @@ describe('crew runtime', () => {
     expect(t.hub.replies).toEqual([[uuid(90), ERROR_REPLY]]);
   });
 
+  test("a crash-capped routine stays owed until the owner is known, then its notice is sent once at welcome", () => {
+    const t = setup();
+    t.rt.stop();
+    t.hub.ownerUpn = null;
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text, state, attempts, reply_owed) VALUES (?, ?, 'routine', 1, 'owner', ?, 'Triage.', 'dead', 2, 1)`).run(uuid(92), HIRE, PERSON);
+    const owed = () => (t.raw.query(`SELECT reply_owed FROM crew_job WHERE id = ?`).get(uuid(92)) as { reply_owed: number }).reply_owed;
+    const rt = startCrewRuntime(t.deps);
+    expect(t.hub.sends).toEqual([]);
+    expect(t.hub.replies).toEqual([]);
+    expect(owed()).toBe(1);
+    t.hub.ownerUpn = 'owner@bodhi.test';
+    t.hub.emit('welcome', {});
+    t.hub.emit('welcome', {});
+    expect(t.hub.sends).toEqual([[uuid(92), expect.objectContaining({ text: `Routine: Triage.\n\n${ERROR_REPLY}`, recipient: 'owner@bodhi.test' })]]);
+    expect(owed()).toBe(0);
+    rt.stop();
+  });
+
   test("a move card's decision goes to the owner, not the approval broker", () => {
     const t = setup();
     t.rt.stop();

@@ -3,7 +3,7 @@ import { describe, expect, mock, test } from 'bun:test';
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 
 const { crewTools } = await import('../server');
-const { LIST_OWNER_ONLY, MAX_HIRE_ROUTINES, OWNER_ONLY, ROUTINES_TOOL, TAINTED, tooOften } = await import('../routines');
+const { ADD_PENDING, LIST_OWNER_ONLY, MAX_HIRE_ROUTINES, OWNER_ONLY, ROUTINES_TOOL, STOP_PENDING, TAINTED, tooOften } = await import('../routines');
 const { markTainted } = await import('../../taint');
 const { editRoutine } = await import('../../routines');
 import type { EditInput } from '../../sync';
@@ -108,13 +108,32 @@ describe('the routines tool', () => {
     }
   });
 
-  test("list is refused to a circle run, so a shared person never sees the owner's routines", async () => {
-    const t = setup({ scope: 'circle' });
-    t.cache(uuid(800), { cron: '0 8 * * *', timezone: TZ, prompt: 'Private morning task.' });
-    expect(await t.call({ action: 'list' })).toEqual({ text: LIST_OWNER_ONLY, error: true });
-    const hire = setup({ fromHire: HIRE_B });
-    hire.cache(uuid(800), { cron: '0 8 * * *', timezone: TZ, prompt: 'Morning.' });
-    expect((await hire.call({ action: 'list' })).text).toContain(uuid(800));
+  test("list is refused wherever add and stop are, so neither a shared person nor another hire sees the owner's routines", async () => {
+    for (const o of [{ scope: 'circle' }, { fromHire: HIRE_B }, { requestedBy: OTHER_PERSON }, { kind: 'routine' }] as Opts[]) {
+      const t = setup(o);
+      t.cache(uuid(800), { cron: '0 8 * * *', timezone: TZ, prompt: 'Private morning task.' });
+      expect(await t.call({ action: 'list' })).toEqual({ text: LIST_OWNER_ONLY, error: true });
+    }
+    const tainted = setup({ tainted: true });
+    tainted.cache(uuid(800), { cron: '0 8 * * *', timezone: TZ, prompt: 'Morning.' });
+    expect((await tainted.call({ action: 'list' })).text).toContain(uuid(800));
+  });
+
+  test('an add Crew never answered is reported as pending and keeps its slot for the rest of the run', async () => {
+    const t = setup({ answer: { ok: false, why: 'no answer from Crew' } });
+    for (let i = 0; i < MAX_HIRE_ROUTINES - 1; i++) t.cache(uuid(800 + i), { cron: '0 8 * * *', timezone: TZ, prompt: `Job ${i}` });
+    expect(await t.call({ action: 'add', cron: '0 7 * * *', task: 'Tenth.' })).toEqual({ text: ADD_PENDING, error: true });
+    expect(t.audits('routine-added')).toBe(0);
+    expect(await t.call({ action: 'add', cron: '0 7 * * *', task: 'Tenth again.' })).toEqual({ text: `You already have ${MAX_HIRE_ROUTINES} routines. Stop one first.`, error: true });
+    expect(t.edits).toHaveLength(1);
+  });
+
+  test('a stop Crew never answered is reported as pending and frees no slot', async () => {
+    const t = setup({ answer: { ok: false, why: 'no answer from Crew' } });
+    for (let i = 0; i < MAX_HIRE_ROUTINES; i++) t.cache(uuid(800 + i), { cron: '0 8 * * *', timezone: TZ, prompt: `Job ${i}` });
+    expect(await t.call({ action: 'stop', id: uuid(800) })).toEqual({ text: STOP_PENDING, error: true });
+    expect(t.audits('routine-stopped')).toBe(0);
+    expect((await t.call({ action: 'add', cron: '0 7 * * *', task: 'Eleventh.' })).text).toContain('Stop one first');
   });
 
   test('a routine runs at most once an hour', async () => {

@@ -1,0 +1,55 @@
+import { describe, expect, mock, test } from 'bun:test';
+
+mock.module('electron-log', () => ({ default: { debug: () => {}, warn: () => {}, info: () => {}, error: () => {} } }));
+const { deliverReply, isRoutineJob, routineHeading } = await import('../routine-reply');
+const { crewDb, HIRE, PERSON, uuid } = await import('./crew-db');
+
+function setup(owner: { name: string; upn: string } | null) {
+  const { raw, db } = crewDb();
+  raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, 'routine', 1, 'owner', ?, 'Triage.')`).run(uuid(1), HIRE, PERSON);
+  raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text) VALUES (?, ?, 1, 'owner', ?, 'hi')`).run(uuid(2), HIRE, PERSON);
+  const replies: string[] = [];
+  const sends: string[] = [];
+  const hub = {
+    sendReply: (id: string) => (replies.push(id), true),
+    sendMessage: (id: string) => (sends.push(id), true),
+    owner: () => owner,
+  };
+  const audits = () => raw.query(`SELECT event, hire_id, detail FROM crew_audit`).all() as { event: string; hire_id: string; detail: string }[];
+  return { db, hub, replies, sends, audits };
+}
+
+describe('routineHeading', () => {
+  test('is the first line of the task, trimmed', () => {
+    expect(routineHeading('Triage the board.\nPost what needs a decision.')).toBe('Routine: Triage the board.');
+    expect(routineHeading('Triage the board.\r\nPost what needs a decision.')).toBe('Routine: Triage the board.');
+    expect(routineHeading('\n\n  \n  Triage the board.  \nThen post.')).toBe('Routine: Triage the board.');
+  });
+
+  test('a first line over 80 characters is cut and marked', () => {
+    const long = 'x'.repeat(81);
+    expect(routineHeading(`${long}\nmore`)).toBe(`Routine: ${'x'.repeat(80)}…`);
+    expect(routineHeading('y'.repeat(80))).toBe(`Routine: ${'y'.repeat(80)}`);
+  });
+});
+
+describe('deliverReply', () => {
+  test('a job that is not a routine is replied to in its conversation', () => {
+    const t = setup({ name: 'Owner', upn: 'owner@bodhi.test' });
+    expect(isRoutineJob(t.db, uuid(2))).toBe(false);
+    expect(deliverReply(t.db, t.hub, uuid(2), uuid(2), 'ok')).toBe(true);
+    expect(t.replies).toEqual([uuid(2)]);
+    expect(t.sends).toEqual([]);
+  });
+
+  test("with the owner's UPN unknown or empty, a routine's text is not sent and the drop is audited", () => {
+    for (const owner of [null, { name: 'Owner', upn: '' }]) {
+      const t = setup(owner);
+      expect(isRoutineJob(t.db, uuid(1))).toBe(true);
+      expect(deliverReply(t.db, t.hub, uuid(1), uuid(1), 'ok')).toBe(false);
+      expect(t.sends).toEqual([]);
+      expect(t.replies).toEqual([]);
+      expect(t.audits()).toEqual([{ event: 'routine-reply-dropped', hire_id: HIRE, detail: JSON.stringify({ jobId: uuid(1) }) }]);
+    }
+  });
+});
