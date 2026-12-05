@@ -17,7 +17,7 @@ import { tokenMatches } from '../run/sockets';
 import { clonesTainted, isTainted, markTainted, wrapUntrusted } from '../taint';
 import { argumentRepo, CREW_ORG, defaultRepo, endpointRepo, flagName, flagValues, inScope, positionals, REPO_FLAGS, scopeOf, targetsOf, type RepoScope } from './argv';
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
-import { authorCheck, listIsClean, restHasNoBot } from './read-authors';
+import { authorCheck, listIsClean, reshapes, restHasNoBot } from './read-authors';
 import { planWrite } from './write-plan';
 
 export const TOKEN_REUSE_MS = 5 * 60_000;
@@ -437,7 +437,7 @@ export class GithubGateway {
     const result = await this.runGh(plan.args, token);
     this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });
     if (plan.args[0] !== 'api') return wrapped(result);
-    const unfiltered = !plan.args.some((a) => ['-q', '--jq', '-t', '--template', '-H', '--header', '-i', '--include', '--silent'].includes(flagName(a)));
+    const unfiltered = !reshapes(plan.args);
     return this.untrusted(run, result, [plan.repo], token, async () => unfiltered && result.code === 0 && restHasNoBot(result.stdout));
   }
 

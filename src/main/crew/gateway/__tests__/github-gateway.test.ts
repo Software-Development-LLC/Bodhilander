@@ -46,6 +46,13 @@ describe('planGh', () => {
     expect(planGh(['pr', 'list', '-S', 'org:other'], REPOS).kind).toBe('refused');
     expect(planGh(['issue', 'list', '-S', 'foo OR (repo:cli/cli)'], REPOS).kind).toBe('refused');
     expect(planGh(['search', 'issues', 'foo OR (-repo:cli/cli)'], REPOS).kind).toBe('refused');
+    expect(planGh(['search', 'issues', 'foo "repo:cli/cli"'], REPOS).kind).toBe('refused');
+    expect(planGh(['search', 'issues', 'foo-repo:x'], REPOS).kind).toBe('read');
+  });
+
+  test('an api path may hold dots inside a segment, never a dot segment', () => {
+    expect(planGh(['api', 'repos/acme/app/compare/main...feat/x'], REPOS).kind).toBe('read');
+    for (const p of ['repos/acme/app/./issues', 'repos/acme/app/contents/..', 'repos/acme/app/x/../y?z=1', 'repos/acme/app/%2e%2e/y']) expect([p, planGh(['api', p], REPOS).kind]).toEqual([p, 'refused']);
     expect(planGh(['issue', 'list', '--search', 'is:open label:bug'], REPOS).kind).toBe('read');
   });
 

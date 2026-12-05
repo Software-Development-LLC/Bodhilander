@@ -33,6 +33,10 @@ const NESTED_AUTHORS = /(^|,)\s*(comments|reviews|latestReviews|commits)\s*(,|$)
 const ITEM_REPO = /^https:\/\/(?:github\.com|api\.github\.com\/repos)\/([^/]+\/[^/?#]+)\//i;
 
 const normalPath = (a: string): string => a.replace(/\/{2,}/g, '/');
+const REPO_NAME = /^[\w.-]+\/[\w.-]+$/;
+
+/** Whether an api call's flags change what it prints, so its answer is not the raw JSON. */
+export const reshapes = (args: string[]): boolean => args.some((a) => RESHAPE_FLAGS.has(flagName(a)) || RESHAPE_SWITCHES.has(a));
 
 function withoutFlags(args: string[], valued: Set<string>, switches: Set<string> = new Set()): string[] {
   const out: string[] = [];
@@ -67,7 +71,10 @@ function releaseCheck(rest: string[], repo: string): AuthorCheck {
 function itemNumber(rest: string[]): string | null {
   const [selector, ...more] = positionals(rest);
   if (selector === undefined || more.length > 0) return null;
-  return /^(?:[\w.-]+\/[\w.-]+)?#?(\d+)$/.exec(selector)?.[1] ?? null;
+  const hash = selector.lastIndexOf('#');
+  const n = selector.slice(hash + 1);
+  if (!/^\d+$/.test(n)) return null;
+  return hash <= 0 || REPO_NAME.test(selector.slice(0, hash)) ? n : null;
 }
 
 function listCheck(args: string[], command: string, rest: string[]): AuthorCheck {
@@ -102,38 +109,44 @@ export function authorCheck(args: string[], repo: string | null): AuthorCheck {
   return { kind: 'taint' };
 }
 
+/** The index just past the object or array opening at `start`, or -1 if it never closes. */
+function valueEnd(text: string, start: number): number {
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < text.length; i += 1) {
+    const c = text[i];
+    if (inString) {
+      if (c === '\\') i += 1;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === '{' || c === '[') depth += 1;
+    else if (c === '}' || c === ']') depth -= 1;
+    if (depth === 0) return i + 1;
+  }
+  return -1;
+}
+
+const nextValue = (text: string, from: number): number => {
+  let i = from;
+  while (i < text.length && /\s/.test(text[i])) i += 1;
+  return i;
+};
+
 /** Each top-level JSON object or array in `text`, which `--paginate` prints back to back; null if anything else is there. */
 function jsonValues(text: string): unknown[] | null {
   const out: unknown[] = [];
-  let depth = 0;
-  let start = 0;
-  let inString = false;
-  let escaped = false;
-  for (let i = 0; i < text.length; i += 1) {
-    const c = text[i];
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (c === '\\') escaped = true;
-      else if (c === '"') inString = false;
-    } else if (c === '"') {
-      if (depth === 0) return null;
-      inString = true;
-    } else if (c === '{' || c === '[') {
-      if (depth === 0) start = i;
-      depth += 1;
-    } else if (c === '}' || c === ']') {
-      depth -= 1;
-      if (depth < 0) return null;
-      if (depth === 0) {
-        try {
-          out.push(JSON.parse(text.slice(start, i + 1)));
-        } catch {
-          return null;
-        }
-      }
-    } else if (depth === 0 && !/\s/.test(c)) return null;
+  for (let i = nextValue(text, 0); i < text.length; i = nextValue(text, i)) {
+    if (text[i] !== '{' && text[i] !== '[') return null;
+    const end = valueEnd(text, i);
+    if (end === -1) return null;
+    try {
+      out.push(JSON.parse(text.slice(i, end)));
+    } catch {
+      return null;
+    }
+    i = end;
   }
-  return depth === 0 && out.length > 0 ? out : null;
+  return out.length > 0 ? out : null;
 }
 
 /** An actor flagged as a bot that is not the Crew App. A bot with no login is never trusted. */
