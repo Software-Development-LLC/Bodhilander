@@ -16,7 +16,7 @@ import type { UsageInput } from './hub-client';
 import { hireBody, isMoveRaisedHere, moveDecided, type HomeDeps } from './home';
 import type { CardDecisionFrame, CardRaiseFrame, EditResultFrame, Unstamped } from './protocol';
 import { HOLD_STATES } from './protocol';
-import { ERROR_REPLY, RunLoop, spawnRun, type CrewJob, type Prepared, type RunChild, type PreparedRun } from './run/loop';
+import { ERROR_REPLY, RunLoop, spawnRun, type CrewJob, type Prepared, type RunChild, type PreparedRun, type RunFilter } from './run/loop';
 import { RunSlots } from './run/slots';
 import { RoutineScheduler, SCHEDULE_TICK_MS, type SchedulerHub } from './schedule/scheduler';
 import type { EditInput } from './sync';
@@ -69,7 +69,7 @@ export interface CrewRuntime {
   loop: RunLoop;
   changer: AccountChanger;
   broker: ApproveBroker;
-  interrupt(hireId: string): void;
+  interrupt(hireId: string, filter?: RunFilter): void;
   /** Interrupts the hire's run and resolves once it has exited, killing it after the grace period. */
   stopHire(hireId: string, graceMs?: number): Promise<void>;
   checkReminders(): number;
@@ -266,14 +266,15 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
     loop: runLoop,
     changer,
     broker,
-    interrupt: (hireId) => {
-      runLoop.interrupt(hireId);
+    interrupt: (hireId, filter) => {
+      runLoop.interrupt(hireId, filter);
     },
     stopHire: async (hireId, graceMs = STOP_GRACE_MS) => {
-      runLoop.interrupt(hireId);
-      if (await within(runLoop.whenIdle(hireId), graceMs)) return;
-      runLoop.kill(hireId);
-      await within(runLoop.whenIdle(hireId), graceMs);
+      const all = { builds: true };
+      runLoop.interrupt(hireId, all);
+      if (await within(runLoop.whenIdle(hireId, all), graceMs)) return;
+      runLoop.kill(hireId, all);
+      await within(runLoop.whenIdle(hireId, all), graceMs);
     },
     checkReminders,
     scheduler,

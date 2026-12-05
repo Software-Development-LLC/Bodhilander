@@ -46,11 +46,13 @@ class FakeChild implements RunChild {
 function setup(opts: {
   maxRuns?: number; leased?: boolean; prepare?: (job: CrewJob) => Promise<Prepared>; replyThrows?: string; finishedThrows?: boolean;
   waitingOnCard?: (jobId: string) => boolean; onSettled?: (jobId: string, outcome: string) => void;
-  onHeld?: (hireId: string, hold: string) => void; writeThrows?: boolean;
+  onHeld?: (hireId: string, hold: string) => void; writeThrows?: boolean; buildDeadlineMs?: number;
 } = {}) {
   const { raw, db } = crewDb();
   const children: FakeChild[] = [];
   const replies: [string, string][] = [];
+  const builds: [string, string, string][] = [];
+  const timers: { ms: number; fn: () => void; cleared: boolean }[] = [];
   const signedOut: [string, string][] = [];
   const finished: unknown[] = [];
   const observed: unknown[] = [];
@@ -86,6 +88,15 @@ function setup(opts: {
     waitingOnCard: opts.waitingOnCard,
     onSettled: (jobId, outcome) => opts.onSettled?.(jobId, outcome),
     onHeld: opts.onHeld,
+    onBuildEnded: (job, state, text) => builds.push([job.id, state, text]),
+    buildDeadlineMs: opts.buildDeadlineMs,
+    setTimer: (fn, ms) => {
+      const t = { ms, fn, cleared: false };
+      timers.push(t);
+      return () => {
+        t.cleared = true;
+      };
+    },
     now: () => clock,
     newId: () => uuid(500 + ++ids),
   });
@@ -94,7 +105,7 @@ function setup(opts: {
       .run(uuid(n), hireId, kind, PERSON, `text ${n}`, `2026-01-01 00:00:${String(n).padStart(2, '0')}`);
   const state = (n: number) => raw.query(`SELECT state, attempts FROM crew_job WHERE id = ?`).get(uuid(n)) as { state: string; attempts: number };
   const lastRun = () => raw.query(`SELECT outcome, account_id, session_id, reply_text FROM crew_run ORDER BY rowid DESC LIMIT 1`).get() as Record<string, unknown>;
-  return { raw, loop, children, replies, signedOut, finished, observed, limited, job, state, lastRun, advance: (ms: number) => (clock += ms) };
+  return { raw, loop, children, replies, builds, timers, signedOut, finished, observed, limited, job, state, lastRun, advance: (ms: number) => (clock += ms) };
 }
 
 describe('run loop', () => {
@@ -484,5 +495,69 @@ describe('spawnRun', () => {
       process.off('uncaughtException', onUncaught);
     }
     expect(raised).toEqual([]);
+  });
+});
+
+describe('build runs', () => {
+  test('a build runs beside a chat of the same hire, on its own thread, and a chat interrupt leaves it going', async () => {
+    const t = setup({ maxRuns: 1 });
+    t.job(1, HIRE, 'build');
+    t.job(2, HIRE, 'message');
+    await t.loop.tick();
+    expect(t.children).toHaveLength(2);
+    expect(t.raw.query(`SELECT thread_key FROM crew_run WHERE job_id = ?`).get(uuid(1))).toEqual({ thread_key: `build:${uuid(1)}` });
+    const build = t.children.find((c) => c.input === 'text 1') as FakeChild;
+    const chat = t.children.find((c) => c.input === 'text 2') as FakeChild;
+    t.loop.interrupt(HIRE);
+    expect(build.signals).toEqual([]);
+    expect(chat.signals).toEqual(['SIGINT']);
+    chat.exit();
+    await t.loop.whenIdle(HIRE);
+    expect(t.state(1).state).toBe('running');
+  });
+
+  test('a finished build reports through onBuildEnded, never as a chat reply, and does not run again', async () => {
+    const t = setup();
+    t.job(1, HIRE, 'build');
+    await t.loop.tick();
+    t.children[0].finish('https://github.com/o/r/pull/9 open');
+    expect(t.builds).toEqual([[uuid(1), 'done', 'https://github.com/o/r/pull/9 open']]);
+    expect(t.replies).toEqual([]);
+    expect(t.state(1).state).toBe('done');
+  });
+
+  test('a build that dies fails once; it is never retried', async () => {
+    const t = setup();
+    t.job(1, HIRE, 'build');
+    await t.loop.tick();
+    t.children[0].exit();
+    expect(t.builds).toEqual([[uuid(1), 'failed', '']]);
+    expect(t.state(1).state).toBe('dead');
+    await t.loop.tick();
+    expect(t.children).toHaveLength(1);
+  });
+
+  test('a build past its deadline is stopped and reported timed out', async () => {
+    const t = setup({ buildDeadlineMs: 8 * 3_600_000 });
+    t.job(1, HIRE, 'build');
+    await t.loop.tick();
+    expect(t.timers.map((x) => x.ms)).toEqual([8 * 3_600_000]);
+    t.timers[0].fn();
+    expect(t.children[0].signals).toEqual(['SIGINT']);
+    t.children[0].exit();
+    expect(t.builds).toEqual([[uuid(1), 'timed_out', '']]);
+  });
+
+  test('stopping a hire with builds stops its build, which reports stopped; the deadline is cleared', async () => {
+    const t = setup();
+    t.job(1, HIRE, 'build');
+    await t.loop.tick();
+    t.loop.interrupt(HIRE, { builds: true });
+    expect(t.children[0].signals).toEqual(['SIGINT']);
+    t.children[0].exit();
+    await t.loop.whenIdle(HIRE, { builds: true });
+    expect(t.builds).toEqual([[uuid(1), 'stopped', '']]);
+    expect(t.timers[0].cleared).toBe(true);
+    expect(t.state(1).state).toBe('dead');
   });
 });

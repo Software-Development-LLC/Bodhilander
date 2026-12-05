@@ -216,7 +216,7 @@ function ensureWindowsCrew(signIn: CrewSignIn): WindowsCrew | null {
     tools: (job, threadKey) => crewTools(crewToolDeps(db), job, threadKey),
     repos: hireRepos,
     github: hireGithub,
-    onLost: (hireId) => runtime?.interrupt(hireId),
+    onLost: (hireId) => runtime?.interrupt(hireId, { builds: true }),
     handbook: (hireId) => handbookFor(db, hireId, runtimeHub?.products() ?? null),
     skills: (hireId) => pinnedSkills(db, hireId),
     timeZone: (hireId) => hireTimeZone(cachedHire(db, hireId)),

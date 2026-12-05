@@ -35,4 +35,24 @@ describe('RunSlots', () => {
     expect(slots.pick(queue).map((j) => j.id)).toEqual(['c1']);
     expect(slots.pick(queue.filter((j) => j.kind === 'routine')).map((j) => j.id)).toEqual(['r1']);
   });
+
+  test('a build has its own pool: one per machine, one per hire, and the hire may still chat', () => {
+    const slots = new RunSlots(() => 1);
+    const build = slots.tryAcquire('h1', 'build');
+    expect(build).not.toBeNull();
+    expect(slots.inUse()).toBe(0);
+    expect(slots.tryAcquire('h1', 'chat')).not.toBeNull();
+    expect(slots.tryAcquire('h2', 'build')).toBeNull();
+    expect(slots.pick([{ id: 'b2', hireId: 'h2', kind: 'build' }])).toEqual([]);
+    build?.release();
+    expect(slots.pick([{ id: 'b2', hireId: 'h2', kind: 'build' }, { id: 'b3', hireId: 'h3', kind: 'build' }]).map((j) => j.id)).toEqual(['b2']);
+  });
+
+  test('a busy chat slot does not hold back a build of the same hire', () => {
+    const slots = new RunSlots(() => 1);
+    slots.tryAcquire('h1', 'chat');
+    expect(slots.pick([{ id: 'c', hireId: 'h2', kind: 'chat' }, { id: 'b', hireId: 'h1', kind: 'build' }]).map((j) => j.id)).toEqual(['b']);
+    expect(slots.busy('h1', 'build')).toBe(false);
+    expect(slots.busy('h1')).toBe(true);
+  });
 });

@@ -23,7 +23,7 @@ export const MAX_ATTEMPTS = CREW_JOB_MAX_ATTEMPTS;
 export interface CrewJob {
   id: string;
   hireId: string;
-  kind: 'message' | 'routine' | 'card';
+  kind: 'message' | 'routine' | 'card' | 'build';
   epoch: number;
   scope: RunScope;
   requestedBy: string;
@@ -69,6 +69,9 @@ export interface FinishedRun {
   observation: UsageObservation | null;
 }
 
+export type BuildEnd = 'done' | 'failed' | 'timed_out' | 'stopped';
+export const BUILD_DEADLINE_MS = 8 * 60 * 60 * 1000;
+
 export type RunOutcome = 'done' | 'interrupted' | 'signed-out' | 'rate-limited' | 'lost-session' | 'held' | 'parked' | 'died' | 'dead';
 
 export interface RunLoopDeps {
@@ -94,6 +97,10 @@ export interface RunLoopDeps {
   onUnheld?(hireId: string): void;
   /** A run held on an undecided card parks on an interrupt instead of being re-queued. */
   waitingOnCard?(jobId: string): boolean;
+  /** A build ended; its final text is the report. A build is never retried or answered as a chat. */
+  onBuildEnded?(job: CrewJob, state: BuildEnd, text: string): void;
+  buildDeadlineMs?: number;
+  setTimer?(fn: () => void, ms: number): () => void;
   now?(): number;
   newId?(): string;
 }
@@ -116,12 +123,25 @@ interface Active {
   observation: UsageObservation | null;
   limitedUntil: number | null;
   attemptReturned: boolean;
+  timedOut: boolean;
+  clearDeadline: () => void;
 }
 
-const slotKind = (job: Pick<CrewJob, 'kind'>): SlotKind => (job.kind === 'routine' ? 'routine' : 'chat');
+export interface RunFilter {
+  /** Include the hire's build; a chat stop leaves it running. */
+  builds?: boolean;
+}
 
-/** One session per run scope, so a circle run never resumes an owner session. */
-export function threadKeyFor(job: Pick<CrewJob, 'kind' | 'scope' | 'fromHireId'>): string {
+const defaultTimer = (fn: () => void, ms: number): (() => void) => {
+  const t = setTimeout(fn, ms);
+  return () => clearTimeout(t);
+};
+
+const slotKind = (job: Pick<CrewJob, 'kind'>): SlotKind => (job.kind === 'build' ? 'build' : job.kind === 'routine' ? 'routine' : 'chat');
+
+/** One session per run scope, so a circle run never resumes an owner session. A build's job id is its build id. */
+export function threadKeyFor(job: Pick<CrewJob, 'kind' | 'scope' | 'fromHireId'> & { id?: string }): string {
+  if (job.kind === 'build') return `build:${job.id}`;
   if (job.kind === 'message' && job.scope === 'owner' && job.fromHireId) return `chat:owner:hire:${job.fromHireId}`;
   return `${slotKind(job)}:${job.scope}`;
 }
@@ -130,7 +150,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 
 export class RunLoop {
   private readonly active = new Map<string, Active>();
-  private readonly idle = new Map<string, (() => void)[]>();
+  private idle: { hireId: string; filter: RunFilter; resolve: () => void }[] = [];
   private readonly holds = new Map<string, string>();
   private ticking: Promise<number> | null = null;
   private again = false;
@@ -144,7 +164,15 @@ export class RunLoop {
   }
 
   running(): string[] {
-    return [...this.active.keys()];
+    return [...new Set([...this.active.values()].map((r) => r.job.hireId))];
+  }
+
+  private runsOf(hireId: string, filter: RunFilter = {}): Active[] {
+    return [...this.active.values()].filter((r) => r.job.hireId === hireId && (filter.builds || r.job.kind !== 'build'));
+  }
+
+  private holdsSlot(job: CrewJob): boolean {
+    return [...this.active.values()].some((r) => r.job.hireId === job.hireId && (r.job.kind === 'build') === (job.kind === 'build'));
   }
 
   /** Start what can start now. A call made while a tick runs makes it run once more when it ends. */
@@ -188,7 +216,7 @@ export class RunLoop {
   private async startQueued(tried: Set<string>, heldHires: Set<string>): Promise<number> {
     let started = 0;
     for (;;) {
-      const jobs = this.queued().filter((j) => !tried.has(j.id) && !heldHires.has(j.hireId) && !this.active.has(j.hireId) && this.deps.canStart(j.hireId, j.epoch));
+      const jobs = this.queued().filter((j) => !tried.has(j.id) && !heldHires.has(j.hireId) && !this.holdsSlot(j) && this.deps.canStart(j.hireId, j.epoch));
       const byId = new Map(jobs.map((j) => [j.id, j]));
       const picked = this.deps.slots.pick(jobs.map((j) => ({ id: j.id, hireId: j.hireId, kind: slotKind(j) })));
       if (picked.length === 0) return started;
@@ -214,8 +242,9 @@ export class RunLoop {
     const run: Active = {
       runId: this.newId(), job: { ...job, attempts: job.attempts + 1 }, threadKey: this.deps.threadKeyOf?.(job) ?? threadKeyFor(job), release: () => slot.release(), startedAt: this.now(),
       interrupted: false, parked: false, settled: false, child: null, prepared: null, result: null, model: '', authFailed: false, stderr: [], observation: null, limitedUntil: null, attemptReturned: false,
+      timedOut: false, clearDeadline: () => undefined,
     };
-    this.active.set(job.hireId, run);
+    this.active.set(job.id, run);
     const record = () => db.prepare(`INSERT INTO crew_run (id, job_id, hire_id, thread_key) VALUES (?, ?, ?, ?)`).run(run.runId, job.id, job.hireId, run.threadKey);
     let prepared: Prepared;
     try {
@@ -252,6 +281,12 @@ export class RunLoop {
       child.onLine('stderr', (line) => this.onStderr(run, line));
       child.onClose(() => this.settle(run));
       child.write(prepared.input);
+      if (job.kind === 'build') {
+        run.clearDeadline = (this.deps.setTimer ?? defaultTimer)(() => {
+          run.timedOut = true;
+          this.interruptRun(run);
+        }, this.deps.buildDeadlineMs ?? BUILD_DEADLINE_MS);
+      }
     } catch (err) {
       log.warn('[Crew] could not start a run', err);
       try {
@@ -271,9 +306,14 @@ export class RunLoop {
   }
 
   /** Crew's own flag is set before the signal, so the exit is read as interrupted whatever its code. */
-  interrupt(hireId: string): boolean {
-    const run = this.active.get(hireId);
-    if (!run || run.settled) return false;
+  interrupt(hireId: string, filter: RunFilter = {}): boolean {
+    let any = false;
+    for (const run of this.runsOf(hireId, filter)) any = this.interruptRun(run) || any;
+    return any;
+  }
+
+  private interruptRun(run: Active): boolean {
+    if (run.settled) return false;
     run.interrupted = true;
     if (this.deps.waitingOnCard?.(run.job.id)) run.parked = true;
     try {
@@ -284,23 +324,25 @@ export class RunLoop {
     return true;
   }
 
-  /** Resolves once the hire has no run going. */
-  whenIdle(hireId: string): Promise<void> {
-    if (!this.active.has(hireId)) return Promise.resolve();
-    return new Promise((resolve) => this.idle.set(hireId, [...(this.idle.get(hireId) ?? []), resolve]));
+  /** Resolves once the hire has no run going that the filter covers. */
+  whenIdle(hireId: string, filter: RunFilter = {}): Promise<void> {
+    if (this.runsOf(hireId, filter).length === 0) return Promise.resolve();
+    return new Promise((resolve) => this.idle.push({ hireId, filter, resolve }));
   }
 
-  kill(hireId: string): void {
-    try {
-      this.active.get(hireId)?.child?.kill('SIGKILL');
-    } catch (err) {
-      log.warn('[Crew] could not kill a run', err);
+  kill(hireId: string, filter: RunFilter = {}): void {
+    for (const run of this.runsOf(hireId, filter)) {
+      try {
+        run.child?.kill('SIGKILL');
+      } catch (err) {
+        log.warn('[Crew] could not kill a run', err);
+      }
     }
   }
 
   /** The run gave up waiting on a card: it ends parked, with no reply, and resumes from the decision. */
   park(jobId: string): boolean {
-    const run = [...this.active.values()].find((r) => r.job.id === jobId);
+    const run = this.active.get(jobId);
     if (!run || run.settled) return false;
     run.parked = true;
     return true;
@@ -321,7 +363,7 @@ export class RunLoop {
   }
 
   interruptAll(): void {
-    for (const hireId of [...this.active.keys()]) this.interrupt(hireId);
+    for (const run of [...this.active.values()]) this.interruptRun(run);
   }
 
   private onStdout(run: Active, line: string): void {
@@ -353,6 +395,7 @@ export class RunLoop {
     if (run.settled) return;
     const result = run.result;
     const resultText = typeof result?.result === 'string' ? result.result : '';
+    if (run.job.kind === 'build') return this.settleBuild(run, result, resultText);
     if (this.settleStopped(run, result, resultText)) return;
     const ok = !!result && result.is_error !== true && !!run.prepared;
     if (run.limitedUntil !== null && run.prepared) this.deps.onRateLimited?.(run.prepared.accountId, run.limitedUntil);
@@ -365,6 +408,24 @@ export class RunLoop {
     if (run.job.attempts < MAX_ATTEMPTS) return this.finishAs(run, 'died', { retry: true });
     this.finishAs(run, 'dead', {});
     this.sendReply(run.job.id, ERROR_REPLY);
+  }
+
+  private settleBuild(run: Active, result: Record<string, unknown> | null, text: string): void {
+    const ok = !!result && result.is_error !== true && !!run.prepared;
+    let state: BuildEnd = 'failed';
+    if (ok && !run.interrupted) state = 'done';
+    else if (run.timedOut) state = 'timed_out';
+    else if (run.interrupted) state = 'stopped';
+    if (ok && result) {
+      const sessionId = this.keepSession(run, result);
+      this.deps.db.prepare(`UPDATE crew_run SET session_id = ?, reply_text = ?, usage = ? WHERE id = ?`).run(sessionId, text, JSON.stringify(runUsage(result)), run.runId);
+    }
+    this.finishAs(run, state === 'done' ? 'done' : run.interrupted ? 'interrupted' : 'died', {});
+    try {
+      this.deps.onBuildEnded?.(run.job, state, text);
+    } catch (err) {
+      log.warn('[Crew] could not report a build', err);
+    }
   }
 
   private settleStopped(run: Active, result: Record<string, unknown> | null, resultText: string): boolean {
@@ -441,9 +502,11 @@ export class RunLoop {
       db.prepare(`UPDATE crew_job SET state = ?, updated_at = CURRENT_TIMESTAMP WHERE ${live}`).run(state, run.job.id);
     }
     db.prepare(`UPDATE crew_run SET ended_at = CURRENT_TIMESTAMP, outcome = ?, pid = NULL WHERE id = ?`).run(outcome, run.runId);
-    this.active.delete(run.job.hireId);
-    for (const resolve of this.idle.get(run.job.hireId) ?? []) resolve();
-    this.idle.delete(run.job.hireId);
+    this.active.delete(run.job.id);
+    run.clearDeadline();
+    const [ready, waiting] = [this.idle.filter((w) => this.runsOf(w.hireId, w.filter).length === 0), this.idle.filter((w) => this.runsOf(w.hireId, w.filter).length > 0)];
+    this.idle = waiting;
+    for (const w of ready) w.resolve();
     run.release();
     this.deps.onSettled?.(run.job.id, outcome);
   }
