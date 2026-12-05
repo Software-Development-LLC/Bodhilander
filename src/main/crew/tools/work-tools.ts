@@ -111,6 +111,8 @@ export interface WorkJob {
   scope: RunScope;
 }
 
+type HireGithub = { access: RoleGithubAccess; repos: string[]; products?: string[]; roleWrites?: { deploys?: boolean } };
+
 export interface WorkDeps {
   db: Database.Database;
   raiseCard(jobId: string, raise: Unstamped<CardRaiseFrame>): boolean;
@@ -118,7 +120,7 @@ export interface WorkDeps {
   /** Whether the connected Hub advertised a feature. */
   has?(feature: HubFeature): boolean;
   /** The hire's GitHub role and repos, from the cache. */
-  hireGithub?(hireId: string): { access: RoleGithubAccess; repos: string[]; products?: string[]; roleWrites?: { deploys?: boolean } };
+  hireGithub?(hireId: string): HireGithub;
   readCheckLog?(job: WorkJob, threadKey: string, ask: CheckLogAsk): Promise<CheckLogAnswer>;
   platform?: NodeJS.Platform;
   maxBuildRuns?: number;
@@ -209,7 +211,7 @@ export function workTools(deps: WorkDeps, job: WorkJob, threadKey: string, newId
     return answer.ok ? textResult(answer.text) : textResult(answer.reason, true);
   };
 
-  const inHireScope = (github: { repos: string[]; products?: string[] }, repo: string): boolean =>
+  const inHireScope = (github: HireGithub, repo: string): boolean =>
     github.repos.includes(repo) || (repo.startsWith(`${CREW_ORG}/`) && (github.products?.length ?? 0) > 0);
 
   const requestDeploy = (args: Record<string, unknown>): McpToolResult => {
