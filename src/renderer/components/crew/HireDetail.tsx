@@ -248,8 +248,18 @@ export const HireTeam: React.FC<{ hire: CrewHireDetail; catalog: CrewProduct[] |
   const [draft, setDraft] = useState(hire.products);
   const [lead, setLead] = useState(hire.leadHireId ?? '');
   const saved = hire.products.join('\n');
-  useEffect(() => setDraft(saved === '' ? [] : saved.split('\n')), [saved]);
-  useEffect(() => setLead(hire.leadHireId ?? ''), [hire.leadHireId]);
+  const savedLead = hire.leadHireId ?? '';
+  // Reset during render, not in an effect: a mount effect can flush after the first edit and undo it.
+  const [shownSaved, setShownSaved] = useState(saved);
+  const [shownLead, setShownLead] = useState(savedLead);
+  if (shownSaved !== saved) {
+    setShownSaved(saved);
+    setDraft(saved === '' ? [] : saved.split('\n'));
+  }
+  if (shownLead !== savedLead) {
+    setShownLead(savedLead);
+    setLead(savedLead);
+  }
   const known = new Set((catalog ?? []).map((p) => p.id));
   const unknown = hire.products.filter((p) => !known.has(p));
   const label = (id: string) => catalog?.find((p) => p.id === id)?.label ?? id;
