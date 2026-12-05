@@ -222,7 +222,7 @@ const OWN_VISIBILITY = new Set(['private', 'internal']);
 const REPO_INFO_JQ = '{owner: .owner.login, visibility: .visibility}';
 /** A timeline quotes the issues that mention this one, from any repo. */
 const QUOTES_ELSEWHERE = /^\/?repos\/[^/]+\/[^/]+\/issues\/\d+\/timeline(?:[/?#]|$)/i;
-const readRepos = (args: string[]): string[] => (args[0] === 'api' && args.some((a) => QUOTES_ELSEWHERE.test(a)) ? [] : targetsOf(args));
+const readRepos = (args: string[]): string[] => (args[0] === 'api' && args.some((a) => QUOTES_ELSEWHERE.test(a.replace(/\/{2,}/g, '/'))) ? [] : targetsOf(args));
 
 /** True only for GitHub's own answer that the org owns the repo and it is not public. */
 function ownRepoAnswer(result: GhResult): boolean | null {

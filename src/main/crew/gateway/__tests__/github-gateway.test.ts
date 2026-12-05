@@ -711,6 +711,9 @@ describe('GithubGateway', () => {
         const t = own();
         await t.gw.handle(writer(t), { token: T, args: ['api', `repos/${OWN}/issues/3/timeline`] });
         expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
+        const doubled = own();
+        await doubled.gw.handle(writer(doubled), { token: T, args: ['api', `repos/${OWN}/issues/3//timeline?per_page=100`] });
+        expect(isTainted(doubled.db, HIRE, 'chat:owner')).toBe(true);
       });
 
       test('a repo named in mixed case is looked up and judged the same', async () => {
