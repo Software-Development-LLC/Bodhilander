@@ -368,12 +368,12 @@ export class GithubGateway {
   private async noBotText(args: string[], repos: readonly string[], token: string): Promise<boolean> {
     const check = authorCheck(args, repos.length === 1 ? repos[0] : null);
     if (check.kind !== 'rest' && check.kind !== 'list') return check.kind === 'clean';
-    const failed: GhResult = { code: 1, stdout: '', stderr: '' };
-    if (check.kind === 'list') {
-      const out = await this.runGh(check.args, token).catch(() => failed);
-      return out.code === 0 && listHasNoBot(out.stdout);
-    }
-    const outs = await Promise.all(check.calls.map((c) => this.runGh(c, token).catch(() => failed)));
+    const failed = (err: unknown): GhResult => ({ code: 1, stdout: '', stderr: String(err) });
+    const calls = check.kind === 'list' ? [check.args] : check.calls;
+    const outs = await Promise.all(calls.map((c) => this.runGh(c, token).catch(failed)));
+    const broke = outs.find((o) => o.code !== 0);
+    if (broke) log.warn(`[Crew] could not check who wrote a read of ${repos.join(', ')}, so it taints`, { code: broke.code, stderr: broke.stderr.slice(0, 200) });
+    if (check.kind === 'list') return outs[0].code === 0 && listHasNoBot(outs[0].stdout);
     return outs.every((o) => o.code === 0 && restHasNoBot(o.stdout));
   }
 
@@ -437,7 +437,7 @@ export class GithubGateway {
     const result = await this.runGh(plan.args, token);
     this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });
     if (plan.args[0] !== 'api') return wrapped(result);
-    const unfiltered = !plan.args.some((a) => ['-q', '--jq', '-t', '--template'].includes(flagName(a)));
+    const unfiltered = !plan.args.some((a) => ['-q', '--jq', '-t', '--template', '-H', '--header', '-i', '--include', '--silent'].includes(flagName(a)));
     return this.untrusted(run, result, [plan.repo], token, async () => unfiltered && result.code === 0 && restHasNoBot(result.stdout));
   }
 

@@ -640,6 +640,8 @@ describe('GithubGateway', () => {
 
       test('an internal org repo counts as the org\'s own', async () => {
         const t = own('internal');
+        t.meta.set(`repos/${OWN}/issues/3`, { code: 0, stdout: JSON.stringify({ user: { login: 'alice', type: 'User' } }), stderr: '' });
+        t.meta.set(`repos/${OWN}/issues/3/comments`, { code: 0, stdout: '[]', stderr: '' });
         await t.gw.handle(writer(t), { token: T, args: ['issue', 'view', '3'] });
         expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
       });
@@ -702,6 +704,7 @@ describe('GithubGateway', () => {
 
       test('a gh api write to a private org repo leaves the thread clean; to a public one it taints', async () => {
         const t = own();
+        t.meta.set(`repos/${OWN}/issues/7`, { code: 0, stdout: JSON.stringify({ user: { login: 'alice', type: 'User' } }), stderr: '' });
         expect((await t.gw.handle(writer(t), { token: T, args: ['api', '-X', 'PATCH', `repos/${OWN}/issues/7`, '-f', 'state=closed'] })).code).toBe(0);
         expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
         const pub = own('public');
@@ -792,6 +795,49 @@ describe('GithubGateway', () => {
         people.meta.set(`repos/${OWN}/pulls/5`, json({ user: { login: 'alice', type: 'User' } }));
         await people.gw.handle(writer(people), { token: T, args: ['api', `repos/${OWN}/pulls/5`, '--jq', '.body'] });
         expect(isTainted(people.db, HIRE, 'chat:owner')).toBe(false);
+      });
+
+      test('a filter placed before the endpoint does not hide it', async () => {
+        for (const path of ['issues/3/timeline', 'dependabot/alerts', 'security-advisories']) {
+          const t = own();
+          t.meta.set(`repos/${OWN}/${path}`, json([{ user: { login: 'alice', type: 'User' } }]));
+          await t.gw.handle(writer(t), { token: T, args: ['api', '--jq', '.[].body', `repos/${OWN}/${path}`] });
+          expect([path, isTainted(t.db, HIRE, 'chat:owner')]).toEqual([path, true]);
+        }
+      });
+
+      test('a gh api read is fetched again as plain JSON, and an answer that is not JSON taints', async () => {
+        const t = own();
+        t.meta.set(`repos/${OWN}/pulls/5`, json({ user: { login: 'dependabot[bot]', type: 'Bot' } }));
+        await t.gw.handle(writer(t), { token: T, args: ['api', '-H', 'Accept: application/vnd.github.diff', '-i', `repos/${OWN}/pulls/5`] });
+        expect(t.ran.at(-1)?.[0]).toEqual(['api', `repos/${OWN}/pulls/5`]);
+        expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
+        const raw = own();
+        raw.meta.set(`repos/${OWN}/pulls/5`, { code: 0, stdout: 'diff --git a/x b/x\n', stderr: '' });
+        await raw.gw.handle(writer(raw), { token: T, args: ['api', `repos/${OWN}/pulls/5`] });
+        expect(isTainted(raw.db, HIRE, 'chat:owner')).toBe(true);
+      });
+
+      test('a list asking for comments, reviews or commits taints, since their authors are not checked', async () => {
+        for (const fields of ['title,comments', 'reviews', 'number, latestReviews', 'commits,title']) {
+          const t = own();
+          await t.gw.handle(writer(t), { token: T, args: ['pr', 'list', '--json', fields] });
+          expect([fields, isTainted(t.db, HIRE, 'chat:owner')]).toEqual([fields, true]);
+        }
+        const plain = own();
+        await plain.gw.handle(writer(plain), { token: T, args: ['pr', 'list', '--json', 'title,commentsCount'] });
+        expect(isTainted(plain.db, HIRE, 'chat:owner')).toBe(false);
+      });
+
+      test('a release a bot wrote taints; one a person wrote does not', async () => {
+        const bot = own();
+        bot.meta.set(`repos/${OWN}/releases/tags/v1.2.0`, json({ author: { login: 'github-actions[bot]', type: 'Bot' } }));
+        await bot.gw.handle(writer(bot), { token: T, args: ['release', 'view', 'v1.2.0'] });
+        expect(isTainted(bot.db, HIRE, 'chat:owner')).toBe(true);
+        const person = own();
+        person.meta.set(`repos/${OWN}/releases/latest`, json({ author: { login: 'alice', type: 'User' } }));
+        await person.gw.handle(writer(person), { token: T, args: ['release', 'view'] });
+        expect(isTainted(person.db, HIRE, 'chat:owner')).toBe(false);
       });
 
       test('security alerts and advisories taint even in a private org repo', async () => {
