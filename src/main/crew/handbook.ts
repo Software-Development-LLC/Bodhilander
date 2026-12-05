@@ -175,12 +175,17 @@ function toolLines(input: HandbookInput, writes: boolean): string[] {
   return lines;
 }
 
+function buildLine(b: BuildLine): string {
+  const prs = b.prs.length > 0 ? `, ${b.prs.join(', ')}` : '';
+  return `- ${b.repo}#${b.issue}: ${b.state}${prs}.`;
+}
+
 function buildLines(builds: BuildLine[]): string[] {
   if (builds.length === 0) return [];
   return [
     '## Builds',
     '',
-    ...builds.map((b) => `- ${b.repo}#${b.issue}: ${b.state}${b.prs.length > 0 ? `, ${b.prs.join(', ')}` : ''}.`),
+    ...builds.map(buildLine),
     '',
   ];
 }
@@ -310,9 +315,17 @@ export function handbookFor(db: Database.Database, hireId: string, catalog: Prod
   });
 }
 
+function trimDashes(s: string): string {
+  let start = 0;
+  let end = s.length;
+  while (start < end && s[start] === '-') start++;
+  while (end > start && s[end - 1] === '-') end--;
+  return s.slice(start, end);
+}
+
 /** The hire's name as a branch segment; the id when the name leaves nothing. */
 export function hireSlug(name: string, hireId: string): string {
-  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(?:^-+)|(?:-+$)/g, '').slice(0, 30).replace(/-+$/, '');
+  const slug = trimDashes(trimDashes(name.toLowerCase().replace(/[^a-z0-9]+/g, '-')).slice(0, 30));
   return slug || hireId.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'hire';
 }
 

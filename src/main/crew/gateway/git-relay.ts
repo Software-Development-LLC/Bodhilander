@@ -229,6 +229,23 @@ async function pushVia(
 const GITLINK = '160000';
 const guarded = (path: string): boolean => path.startsWith('.github/') || path === '.gitmodules' || path === 'CODEOWNERS' || path.endsWith('/CODEOWNERS');
 
+/** The new mode and path of each entry in `git log --raw -z` output. */
+function rawEntries(fields: string[]): { mode: string; path: string }[] {
+  const entries: { mode: string; path: string }[] = [];
+  let i = 0;
+  while (i < fields.length) {
+    const head = fields[i].replace(/^\n+/, '');
+    const colons = /^:+/.exec(head)?.[0].length ?? 0;
+    if (colons === 0) {
+      i += 1;
+      continue;
+    }
+    entries.push({ mode: head.slice(colons).split(' ')[colons], path: fields[i + 1] ?? '' });
+    i += 2;
+  }
+  return entries;
+}
+
 /** Why the commits a push adds may not go out: CI config, review owners, submodules, or a new history. Merges are read as combined diffs. */
 export async function contentRefusal(deps: GitDeps, mirror: string, outgoing: string): Promise<string | null> {
   const roots = await inMirror(deps, mirror, ['rev-list', '--max-parents=0', outgoing, '--not', '--branches']);
@@ -236,13 +253,7 @@ export async function contentRefusal(deps: GitDeps, mirror: string, outgoing: st
   if (roots.stdout.trim()) return "A push may not start a new history; build on the repo's branches.";
   const raw = await inMirror(deps, mirror, ['log', '--raw', '--cc', '--no-renames', '-z', '--format=', outgoing, '--not', '--branches']);
   if (raw.code !== 0) return 'Could not read the commits in the push.';
-  const fields = raw.stdout.split('\0');
-  for (let i = 0; i < fields.length; i++) {
-    const head = fields[i].replace(/^\n+/, '');
-    const colons = /^:+/.exec(head)?.[0].length ?? 0;
-    if (colons === 0) continue;
-    const mode = head.slice(colons).split(' ')[colons];
-    const path = fields[++i] ?? '';
+  for (const { mode, path } of rawEntries(raw.stdout.split('\0'))) {
     if (mode === GITLINK) return `A push may not add a submodule (${path}).`;
     if (guarded(path)) return `A push may not change ${path}; CI config, CODEOWNERS and submodules are a person's to change.`;
   }

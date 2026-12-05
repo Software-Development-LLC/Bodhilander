@@ -407,7 +407,7 @@ export function startCrew(): CrewRuntime {
     log.error('[Crew] could not end leftover runs', err);
   }
   setCrewHubReplaced((hub) => attach(hub));
-  setCrewInterrupt((hireId) => runtime?.interrupt(hireId));
+  setCrewInterrupt((hireId) => runtime?.interrupt(hireId, { builds: true }));
   const hub = startCrewHub();
   return runtime && runtimeHub === hub ? runtime : attach(hub);
 }

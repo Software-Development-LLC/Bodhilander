@@ -297,4 +297,17 @@ describe('decisions on grant, needs_you and build cards', () => {
     t.broker.refused(uuid(13));
     expect(t.raw.query(`SELECT state FROM crew_build WHERE id = ?`).get(uuid(13))).toEqual({ state: 'running' });
   });
+
+  test('an approval that arrives after the build card expired here starts nothing', async () => {
+    const { expireStaleBuilds } = await import('../../run/build');
+    const t = setup();
+    card(t, uuid(14), 'build', 'acme/app#8');
+    t.raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, why, requested_by, created_at) VALUES (?, ?, 'acme/app', 8, 'w', ?, '2020-01-01 00:00:00')`).run(uuid(14), HIRE, PERSON);
+    const hub = { sendAudit: () => 'a', sendMessage: () => true, owner: () => ({ name: 'Owner', upn: 'owner@bodhi.test' }) };
+    expect(expireStaleBuilds(t.db, hub, Date.now())).toBe(1);
+    expect(t.broker.decide(t.decision(uuid(14), 'approved', uuid(203)))).toBeNull();
+    expect(job(t, uuid(14))).toBeNull();
+    expect(job(t, uuid(203))).toBeNull();
+    expect(t.raw.query(`SELECT job_id, state FROM crew_build WHERE id = ?`).get(uuid(14))).toEqual({ job_id: null, state: 'stopped' });
+  });
 });

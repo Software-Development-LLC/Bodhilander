@@ -49,10 +49,23 @@ function releaseCheck(rest: string[], repo: string): AuthorCheck {
   return { kind: 'rest', calls: [['api', tag === undefined ? `repos/${repo}/releases/latest` : `repos/${repo}/releases/tags/${encodeURIComponent(tag)}`]] };
 }
 
+const DIGITS = /^\d+$/;
+const NAME = /^[\w.-]+$/;
+
+/** The number in `N`, `#N` or `owner/repo#N`, or null. */
+function selectorNumber(selector: string): string | null {
+  const hash = selector.indexOf('#');
+  const number = hash === -1 ? selector : selector.slice(hash + 1);
+  if (!DIGITS.test(number)) return null;
+  if (hash <= 0) return number;
+  const names = selector.slice(0, hash).split('/');
+  return names.length === 2 && names.every((n) => NAME.test(n)) ? number : null;
+}
+
 function itemNumber(rest: string[]): string | null {
   const [selector, ...more] = positionals(rest);
   if (selector === undefined || more.length > 0) return null;
-  return /^(?:[\w.-]+\/[\w.-]+)?#?(\d+)$/.exec(selector)?.[1] ?? null;
+  return selectorNumber(selector);
 }
 
 /** What must be checked before a read of `repo` can leave the thread clean. */

@@ -16,16 +16,27 @@ export const TOO_MANY_NEEDS_YOU = `You already have ${MAX_OPEN_NEEDS_YOU} open N
 export const WINDOWS_BUILD = "Builds run on macOS for now; this machine is Windows, so the build can't start here. Tell the owner.";
 export const OWNER_ONLY_BUILD = "Builds can be started only from the owner's own conversation.";
 
-const COMMAND_LIKE = [/`[^`]+`/, /^\s*[$>#]\s+\S/m, /\b(run|execute|paste|type)\b[^.\n]{0,40}\b(command|terminal|shell|script)\b/i];
+const COMMAND_LIKE = [/`[^`]+`/, /\b(run|execute|paste|type)\b[^.\n]{0,40}\b(command|terminal|shell|script)\b/i];
 const COMMAND_WORDS = new Set(
   'sudo npm npx yarn bun git gh ssh scp curl wget docker kubectl brew bash sh zsh python python3 node make rm mv cp chmod launchctl az'.split(' '),
 );
-const LINE_LEAD = /^\s*(\w+)\s+\S/gm;
+const PROMPTS = new Set(['$', '>', '#']);
+
+/** A line's first word when more follows it on the line, or null. */
+function lineLead(line: string): string | null {
+  const text = line.trimStart();
+  const space = text.search(/\s/);
+  if (space <= 0 || text.slice(space).trim() === '') return null;
+  return text.slice(0, space);
+}
 
 /** A heuristic for the obvious cases, not a control: the owner reading the task keeps a command out of it. */
 export function looksLikeCommand(text: string): boolean {
   if (COMMAND_LIKE.some((re) => re.test(text))) return true;
-  return [...text.matchAll(LINE_LEAD)].some((m) => COMMAND_WORDS.has(m[1]));
+  return text.split(/\r?\n|\r/).some((line) => {
+    const lead = lineLead(line);
+    return lead !== null && (PROMPTS.has(lead) || COMMAND_WORDS.has(lead));
+  });
 }
 
 export const WORK_TOOLS: McpTool[] = [

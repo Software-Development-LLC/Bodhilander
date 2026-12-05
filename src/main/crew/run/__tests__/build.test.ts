@@ -130,6 +130,18 @@ describe('builds that never reach the end of a run', () => {
     expect(s.sends).toHaveLength(1);
   });
 
+  test('a cut-off report the Hub will not take is still audited and not retried', () => {
+    const s = setup();
+    const tries: string[] = [];
+    const hub = { ...s.hub, sendMessage: (jobId: string) => (tries.push(jobId), false) };
+    s.raw.query(`UPDATE crew_build SET state = 'failed', report_owed = 1`).run();
+    expect(reportCutOffBuilds(s.db, hub)).toBe(1);
+    expect(s.audits).toEqual([{ event: 'build.end', detail: { build: BUILD, repo: ORG_REPO, issue: 12, prs: [], state: 'failed', tainted: false } }]);
+    expect(reportCutOffBuilds(s.db, hub)).toBe(0);
+    expect(tries).toEqual([BUILD]);
+    expect(s.raw.query(`SELECT report_owed FROM crew_build WHERE id = ?`).get(BUILD)).toEqual({ report_owed: 0 });
+  });
+
   test("with no asking conversation the cut-off report waits for the owner's UPN, then goes to the owner", () => {
     const owner: { upn: string | null } = { upn: null };
     const s = setup({ inbound: null });

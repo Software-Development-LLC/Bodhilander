@@ -115,7 +115,9 @@ export async function readCheckLog(deps: CheckLogDeps, ask: CheckLogAsk): Promis
     if (body.status === 410) throw expired(job.id);
     if (!body.ok) throw new LogError(`The log of job ${job.id} could not be fetched (${body.status}).`);
     const step = job.steps?.find((s) => s.conclusion && FAILED.has(s.conclusion))?.name;
-    return `Job "${job.name ?? job.id}"${step ? `, failed step "${step}"` : ''}${job.html_url ? ` (${job.html_url})` : ''}:\n${trimLog(await tailOf(body, LOG_READ_MAX_BYTES))}`;
+    const stepPart = step ? `, failed step "${step}"` : '';
+    const urlPart = job.html_url ? ` (${job.html_url})` : '';
+    return `Job "${job.name ?? job.id}"${stepPart}${urlPart}:\n${trimLog(await tailOf(body, LOG_READ_MAX_BYTES))}`;
   };
 
   const failedJobs = async (): Promise<{ jobs: Job[]; others: string[]; partial: boolean }> => {

@@ -184,6 +184,11 @@ export interface TokenExtra {
   logs?: boolean;
 }
 
+function tokenExtra(logs: boolean, access: GithubAccess, buildId: string | undefined): TokenExtra | undefined {
+  if (logs) return { logs: true };
+  return access === 'write' && buildId ? { buildId } : undefined;
+}
+
 export interface GhResult {
   code: number;
   stdout: string;
@@ -312,7 +317,7 @@ export class GithubGateway {
         resolve(null);
       }, this.deps.tokenWaitMs ?? TOKEN_WAIT_MS);
       this.pending.set(id, { resolve, timer, tainted });
-      const extra: TokenExtra | undefined = logs ? { logs: true } : access === 'write' && run.buildId ? { buildId: run.buildId } : undefined;
+      const extra = tokenExtra(logs, access, run.buildId);
       if (!this.deps.requestToken(run.jobId, id, run.requestedBy, repos, access, tainted, extra)) this.onRefused(id);
     });
     if (grant === null || 'refused' in grant) return grant;

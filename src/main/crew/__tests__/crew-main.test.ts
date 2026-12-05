@@ -127,6 +127,15 @@ describe('Crew in the main process', () => {
     expect(hub.listenerCount('job')).toBe(1);
     stopCrew();
   });
+
+  test('a Hub interrupt stops the hire\'s builds as well as its runs', () => onPlatform('linux', async () => {
+    const rt = startCrew();
+    const calls: unknown[][] = [];
+    rt.interrupt = (...a) => void calls.push(a);
+    interrupt?.(HIRE);
+    expect(calls).toEqual([[HIRE, { builds: true }]]);
+    stopCrew();
+  }));
 });
 
 describe('the gateway token request', () => {
