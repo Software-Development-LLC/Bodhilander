@@ -1,0 +1,78 @@
+/** Whether a read of an org repo returned text written by a bot or quoted from elsewhere. */
+import { flagName, positionals } from './argv';
+
+export type AuthorCheck =
+  | { kind: 'clean' }
+  | { kind: 'taint' }
+  /** Raw REST answers to scan for a bot author. */
+  | { kind: 'rest'; calls: string[][] }
+  /** The same list or search again, answering each item's author as JSON. */
+  | { kind: 'list'; args: string[] };
+
+const OUTSIDE_TEXT = /^\/?repos\/[^/]+\/[^/]+\/(issues\/\d+\/timeline|dependabot\/alerts|code-scanning|secret-scanning|security-advisories)(?:[/?#]|$)/i;
+const CI_OUTPUT = /^\/?repos\/[^/]+\/[^/]+\/(actions\/|check-runs|check-suites|commits\/[^/?#]+\/(check-runs|check-suites|status|statuses))/i;
+const FILTER_FLAGS = new Set(['-q', '--jq', '-t', '--template', '--json']);
+const API_VALUE_FLAGS = new Set(['-H', '--header', '-p', '--preview', '--cache', '-X', '--method']);
+const LISTS = new Set(['issue list', 'pr list', 'search issues', 'search prs', 'search commits']);
+const CLEAN = new Set(['run list', 'run view', 'pr checks', 'release list', 'release view', 'label list', 'repo view', 'search code']);
+const BOT_IN_JSON = /"type"\s*:\s*"Bot"|"login"\s*:\s*"[^"]*\[bot\]"|"is_bot"\s*:\s*true|"login"\s*:\s*"app\//;
+
+const normalPath = (a: string): string => a.replace(/\/{2,}/g, '/');
+
+function withoutFilters(args: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const name = flagName(args[i]);
+    if (!FILTER_FLAGS.has(name)) out.push(args[i]);
+    else if (name === args[i]) i += 1;
+  }
+  return out;
+}
+
+function apiCheck(args: string[]): AuthorCheck {
+  const endpoint = positionals(args.slice(1), API_VALUE_FLAGS).map(normalPath)[0] ?? '';
+  if (OUTSIDE_TEXT.test(endpoint)) return { kind: 'taint' };
+  if (CI_OUTPUT.test(endpoint)) return { kind: 'clean' };
+  return { kind: 'rest', calls: [withoutFilters(args)] };
+}
+
+function itemNumber(rest: string[]): string | null {
+  const [selector, ...more] = positionals(rest);
+  if (selector === undefined || more.length > 0) return null;
+  return /^(?:[\w.-]+\/[\w.-]+)?#?(\d+)$/.exec(selector)?.[1] ?? null;
+}
+
+/** What must be checked before a read of `repo` can leave the thread clean. */
+export function authorCheck(args: string[], repo: string | null): AuthorCheck {
+  const [group = '', sub = '', ...rest] = args;
+  if (group === 'api') return apiCheck(args);
+  const command = `${group} ${sub}`;
+  if (CLEAN.has(command)) return { kind: 'clean' };
+  if (LISTS.has(command)) return { kind: 'list', args: [...withoutFilters(args), '--json', 'author'] };
+  const n = itemNumber(rest);
+  if (repo === null || n === null) return { kind: 'taint' };
+  const issue = [['api', `repos/${repo}/issues/${n}`]];
+  const comments = [['api', '--paginate', `repos/${repo}/issues/${n}/comments`]];
+  if (command === 'issue view') return { kind: 'rest', calls: [...issue, ...comments] };
+  if (command === 'pr diff') return { kind: 'rest', calls: issue };
+  if (command === 'pr view') return { kind: 'rest', calls: [...issue, ...comments, ['api', '--paginate', `repos/${repo}/pulls/${n}/comments`], ['api', '--paginate', `repos/${repo}/pulls/${n}/reviews`]] };
+  return { kind: 'taint' };
+}
+
+/** A REST answer names no bot as any author. */
+export const restHasNoBot = (stdout: string): boolean => !BOT_IN_JSON.test(stdout);
+
+/** A `--json author` answer names a person as every item's author. */
+export function listHasNoBot(stdout: string): boolean {
+  try {
+    const items = JSON.parse(stdout) as unknown;
+    if (!Array.isArray(items)) return false;
+    return items.every((item) => {
+      const author = (item as { author?: unknown } | null)?.author as { login?: unknown; is_bot?: unknown; type?: unknown } | null | undefined;
+      if (!author || typeof author.login !== 'string') return false;
+      return author.is_bot !== true && author.type !== 'Bot' && !author.login.endsWith('[bot]') && !author.login.startsWith('app/');
+    });
+  } catch {
+    return false;
+  }
+}
