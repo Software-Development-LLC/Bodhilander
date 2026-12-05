@@ -284,17 +284,17 @@ describe('decisions on grant, needs_you and build cards', () => {
     expect(job(t, uuid(202))?.text).toBe('The owner declined the build of acme/app#5.');
   });
 
-  test('a build card the Hub refuses stops its build, and an approved one is left alone', () => {
+  test('a build card the Hub refuses stops its build, and one already running is left alone', () => {
     const t = setup();
     const build = t.raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, why, requested_by) VALUES (?, ?, 'acme/app', ?, 'w', ?)`);
     card(t, uuid(12), 'build', 'acme/app#6');
     build.run(uuid(12), HIRE, 6, PERSON);
     expect(t.broker.refused(uuid(12))).toBe(true);
     expect(t.raw.query(`SELECT state FROM crew_build WHERE id = ?`).get(uuid(12))).toEqual({ state: 'stopped' });
-    card(t, uuid(13), 'grant', 'acme/x');
+    card(t, uuid(13), 'build', 'acme/app#7');
     build.run(uuid(13), HIRE, 7, PERSON);
-    t.raw.query(`UPDATE crew_build SET job_id = id WHERE id = ?`).run(uuid(13));
+    t.raw.query(`UPDATE crew_build SET job_id = id, state = 'running' WHERE id = ?`).run(uuid(13));
     t.broker.refused(uuid(13));
-    expect(t.raw.query(`SELECT state FROM crew_build WHERE id = ?`).get(uuid(13))).toEqual({ state: 'queued' });
+    expect(t.raw.query(`SELECT state FROM crew_build WHERE id = ?`).get(uuid(13))).toEqual({ state: 'running' });
   });
 });
