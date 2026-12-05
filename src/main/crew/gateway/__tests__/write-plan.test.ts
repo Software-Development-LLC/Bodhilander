@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { FILE_FLAG, HARD_LINE, ISSUES_ONLY, NO_WORKFLOWS, planWrite, type RoleWrites } from '../write-plan';
+import { FILE_FLAG, HARD_LINE, ISSUES_ONLY, NO_WORKFLOWS, ONE_ISSUE, planWrite, type RoleWrites } from '../write-plan';
 import type { RepoScope } from '../argv';
 
 const ONE: RepoScope = { repos: ['acme/app'], open: false };
@@ -196,8 +196,10 @@ describe('role writes', () => {
   });
 
   test('an issues role names the issue it writes to, and a write role is not asked which', () => {
-    expect(roleWhy(['issue', 'comment', '--body', 'b'], { level: 'issues' })).toBe('Name the issue by its number.');
-    expect(roleWhy(['issue', 'edit', '--add-label', 'bug'], { level: 'issues' })).toBe('Name the issue by its number.');
+    for (const argv of [['issue', 'comment', '--body', 'b'], ['issue', 'edit', '--add-label', 'bug'], ['issue', 'edit', '5', '7', '--add-label', 'bug'], ['issue', 'close', '5', 'acme/app#7'], ['issue', 'edit', 'feat']]) {
+      expect([argv.join(' '), roleWhy(argv, { level: 'issues' })]).toEqual([argv.join(' '), ONE_ISSUE]);
+    }
+    expect(planWrite(['issue', 'edit', '5', '7', '--add-label', 'bug'], ONE, { level: 'write' })).toMatchObject({ kind: 'write' });
     expect(planWrite(['issue', 'comment', '7', '--body', 'b'], ONE, { level: 'write' })).not.toHaveProperty('issue');
     expect(planWrite(['api', '-X', 'POST', 'repos/acme/app/issues/7/comments', '-f', 'body=b'], ONE, {})).not.toHaveProperty('issue');
   });

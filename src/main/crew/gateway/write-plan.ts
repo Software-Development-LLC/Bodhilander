@@ -49,6 +49,7 @@ function written(args: string[], repo: string, command: string, pr: number | und
 }
 
 /** The issue or issue comment an issues role writes to, which the gateway checks is no pull request's. */
+export const ONE_ISSUE = 'Name one issue, by its number.';
 const ISSUE_TARGET = /^issues\/(?:comments\/)?\d+/;
 
 const TEXT_FLAGS = new Set(['--body', '-b', '--title', '-t']);
@@ -121,8 +122,9 @@ function cliWrite(group: string, sub: string, rest: string[], scope: RepoScope, 
   if ('kind' in target) return target;
   const head = group === 'pr' && sub === 'create' ? headRefusal(rest) : null;
   if (head !== null) return refuse(head, command);
-  const n = role.level === 'issues' && group === 'issue' && sub !== 'create' ? prNumber(rest) : undefined;
-  if (role.level === 'issues' && group === 'issue' && sub !== 'create' && n === undefined) return refuse('Name the issue by its number.', command);
+  const oneIssue = role.level === 'issues' && group === 'issue' && sub !== 'create';
+  const n = oneIssue && positionals(rest, WRITE_VALUE_FLAGS).length === 1 ? prNumber(rest) : undefined;
+  if (oneIssue && n === undefined) return refuse(ONE_ISSUE, command);
   return written([group, sub, ...target.args], target.repo, command, group === 'pr' ? prNumber(rest) : undefined, n === undefined ? undefined : `issues/${n}`);
 }
 
