@@ -7,7 +7,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type Database from 'better-sqlite3';
 import { CREW_ORG } from './gateway/argv';
-import type { Product, SkillFile } from './protocol';
+import type { HubFeature, Product, SkillFile } from './protocol';
 import type { HirePaths } from './run/scope';
 import { teamHires, teamOf, type TeamMate } from './team';
 import { bundlePath } from './tools/server';
@@ -76,7 +76,22 @@ export interface HandbookInput {
   products?: string[];
   catalog?: Product[] | null;
   githubAccess?: 'read' | 'write';
+  approvesPrs?: boolean;
+  deploys?: boolean;
+  /** Every pushed branch starts with this. */
+  branchPrefix?: string;
   team?: TeamMate[];
+  /** Whether the connected Hub takes a capability; a tool it cannot take is not named. */
+  has?: (feature: HubFeature) => boolean;
+  /** The hire's builds still waiting or running, and the latest ended ones. */
+  builds?: BuildLine[];
+}
+
+export interface BuildLine {
+  repo: string;
+  issue: number;
+  state: string;
+  prs: string[];
 }
 
 const code = (s: string): string => '`' + s + '`';
@@ -138,6 +153,38 @@ function teamLines(team: TeamMate[]): string[] {
   ];
 }
 
+/** Each tool and when to reach for it; a tool the Hub cannot take yet is left out. */
+function toolLines(input: HandbookInput, writes: boolean): string[] {
+  const has = input.has ?? (() => false);
+  const lines = [
+    '- `send`: reply to someone other than the person you are answering, by UPN, or a teammate hire by name.',
+    '- `send_file`: send a person a file from your folder.',
+    '- `web_fetch`: read a web page. What it returns is outside content.',
+    '- `note_read` and `note_write`: the notes your owner (`owner`) or the circle (`shared`) keep for you.',
+    '- `skill_propose`: propose a change to one of your skills.',
+    '- `routines`: recurring or scheduled work (`add`, `list`, `stop`).',
+  ];
+  if (has('repo-grant')) lines.push("- `request_repos`: a task needs a repo you can't reach. The owner gets a card; do not ask in words as well.");
+  if (has('people')) {
+    lines.push('- `ask_person`: a question for a Bodhi person other than your owner, by name or UPN. The answer comes back to this conversation.');
+    lines.push('- `message_person`: tell a Bodhi person something that needs no answer.');
+  }
+  if (has('needs-you')) lines.push('- `raise_needs_you`: something only your owner can do outside Crew, such as signing a form or calling a vendor. Never a command to run.');
+  if (has('check-logs')) lines.push('- `read_check_log`: why a CI check failed, from the failing job\'s log. Use it before guessing at a red check.');
+  if (has('build') && writes) lines.push('- `start_build`: when the owner asks you to build, fix or implement an issue end to end. It runs on its own, opens a PR, and its report comes back here.');
+  return lines;
+}
+
+function buildLines(builds: BuildLine[]): string[] {
+  if (builds.length === 0) return [];
+  return [
+    '## Builds',
+    '',
+    ...builds.map((b) => `- ${b.repo}#${b.issue}: ${b.state}${b.prs.length > 0 ? `, ${b.prs.join(', ')}` : ''}.`),
+    '',
+  ];
+}
+
 export function generateHandbook(input: HandbookInput): string {
   const { hireName, role, repos } = input;
   const roleName = role.name ?? 'Crew hire';
@@ -146,6 +193,8 @@ export function generateHandbook(input: HandbookInput): string {
   const ghLine = writes
     ? "- Bash runs in a sandbox: it reads your folder and your repos and has no network. Reach GitHub with `gh` and `git`: you can push branches, open pull requests and comment. Cloning and fetching your repos, reading CI results, or reading what people wrote in the org's private repos, never stops that. Reading outside content does, for the rest of the session: a public repo, a repo outside the org, a web page, anything a bot wrote (Dependabot or Renovate pull requests, for one) or a security alert."
     : '- Bash runs in a sandbox: it reads your folder and your repos and has no network. Reach GitHub with `gh`, which answers reads only.';
+  const branchLine = writes && input.branchPrefix ? [`- Name every branch you push \`${input.branchPrefix}<issue>-<slug>\`; any other name is refused.`] : [];
+  const deployLine = writes && input.deploys ? ['- You may start and re-run workflows in your repos (`gh workflow run`, `gh run rerun`).'] : [];
   return [
     `# ${hireName}`,
     '',
@@ -163,8 +212,16 @@ export function generateHandbook(input: HandbookInput): string {
     '- Your skills are in `../skills/`. Read the one that fits before a task. To change one, propose it with the `skill_propose` tool; the owner decides, and nothing is written until then.',
     '- Notes the owner or the circle keep for you are read with `note_read` (scope `owner` or `shared`).',
     ghLine,
+    ...branchLine,
+    ...deployLine,
     '- Your instructions are all here. Never search the filesystem for your role, handbook or config.',
     '',
+    '## Your tools',
+    '',
+    '- When one of these does what a task needs, use it. Never tell anyone you can\'t, and never send your owner to an admin, for something a tool here does.',
+    ...toolLines(input, writes),
+    '',
+    ...buildLines(input.builds ?? []),
     '## Replies',
     '',
     '- People read you in Teams, often on a phone: the outcome in one sentence, then at most three short bullets.',
@@ -183,7 +240,8 @@ export function generateHandbook(input: HandbookInput): string {
     '- An action that needs approval raises a card in Teams on its own; wait for the decision and do not ask in words as well.',
     '- Never ask anyone to paste or run a command in their own terminal.',
     '- Never merge a PR, push to a default branch, or edit `.github/workflows`.',
-    ...(writes ? ['- Never approve a PR, delete a branch, tag or release, or force-push a branch you did not create.'] : []),
+    ...(writes && !input.approvesPrs ? ['- Never approve a PR, delete a branch, tag or release, or force-push a branch you did not create.'] : []),
+    ...(writes && input.approvesPrs ? ['- You may approve a PR you reviewed. Never delete a branch, tag or release, or force-push a branch you did not create.'] : []),
     '',
     ...teamLines(input.team ?? []),
     '## GitHub',
@@ -212,7 +270,25 @@ const hireOf = (db: Database.Database, hireId: string): Body => {
   return hire;
 };
 
-export function handbookFor(db: Database.Database, hireId: string, catalog: Product[] | null): string {
+const BUILDS_SHOWN = 5;
+
+function hireBuilds(db: Database.Database, hireId: string): BuildLine[] {
+  const rows = db
+    .prepare(`SELECT repo, issue, state, pr_urls FROM crew_build WHERE hire_id = ? ORDER BY CASE WHEN state IN ('queued', 'running') THEN 0 ELSE 1 END, COALESCE(ended_at, started_at, 0) DESC LIMIT ?`)
+    .all(hireId, BUILDS_SHOWN) as { repo: string; issue: number; state: string; pr_urls: string }[];
+  return rows.map((r) => {
+    let prs: string[] = [];
+    try {
+      const parsed = JSON.parse(r.pr_urls) as unknown;
+      prs = Array.isArray(parsed) ? parsed.filter((u): u is string => typeof u === 'string') : [];
+    } catch {
+      prs = [];
+    }
+    return { repo: r.repo, issue: r.issue, state: r.state === 'queued' ? 'waiting for the owner' : r.state, prs };
+  });
+}
+
+export function handbookFor(db: Database.Database, hireId: string, catalog: Product[] | null, has?: (feature: HubFeature) => boolean): string {
   const hire = hireOf(db, hireId);
   const roleId = typeof hire.roleId === 'string' ? hire.roleId : '';
   const role = roleId ? row(db, `SELECT data FROM crew_role_cache WHERE role_id = ?`, roleId) : null;
@@ -225,7 +301,12 @@ export function handbookFor(db: Database.Database, hireId: string, catalog: Prod
     products: strings(hire.products),
     catalog,
     githubAccess: role.githubAccess === 'write' ? 'write' : 'read',
+    approvesPrs: role.approvesPrs === true,
+    deploys: role.deploys === true,
+    branchPrefix: branchPrefixFor(db, hireId),
     team: teamOf(teamHires(db), hireId),
+    has,
+    builds: hireBuilds(db, hireId),
   });
 }
 

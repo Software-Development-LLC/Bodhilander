@@ -6,8 +6,12 @@ import { createHash } from 'crypto';
 import {
   canonicalJson,
   contentHash,
+  branchPrefixFor,
+  buildHandbookFor,
+  generateBuildHandbook,
   generateHandbook,
   handbookFor,
+  hireSlug,
   parseFetchHosts,
   parseRoleMd,
   roleFetchHosts,
@@ -279,5 +283,76 @@ describe('restoring skills/', () => {
     expect(fs.existsSync(path.join(paths.skills, 'old'))).toBe(false);
     expect(fs.readFileSync(path.join(paths.skills, 'triage.md'), 'utf8')).toBe('# Triage\n');
     expect(fs.readFileSync(path.join(paths.skills, 'board', 'read.md'), 'utf8')).toBe('# Board\n');
+  });
+});
+
+describe('the tools section', () => {
+  const base = { hireName: 'Eng', role: parseRoleMd('Body'), repos: [] as string[] };
+  const all = () => true;
+
+  test('every hire is told to use a tool rather than refuse or send the owner to an admin', () => {
+    const md = generateHandbook(base);
+    expect(md).toContain('## Your tools');
+    expect(md).toContain("Never tell anyone you can't, and never send your owner to an admin, for something a tool here does.");
+    expect(md).toContain('`routines`');
+  });
+
+  test('a tool the Hub cannot take yet is not named', () => {
+    const md = generateHandbook({ ...base, githubAccess: 'write' });
+    for (const tool of ['request_repos', 'ask_person', 'message_person', 'raise_needs_you', 'read_check_log', 'start_build']) expect(md).not.toContain(`\`${tool}\``);
+  });
+
+  test('each Hub feature names its tools; start_build only for a write role', () => {
+    const read = generateHandbook({ ...base, has: all });
+    for (const tool of ['request_repos', 'ask_person', 'message_person', 'raise_needs_you', 'read_check_log']) expect(read).toContain(`\`${tool}\``);
+    expect(read).not.toContain('`start_build`');
+    expect(generateHandbook({ ...base, githubAccess: 'write', has: all })).toContain('`start_build`');
+    const onlyLogs = generateHandbook({ ...base, has: (f) => f === 'check-logs' });
+    expect(onlyLogs).toContain('`read_check_log`');
+    expect(onlyLogs).not.toContain('`ask_person`');
+  });
+
+  test('a write role gets its branch prefix, and approval or deploys when the role grants them', () => {
+    const md = generateHandbook({ ...base, githubAccess: 'write', branchPrefix: 'crew/eng/' });
+    expect(md).toContain('`crew/eng/<issue>-<slug>`');
+    expect(md).toContain('Never approve a PR');
+    expect(md).not.toContain('gh workflow run');
+    const trusted = generateHandbook({ ...base, githubAccess: 'write', approvesPrs: true, deploys: true });
+    expect(trusted).toContain('You may approve a PR you reviewed');
+    expect(trusted).not.toContain('Never approve a PR');
+    expect(trusted).toContain('gh workflow run');
+    expect(generateHandbook({ ...base, branchPrefix: 'crew/eng/', deploys: true })).not.toContain('crew/eng/');
+  });
+
+  test('builds are listed with their state and PRs', () => {
+    const md = generateHandbook({ ...base, builds: [{ repo: 'o/app', issue: 3, state: 'done', prs: ['https://github.com/o/app/pull/9'] }] });
+    expect(md).toContain('## Builds');
+    expect(md).toContain('- o/app#3: done, https://github.com/o/app/pull/9.');
+    expect(generateHandbook(base)).not.toContain('## Builds');
+  });
+});
+
+describe('a build handbook', () => {
+  test('a hire slug comes from the name, else the id', () => {
+    expect(hireSlug('Ann  Lee!', HIRE)).toBe('ann-lee');
+    expect(hireSlug('***', 'AB-12cd-ef99')).toBe('ab12cdef');
+  });
+
+  test('names the issue, the branch prefix and the PR into development', () => {
+    const md = generateBuildHandbook({ hireName: 'Ann', roleName: 'Engineer', repo: 'o/app', issue: 12, branchPrefix: 'crew/ann/' });
+    expect(md).toStartWith('# Build of o/app#12');
+    expect(md).toContain('crew/ann/12-<slug>');
+    expect(md).toContain('Closes #12');
+    expect(md).toContain('development');
+  });
+
+  test("is read from the hire's build and role, and the hire's handbook lists its builds", () => {
+    const { db } = crewDb();
+    seed(db, { hire: { name: 'Ann Lee' } });
+    expect(branchPrefixFor(db, HIRE)).toBe('crew/ann-lee/');
+    expect(() => buildHandbookFor(db, HIRE, uuid(5))).toThrow(SteeringUnavailable);
+    db.prepare(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state, pr_urls, ended_at) VALUES (?, ?, 'o/app', 12, 'p', 'done', ?, 5)`).run(uuid(5), HIRE, JSON.stringify(['https://github.com/o/app/pull/9']));
+    expect(buildHandbookFor(db, HIRE, uuid(5))).toContain('crew/ann-lee/12-<slug>');
+    expect(handbookFor(db, HIRE, null)).toContain('- o/app#12: done, https://github.com/o/app/pull/9.');
   });
 });
