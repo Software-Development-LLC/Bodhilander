@@ -35,6 +35,7 @@ const tokenAsks: { id: string; repos: string[]; extra: unknown }[] = [];
 const hub = Object.assign(new EventEmitter(), {
   canStart: () => true, sendReply: () => true, sendUsage: () => true, sendAudit: () => 'a',
   has: (f: string) => features.includes(f),
+  products: () => null,
   sendCard: (_jobId: string, raise: Record<string, unknown>) => (cardsSent.push(raise), true),
   sendMessage: (_jobId: string, send: Record<string, unknown>) => (messagesSent.push(send), true),
   sendTokenRequest: (_jobId: string, id: string, _by: string, repos: string[], _access: string, _tainted: boolean, extra: unknown) => (tokenAsks.push({ id, repos, extra }), true),
