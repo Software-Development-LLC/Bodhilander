@@ -40,6 +40,13 @@ export function hirePaths(userData: string, hireId: string): HirePaths {
   };
 }
 
+/** A build's own folder, its cwd; its clones sit inside it, apart from the hire's. */
+export function buildPaths(paths: HirePaths, buildId: string): { dir: string; repos: string } {
+  if (!/^[A-Za-z0-9-]+$/.test(buildId)) throw new Error(`not a build id: ${buildId}`);
+  const dir = path.join(paths.root, 'builds', buildId);
+  return { dir, repos: path.join(dir, 'repos') };
+}
+
 export function cwdFor(paths: HirePaths, scope: RunScope): string {
   return scope === 'owner' ? paths.owner : paths.circle;
 }

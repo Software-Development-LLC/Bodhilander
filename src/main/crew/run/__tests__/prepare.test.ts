@@ -139,6 +139,31 @@ describe('preparing a run', () => {
     expect(p.cwd).toBe(path.join(t.root, 'circle'));
   });
 
+  test("a build works in its own folder, with its own handbook, settings and clones, and writes nowhere else", async () => {
+    const t = setup();
+    const build = { ...job({ kind: 'build', id: uuid(9) }) };
+    const asked: string[] = [];
+    const deps = { ...t.deps, buildHandbook: (_h: string, id: string) => (asked.push(id), '# Build\n') };
+    const p = (await prepareRun(deps, build, `build:${uuid(9)}`, 'run-1')) as PreparedRun;
+    const dir = path.join(t.root, 'builds', uuid(9));
+    expect(p.cwd).toBe(dir);
+    expect(asked).toEqual([uuid(9)]);
+    expect(fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8')).toBe('# Build\n');
+    expect(fs.existsSync(path.join(dir, 'repos'))).toBe(true);
+    const settingsFile = p.args[p.args.indexOf('--settings') + 1];
+    expect(settingsFile).toBe(path.join(t.root, 'run', `settings-build-${uuid(9)}.json`));
+    expect(p.args[p.args.indexOf('--mcp-config') + 1]).toBe(path.join(t.root, 'run', `mcp-build-${uuid(9)}.json`));
+    const s = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+    expect(s.sandbox.filesystem.allowWrite).toEqual([dir, path.join(t.root, 'git-drop')]);
+    expect(s.sandbox.filesystem.denyWrite).toEqual(expect.arrayContaining([path.join(dir, 'CLAUDE.md'), path.join(dir, '.claude')]));
+    expect(s.sandbox.network.allowedDomains).toContain('registry.npmjs.org');
+  });
+
+  test('a build with no build handbook is held for setup', async () => {
+    const t = setup();
+    expect(await prepareRun(t.deps, job({ kind: 'build', id: uuid(9) }), `build:${uuid(9)}`, 'run-1')).toEqual({ hold: HOLD_SETUP });
+  });
+
   test('no local account for the reference holds the hire missing', async () => {
     expect(await prepareRun(setup({ ref: { accountUuid: 'u-gone', email: 'z@x.com', label: 'Gone' } }).deps, job(), 'chat:owner', 'run-1')).toEqual({ hold: HOLD_MISSING });
     expect(await prepareRun(setup({ ref: null }).deps, job(), 'chat:owner', 'run-1')).toEqual({ hold: HOLD_MISSING });

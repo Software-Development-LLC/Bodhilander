@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { CREW_TOOL_NAMES } from '../../protocol';
-import { buildRunSettings, isUnder, namedDenyCovers, projectsEntry } from '../sandbox-settings';
+import { BUILD_NETWORK_ALLOWLIST, BUILD_TOOLS, FORCE_PUSH_RULES, buildRunSettings, isUnder, namedDenyCovers, projectsEntry } from '../sandbox-settings';
 import * as path from 'path';
 import { hirePaths } from '../scope';
 
@@ -51,6 +51,22 @@ describe('run settings', () => {
     expect(s.sandbox.filesystem.denyWrite).toEqual(expect.arrayContaining(['/ud/crew/h1/.claude', '/ud/crew/h1/CLAUDE.md', paths.skills, '/tmp/cr-501']));
     expect(s.permissions.deny).toEqual(expect.arrayContaining(['Read(//acct/a1/**)', 'Read(//proc/**)', 'Grep(//dev/fd/**)', 'Write(//ud/crew/h1/CLAUDE.md)', 'Edit(//ud/crew/h1/.claude/**)']));
     expect(s.sandbox.network).toEqual({ allowedDomains: ['api.anthropic.com'], allowUnixSockets: ['/tmp/cr-501/h1.sock'] });
+  });
+
+  posixOnly('a build writes its own folder and the drop only, keeps off workflows and force-push, and alone reaches the registries', () => {
+    const dir = '/ud/crew/h1/builds/b1';
+    const s = buildRunSettings({ ...input('owner'), build: { dir } });
+    expect(s.sandbox.filesystem.allowWrite).toEqual([dir, '/ud/crew/h1/git-drop']);
+    expect(s.sandbox.filesystem.allowRead).toContain(dir);
+    expect(s.sandbox.filesystem.allowRead).not.toContain('/ud/crew/h1/owner');
+    expect(s.sandbox.filesystem.denyWrite).toEqual(expect.arrayContaining([`${dir}/.claude`, `${dir}/CLAUDE.md`]));
+    expect(s.permissions.allow).toEqual(expect.arrayContaining([`Edit(/${dir}/**)`, `Write(/${dir}/**)`, ...BUILD_TOOLS]));
+    expect(s.permissions.deny).toEqual(expect.arrayContaining([...FORCE_PUSH_RULES, `Edit(/${dir}/**/.github/workflows/**)`, `Write(/${dir}/**/.github/workflows/**)`]));
+    expect(s.sandbox.network).toEqual({ allowedDomains: [...BUILD_NETWORK_ALLOWLIST], allowUnixSockets: ['/tmp/cr-501/h1.sock'], allowLocalBinding: true });
+    const chat = buildRunSettings(input('owner'));
+    expect(chat.sandbox.network.allowedDomains.some((d) => BUILD_NETWORK_ALLOWLIST.includes(d))).toBe(false);
+    expect(chat.permissions.allow.some((r) => BUILD_TOOLS.includes(r))).toBe(false);
+    expect(() => buildRunSettings({ ...input('owner'), build: { dir: '/ud/crew/h1/owner' } })).toThrow('builds folder');
   });
 
   posixOnly('no run can read the owner\'s credential stores under home', () => {

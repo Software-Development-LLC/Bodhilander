@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from 'bun:test';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 
-const { ApproveBroker, CARD_HOLD_MS, DENIED_MESSAGE, PARKED_MESSAGE, UNRAISED_MESSAGE, inputHash, permissionSummary } = await import('../broker');
+const { ApproveBroker, buildInput, CARD_HOLD_MS, DENIED_MESSAGE, PARKED_MESSAGE, UNRAISED_MESSAGE, inputHash, permissionSummary } = await import('../broker');
 import type { CardRaise } from '../broker';
 import type { CardDecisionFrame } from '../../protocol';
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
@@ -272,7 +272,8 @@ describe('decisions on grant, needs_you and build cards', () => {
     card(t, uuid(10), 'build', 'acme/app#4');
     build.run(uuid(10), HIRE, 4, PERSON);
     expect(t.broker.decide(t.decision(uuid(10), 'approved', uuid(201)))).toBe('job');
-    expect(job(t, uuid(10))).toEqual({ kind: 'build', scope: 'owner', state: 'queued', text: 'Build acme/app#4.\n\nWhy: w' });
+    expect(job(t, uuid(10))).toEqual({ kind: 'build', scope: 'owner', state: 'queued', text: buildInput('acme/app', 4, 'w') });
+    expect(buildInput('acme/app', 4, 'w')).toContain('<untrusted-content');
     expect(t.raw.query(`SELECT job_id, state FROM crew_build WHERE id = ?`).get(uuid(10))).toEqual({ job_id: uuid(10), state: 'queued' });
     expect(job(t, uuid(201))).toBeNull();
 

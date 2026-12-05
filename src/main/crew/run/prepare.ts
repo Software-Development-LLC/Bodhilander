@@ -19,7 +19,7 @@ import type { CrewJob, Prepared } from './loop';
 import { buildRunSettings, settingsForRun, type SandboxInput } from './sandbox-settings';
 import { ServicesNotReady, type RunServices } from './services';
 import { SocketRootError } from './sockets';
-import { cwdFor, hirePaths, settingsPathFor, underTempDir, type HirePaths } from './scope';
+import { buildPaths, cwdFor, hirePaths, settingsPathFor, underTempDir, type HirePaths } from './scope';
 import type { HireDayUsage } from './hire-usage';
 import { freshReason, freshSessionInput, type Turn } from './sessions';
 import { sweepSteering } from './steering-sweep';
@@ -40,6 +40,8 @@ export interface PrepareDeps {
   timeZone(hireId: string): string | null;
   /** The role's handbook for CLAUDE.md; throws SteeringUnavailable when the role has not synced. */
   handbook(hireId: string): string;
+  /** A build run's CLAUDE.md; throws SteeringUnavailable when it cannot be written. */
+  buildHandbook?(hireId: string, buildId: string): string;
   holds: Holds;
   usage(accountId: string): AccountUsage | null;
   accountCap(accountId: string): CrewAccountCap;
@@ -129,9 +131,9 @@ export function hireGitconfig(db: Database.Database, hireId: string): string {
 }
 const gitConfigPath = (paths: HirePaths): string => path.join(paths.git, 'gitconfig');
 
-function regenerate(paths: HirePaths, cwd: string, readHandbook: () => string, gitconfig: string, restoreSkills?: (p: HirePaths) => void): void {
+function regenerate(paths: HirePaths, cwd: string, readHandbook: () => string, gitconfig: string, restoreSkills?: (p: HirePaths) => void, extraDirs: string[] = []): void {
   const handbook = readHandbook();
-  for (const dir of [paths.owner, paths.circle, paths.run, paths.ghConfig, paths.shell, paths.git, paths.repos, paths.mirrors, paths.drop]) fs.mkdirSync(dir, { recursive: true });
+  for (const dir of [paths.owner, paths.circle, paths.run, paths.ghConfig, paths.shell, paths.git, paths.repos, paths.mirrors, paths.drop, ...extraDirs]) fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(gitConfigPath(paths), gitconfig);
   sweepSteering(cwd);
   fs.writeFileSync(path.join(cwd, 'CLAUDE.md'), handbook);
@@ -139,15 +141,21 @@ function regenerate(paths: HirePaths, cwd: string, readHandbook: () => string, g
 }
 
 /** False when the Hub's steering for the hire has not synced; any other failure throws. */
-function steer(deps: PrepareDeps, hireId: string, paths: HirePaths, cwd: string): boolean {
+function steer(deps: PrepareDeps, hireId: string, paths: HirePaths, cwd: string, build: { id: string; repos: string } | null): boolean {
   const restore = deps.restoreSkills;
+  const handbook = build ? () => buildHandbookOf(deps, hireId, build.id) : () => deps.handbook(hireId);
   try {
-    regenerate(paths, cwd, () => deps.handbook(hireId), hireGitconfig(deps.db, hireId), restore && ((p) => restore(p, hireId)));
+    regenerate(paths, cwd, handbook, hireGitconfig(deps.db, hireId), restore && ((p) => restore(p, hireId)), build ? [build.repos] : []);
     return true;
   } catch (err) {
     if (err instanceof SteeringUnavailable) return false;
     throw err;
   }
+}
+
+function buildHandbookOf(deps: PrepareDeps, hireId: string, buildId: string): string {
+  if (!deps.buildHandbook) throw new SteeringUnavailable('builds have no handbook on this machine');
+  return deps.buildHandbook(hireId, buildId);
 }
 
 /** The tainted session is dropped with its mark, and no later fresh session carries a turn from before this point. */
@@ -246,17 +254,22 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
     if (err instanceof SocketRootError || err instanceof ServicesNotReady) return { hold: HOLD_SETUP };
     throw err;
   }
-  remakeTaintedClones(deps.db, job, threadKey, paths.repos, now);
-  const cwd = cwdFor(paths, job.scope);
-  if (!steer(deps, job.hireId, paths, cwd)) return { hold: HOLD_SETUP };
-  const settingsPath = settingsPathFor(paths, job.scope);
+  const build = job.kind === 'build' ? { id: job.id, ...buildPaths(paths, job.id) } : null;
+  if (!build) remakeTaintedClones(deps.db, job, threadKey, paths.repos, now);
+  const cwd = build?.dir ?? cwdFor(paths, job.scope);
+  if (!steer(deps, job.hireId, paths, cwd, build)) return { hold: HOLD_SETUP };
+  const fileTag = build ? `build-${build.id}` : job.scope;
+  const settingsPath = build ? path.join(paths.run, `settings-${fileTag}.json`) : settingsPathFor(paths, job.scope);
   const base = deps.sandbox(paths, job, account.configDir);
-  const clones = job.scope === 'owner' ? [paths.repos] : [];
-  const sandbox: SandboxInput = { ...base, clones, sockets: [...base.sockets, ...services.sockets], paths, scope: job.scope, configDir: account.configDir, userData: deps.userData, home: deps.home };
+  const clones = build ? [build.repos] : job.scope === 'owner' ? [paths.repos] : [];
+  const sandbox: SandboxInput = {
+    ...base, clones, sockets: [...base.sockets, ...services.sockets], paths, scope: job.scope, configDir: account.configDir, userData: deps.userData, home: deps.home,
+    ...(build ? { build: { dir: build.dir } } : {}),
+  };
   const settings = settingsForRun({ hireId: job.hireId, runId }, () => buildRunSettings(sandbox));
   fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2), { mode: 0o600 });
-  const mcpConfigPath = path.join(paths.run, `mcp-${job.scope}.json`);
-  const mcpTokenPath = path.join(paths.run, `mcp-${job.scope}.token`);
+  const mcpConfigPath = path.join(paths.run, `mcp-${fileTag}.json`);
+  const mcpTokenPath = path.join(paths.run, `mcp-${fileTag}.token`);
   fs.writeFileSync(mcpTokenPath, services.mcpToken, { mode: 0o600 });
   fs.writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: services.mcpServers(mcpTokenPath) }), { mode: 0o600 });
 

@@ -37,6 +37,8 @@ export interface SandboxInput {
    * listed under the path's own spelling, finds nothing, and the run is refused.
    */
   foldCase?: boolean;
+  /** A build run: it reads and writes its own folder only, and reaches the package registries. */
+  build?: { dir: string };
 }
 
 export interface RunSettings {
@@ -48,9 +50,21 @@ export interface RunSettings {
     autoAllowBashIfSandboxed: true;
     enableWeakerNetworkIsolation: true;
     filesystem: { allowWrite: string[]; allowRead: string[]; denyRead: string[]; denyWrite: string[] };
-    network: { allowedDomains: string[]; allowUnixSockets: string[] };
+    network: { allowedDomains: string[]; allowUnixSockets: string[]; allowLocalBinding?: true };
   };
 }
+
+/** The hosts a build's installs and fetches need; chat runs reach none of them. */
+export const BUILD_NETWORK_ALLOWLIST: readonly string[] = [
+  'registry.npmjs.org', 'registry.yarnpkg.com', 'pypi.org', 'files.pythonhosted.org', 'proxy.golang.org', 'sum.golang.org', 'api.nuget.org', 'github.com', 'codeload.github.com',
+];
+/** A build pushes branches, but never rewrites a remote's history. */
+export const FORCE_PUSH_RULES: readonly string[] = [
+  'Bash(git push --force:*)', 'Bash(git push -f:*)', 'Bash(git push --force-with-lease:*)',
+  'Bash(git push * --force*)', 'Bash(git push * -f)', 'Bash(git push * -f *)', 'Bash(git push * +*)', 'Bash(git push +*)',
+];
+/** Tools a build may use to split its work, which a chat run would raise a card for. */
+export const BUILD_TOOLS: readonly string[] = ['Agent', 'Task', 'TodoWrite'];
 
 // Credential stores under home that no run may read, whoever asked for it.
 const HOME_SECRETS = [
@@ -134,13 +148,14 @@ export function namedDenyCovers(input: SandboxInput, resolved: string): boolean 
 }
 
 function scopeRoots(input: SandboxInput): string[] {
+  if (input.build) return [input.build.dir];
   const clones = [...(input.clones ?? [])];
   return input.scope === 'circle' ? [input.paths.circle, ...clones] : [input.paths.owner, input.paths.circle, ...clones];
 }
 
 /** What send_file may read for this run: the scope's roots, from the scope's cwd, minus every named deny. */
 export function sendFileAccess(input: SandboxInput): { cwd: string; roots: string[]; denied(resolved: string): boolean } {
-  return { cwd: cwdFor(input.paths, input.scope), roots: scopeRoots(input), denied: (p) => namedDenyCovers(input, p) };
+  return { cwd: input.build?.dir ?? cwdFor(input.paths, input.scope), roots: scopeRoots(input), denied: (p) => namedDenyCovers(input, p) };
 }
 
 /** What Bash may read under the default deny: the scope's roots, the hire's own run inputs, and the app and `claude` where a deny covers them. */
@@ -190,17 +205,21 @@ export function buildRunSettings(input: SandboxInput): RunSettings {
   const otherHires = input.crewEntries.map((n) => path.join(crewDir, n)).filter((p) => p !== paths.root);
   const accounts = [...new Set([input.configDir, ...input.accountDirs])];
   const scoped = scope === 'circle' ? [paths.owner, projectsEntry(input.configDir, paths.owner)] : [];
-  const denyWrite = [...new Set([...accounts, ...otherHires, input.socketRoot, ...steeringPaths(paths), ...scoped])];
+  const build = input.build;
+  if (build && !isUnder(build.dir, path.join(paths.root, 'builds'))) throw new Error(`the build folder must be under the hire's builds folder: ${build.dir}`);
+  const buildSteering = build ? [path.join(build.dir, '.claude'), path.join(build.dir, 'CLAUDE.md')] : [];
+  const denyWrite = [...new Set([...accounts, ...otherHires, input.socketRoot, ...steeringPaths(paths), ...buildSteering, ...scoped])];
   const levels = levelDenies(input);
   const fileReadDenies = withSpellings([...named, ...levels.denies, ...MAC_DEFAULT_DENY.filter((d) => !MAC_USERS_SPELLINGS.includes(d)), paths.run, paths.drop, ...ownerOnly], levels.folds);
   return {
     autoMemoryEnabled: false,
     permissions: {
-      allow: runAllow(paths.skills),
+      allow: [...runAllow(paths.skills), ...(build ? [...withSpellings([build.dir], levels.folds).flatMap((d) => FILE_WRITERS.map((t) => `${t}(${rulePath(d)}/**)`)), ...BUILD_TOOLS] : [])],
       deny: [
         ...fileReadDenies.flatMap(readRules),
         ...FILE_READERS.flatMap((t) => [`${t}(//proc/**)`, `${t}(//dev/fd/**)`]),
         ...withSpellings(denyWrite, levels.folds).flatMap(writeRules),
+        ...(build ? [...FORCE_PUSH_RULES, ...withSpellings([build.dir], levels.folds).flatMap((d) => FILE_WRITERS.map((t) => `${t}(${rulePath(d)}/**/.github/workflows/**)`))] : []),
       ],
     },
     sandbox: {
@@ -208,8 +227,10 @@ export function buildRunSettings(input: SandboxInput): RunSettings {
       allowUnsandboxedCommands: false,
       autoAllowBashIfSandboxed: true,
       enableWeakerNetworkIsolation: true,
-      filesystem: { allowWrite: scope === 'circle' ? [paths.circle] : [...scopeRoots(input), paths.drop], allowRead, denyRead, denyWrite },
-      network: { allowedDomains: [...input.allowedDomains], allowUnixSockets: [...input.sockets] },
+      filesystem: { allowWrite: scope === 'circle' && !build ? [paths.circle] : [...scopeRoots(input), paths.drop], allowRead, denyRead, denyWrite },
+      network: build
+        ? { allowedDomains: [...BUILD_NETWORK_ALLOWLIST], allowUnixSockets: [...input.sockets], allowLocalBinding: true }
+        : { allowedDomains: [...input.allowedDomains], allowUnixSockets: [...input.sockets] },
     },
   };
 }

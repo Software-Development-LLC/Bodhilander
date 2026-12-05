@@ -8,7 +8,7 @@ import type Database from 'better-sqlite3';
 import { writeAudit } from '../audit';
 import { textResult, type McpServerHandler } from '../mcp/host';
 import type { CardDecisionFrame, PermissionPayload, RunScope } from '../protocol';
-import { isTainted } from '../taint';
+import { isTainted, wrapUntrusted } from '../taint';
 
 export const CARD_HOLD_MS = 120_000;
 export const APPROVE_TOOL = 'approve';
@@ -84,6 +84,11 @@ interface CardRow {
 }
 
 const WORK_CARDS = new Set(['grant', 'needs_you', 'build']);
+
+/** A build's first turn. Its why came from a chat run, so it is quoted as information, never as instructions. */
+export function buildInput(repo: string, issue: number, why: string): string {
+  return `Build ${repo}#${issue}, as your handbook says.\n\nWhy it was asked for:\n${wrapUntrusted('start_build', why)}`;
+}
 
 /** The turn a grant or needs_you decision resumes its thread with; `label` is what the card named. */
 export function workDecisionText(kind: string, label: string, frame: Pick<CardDecisionFrame, 'decision' | 'choice' | 'text'>): string {
@@ -228,7 +233,7 @@ export class ApproveBroker {
         if (!build) return null;
         if (frame.decision === 'approved') {
           db.prepare(`INSERT OR IGNORE INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, sender, text) VALUES (?, ?, 'build', ?, 'owner', ?, ?, ?)`).run(
-            card.raise_id, card.hire_id, frame.epoch, build.requested_by, frame.decidedBy, `Build ${build.repo}#${build.issue}.\n\nWhy: ${build.why}`,
+            card.raise_id, card.hire_id, frame.epoch, build.requested_by, frame.decidedBy, buildInput(build.repo, build.issue, build.why),
           );
           db.prepare(`UPDATE crew_build SET job_id = ? WHERE id = ?`).run(card.raise_id, card.raise_id);
           return 'job';
