@@ -250,11 +250,12 @@ export class ApproveBroker {
 
   /** The Hub refused the raise: the waiting call is answered now rather than after the hold. */
   refused(raiseId: string): boolean {
-    const card = this.deps.db.prepare(`SELECT hire_id FROM crew_card WHERE raise_id = ? AND state IN ('waiting', 'parked')`).get(raiseId) as
-      | { hire_id: string }
+    const card = this.deps.db.prepare(`SELECT hire_id, kind FROM crew_card WHERE raise_id = ? AND state IN ('waiting', 'parked')`).get(raiseId) as
+      | { hire_id: string; kind: string }
       | undefined;
     if (!card) return false;
     this.deps.db.prepare(`DELETE FROM crew_card WHERE raise_id = ?`).run(raiseId);
+    if (card.kind === 'build') this.deps.db.prepare(`UPDATE crew_build SET state = 'stopped', ended_at = ? WHERE id = ? AND state = 'queued' AND job_id IS NULL`).run(Date.now(), raiseId);
     writeAudit(this.deps.db, card.hire_id, 'card-refused', { raiseId });
     this.waiting.get(raiseId)?.settle({ behavior: 'deny', message: UNRAISED_MESSAGE });
     return true;

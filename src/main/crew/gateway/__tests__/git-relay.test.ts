@@ -2,8 +2,12 @@ import { describe, expect, mock, test } from 'bun:test';
 
 mock.module('electron-log', () => ({ default: { info() {}, warn() {}, error() {} } }));
 
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { crewDb } from '../../__tests__/crew-db';
-import { branchOwners, BUNDLE_TOO_BIG, NO_BUNDLE, OUTGOING, planPush, push, pushRefusal, SAFE_GIT, type GitDeps, type GitResult } from '../git-relay';
+import { branchOwners, BUNDLE_TOO_BIG, contentRefusal, NO_BUNDLE, OUTGOING, planPush, push, pushRefusal, SAFE_GIT, type GitDeps, type GitResult } from '../git-relay';
 import type { RepoScope } from '../argv';
 
 const SCOPE: RepoScope = { repos: ['acme/app'], open: false };
@@ -320,15 +324,16 @@ describe('push checks', () => {
   });
 
   test.each([
-    [':100644 100644 aaa bbb M\t.github/workflows/ci.yml\n', '.github/workflows/ci.yml'],
-    [':000000 100644 000 bbb A\t.github/CODEOWNERS\n', '.github/CODEOWNERS'],
-    [':100644 100644 aaa bbb M\tdocs/CODEOWNERS\n', 'docs/CODEOWNERS'],
-    [':000000 100644 000 bbb A\t.gitmodules\n', '.gitmodules'],
-    [':000000 160000 000 bbb A\tvendor/lib\n', 'vendor/lib'],
-    ['::100644 100644 100644 a b c MM\t.github/dependabot.yml\n', '.github/dependabot.yml'],
+    [':100644 100644 aaa bbb M\0.github/workflows/ci.yml\0', '.github/workflows/ci.yml'],
+    [':000000 100644 000 bbb A\0.github/CODEOWNERS\0', '.github/CODEOWNERS'],
+    [':100644 100644 aaa bbb M\0docs/CODEOWNERS\0', 'docs/CODEOWNERS'],
+    [':000000 100644 000 bbb A\0.gitmodules\0', '.gitmodules'],
+    [':000000 160000 000 bbb A\0vendor/lib\0', 'vendor/lib'],
+    ['\n::100644 100644 100644 a b c MM\0.github/dependabot.yml\0', '.github/dependabot.yml'],
+    [':000000 100644 000 bbb A\0.github/workflows/\u00e9.yml\0', '.github/workflows/\u00e9.yml'],
   ])('a push whose commits change %j is refused before it reaches GitHub', async (raw, path) => {
     const { db } = crewDb();
-    const { deps, calls } = fakeGit({ raw: `:100644 100644 aaa bbb M\tsrc/a.ts\n${raw}` });
+    const { deps, calls } = fakeGit({ raw: `:100644 100644 aaa bbb M\0src/a.ts\0${raw}` });
     const out = await push(deps, branchOwners(db), ctx(['origin', 'feat/x']));
     expect(out.refusedWhy).toContain(path);
     expect(pushed(calls)).toBe(false);
@@ -346,7 +351,7 @@ describe('push checks', () => {
     const { deps, calls } = fakeGit();
     expect((await push(deps, branchOwners(db), ctx(['origin', 'feat/x']))).code).toBe(0);
     const log = calls.find((c) => c.args.includes('log'))?.args ?? [];
-    expect(log).toEqual(expect.arrayContaining(['--raw', '--cc', '--no-renames', '--not', '--branches']));
+    expect(log).toEqual(expect.arrayContaining(['--raw', '--cc', '--no-renames', '-z', '--not', '--branches']));
   });
 
   test('a build pushes from its own clones folder', async () => {
@@ -355,5 +360,46 @@ describe('push checks', () => {
     const out = await push(deps, branchOwners(db), ctx(['origin', 'feat/x'], '/b/one/acme/app', undefined, { clonesRoot: '/b/one' }));
     expect(out.code).toBe(0);
     expect(resolved).toEqual(['/b/one']);
+  });
+});
+
+describe('push content, read from real git', () => {
+  const realGit = () => {
+    const run = (args: string[], cwd?: string) => {
+      const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+      return { code: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
+    };
+    return { exec: async (args: string[]) => run(args), mirror: () => '', clonesRoot: () => '', resolve: async () => null, takeBundle: async () => ({ refused: 'x' }) };
+  };
+  const repoWith = (file: string): { dir: string; sha: string } => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-relay-'));
+    const g = (...args: string[]) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-C', dir, ...args], { encoding: 'utf8' }).stdout.trim();
+    g('init', '-q', '-b', 'main');
+    g('commit', '-q', '--allow-empty', '-m', 'root');
+    fs.writeFileSync(path.join(dir, 'ok.txt'), 'x');
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), 'x');
+    g('add', '-A');
+    const tree = g('write-tree');
+    const sha = g('commit-tree', tree, '-p', 'HEAD', '-m', 'out');
+    return { dir, sha };
+  };
+
+  test.each(['.github/workflows/\u00e9.yml', '.github/workflows/a"b.yml', '.github/workflows/tab\there.yml'])('a workflow named %j is refused', async (file) => {
+    const { dir, sha } = repoWith(file);
+    try {
+      expect(await contentRefusal(realGit(), dir, sha)).toBe(`A push may not change ${file}; CI config, CODEOWNERS and submodules are a person's to change.`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('an ordinary file passes', async () => {
+    const { dir, sha } = repoWith('src/\u00e9.ts');
+    try {
+      expect(await contentRefusal(realGit(), dir, sha)).toBeNull();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

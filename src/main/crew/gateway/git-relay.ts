@@ -234,14 +234,15 @@ export async function contentRefusal(deps: GitDeps, mirror: string, outgoing: st
   const roots = await inMirror(deps, mirror, ['rev-list', '--max-parents=0', outgoing, '--not', '--branches']);
   if (roots.code !== 0) return 'Could not read the commits in the push.';
   if (roots.stdout.trim()) return "A push may not start a new history; build on the repo's branches.";
-  const raw = await inMirror(deps, mirror, ['log', '--raw', '--cc', '--no-renames', '--format=', outgoing, '--not', '--branches']);
+  const raw = await inMirror(deps, mirror, ['log', '--raw', '--cc', '--no-renames', '-z', '--format=', outgoing, '--not', '--branches']);
   if (raw.code !== 0) return 'Could not read the commits in the push.';
-  for (const line of raw.stdout.split('\n')) {
-    const colons = /^:+/.exec(line)?.[0].length ?? 0;
-    const tab = line.indexOf('\t');
-    if (colons === 0 || tab < 0) continue;
-    const mode = line.slice(colons, tab).split(' ')[colons];
-    const path = line.slice(tab + 1).split('\t').at(-1) ?? '';
+  const fields = raw.stdout.split('\0');
+  for (let i = 0; i < fields.length; i++) {
+    const head = fields[i].replace(/^\n+/, '');
+    const colons = /^:+/.exec(head)?.[0].length ?? 0;
+    if (colons === 0) continue;
+    const mode = head.slice(colons).split(' ')[colons];
+    const path = fields[++i] ?? '';
     if (mode === GITLINK) return `A push may not add a submodule (${path}).`;
     if (guarded(path)) return `A push may not change ${path}; CI config, CODEOWNERS and submodules are a person's to change.`;
   }

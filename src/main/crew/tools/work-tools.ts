@@ -199,7 +199,7 @@ export function workTools(deps: WorkDeps, job: WorkJob, threadKey: string, newId
       (deps.db.prepare(`SELECT COUNT(*) AS n FROM crew_build WHERE state IN ('queued', 'running') AND ${where}`).get(...params) as { n: number }).n;
     if (open('repo = ? AND issue = ?', repo, issue) > 0) return textResult(`A build of ${repo}#${issue} is already waiting or running.`, true);
     if (open('hire_id = ?', job.hireId) > 0) return textResult('You already have a build waiting or running. One at a time.', true);
-    if (open('1 = 1') >= (deps.maxBuildRuns ?? MAX_BUILD_RUNS)) return textResult('This machine is already running a build. Try again when it ends.', true);
+    if (open('job_id IS NOT NULL') >= (deps.maxBuildRuns ?? MAX_BUILD_RUNS)) return textResult('This machine is already running a build. Try again when it ends.', true);
     const id = raise('build', { repo, issue: issue as number, why }, `${repo}#${issue}`);
     if (!id) return textResult('The build could not be queued.', true);
     deps.db

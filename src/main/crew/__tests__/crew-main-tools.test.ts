@@ -81,7 +81,8 @@ mock.module('../run/services', () => ({
   },
 }));
 
-const { startCrew, stopCrew, crewPrepareDeps } = await import('../crew-main');
+const { startCrew, stopCrew, crewPrepareDeps, checkLogFor } = await import('../crew-main');
+const { isTainted } = await import('../taint');
 const { hirePaths } = await import('../run/scope');
 const { markTainted } = await import('../taint');
 
@@ -213,4 +214,27 @@ describe('the work tools as the main process wires them', () => {
       expect(md).toContain('`start_build`');
       expect(md).toContain('`crew/ann-lee/<issue>-<slug>`');
     }));
+});
+
+describe('read_check_log taint', () => {
+  const API = `https://api.github.com/repos/${ORG}/app/actions/jobs/5`;
+  const fetchLog = async (url: string) =>
+    url === API ? new Response(JSON.stringify({ id: 5, name: 'test', conclusion: 'failure' })) : url === `${API}/logs` ? new Response('##[error]boom') : new Response('', { status: 404 });
+  const seedHire = () => {
+    raw.query(`INSERT OR REPLACE INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(HIRE, JSON.stringify({ name: 'Ann Lee', roleId: 'engineer', repos: [`${ORG}/app`], ownerId: 'owner-1' }));
+    raw.query(`INSERT OR REPLACE INTO crew_role_cache (role_id, rev, data) VALUES ('engineer', 1, ?)`).run(JSON.stringify({ role: 'engineer', roleMd: ENGINEER_MD, githubAccess: 'write' }));
+  };
+  const job = { id: 'job-cl', hireId: HIRE, scope: 'owner' as const };
+  const read = (own: boolean, thread: string) => {
+    const gw = { logsToken: async () => 'tok', isOwnRepo: async (_r: string, t: string) => own && t === 'tok' };
+    return checkLogFor(db, job as never, thread, { repo: `${ORG}/app`, jobId: 5 }, gw as never, fetchLog);
+  };
+
+  test("a log from a private org repo leaves the thread clean; any other repo's taints it before the text is returned", async () => {
+    seedHire();
+    expect((await read(true, 'chat:clean')).ok).toBe(true);
+    expect(isTainted(db, HIRE, 'chat:clean')).toBe(false);
+    expect((await read(false, 'chat:outside')).ok).toBe(true);
+    expect(isTainted(db, HIRE, 'chat:outside')).toBe(true);
+  });
 });

@@ -361,7 +361,7 @@ export class GithubGateway {
    * A private or internal org repo is trusted as the org's own. Any doubt counts as outside. A repo made
    * public is noticed within VISIBILITY_REUSE_MS; a failed lookup is not retried for FAILED_LOOKUP_REUSE_MS.
    */
-  private isOwnRepo(repo: string, token: string): Promise<boolean> {
+  isOwnRepo(repo: string, token: string): Promise<boolean> {
     const r = repo.toLowerCase();
     if (!r.startsWith(`${CREW_ORG}/`)) return Promise.resolve(false);
     const known = this.ownRepos.get(r);

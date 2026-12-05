@@ -151,8 +151,16 @@ describe('start_build', () => {
     expect((await t.call('start_build', ok)).text).toContain('already waiting or running');
     expect((await t.call('start_build', { ...ok, issue: 13 })).text).toContain('One at a time');
     t.raw.query(`UPDATE crew_build SET hire_id = ?, issue = 99`).run(HIRE_B);
+    t.raw.query(`UPDATE crew_build SET job_id = id`).run();
     expect((await t.call('start_build', { ...ok, issue: 14 })).text).toContain('already running a build');
     t.raw.query(`UPDATE crew_build SET state = 'done'`).run();
+    expect((await t.call('start_build', { ...ok, issue: 14 })).error).toBe(false);
+  });
+
+  test("another hire's build the owner has not decided yet does not hold the machine", async () => {
+    const t = setup();
+    await t.call('start_build', ok);
+    t.raw.query(`UPDATE crew_build SET hire_id = ?, issue = 99`).run(HIRE_B);
     expect((await t.call('start_build', { ...ok, issue: 14 })).error).toBe(false);
   });
 });

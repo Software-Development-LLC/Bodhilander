@@ -27,4 +27,11 @@ describe('asks', () => {
     expect(askAnswered(db, uuid(3))).toBeNull();
     expect(askAnswered(db, uuid(4))).toBeNull();
   });
+
+  test('an answer in another scope does not resume the thread that asked', () => {
+    const { db } = crewDb();
+    recordAsk(db, { id: uuid(50), hireId: HIRE, jobId: uuid(1), threadKey: 'chat:owner', scope: 'owner', requestedBy: PERSON });
+    new EpochFence(db).recordDelivery({ ...answer(2, uuid(50)), scope: 'circle' });
+    expect(askAnswered(db, uuid(2))).toBeNull();
+  });
 });

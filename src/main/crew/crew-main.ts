@@ -20,6 +20,7 @@ import { wslGit } from './gateway/wsl-git';
 import { GithubGateway, runGh, WINDOWS_PUSH_MESSAGE, type GatewayRun } from './gateway/github-gateway';
 import { branchPrefixFor, buildHandbookFor, handbookFor, pinnedSkills, restoreSkills, roleFetchHosts } from './handbook';
 import { readCheckLog } from './gateway/check-log';
+import { markTainted } from './taint';
 import { inScope } from './gateway/argv';
 import type { CheckLogAnswer, CheckLogAsk, WorkJob } from './tools/work-tools';
 import { Holds, hireTimeZone } from './holds';
@@ -213,15 +214,29 @@ function crewToolDeps(db: ReturnType<typeof getDatabase>): Parameters<typeof cre
 }
 
 /** read_check_log in the main process: the run's scope is checked here, and the Hub checks it again at mint. */
-async function checkLogFor(db: ReturnType<typeof getDatabase>, job: WorkJob, threadKey: string, ask: CheckLogAsk): Promise<CheckLogAnswer> {
-  const gw = gateway;
+export async function checkLogFor(
+  db: ReturnType<typeof getDatabase>,
+  job: WorkJob,
+  threadKey: string,
+  ask: CheckLogAsk,
+  gw: Pick<GithubGateway, 'logsToken' | 'isOwnRepo'> | null = gateway,
+  fetchLog: (url: string, init?: RequestInit) => Promise<Response> = (url, init) => fetch(url, init),
+): Promise<CheckLogAnswer> {
   if (!gw) return { ok: false, reason: 'GitHub is not set up on this machine yet.' };
   const github = hireGithub(job.hireId);
   const repos = hireRepos(job.hireId);
   if (!inScope({ repos, open: github.products.length > 0 }, ask.repo)) return { ok: false, reason: `${ask.repo} is not one of your repos.` };
   const row = db.prepare(`SELECT requested_by FROM crew_job WHERE id = ?`).get(job.id) as { requested_by: string } | undefined;
   const run: GatewayRun = { jobId: job.id, hireId: job.hireId, threadKey, requestedBy: row?.requested_by ?? '', repos, ...github, token: '' };
-  return readCheckLog({ logsToken: (repo) => gw.logsToken(run, repo), fetch: (url, init) => fetch(url, init) }, ask);
+  let token: string | null = null;
+  const logsToken = async (repo: string) => {
+    const t = await gw.logsToken(run, repo);
+    if (typeof t === 'string') token = t;
+    return t;
+  };
+  const answer = await readCheckLog({ logsToken, fetch: fetchLog }, ask);
+  if (answer.ok && !(token !== null && (await gw.isOwnRepo(ask.repo, token)))) markTainted(db, job.hireId, threadKey, 'github');
+  return answer;
 }
 
 /** On Windows every run is prepared inside BodhiCrew; nothing is built off Windows. */
