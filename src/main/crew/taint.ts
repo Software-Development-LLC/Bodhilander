@@ -49,6 +49,11 @@ export function takeRemadeNotice(db: Database.Database, hireId: string): boolean
   return consumeTaint(db, hireId, REMADE_KEY);
 }
 
+/** Why the thread was tainted, or null when it is not. */
+export function taintSource(db: Database.Database, hireId: string, threadKey: string): string | null {
+  return (db.prepare(`SELECT source FROM crew_taint WHERE hire_id = ? AND thread_key = ?`).get(hireId, threadKey) as { source: string } | undefined)?.source ?? null;
+}
+
 export function isTainted(db: Database.Database, hireId: string, threadKey: string): boolean {
   return !!db.prepare(`SELECT 1 FROM crew_taint WHERE hire_id = ? AND thread_key = ?`).get(hireId, threadKey);
 }

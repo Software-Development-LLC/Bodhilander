@@ -14,7 +14,7 @@ import log from 'electron-log';
 import { writeAudit } from '../audit';
 import { GH_WRITE_DETAIL_KEYS, GH_WRITE_DETAIL_MAX, MAX_TOKEN_REPOS, type GithubAccess, type TokenFrame } from '../protocol';
 import { tokenMatches } from '../run/sockets';
-import { clonesTainted, isTainted, markTainted, wrapUntrusted } from '../taint';
+import { clonesTainted, isTainted, markTainted, taintSource, wrapUntrusted } from '../taint';
 import { argumentRepo, CREW_ORG, defaultRepo, endpointRepo, flagName, flagValues, inScope, positionals, REPO_FLAGS, scopeOf, targetsOf, type RepoScope } from './argv';
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
 import { authorCheck, ciRunVerdict, jobRunId, listVerdict, reshapes, restVerdict, type AuthorCheck } from './read-authors';
@@ -404,8 +404,9 @@ export class GithubGateway {
   private async untrusted(run: GatewayRun, result: GhResult, repos: readonly string[], token: string, verdict: () => Promise<string | null>): Promise<GhResult> {
     // Anything else on GitHub is written by other people, so the thread is tainted before the run sees it.
     const { db } = this.deps;
-    if (isTainted(db, run.hireId, run.threadKey)) {
-      markTainted(db, run.hireId, run.threadKey, 'github:already-tainted');
+    const prior = taintSource(db, run.hireId, run.threadKey);
+    if (prior !== null) {
+      markTainted(db, run.hireId, run.threadKey, prior);
       return wrapped(result);
     }
     const why = repos.length === 0 ? 'no-repo' : await this.taintReason(repos, token, verdict);

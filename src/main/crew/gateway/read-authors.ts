@@ -12,7 +12,8 @@ export type AuthorCheck =
   | { kind: 'list'; args: string[]; authors: boolean; botsHarmless: boolean };
 
 /** The Crew GitHub App writes everything a hire writes, as `<slug>[bot]` over REST and `app/<slug>` in gh's JSON. */
-export const CREW_APP_LOGINS = new Set(['bodhi-crew[bot]', 'app/bodhi-crew']);
+export const CREW_APP_SLUG = 'bodhi-crew';
+export const CREW_APP_LOGINS = new Set([`${CREW_APP_SLUG}[bot]`, `app/${CREW_APP_SLUG}`]);
 
 const REPO_PATH = String.raw`^\/?repos\/([^/]+\/[^/]+)\/`;
 const PATH_END = String.raw`\/?(?:[?#].*)?$`;
@@ -84,6 +85,7 @@ function itemNumber(rest: string[]): string | null {
   return hash <= 0 || REPO_NAME.test(selector.slice(0, hash)) ? n : null;
 }
 
+/** The re-run is a second query, so an item that moves out of a `-L` window between the two is not seen. */
 function listCheck(args: string[], command: string, rest: string[]): AuthorCheck {
   const asked = flagValues(rest, JSON_FLAG);
   if (asked.some((f) => NESTED_AUTHORS.test(f))) return UNCHECKED;
@@ -175,11 +177,17 @@ function untrustedBot(actor: Record<string, unknown>): boolean {
   return bot && (login === null || !CREW_APP_LOGINS.has(login));
 }
 
+/** A person's text posted through another app, such as an issue tracker sync, is that app's text. */
+function viaOtherApp(o: Record<string, unknown>): boolean {
+  const app = o.performed_via_github_app as { slug?: unknown } | null | undefined;
+  return !!app && app.slug !== CREW_APP_SLUG;
+}
+
 function holdsBot(value: unknown): boolean {
   if (Array.isArray(value)) return value.some(holdsBot);
   if (value === null || typeof value !== 'object') return false;
   const o = value as Record<string, unknown>;
-  return untrustedBot(o) || Object.values(o).some(holdsBot);
+  return untrustedBot(o) || viaOtherApp(o) || Object.values(o).some(holdsBot);
 }
 
 /** Why a REST answer may hold outside text: not JSON, or a bot other than the Crew App wrote some of it. */

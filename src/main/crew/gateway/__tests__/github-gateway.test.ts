@@ -940,7 +940,7 @@ describe('GithubGateway', () => {
         markTainted(t.db, HIRE, 'chat:owner', 'web_fetch:https://x.example/');
         await t.gw.handle(writer(t), { token: T, args: ['pr', 'view', '3'] });
         expect(t.ran.map(([args]) => args)).toEqual([['pr', 'view', '3', '-R', OWN]]);
-        expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
+        expect((t.raw.query(`SELECT source FROM crew_taint WHERE thread_key = 'chat:owner'`).get() as { source: string }).source).toBe('web_fetch:https://x.example/');
       });
 
       test('a failed lookup is not asked again for 10 seconds', async () => {
@@ -1074,10 +1074,14 @@ describe('GithubGateway', () => {
         }
         for (const bot of [{ login: 'github-actions[bot]', type: 'Bot' }, { login: 'bodhi-crew', type: 'Bot' }, { login: 'bodhi-crew-x[bot]' }, { type: 'Bot' }]) {
           const t = own();
-          t.meta.set(`repos/${OWN}/issues/3/comments`, json([{ user: CREW_BOTS[0] }, { user: bot }]));
+          t.meta.set(`repos/${OWN}/issues/3/comments`, json([{ user: CREW_BOTS[0], performed_via_github_app: { slug: 'bodhi-crew' } }, { user: bot }]));
           await t.gw.handle(writer(t), { token: T, args: ['issue', 'view', '3'] });
           expect([JSON.stringify(bot), isTainted(t.db, HIRE, 'chat:owner')]).toEqual([JSON.stringify(bot), true]);
         }
+        const synced = own();
+        synced.meta.set(`repos/${OWN}/issues/3/comments`, json([{ user: { login: 'alice', type: 'User' }, performed_via_github_app: { slug: 'jira-sync' } }]));
+        await synced.gw.handle(writer(synced), { token: T, args: ['issue', 'view', '3'] });
+        expect(isTainted(synced.db, HIRE, 'chat:owner')).toBe(true);
         const list = own();
         list.meta.set('authors', json([{ author: { login: 'app/bodhi-crew', is_bot: true }, url: at(OWN) }]));
         await list.gw.handle(writer(list), { token: T, args: ['pr', 'list', '--json', 'title,body'] });
