@@ -698,9 +698,37 @@ describe('GithubGateway', () => {
         expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
       });
 
-      test('a gh api write to a private org repo leaves the thread clean', async () => {
+      test('a gh api write to a private org repo leaves the thread clean; to a public one it taints', async () => {
         const t = own();
         expect((await t.gw.handle(writer(t), { token: T, args: ['api', '-X', 'PATCH', `repos/${OWN}/issues/7`, '-f', 'state=closed'] })).code).toBe(0);
+        expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
+        const pub = own('public');
+        await pub.gw.handle(writer(pub), { token: T, args: ['api', '-X', 'PATCH', `repos/${OWN}/issues/7`, '-f', 'state=closed'] });
+        expect(isTainted(pub.db, HIRE, 'chat:owner')).toBe(true);
+      });
+
+      test('a lookup that throws taints', async () => {
+        const t = own();
+        const gw = t.gw as unknown as { runGh(args: string[], token: string): Promise<unknown> };
+        const real = gw.runGh.bind(gw);
+        gw.runGh = (args, token) => (args[0] === 'api' ? Promise.reject(new Error('mkdtemp failed')) : real(args, token));
+        await t.gw.handle(writer(t), { token: T, args: ['issue', 'list'] });
+        expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
+      });
+
+      test('reads racing before the first answer share one lookup', async () => {
+        const t = own();
+        await Promise.all([1, 2, 3].map(() => t.gw.handle(writer(t), { token: T, args: ['issue', 'list'] })));
+        expect(t.ran.filter(([args]) => args[0] === 'api')).toHaveLength(1);
+        expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
+      });
+
+      test('a search narrowed to the repos the grant covers is judged on those repos', async () => {
+        const OTHER_OWN = 'software-development-llc/pulse-web';
+        const t = setup('token', [OWN, OTHER_OWN], () => [OWN]);
+        t.meta.set(`repos/${OWN}`, repoInfo('software-development-llc', 'private'));
+        await t.gw.handle(writer(t), { token: T, args: ['search', 'issues', 'bug'] });
+        expect(t.ran.filter(([args]) => args[0] === 'api').map(([args]) => args[1])).toEqual([`repos/${OWN}`]);
         expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
       });
     });

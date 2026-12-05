@@ -245,6 +245,7 @@ export class GithubGateway {
   private readonly servers = new Map<string, { server: net.Server; conns: Set<net.Socket> }>();
   private readonly mirrorTurns = new Map<string, Promise<unknown>>();
   private readonly ownRepos = new Map<string, { own: boolean; at: number }>();
+  private readonly ownLookups = new Map<string, Promise<boolean>>();
   private readonly now: () => number;
   private readonly newId: () => string;
 
@@ -333,15 +334,31 @@ export class GithubGateway {
     }
   }
 
-  /** Only org members can write a private org repo; any doubt counts as outside. */
-  private async isOwnRepo(repo: string, token: string): Promise<boolean> {
+  /**
+   * A private or internal org repo is trusted as the org's own, though its text can still come from
+   * outside collaborators or bots. Any doubt counts as outside. A repo made public is noticed within
+   * VISIBILITY_REUSE_MS.
+   */
+  private isOwnRepo(repo: string, token: string): Promise<boolean> {
     const r = repo.toLowerCase();
-    if (!r.startsWith(`${CREW_ORG}/`)) return false;
+    if (!r.startsWith(`${CREW_ORG}/`)) return Promise.resolve(false);
     const known = this.ownRepos.get(r);
-    if (known && this.now() - known.at < VISIBILITY_REUSE_MS) return known.own;
-    const answer = ownRepoAnswer(await this.runGh(['api', `repos/${r}`, '--jq', REPO_INFO_JQ], token).catch(() => ({ code: 1, stdout: '', stderr: '' })));
-    if (answer === null) return false;
-    this.ownRepos.set(r, { own: answer, at: this.now() });
+    if (known && this.now() - known.at < VISIBILITY_REUSE_MS) return Promise.resolve(known.own);
+    const inFlight = this.ownLookups.get(r);
+    if (inFlight) return inFlight;
+    const lookup = this.lookUpOwnRepo(r, token).finally(() => this.ownLookups.delete(r));
+    this.ownLookups.set(r, lookup);
+    return lookup;
+  }
+
+  private async lookUpOwnRepo(repo: string, token: string): Promise<boolean> {
+    const result = await this.runGh(['api', `repos/${repo}`, '--jq', REPO_INFO_JQ], token).catch((err: unknown) => ({ code: 1, stdout: '', stderr: String(err) }));
+    const answer = ownRepoAnswer(result);
+    if (answer === null) {
+      log.warn(`[Crew] could not tell whether ${repo} is a private org repo, so the read taints`, { code: result.code, stderr: result.stderr.slice(0, 200) });
+      return false;
+    }
+    this.ownRepos.set(repo, { own: answer, at: this.now() });
     return answer;
   }
 
