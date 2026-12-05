@@ -770,12 +770,16 @@ describe('GithubGateway', () => {
         await t.gw.handle(writer(t), { token: T, args: ['pr', 'list', '--json', 'title,body', '--jq', '.[].title', '-L', '50'] });
         expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
         expect(t.ran.at(-1)?.[0]).toEqual(['pr', 'list', '-L', '50', '-R', OWN, '--json', 'author']);
-        for (const author of [{ login: 'app/dependabot', is_bot: true }, { login: 'dependabot[bot]' }, { login: 'renovate', type: 'Bot' }, null]) {
+        for (const author of [{ login: 'app/dependabot', is_bot: true }, { login: 'some-app', is_bot: true }, { login: 'dependabot[bot]' }, { login: 'renovate', type: 'Bot' }, null]) {
           const u = own();
           u.meta.set('authors', json([{ author: { login: 'alice' } }, { author }]));
           await u.gw.handle(writer(u), { token: T, args: ['search', 'prs', 'bump'] });
           expect(isTainted(u.db, HIRE, 'chat:owner')).toBe(true);
         }
+        const failing = own();
+        failing.meta.set('authors', { code: 1, stdout: JSON.stringify([{ author: { login: 'alice' } }]), stderr: 'HTTP 502\n' });
+        await failing.gw.handle(writer(failing), { token: T, args: ['issue', 'list'] });
+        expect(isTainted(failing.db, HIRE, 'chat:owner')).toBe(true);
       });
 
       test('a gh api read names its bot author in the raw answer, which is fetched again without the filter', async () => {
