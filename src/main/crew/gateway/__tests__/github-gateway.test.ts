@@ -409,6 +409,14 @@ describe('GithubGateway', () => {
       expect(t.extras).toEqual([{ logs: true }, undefined]);
     });
 
+    test("a refused logs token carries the Hub's reason", async () => {
+      const t = setup('none', ['acme/app']);
+      const asked = t.gw.logsToken(t.run(), 'acme/app');
+      await Promise.resolve();
+      t.gw.onRefused(uuid(301), 'The Crew GitHub App does not have Actions: read', 'scope');
+      expect(await asked).toEqual({ why: 'The Crew GitHub App does not have Actions: read' });
+    });
+
     test('a write role writes under a write token for the one repo, audited locally and to the Hub', async () => {
       const t = setup('token', ['acme/app']);
       const out = await t.gw.handle(writer(t), { token: T, args: ['pr', 'comment', '7', '--body', 'hi'] });

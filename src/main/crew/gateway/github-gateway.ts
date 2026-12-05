@@ -324,9 +324,10 @@ export class GithubGateway {
     return { token: entry.token, repos: entry.repos, access };
   }
 
-  /** A token that reads one repo's Actions logs, or null. */
-  async logsToken(run: GatewayRun, repo: string): Promise<string | null> {
+  /** A token that reads one repo's Actions logs, the Hub's reason for none, or null. */
+  async logsToken(run: GatewayRun, repo: string): Promise<string | { why: string } | null> {
     const grant = await this.grantFor(run, [repo], 'read', true);
+    if (grant && 'refused' in grant) return { why: grant.refused };
     return grant && 'token' in grant && grant.repos.includes(repo.toLowerCase()) ? grant.token : null;
   }
 
