@@ -18,6 +18,7 @@ import { UsageMeters } from '../UsageMeters';
 import { AppLoginTerminal, SignInTerminal } from './SignInTerminal';
 import { WindowsHireSignIn } from './settings/WindowsAccountSignIn';
 import { ProductPicker } from './HireModal';
+import { HireChat, windowChatApi, type CrewChatApi } from './HireChat';
 import './Crew.css';
 
 export interface HireDetailApi {
@@ -42,6 +43,8 @@ export interface HireDetailApi {
   createRoutine(hireId: string, input: CrewRoutineInput): Promise<CrewEditResult>;
   updateRoutine(hireId: string, routineId: string, input: CrewRoutineInput): Promise<CrewEditResult>;
   deleteRoutine(hireId: string, routineId: string): Promise<CrewEditResult>;
+  /** Absent: this window has no chat, and the hire shows its settings alone. */
+  chat?: CrewChatApi;
 }
 
 const windowApi = (): HireDetailApi => ({
@@ -66,6 +69,7 @@ const windowApi = (): HireDetailApi => ({
   createRoutine: (id, input) => window.electronAPI.crewCreateRoutine(id, input),
   updateRoutine: (id, routineId, input) => window.electronAPI.crewUpdateRoutine(id, routineId, input),
   deleteRoutine: (id, routineId) => window.electronAPI.crewDeleteRoutine(id, routineId),
+  chat: windowChatApi(),
 });
 
 const localZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
@@ -312,6 +316,26 @@ export const HireTeam: React.FC<{ hire: CrewHireDetail; catalog: CrewProduct[] |
     </section>
   );
 };
+type Tab = 'chat' | 'settings';
+
+/** Chat shows once the Hub has said it has chat, and stays shown through a drop so the history does not vanish. */
+function useChatShown(chat: CrewChatApi | undefined): boolean {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    if (!chat) return;
+    let live = true;
+    chat.available().then((on) => live && on && setShown(true), () => {});
+    const off = chat.onEvent((event) => {
+      if (event.type === 'resync' && event.available) setShown(true);
+    });
+    return () => {
+      live = false;
+      off();
+    };
+  }, [chat]);
+  return shown;
+}
+
 const CAP_REFUSED = 'A daily cap is a whole number of tokens above 0, or empty for off.';
 
 /** One hire: its account and usage, repos, routines, cap and skill bundle. Shows no cost. */
@@ -331,6 +355,8 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
   const [office, setOffice] = useState<string[]>([]);
   const [importing, setImporting] = useState(false);
   const [catalog, setCatalog] = useState<CrewProduct[] | null>(null);
+  const [tab, setTab] = useState<Tab | null>(null);
+  const chatShown = useChatShown(api.chat);
   const loginPtyRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -446,36 +472,9 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
     }
   };
 
-  return (
-    <div className="crew-detail">
-      <h2>{hire.name}</h2>
-      <div className="crew-detail__state">
-        {hire.roleId} · {activityText(hire)}
-      </div>
-      {hire.state.startsWith('held:no-home') && (
-        <button type="button" onClick={() => void apply(api.makeHome(hire.hireId), 'Asked to move it here. Approve the move card to finish.')}>
-          Make this machine home
-        </button>
-      )}
-      {signInAccount && (
-        <button type="button" disabled={signingIn} onClick={() => void signIn(signInAccount)}>
-          Sign in again
-        </button>
-      )}
-      {loginPty && (
-        <SignInTerminal
-          accountLabel={hire.accountLabel ?? 'this account'}
-          ptyId={loginPty}
-          LoginTerminal={LoginTerminal}
-          onCancel={() => void api.closeSignIn(loginPty).catch(() => {})}
-        />
-      )}
-      {message && (
-        <output className="crew-detail__hint">
-          {message}
-        </output>
-      )}
-
+  const shownTab: Tab = tab ?? (chatShown ? 'chat' : 'settings');
+  const settings = (
+    <>
       <section>
         <h3>Usage</h3>
         <HireTokens usage={usage} />
@@ -591,6 +590,49 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
           </button>
         )}
       </section>
+    </>
+  );
+
+  return (
+    <div className="crew-detail">
+      <h2>{hire.name}</h2>
+      <div className="crew-detail__state">
+        {hire.roleId} · {activityText(hire)}
+      </div>
+      {hire.state.startsWith('held:no-home') && (
+        <button type="button" onClick={() => void apply(api.makeHome(hire.hireId), 'Asked to move it here. Approve the move card to finish.')}>
+          Make this machine home
+        </button>
+      )}
+      {signInAccount && (
+        <button type="button" disabled={signingIn} onClick={() => void signIn(signInAccount)}>
+          Sign in again
+        </button>
+      )}
+      {loginPty && (
+        <SignInTerminal
+          accountLabel={hire.accountLabel ?? 'this account'}
+          ptyId={loginPty}
+          LoginTerminal={LoginTerminal}
+          onCancel={() => void api.closeSignIn(loginPty).catch(() => {})}
+        />
+      )}
+      {message && (
+        <output className="crew-detail__hint">
+          {message}
+        </output>
+      )}
+
+      {chatShown && api.chat && (
+        <div className="crew-detail__tabs" role="tablist">
+          {(['chat', 'settings'] as const).map((t) => (
+            <button key={t} type="button" role="tab" aria-selected={shownTab === t} className={shownTab === t ? 'crew-detail__tab--on' : undefined} onClick={() => setTab(t)}>
+              {t === 'chat' ? 'Chat' : 'Settings'}
+            </button>
+          ))}
+        </div>
+      )}
+      {shownTab === 'chat' && chatShown && api.chat ? <HireChat hireId={hire.hireId} hireName={hire.name} api={api.chat} now={now} /> : settings}
     </div>
   );
 };

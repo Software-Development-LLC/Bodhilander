@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import { Group, Session, SessionEvent, SessionStats, GlobalStats, ClaudeAccount, AccountSwitchResult, AccountFailoverEvent, AccountUsageMap, LiveAccountBinding, LiveAccountBindings, ProviderStatus, ProviderInstallHint, ArenaRun, ArenaUpdate, KeyVaultStatus, RelayStatus, RelayShare, RelayResizeRequest, PortableExportResult, PortableImportResult, HandoffOfferState, HandoffPrepareResult, ArrivalReport, AccountRemovalCost, RunInboxRow, RunActiveRow, BoardResult, ConfigResult, RunPermissionRequest, RunArmResult, RunPrepareResult, RunCrossRepoPrepareResult, SeamManifest, ClaudeDesktopStatus, ClaudeDesktopActionResult, CrewStatus, CrewHireSummary, CrewHireDetail, CrewHireUsage, CrewCardList, CrewLinkView, CrewEditResult, CrewRoutineInput, CrewSignInStarted, CrewRole, CrewHireInput, CrewHireResult, CrewProduct, CrewHireAccount, CrewOfficeEmployees, CrewOfficeImportResult, CrewSavedCopy, CrewWindowsSignInResult, CrewWindowsState, CrewWindowsProgress, CrewWindowsSetupResult, CrewWindowsRepairResult } from '../shared/types';
+import { Group, Session, SessionEvent, SessionStats, GlobalStats, ClaudeAccount, AccountSwitchResult, AccountFailoverEvent, AccountUsageMap, LiveAccountBinding, LiveAccountBindings, ProviderStatus, ProviderInstallHint, ArenaRun, ArenaUpdate, KeyVaultStatus, RelayStatus, RelayShare, RelayResizeRequest, PortableExportResult, PortableImportResult, HandoffOfferState, HandoffPrepareResult, ArrivalReport, AccountRemovalCost, RunInboxRow, RunActiveRow, BoardResult, ConfigResult, RunPermissionRequest, RunArmResult, RunPrepareResult, RunCrossRepoPrepareResult, SeamManifest, ClaudeDesktopStatus, ClaudeDesktopActionResult, CrewStatus, CrewHireSummary, CrewHireDetail, CrewHireUsage, CrewCardList, CrewLinkView, CrewEditResult, CrewRoutineInput, CrewSignInStarted, CrewRole, CrewHireInput, CrewHireResult, CrewProduct, CrewHireAccount, CrewOfficeEmployees, CrewOfficeImportResult, CrewSavedCopy, CrewWindowsSignInResult, CrewWindowsState, CrewWindowsProgress, CrewWindowsSetupResult, CrewWindowsRepairResult, CrewChatPage, CrewChatResult, CrewCardAnswerInput, CrewChatEvent } from '../shared/types';
 
 // Get homedir from environment since os module isn't available in sandbox
 const homedir = process.env.HOME || process.env.USERPROFILE || '/';
@@ -458,6 +458,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const listener = () => callback();
     ipcRenderer.on('crew:changed', listener);
     return () => ipcRenderer.removeListener('crew:changed', listener);
+  },
+  crewChatRead: (hireId: string, before?: string): Promise<CrewChatPage> => ipcRenderer.invoke('crew:chatRead', hireId, before),
+  crewChatSend: (id: string, hireId: string, text: string): Promise<CrewChatResult> => ipcRenderer.invoke('crew:chatSend', id, hireId, text),
+  crewCardAnswer: (input: CrewCardAnswerInput): Promise<CrewChatResult> => ipcRenderer.invoke('crew:cardAnswer', input),
+  onCrewChatEvent: (callback: (event: CrewChatEvent) => void) => {
+    const listener = (_: Electron.IpcRendererEvent, event: CrewChatEvent) => callback(event);
+    ipcRenderer.on('crew:chatEvent', listener);
+    return () => ipcRenderer.removeListener('crew:chatEvent', listener);
   },
 
 

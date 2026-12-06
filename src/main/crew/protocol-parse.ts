@@ -3,6 +3,9 @@
  * or mistyped field drops the whole frame rather than defaulting it.
  */
 import {
+  CARD_DECISIONS,
+  CHAT_FROM,
+  CHAT_VIA,
   EDIT_RESULTS,
   ERROR_REASONS,
   HUB_FRAME_TYPES,
@@ -66,6 +69,42 @@ function isSyncObject(v: unknown): boolean {
   );
 }
 
+const isIn = (set: readonly string[]) => (v: unknown): boolean => typeof v === 'string' && set.includes(v);
+const isTextUpTo = (v: unknown, max: number): boolean => isStr(v) && v.length <= max;
+
+function isChatMessage(v: unknown): boolean {
+  return (
+    isObj(v) &&
+    isUuidV4(v.id) &&
+    isIn(CHAT_FROM)(v.from) &&
+    isTextUpTo(v.text, MAX_TEXT) &&
+    isEpoch(v.at) &&
+    (v.via === undefined || (v.from === 'owner' && isIn(CHAT_VIA)(v.via)))
+  );
+}
+
+function isChatCardButton(v: unknown): boolean {
+  return isObj(v) && isNonEmpty(v.title) && isIn(CARD_DECISIONS)(v.decision) && (v.choice === undefined || isIn(NEEDS_YOU_CHOICES)(v.choice));
+}
+
+/** A closed card offers no buttons; a card that does is refused rather than shown answerable. */
+function isChatCard(v: unknown): boolean {
+  return (
+    isObj(v) &&
+    isUuidV4(v.cardId) &&
+    isNonEmpty(v.kind) &&
+    typeof v.open === 'boolean' &&
+    Array.isArray(v.lines) &&
+    v.lines.every((l) => isTextUpTo(l, MAX_TEXT)) &&
+    isTextUpTo(v.status, MAX_TEXT) &&
+    typeof v.tainted === 'boolean' &&
+    Array.isArray(v.buttons) &&
+    v.buttons.every(isChatCardButton) &&
+    (v.open || v.buttons.length === 0) &&
+    isEpoch(v.raisedAt)
+  );
+}
+
 const SHAPES: Partial<Record<HubFrameType, (f: Obj) => boolean>> = {
   challenge: (f) => isInt(f.version) && isNonEmpty(f.nonce) && isEpoch(f.hubTime),
   welcome: (f) => isUuidV4(f.machineId) && isEpoch(f.hubTime) && isStr(f.ownerName) && isStr(f.ownerUpn),
@@ -110,6 +149,10 @@ const SHAPES: Partial<Record<HubFrameType, (f: Obj) => boolean>> = {
     isEpoch(f.outputTokens) &&
     isEpoch(f.cacheCreationTokens) &&
     isEpoch(f.records),
+  chat_page: (f) =>
+    isUuidV4(f.id) && isUuidV4(f.hireId) && Array.isArray(f.messages) && f.messages.every(isChatMessage) && Array.isArray(f.cards) && f.cards.every(isChatCard) && typeof f.more === 'boolean',
+  chat_message: (f) => isUuidV4(f.hireId) && isChatMessage(f.message),
+  chat_card: (f) => isUuidV4(f.hireId) && isChatCard(f.card),
 };
 
 /**

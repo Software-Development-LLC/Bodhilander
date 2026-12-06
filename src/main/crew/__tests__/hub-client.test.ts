@@ -1525,7 +1525,9 @@ describe('no token reaches the Hub', () => {
     process.env.CREW_MCP_TOKEN = MCP;
     try {
       const t = setup();
-      t.online();
+      t.client.start();
+      t.sock().hub({ type: 'challenge', version: 2, nonce: 'n1', hubTime: t.c.w, features: ['chat'] });
+      t.sock().hub({ type: 'welcome', machineId: MACHINE, hubTime: t.c.w, ownerName: 'Ann', ownerUpn: 'ann@x' });
       t.sock().hub(renewFor(1));
       t.sock().hub(deliver(1));
       t.sock().hub({ type: 'token', id: uuid(21), token: GATEWAY, expiresAt: t.c.w + 60_000, repos: ['o/r'] });
@@ -1549,6 +1551,9 @@ describe('no token reaches the Hub', () => {
       t.client.sendAudit('hold', { state: 'held:setup' }, HIRE);
       t.client.sendArtifactRequest(uuid(23), 'crew-agent.tar');
       t.client.sendUnlink(MACHINE);
+      void t.client.chatRead(HIRE);
+      void t.client.chatSend(uuid(70), HIRE, 'hello');
+      void t.client.cardAnswer({ id: uuid(71), cardId: uuid(72), decision: 'approved' });
       t.sock().hub({ type: 'lease_revoke', hireId: HIRE, mode: 'drop' });
 
       const frames = t.sockets.flatMap((s) => s.sent);
@@ -1564,5 +1569,106 @@ describe('no token reaches the Hub', () => {
       if (env.mcp === undefined) delete process.env.CREW_MCP_TOKEN;
       else process.env.CREW_MCP_TOKEN = env.mcp;
     }
+  });
+});
+
+describe('HubClient chat', () => {
+  const connect = (t: ReturnType<typeof setup>, features: string[]) => {
+    t.client.start();
+    t.sock().hub({ type: 'challenge', version: 2, nonce: 'n1', hubTime: t.c.w, features });
+    t.sock().hub({ type: 'welcome', machineId: MACHINE, hubTime: t.c.w, ownerName: 'Ann', ownerUpn: 'ann@x' });
+  };
+  const chatFrames = (t: ReturnType<typeof setup>) => t.sockets.flatMap((s) => s.sent).filter((f) => ['chat_read', 'chat_send', 'card_answer'].includes(f.type as string));
+  const page = (id: string) => ({ type: 'chat_page', id, hireId: HIRE, messages: [{ id: uuid(80), from: 'hire', text: 'hi', at: 1 }], cards: [], more: false });
+
+  test('a Hub that did not advertise chat is sent no chat frame at all', async () => {
+    const t = setup();
+    connect(t, ['hire-send', 'deploy']);
+    expect(t.client.chatReady()).toBe(false);
+    expect(await t.client.chatRead(HIRE)).toEqual({ state: 'unavailable' });
+    expect(await t.client.chatSend(uuid(1), HIRE, 'hi')).toEqual({ state: 'unavailable' });
+    expect(await t.client.cardAnswer({ id: uuid(2), cardId: uuid(3), decision: 'denied' })).toEqual({ state: 'unavailable' });
+    expect(chatFrames(t)).toEqual([]);
+  });
+
+  test('nothing goes out before welcome or while offline, even to a Hub with chat', async () => {
+    const t = setup();
+    expect(await t.client.chatSend(uuid(1), HIRE, 'hi')).toEqual({ state: 'unavailable' });
+    t.client.start();
+    t.sock().hub({ type: 'challenge', version: 2, nonce: 'n1', hubTime: t.c.w, features: ['chat'] });
+    expect(await t.client.chatRead(HIRE)).toEqual({ state: 'unavailable' });
+    expect(t.sock().sent[0]).toMatchObject({ type: 'auth', features: ['chat'] });
+    expect(chatFrames(t)).toEqual([]);
+  });
+
+  test('a read answers with the chat_page of the same id, and carries before only when given', async () => {
+    const t = setup();
+    connect(t, ['chat']);
+    const newest = t.client.chatRead(HIRE);
+    const read = chatFrames(t)[0] as { id: string };
+    expect(read).toEqual({ type: 'chat_read', id: read.id, hireId: HIRE });
+    t.sock().hub(page(uuid(99)));
+    t.sock().hub({ type: 'ack', id: read.id });
+    t.sock().hub(page(read.id));
+    expect(await newest).toEqual({ state: 'page', frame: page(read.id) });
+
+    const earlier = t.client.chatRead(HIRE, uuid(80));
+    const second = chatFrames(t)[1] as { id: string };
+    expect(second).toEqual({ type: 'chat_read', id: second.id, hireId: HIRE, before: uuid(80) });
+    t.sock().hub({ type: 'refused', id: second.id, reason: 'malformed', why: 'unknown before' });
+    expect(await earlier).toEqual({ state: 'refused', reason: 'malformed', why: 'unknown before' });
+  });
+
+  test('a send is live under the id it was given, never queued in the outbox', async () => {
+    const t = setup();
+    connect(t, ['chat']);
+    const sent = t.client.chatSend(uuid(5), HIRE, 'a\0b');
+    expect(chatFrames(t)).toEqual([{ type: 'chat_send', id: uuid(5), hireId: HIRE, text: 'ab' }]);
+    expect(t.raw.query('SELECT COUNT(*) AS n FROM crew_outbox_local').get()).toEqual({ n: 0 });
+    t.sock().hub({ type: 'ack', id: uuid(5) });
+    expect(await sent).toEqual({ state: 'ack' });
+
+    const refused = t.client.chatSend(uuid(6), HIRE, 'again');
+    t.sock().hub({ type: 'refused', id: uuid(6), reason: 'rate-limited', why: '30 a minute' });
+    expect(await refused).toEqual({ state: 'refused', reason: 'rate-limited', why: '30 a minute' });
+  });
+
+  test('an unanswered send or answer settles as no-answer on the timeout or a drop', async () => {
+    const t = setup();
+    connect(t, ['chat']);
+    const timedOut = t.client.chatSend(uuid(5), HIRE, 'hi');
+    t.timeouts.at(-1)?.fn();
+    expect(await timedOut).toEqual({ state: 'no-answer' });
+    const dropped = t.client.cardAnswer({ id: uuid(6), cardId: uuid(7), decision: 'approved', choice: 'done' });
+    const reading = t.client.chatRead(HIRE);
+    t.sock().drop(1006);
+    expect(await dropped).toEqual({ state: 'no-answer' });
+    expect(await reading).toEqual({ state: 'no-answer' });
+    expect(t.client.chatReady()).toBe(false);
+  });
+
+  test('a card answer is acked or refused under its own id', async () => {
+    const t = setup();
+    connect(t, ['chat']);
+    const answered = t.client.cardAnswer({ id: uuid(6), cardId: uuid(7), decision: 'approved', choice: 'reply', text: 'shipped' });
+    expect(chatFrames(t)).toEqual([{ type: 'card_answer', id: uuid(6), cardId: uuid(7), decision: 'approved', choice: 'reply', text: 'shipped' }]);
+    t.sock().hub({ type: 'ack', id: uuid(6) });
+    expect(await answered).toEqual({ state: 'ack' });
+    const late = t.client.cardAnswer({ id: uuid(8), cardId: uuid(7), decision: 'denied' });
+    t.sock().hub({ type: 'refused', id: uuid(8), reason: 'closed' });
+    expect(await late).toEqual({ state: 'refused', reason: 'closed' });
+  });
+
+  test('live messages and cards are passed on as they come', () => {
+    const t = setup();
+    connect(t, ['chat']);
+    const seen: unknown[] = [];
+    t.client.on('chat-message', (f) => seen.push(f));
+    t.client.on('chat-card', (f) => seen.push(f));
+    const message = { type: 'chat_message', hireId: HIRE, message: { id: uuid(9), from: 'owner', text: 'from Teams', at: 3, via: 'teams' } };
+    const card = { type: 'chat_card', hireId: HIRE, card: { cardId: uuid(10), kind: 'permission', open: false, lines: ['Run it'], status: 'Approved by Ann', tainted: false, buttons: [], raisedAt: 2 } };
+    t.sock().hub(message);
+    t.sock().hub(card);
+    expect(seen).toEqual([message, card]);
   });
 });

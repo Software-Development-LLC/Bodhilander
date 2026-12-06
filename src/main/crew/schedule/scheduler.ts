@@ -4,7 +4,7 @@
  * is skipped when the next firing is near. A skewed clock holds every routine.
  */
 import type Database from 'better-sqlite3';
-import type { HireBody } from '../protocol';
+import { HOLD_STATES, type HireBody } from '../protocol';
 import { writeAudit } from '../audit';
 import { derivedUuid } from '../hub-client';
 import { cronMatchesDay, parseCron, type Cron } from './cron';
@@ -91,7 +91,9 @@ function parse(data: string | undefined): Record<string, unknown> {
   }
 }
 
-const NOT_RUNNING = /^(provisioning|paused|let_go|held:no-home)/;
+// Routines run for an active hire only. An automatic hold this machine reported is let through:
+// the run loop lifts it only when it next tries a job, so skipping would leave it held.
+const RUNS_ROUTINES: ReadonlySet<unknown> = new Set<string>(['active', ...HOLD_STATES]);
 
 function skewText(ms: number): string {
   const minutes = Math.round(Math.abs(ms) / 60_000);
@@ -182,7 +184,7 @@ export class RoutineScheduler {
     const hire = parse(row.hire_data);
     const home = typeof hire.homeMachineId === 'string' ? hire.homeMachineId : row.hire_home;
     if (home !== mine) return null;
-    if (typeof hire.state === 'string' && NOT_RUNNING.test(hire.state)) return null;
+    if (!RUNS_ROUTINES.has(hire.state)) return null;
     const body = parse(row.data);
     const when = this.readable(row, body);
     if (!when) return null;

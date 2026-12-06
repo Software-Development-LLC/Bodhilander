@@ -44,8 +44,12 @@ mock.module('../crew-main', () => ({
   crewWindowsIdentity: () => wslIdentity,
 }));
 const sent: EditInput[] = [];
+const chatSent: unknown[][] = [];
+let chatOn = false;
 const hub = Object.assign(new EventEmitter(), {
   getStatus: () => 'online',
+  chatReady: () => chatOn,
+  chatSend: async (...args: unknown[]) => (chatSent.push(args), { state: 'ack' }),
   owner: () => null,
   products: () => [{ id: 'all', label: 'Everything' }, { id: 'care', label: 'Care' }],
   fence: { known: () => null },
@@ -59,7 +63,8 @@ mock.module('../hub-service', () => ({ getCrewHub: () => hub, newLinkFlow: () =>
 
 const { wireCrewIpc } = await import('../ipc-wiring');
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
-wireCrewIpc((channel, fn) => void handlers.set(channel, fn), () => {});
+const chatEvents: unknown[] = [];
+wireCrewIpc((channel, fn) => void handlers.set(channel, fn), () => {}, (event) => chatEvents.push(event));
 const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!(...args);
 
 const realPlatform = process.platform;
@@ -75,6 +80,26 @@ afterEach(() => {
 describe('the Crew IPC wiring', () => {
   test('the product list is the connected Hub catalog', async () => {
     expect(await call('crew:listProducts')).toEqual([{ id: 'all', label: 'Everything' }, { id: 'care', label: 'Care' }]);
+  });
+
+  test('status says whether chat is open, and a welcome tells open chats to re-read', async () => {
+    expect(await call('crew:getStatus')).toMatchObject({ chat: false });
+    chatOn = true;
+    expect(await call('crew:getStatus')).toMatchObject({ chat: true });
+    hub.emit('welcome');
+    expect(chatEvents.at(-1)).toEqual({ type: 'resync', available: true });
+    chatOn = false;
+  });
+
+  test('chat reaches the Hub only for a hire synced to this machine', async () => {
+    const hireId = '33333333-3333-4333-8333-333333333333';
+    const id = '44444444-4444-4444-8444-444444444444';
+    expect(await call('crew:chatSend', id, hireId, 'hi')).toMatchObject({ ok: false, retry: false });
+    raw.query(`INSERT INTO crew_hire_cache (hire_id, rev) VALUES (?, 0)`).run(hireId);
+    expect(await call('crew:chatSend', id, hireId, 'hi')).toMatchObject({ ok: false, retry: false });
+    raw.query(`UPDATE crew_hire_cache SET rev = 2 WHERE hire_id = ?`).run(hireId);
+    expect(await call('crew:chatSend', id, hireId, 'hi')).toEqual({ ok: true });
+    expect(chatSent).toEqual([[id, hireId, 'hi']]);
   });
 
   test('registers no repo picker channel', () => {
