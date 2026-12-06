@@ -5,6 +5,7 @@
 import type Database from 'better-sqlite3';
 import log from 'electron-log';
 import { writeAudit } from './audit';
+import { EpochFence } from './epoch';
 import { derivedUuid } from './hub-client';
 import type { SendFrame } from './protocol';
 import type { Unstamped } from './protocol-parse';
@@ -38,10 +39,23 @@ export function isRoutineJob(db: Database.Database, jobId: string): boolean {
 
 type ReplyIds = { replyId: string; runJobId: string; hireId: string };
 
+export const undeliveredHeading = (meantFor: string): string => `Reply meant for ${meantFor}, which couldn't be delivered:`;
+
+function meantFor(db: Database.Database, replyId: string): string {
+  const job = db.prepare(`SELECT kind, scope, requested_by, text FROM crew_job WHERE id = ?`).get(replyId) as { kind: string; scope: string; requested_by: string; text: string } | undefined;
+  if (!job) return 'a conversation this machine no longer has';
+  if (job.kind === 'routine') return `you, from ${routineHeading(job.text)}`;
+  return job.requested_by ? `the ${job.scope} conversation with ${job.requested_by}` : `the ${job.scope} conversation`;
+}
+
+/** False from a send whose job the fence still stamps means the frame was already queued, not that the job was fenced. */
+const alreadyQueued = (db: Database.Database, jobId: string): boolean => new EpochFence(db).stampFor(jobId) !== null;
+
 /** A reply whose conversation can no longer be sent into goes to the owner, stamped by the run's own job; either way it is audited. */
 function replyToOwner(db: Database.Database, hub: ReplyHub, ids: ReplyIds, text: string, tainted: boolean): boolean {
   const upn = hub.owner()?.upn;
-  const sent = !!upn && hub.sendMessage(ids.runJobId, { id: derivedUuid(`reply-to-owner:${ids.runJobId}`), text, tainted, recipient: upn });
+  const headed = `${undeliveredHeading(meantFor(db, ids.replyId))}\n\n${text}`;
+  const sent = !!upn && hub.sendMessage(ids.runJobId, { id: derivedUuid(`reply-to-owner:${ids.runJobId}`), text: headed, tainted, recipient: upn });
   if (!sent) log.warn(`[Crew] the reply from job ${ids.runJobId} could not be sent to its conversation or the owner`);
   writeAudit(db, ids.hireId, sent ? 'reply-to-owner' : 'reply-dropped', { jobId: ids.runJobId, replyTo: ids.replyId });
   return sent;
@@ -51,6 +65,7 @@ function replyToOwner(db: Database.Database, hub: ReplyHub, ids: ReplyIds, text:
 function replyToAsker(db: Database.Database, hub: ReplyHub, ids: ReplyIds, text: string): boolean {
   const tainted = runTainted(db, ids.hireId, ids.runJobId);
   if (hub.sendMessage(ids.replyId, { id: derivedUuid(`answer-reply:${ids.runJobId}`), text, tainted, inboundId: ids.replyId })) return true;
+  if (alreadyQueued(db, ids.replyId)) return false;
   return replyToOwner(db, hub, ids, text, tainted);
 }
 
@@ -66,7 +81,11 @@ export function deliverReply(db: Database.Database, hub: ReplyHub, replyId: stri
   }
   if (!job) return hub.sendReply(replyId, text);
   const ids = { replyId, runJobId, hireId: job.hire_id };
-  if (job.kind !== 'routine') return hub.sendReply(replyId, text) || replyToOwner(db, hub, ids, text, runTainted(db, job.hire_id, runJobId));
+  if (job.kind !== 'routine') {
+    if (hub.sendReply(replyId, text)) return true;
+    if (alreadyQueued(db, replyId)) return false;
+    return replyToOwner(db, hub, ids, text, runTainted(db, job.hire_id, runJobId));
+  }
   const upn = hub.owner()?.upn;
   if (!upn) {
     log.warn(`[Crew] routine job ${replyId} finished, but the owner's UPN is not known yet; its text is not sent`);
@@ -79,5 +98,7 @@ export function deliverReply(db: Database.Database, hub: ReplyHub, replyId: stri
     tainted: runTainted(db, job.hire_id, runJobId),
     recipient: upn,
   };
-  return hub.sendMessage(replyId, send) || replyToOwner(db, hub, ids, send.text, send.tainted);
+  if (hub.sendMessage(replyId, send)) return true;
+  if (alreadyQueued(db, replyId)) return false;
+  return replyToOwner(db, hub, ids, send.text, send.tainted);
 }

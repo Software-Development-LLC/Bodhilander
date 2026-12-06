@@ -67,6 +67,7 @@ const valueFlagsOf = (command: string): Set<string> => new Set([...REPO_FLAGS, .
 /** A boolean flag given a value other than true, which gh reads as off. */
 export const NEGATED = 'Give a flag on its own to turn it on; a hire never sets one to false.';
 export const NO_HEADER = 'A gh api write sends no headers of its own: name the method with -X.';
+export const NO_PREVIEW = 'A gh api write takes no --preview: it sends an Accept header of its own.';
 export const NO_QUERY = 'A gh api write takes its values as -f or -F fields, never in a query string or fragment.';
 
 const refuse = (why: string, command: string): WritePlan => ({ kind: 'refused', why, command });
@@ -178,6 +179,7 @@ type ApiRequest = { why: string } | { method: string; fields: string[]; endpoint
 function apiRequest(rest: string[]): ApiRequest {
   if (hasFlag(rest, ['--input', '--hostname'])) return { why: FILE_FLAG };
   if (hasFlag(rest, ['-H', '--header'])) return { why: NO_HEADER };
+  if (hasFlag(rest, ['-p', '--preview'])) return { why: NO_PREVIEW };
   const fields = flagValues(rest, API_FIELD_FLAGS);
   const typed = flagValues(rest, new Set(['-F', '--field']));
   if (typed.some((f) => f.slice(f.indexOf('=') + 1).startsWith('@'))) return { why: FILE_FLAG };

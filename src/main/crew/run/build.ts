@@ -5,10 +5,12 @@
 import type Database from 'better-sqlite3';
 import log from 'electron-log';
 import { writeAudit } from '../audit';
+import { EpochFence } from '../epoch';
 import { CREW_ORG } from '../gateway/argv';
 import { derivedUuid } from '../hub-client';
 import { BUILD_TOKEN_WINDOW_MS, MAX_TEXT, type SendFrame } from '../protocol';
 import type { Unstamped } from '../protocol-parse';
+import { undeliveredHeading } from '../routine-reply';
 import { isTainted } from '../taint';
 import type { BuildEnd, CrewJob } from './loop';
 
@@ -92,6 +94,10 @@ const recipientOf = (hub: BuildHub, build: BuildRow): Recipient | null => {
 function reportEnd(db: Database.Database, hub: BuildHub, build: BuildRow, state: BuildEnd, prs: string[], text: string, stampJob: string): boolean {
   const tainted = buildTainted(db, build);
   hub.sendAudit('build.end', { build: build.id, repo: build.repo, issue: build.issue, prs, state, tainted }, build.hire_id);
+  return sendReport(hub, build, state, prs, text, stampJob, tainted);
+}
+
+function sendReport(hub: BuildHub, build: BuildRow, state: BuildEnd, prs: string[], text: string, stampJob: string, tainted: boolean): boolean {
   const to = recipientOf(hub, build);
   if (!to) {
     log.warn(`[Crew] build ${build.id} ended, but the owner's UPN is not known yet; its report is not sent`);
@@ -109,6 +115,19 @@ export function buildEnded(db: Database.Database, hub: BuildHub, job: CrewJob, s
   return reportEnd(db, hub, build, state, prs, text, build.id);
 }
 
+/** A report its conversation would not take goes to the owner, stamped by any job of the hire the fence still stamps. */
+function reportToOwner(db: Database.Database, hub: BuildHub, build: BuildRow, text: string): boolean {
+  const upn = hub.owner()?.upn;
+  if (!upn) return false;
+  const fence = new EpochFence(db);
+  const jobs = db.prepare(`SELECT id FROM crew_job WHERE hire_id = ? AND state != 'dropped' ORDER BY epoch DESC, rowid DESC`).all(build.hire_id) as { id: string }[];
+  const live = jobs.find((job) => fence.stampFor(job.id) !== null);
+  if (!live) return false;
+  const report = buildReport(build.repo, build.issue, 'stopped', [], text);
+  const send = { id: derivedUuid(`build-report-owner:${build.id}`), text: `${undeliveredHeading(`the conversation that asked for ${build.repo}#${build.issue}`)}\n\n${report}` };
+  return hub.sendMessage(live.id, { ...send, tainted: buildTainted(db, build), recipient: upn });
+}
+
 const sqlTime = (ms: number): string => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
 
 /** A build card nobody decided or refused within the Hub's age cap is stopped here, so it no longer holds the hire's build. */
@@ -121,8 +140,10 @@ export function expireStaleBuilds(db: Database.Database, hub: BuildHub, now: num
     const stopped = db.prepare(`UPDATE crew_build SET state = 'stopped', ended_at = ? WHERE id = ? AND state = 'queued' AND job_id IS NULL`).run(now, build.id);
     if (stopped.changes === 0) continue;
     expired += 1;
-    const stamp = build.parent_job ?? build.id;
-    if (reportEnd(db, hub, build, 'stopped', [], EXPIRED_TEXT, stamp) || (stamp !== build.id && reportEnd(db, hub, build, 'stopped', [], EXPIRED_TEXT, build.id))) continue;
+    const tainted = buildTainted(db, build);
+    hub.sendAudit('build.end', { build: build.id, repo: build.repo, issue: build.issue, prs: [], state: 'stopped', tainted }, build.hire_id);
+    const asker = build.parent_job ?? build.id;
+    if (sendReport(hub, build, 'stopped', [], EXPIRED_TEXT, asker, tainted) || reportToOwner(db, hub, build, EXPIRED_TEXT)) continue;
     log.warn(`[Crew] build ${build.id} expired, but its report could not be sent`);
     writeAudit(db, build.hire_id, 'report-dropped', { build: build.id });
   }
