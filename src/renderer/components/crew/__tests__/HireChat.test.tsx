@@ -179,11 +179,16 @@ describe('the chat with a hire', () => {
     expect(f.reads).toEqual([undefined, undefined]);
   });
 
-  test('a read the Hub cannot serve says why, and marks chat unavailable', async () => {
+  test('a read with no chat to reach says offline once; any other failure says why', async () => {
     const f = fakeChat([{ ok: false, unavailable: true, error: 'Chat needs Crew online, with a Crew Hub that has chat.' }]);
     render(<HireChat hireId={HIRE} hireName="Fresh PO" api={f.api} />);
-    expect(await screen.findByText(/Chat needs Crew online/)).toBeTruthy();
+    expect(await screen.findByText('Crew is offline. Chat comes back when it reconnects.')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
     expect(composer().disabled).toBe(true);
+    cleanup();
+    render(<HireChat hireId={HIRE} hireName="Fresh PO" api={fakeChat([{ ok: false, unavailable: false, error: "Crew Hub doesn't know this hire as yours." }]).api} />);
+    expect((await screen.findByRole('alert')).textContent).toContain("doesn't know this hire");
+    expect(composer().disabled).toBe(false);
   });
 
   test('stops listening when closed', async () => {

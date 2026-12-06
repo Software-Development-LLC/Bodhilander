@@ -84,9 +84,10 @@ export const HireChat: React.FC<HireChatProps> = ({ hireId, hireName, api, now =
         setHistory((h) => withNewest(h, page));
         setReadError(null);
         setAvailable(true);
+      } else if (page.unavailable) {
+        setAvailable(false);
       } else {
         setReadError(page.error);
-        if (page.unavailable) setAvailable(false);
       }
     } catch (err) {
       if (live.current) setReadError(errorText(err));
