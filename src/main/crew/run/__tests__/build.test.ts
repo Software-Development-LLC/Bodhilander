@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from 'bun:test';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 
-const { BUILD_CARD_MAX_AGE_MS, EXPIRED_TEXT, RESTARTED_TEXT, buildEnded, buildReport, buildStarted, expireParkedBuilds, expireStaleBuilds, PARKED_TOO_LONG_TEXT, prUrlsIn, reportCutOffBuilds } = await import('../build');
+const { BUILD_CARD_MAX_AGE_MS, EXPIRED_TEXT, RESTARTED_ON_CARD_TEXT, RESTARTED_TEXT, buildEnded, buildReport, buildStarted, expireParkedBuilds, expireStaleBuilds, PARKED_TOO_LONG_TEXT, prUrlsIn, reportCutOffBuilds } = await import('../build');
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { markTainted } from '../../taint';
 import type { CrewJob } from '../loop';
@@ -155,6 +155,14 @@ describe('builds that never reach the end of a run', () => {
     expect(s.sends).toEqual([{ jobId: BUILD, send: expect.objectContaining({ inboundId: uuid(3), text: buildReport(ORG_REPO, 12, 'failed', [], RESTARTED_TEXT) }) }]);
     expect(reportCutOffBuilds(s.db, s.hub)).toBe(0);
     expect(s.sends).toHaveLength(1);
+  });
+
+  test('a build a restart cut off while it waited on a card is reported as such', () => {
+    const s = setup();
+    s.raw.query(`UPDATE crew_build SET state = 'failed', report_owed = 2`).run();
+    expect(reportCutOffBuilds(s.db, s.hub)).toBe(1);
+    expect(s.sends).toEqual([{ jobId: BUILD, send: expect.objectContaining({ text: buildReport(ORG_REPO, 12, 'failed', [], RESTARTED_ON_CARD_TEXT) }) }]);
+    expect(s.raw.query(`SELECT report_owed FROM crew_build WHERE id = ?`).get(BUILD)).toEqual({ report_owed: 0 });
   });
 
   test('a cut-off report the Hub will not take is still audited and not retried', () => {

@@ -65,6 +65,7 @@ describe('run settings', () => {
     expect(s.sandbox.network).toEqual({ allowedDomains: [...BUILD_NETWORK_ALLOWLIST], allowUnixSockets: ['/tmp/cr-501/h1.sock'], allowLocalBinding: true });
     const chat = buildRunSettings(input('owner'));
     expect(chat.sandbox.network.allowedDomains.some((d) => BUILD_NETWORK_ALLOWLIST.includes(d))).toBe(false);
+    expect(BUILD_NETWORK_ALLOWLIST.filter((d) => /github/.test(d))).toEqual([]);
     expect(chat.permissions.allow.some((r) => BUILD_TOOLS.includes(r))).toBe(false);
     expect(() => buildRunSettings({ ...input('owner'), build: { dir: '/ud/crew/h1/owner' } })).toThrow('builds folder');
   });

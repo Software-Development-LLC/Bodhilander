@@ -64,7 +64,21 @@ function readCapped(file: string): { text: string; over: boolean } {
   }
 }
 
-/** Output goes to files, not pipes, so the result waits only on the exit and never on a pipe's end-of-file. */
+const WATCH_MS = 100;
+export const OUTPUT_TOO_BIG = `git wrote more than ${MAX_OUTPUT / 1024 / 1024} MiB of output, so it was stopped.`;
+
+const fileSize = (file: string): number => {
+  try {
+    return fs.statSync(file).size;
+  } catch {
+    return 0;
+  }
+};
+
+/**
+ * Output goes to files, not pipes, so the result waits only on the exit and never on a pipe's end-of-file.
+ * The files are watched while it runs, and a process that writes past the cap is killed then, not at exit.
+ */
 export function runToFiles(cmd: string, args: string[], env: Record<string, string>, cwd: string, io: string, timeoutMs = 300_000): Promise<GitResult> {
   const [outFile, errFile] = [path.join(io, 'stdout'), path.join(io, 'stderr')];
   const out = fs.openSync(outFile, 'w', 0o600);
@@ -78,12 +92,20 @@ export function runToFiles(cmd: string, args: string[], env: Record<string, stri
   }
   return new Promise<GitResult>((resolve) => {
     let settled = false;
+    let overflowed = false;
     const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+    const watch = setInterval(() => {
+      if (fileSize(outFile) <= MAX_OUTPUT && fileSize(errFile) <= MAX_OUTPUT) return;
+      overflowed = true;
+      child.kill('SIGKILL');
+    }, WATCH_MS);
     const settle = (exit: number | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearInterval(watch);
       const [o, e] = [readCapped(outFile), readCapped(errFile)];
+      if (overflowed) return resolve({ code: 1, stdout: o.text, stderr: OUTPUT_TOO_BIG });
       resolve({ code: exit === 0 && !o.over && !e.over ? 0 : Math.max(exit ?? 1, 1), stdout: o.text, stderr: e.text });
     };
     child.once('error', () => settle(null));

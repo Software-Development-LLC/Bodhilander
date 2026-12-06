@@ -55,11 +55,12 @@ export interface RunSettings {
 }
 
 /**
- * The hosts a build's installs and fetches need; chat runs reach none. What they return skips the gateway's
- * taint checks on purpose: the owner's approval of the build is the trust boundary, so a build stays untainted.
+ * The package registries a build's installs need; chat runs reach none, and GitHub is reached only through the gateway.
+ * Known risk: what a registry returns (a package's readme, say) never passes the taint check, so a build's write
+ * token is narrowed to the build's one repo instead.
  */
 export const BUILD_NETWORK_ALLOWLIST: readonly string[] = [
-  'registry.npmjs.org', 'registry.yarnpkg.com', 'pypi.org', 'files.pythonhosted.org', 'proxy.golang.org', 'sum.golang.org', 'api.nuget.org', 'github.com', 'codeload.github.com',
+  'registry.npmjs.org', 'registry.yarnpkg.com', 'pypi.org', 'files.pythonhosted.org', 'proxy.golang.org', 'sum.golang.org', 'api.nuget.org',
 ];
 /** A build pushes branches, but never rewrites a remote's history. */
 export const FORCE_PUSH_RULES: readonly string[] = [

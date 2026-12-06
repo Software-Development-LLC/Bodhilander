@@ -167,6 +167,7 @@ function ensureServices(): RunServiceManager {
     repos: hireRepos,
     github: hireGithub,
     buildClones: (hireId, buildId) => buildPaths(hirePaths(app.getPath('userData'), hireId), buildId).repos,
+    buildRepo: (buildId) => (db.prepare(`SELECT repo FROM crew_build WHERE id = ?`).get(buildId) as { repo: string } | undefined)?.repo ?? null,
     drop: (hireId) => hirePaths(app.getPath('userData'), hireId).drop,
     uid,
     execPath: process.execPath,

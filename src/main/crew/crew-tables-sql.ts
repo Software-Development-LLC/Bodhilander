@@ -205,6 +205,7 @@ export const CREW_TABLES_SQL = `
       started_at INTEGER DEFAULT NULL,
       ended_at INTEGER DEFAULT NULL,
       report_owed INTEGER NOT NULL DEFAULT 0,
+      approved_at INTEGER DEFAULT NULL,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
     CREATE INDEX IF NOT EXISTS idx_crew_build_hire_state ON crew_build(hire_id, state);
@@ -217,6 +218,8 @@ export const CREW_TABLES_SQL = `
       thread_key TEXT NOT NULL,
       scope TEXT NOT NULL CHECK (scope IN ('owner', 'circle')),
       requested_by TEXT NOT NULL,
+      person TEXT NOT NULL DEFAULT '',
+      question TEXT NOT NULL DEFAULT '',
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -249,7 +252,10 @@ export function initializeCrewTables(database: Database.Database): void {
   addColumn('crew_job', 'from_hire_id', 'from_hire_id TEXT DEFAULT NULL');
   addColumn('crew_job', 'tainted', 'tainted INTEGER NOT NULL DEFAULT 0');
   addColumn('crew_job', 'ask_id', 'ask_id TEXT DEFAULT NULL');
+  addColumn('crew_ask', 'person', "person TEXT NOT NULL DEFAULT ''");
+  addColumn('crew_ask', 'question', "question TEXT NOT NULL DEFAULT ''");
   addColumn('crew_build', 'report_owed', 'report_owed INTEGER NOT NULL DEFAULT 0');
+  addColumn('crew_build', 'approved_at', 'approved_at INTEGER DEFAULT NULL');
   rebuildJobKinds(database);
 
   // A job left running by a quit or crash was interrupted: one waiting on a card parks, so the decision resumes it.
@@ -258,11 +264,12 @@ export function initializeCrewTables(database: Database.Database): void {
   database.transaction(() => {
     database
       .prepare(
-        `UPDATE crew_build SET state = 'failed', ended_at = ?, report_owed = 1
+        `UPDATE crew_build SET state = 'failed', ended_at = ?,
+           report_owed = CASE WHEN job_id IN (SELECT id FROM crew_job WHERE state = 'parked') OR job_id IN (SELECT job_id FROM crew_card WHERE state IN ('waiting', 'parked')) THEN 2 ELSE 1 END
          WHERE state = 'running' OR (state = 'queued' AND job_id IN (SELECT id FROM crew_job WHERE state = 'running' AND kind = 'build'))`,
       )
       .run(Date.now());
-    database.prepare(`UPDATE crew_job SET state = 'dead', updated_at = CURRENT_TIMESTAMP WHERE kind = 'build' AND (state IN ('running', 'parked') OR (state = 'queued' AND id IN (SELECT job_id FROM crew_build WHERE state = 'failed' AND report_owed = 1)))`).run();
+    database.prepare(`UPDATE crew_job SET state = 'dead', updated_at = CURRENT_TIMESTAMP WHERE kind = 'build' AND (state IN ('running', 'parked') OR (state = 'queued' AND id IN (SELECT job_id FROM crew_build WHERE state = 'failed' AND report_owed > 0)))`).run();
     database.prepare(`UPDATE crew_card SET state = 'closed' WHERE state IN ('waiting', 'parked') AND job_id IN (SELECT id FROM crew_job WHERE kind = 'build' AND state = 'dead')`).run();
     database
       .prepare(

@@ -27,7 +27,64 @@ export function defaultRepo(scope: RepoScope): { repo: string } | { why: string 
 
 export const REPO_FLAGS = new Set(['-R', '--repo']);
 export const VALUE_FLAGS = new Set(['-R', '--repo', '-b', '--branch', '-q', '--jq', '-t', '--template', '--json', '-L', '--limit', '-s', '--state', '-S', '--search', '-A', '--author', '-a', '--assignee', '-l', '--label', '-B', '--base', '-H', '--head', '-w', '--workflow', '-u', '--user', '-c', '--commit', '-e', '--event', '-j', '--job', '--attempt', '-O', '--order', '--sort', '--created', '-m', '--milestone', '--app', '--mention']);
-export const WRITE_VALUE_FLAGS = new Set([...VALUE_FLAGS, '--body', '--title', '-F', '--body-file', '-T', '-r', '--reviewer', '-p', '--project', '--add-label', '--remove-label', '--add-assignee', '--remove-assignee', '--add-reviewer', '--remove-reviewer', '--add-project', '--remove-project', '--remove-milestone', '--reason', '--comment-file']);
+
+const TRUE_WORDS = new Set(['1', 't', 'T', 'true', 'TRUE', 'True']);
+
+/** A boolean flag as pflag sets it: bare when true, `name=value` kept when not, so a check can see it. */
+const boolFlag = (name: string, value: string | null): string => (value === null || TRUE_WORDS.has(value) ? name : `${name}=${value}`);
+
+/** Push one `-abc` group's flags; true when its last flag took `next` as its value. */
+function pushShortGroup(a: string, next: string | undefined, valueFlags: ReadonlySet<string>, out: string[]): boolean {
+  for (let j = 1; j < a.length; j += 1) {
+    const name = `-${a[j]}`;
+    const inline = a.length - j > 2 && a[j + 1] === '=' ? a.slice(j + 2) : null;
+    if (!valueFlags.has(name)) {
+      out.push(boolFlag(name, inline));
+      if (inline !== null) return false;
+      continue;
+    }
+    const own = inline ?? (j + 1 < a.length ? a.slice(j + 1) : null);
+    if (own !== null) out.push(name, own);
+    else out.push(name, ...(next === undefined ? [] : [next]));
+    return own === null && next !== undefined;
+  }
+  return false;
+}
+
+/** Push one `--name[=value]`; true when it took `next` as its value. */
+function pushLong(a: string, next: string | undefined, valueFlags: ReadonlySet<string>, out: string[]): boolean {
+  const eq = a.indexOf('=');
+  const name = eq === -1 ? a : a.slice(0, eq);
+  const inline = eq === -1 ? null : a.slice(eq + 1);
+  if (!valueFlags.has(name)) {
+    out.push(boolFlag(name, inline));
+    return false;
+  }
+  if (inline !== null) out.push(name, inline);
+  else out.push(name, ...(next === undefined ? [] : [next]));
+  return inline === null && next !== undefined;
+}
+
+/**
+ * argv as gh (cobra/pflag) reads it: joined short flags split, `-xVALUE`, `-x=VALUE` and `--x=VALUE` given as
+ * flag then value. Flags not in `valueFlags` are booleans. Everything after `--` is kept as it is.
+ */
+export function normalizeArgv(args: readonly string[], valueFlags: ReadonlySet<string>): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i];
+    if (a === '--') {
+      out.push(...args.slice(i));
+      break;
+    }
+    let took = false;
+    if (a.startsWith('--')) took = pushLong(a, args[i + 1], valueFlags, out);
+    else if (a.length > 1 && a.startsWith('-')) took = pushShortGroup(a, args[i + 1], valueFlags, out);
+    else out.push(a);
+    if (took) i += 1;
+  }
+  return out;
+}
 
 export const flagName = (a: string): string => (a.startsWith('--') && a.includes('=') ? a.slice(0, a.indexOf('=')) : a);
 

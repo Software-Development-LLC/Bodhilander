@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { FILE_FLAG, HARD_LINE, ISSUES_ONLY, NO_WORKFLOWS, ONE_ISSUE, planWrite, type RoleWrites } from '../write-plan';
-import type { RepoScope } from '../argv';
+import { FILE_FLAG, HARD_LINE, ISSUES_ONLY, NEGATED, NO_WORKFLOWS, ONE_ISSUE, planWrite, type RoleWrites } from '../write-plan';
+import { normalizeArgv, type RepoScope } from '../argv';
 
 const ONE: RepoScope = { repos: ['acme/app'], open: false };
 const TWO: RepoScope = { repos: ['acme/app', 'acme/api'], open: false };
@@ -231,5 +231,78 @@ describe('role writes', () => {
     const all = { deploys: true };
     for (const tail of ['actions/runs/42', 'actions/runs/42/logs', 'actions/artifacts/7', 'actions/runs/42?x=1']) expect(roleWhy(['api', '-X', 'DELETE', `repos/acme/app/${tail}`], all)).toBe(HARD_LINE);
     expect(roleWhy(['run', 'delete', '42'], all)).toBe(HARD_LINE);
+  });
+});
+
+describe('flags read the way gh reads them', () => {
+  const values = new Set(['-b', '--body', '-F', '-R']);
+
+  test.each([
+    [['-ab', 'lgtm'], ['-a', '-b', 'lgtm']],
+    [['-abx'], ['-a', '-b', 'x']],
+    [['-bx'], ['-b', 'x']],
+    [['-b=x'], ['-b', 'x']],
+    [['-bx=y'], ['-b', 'x=y']],
+    [['--body=x=y'], ['--body', 'x=y']],
+    [['--body', '-a'], ['--body', '-a']],
+    [['-a=true'], ['-a']],
+    [['-a=1', '--comment=True'], ['-a', '--comment']],
+    [['-a=false'], ['-a=false']],
+    [['--comment=0'], ['--comment=0']],
+    [['-ca=false'], ['-c', '-a=false']],
+    [['-F/etc/passwd'], ['-F', '/etc/passwd']],
+    [['-RFoo/bar', '7'], ['-R', 'Foo/bar', '7']],
+    [['-b'], ['-b']],
+    [['7', '--', '-ab'], ['7', '--', '-ab']],
+    [['-'], ['-']],
+  ])('%j reads as %j', (argv, flags) => {
+    expect(normalizeArgv(argv, values)).toEqual(flags);
+  });
+
+  test('approval is refused in every form gh accepts', () => {
+    for (const argv of [
+      ['pr', 'review', '5', '--comment=false', '-a=true'],
+      ['pr', 'review', '5', '--comment=false', '-ab', 'lgtm'],
+      ['pr', 'review', '5', '-ca'],
+      ['pr', 'review', '5', '-ba', '-a'],
+      ['pr', 'review', '5', '-c', '-a=1'],
+    ]) expect([argv.join(' '), why(argv)]).toEqual([argv.join(' '), HARD_LINE]);
+    expect(why(['pr', 'review', '5', '-cblgtm'])).toBeNull();
+  });
+
+  test('a review mode switched off is refused', () => {
+    for (const argv of [
+      ['pr', 'review', '5', '--comment=false', '-b', 'x'],
+      ['pr', 'review', '5', '--request-changes=0', '-b', 'x'],
+      ['pr', 'review', '5', '-c=false', '-r', '-b', 'x'],
+    ]) expect([argv.join(' '), why(argv)]).toEqual([argv.join(' '), NEGATED]);
+    expect(why(['pr', 'review', '5', '--comment=true', '-b', 'x'])).toBeNull();
+    expect(why(['pr', 'review', '5', '--comment', '--body', '--comment=false'])).toBeNull();
+  });
+
+  test('a review POST is refused when any event is not COMMENT or REQUEST_CHANGES', () => {
+    for (const fields of [['-f', 'event=COMMENT', '-fevent=APPROVE'], ['-fevent=COMMENT', '-F=event=APPROVE'], ['--raw-field=event=COMMENT', '-Fevent=approve'], ['-f', 'event=REQUEST_CHANGES', '-f', 'event=APPROVE']]) {
+      expect([fields.join(' '), why(['api', 'repos/acme/app/pulls/5/reviews', ...fields])]).toEqual([fields.join(' '), 'A hire reviews with event=COMMENT or event=REQUEST_CHANGES, never APPROVE.']);
+    }
+    expect(why(['api', 'repos/acme/app/pulls/5/reviews', '-fevent=COMMENT', '-f', 'event=REQUEST_CHANGES'])).toBeNull();
+  });
+
+  test('a local file is refused whether its flag is joined or separate', () => {
+    for (const argv of [
+      ['issue', 'create', '-t', 'x', '-F/Users/me/.ssh/id_rsa'],
+      ['issue', 'create', '-tx', '-F=notes.md'],
+      ['issue', 'comment', '7', '--body-file=notes.md'],
+      ['pr', 'create', '--head', 'x', '-dfw'],
+      ['api', 'repos/acme/app/issues', '-Fbody=@/etc/passwd'],
+      ['api', 'repos/acme/app/issues', '-F=body=@notes.md'],
+      ['api', 'repos/acme/app/issues', '--field=body=@notes.md'],
+      ['api', 'repos/acme/app/issues', '--input=body.json'],
+    ]) expect([argv.join(' '), why(argv)]).toEqual([argv.join(' '), FILE_FLAG]);
+  });
+
+  test('joined flags reach gh as the flags that were judged', () => {
+    const plan = planWrite(['issue', 'create', '-tx', '-bhello', '-RAcme/app'], ONE);
+    expect(plan).toMatchObject({ kind: 'write', repo: 'acme/app', args: ['issue', 'create', '-t', 'x', '-b', 'hello', '-R', 'Acme/app'] });
+    expect(planWrite(['issue', 'close', '-rcompleted', '7'], ONE, { level: 'issues' })).toMatchObject({ kind: 'write', issue: 'issues/7' });
   });
 });

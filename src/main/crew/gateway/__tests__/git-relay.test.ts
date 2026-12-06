@@ -336,6 +336,19 @@ describe('push checks', () => {
     expect((await push(deps, branchOwners(db), ctx(['origin', 'crew/ann/7-fix'], undefined, undefined, { branchPrefix: 'crew/ann/' }))).code).toBe(0);
   });
 
+  test('a branch the hire already owns is pushed outside the prefix, so an open PR from before it can still be updated', async () => {
+    const { db } = crewDb();
+    const owners = branchOwners(db);
+    owners.record(HIRE, 'acme/app', 'feat/x');
+    owners.record('hire-2', 'acme/app', 'feat/y');
+    const { deps, calls } = fakeGit({ existing: 'abc' });
+    expect((await push(deps, owners, ctx(['origin', 'feat/x'], undefined, undefined, { branchPrefix: 'crew/ann/' }))).code).toBe(0);
+    expect(pushed(calls)).toBe(true);
+    const other = fakeGit({ existing: 'abc' });
+    expect((await push(other.deps, owners, ctx(['origin', 'feat/y'], undefined, undefined, { branchPrefix: 'crew/ann/' }))).refusedWhy).toBe('Push a branch named crew/ann/<issue>-<slug>.');
+    expect(pushed(other.calls)).toBe(false);
+  });
+
   test.each([
     [':100644 100644 aaa bbb M\0.github/workflows/ci.yml\0', '.github/workflows/ci.yml'],
     [':000000 100644 000 bbb A\0.github/CODEOWNERS\0', '.github/CODEOWNERS'],

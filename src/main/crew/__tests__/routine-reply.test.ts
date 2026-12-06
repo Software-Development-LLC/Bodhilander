@@ -54,6 +54,38 @@ describe('deliverReply', () => {
     expect((sent[1] as [string, { recipient?: string }])[1].recipient).toBe('owner@bodhi.test');
   });
 
+  test("an answer's reply whose asking job is stale, dropped or gone goes to the owner's UPN, audited", () => {
+    for (const asking of [uuid(2), uuid(9)]) {
+      const t = setup({ name: 'Owner', upn: 'owner@bodhi.test' });
+      t.db.prepare(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, ask_id) VALUES (?, ?, 1, 'owner', ?, 'answer', ?)`).run(uuid(3), HIRE, PERSON, uuid(50));
+      const sent: [string, { recipient?: string; inboundId?: string }][] = [];
+      const hub = { ...t.hub, sendMessage: (id: string, send: { recipient?: string; inboundId?: string }) => (sent.push([id, send]), id === uuid(3)) };
+      expect(deliverReply(t.db, hub, asking, uuid(3), 'the reply', true)).toBe(true);
+      expect(sent.map(([id, s]) => [id, s.inboundId, s.recipient])).toEqual([[asking, asking, undefined], [uuid(3), undefined, 'owner@bodhi.test']]);
+      expect(t.replies).toEqual([]);
+      expect(t.audits()).toEqual([expect.objectContaining({ event: 'reply-to-owner', hire_id: HIRE })]);
+    }
+  });
+
+  test("a card turn's reply whose raising job was dropped goes to the owner, never silently nowhere", () => {
+    const t = setup({ name: 'Owner', upn: 'owner@bodhi.test' });
+    t.db.prepare(`UPDATE crew_job SET state = 'dropped' WHERE id = ?`).run(uuid(2));
+    t.db.prepare(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, 'card', 2, 'owner', ?, 'deployed')`).run(uuid(4), HIRE, PERSON);
+    const sent: [string, { recipient?: string }][] = [];
+    const hub = { ...t.hub, sendMessage: (id: string, send: { recipient?: string }) => (sent.push([id, send]), true) };
+    expect(deliverReply(t.db, hub, uuid(2), uuid(4), 'it may be queued')).toBe(true);
+    expect(t.replies).toEqual([]);
+    expect(sent.map(([id, s]) => [id, s.recipient])).toEqual([[uuid(4), 'owner@bodhi.test']]);
+    expect(t.audits()).toEqual([expect.objectContaining({ event: 'reply-to-owner' })]);
+  });
+
+  test("an answer's reply that reaches no one is audited, never dropped silently", () => {
+    const t = setup(null);
+    const hub = { ...t.hub, sendMessage: () => false };
+    expect(deliverReply(t.db, hub, uuid(2), uuid(3), 'the reply', true)).toBe(false);
+    expect(t.audits()).toEqual([expect.objectContaining({ event: 'reply-dropped', hire_id: HIRE })]);
+  });
+
   test("with the owner's UPN unknown or empty, a routine's text is not sent and the drop is audited", () => {
     for (const owner of [null, { name: 'Owner', upn: '' }]) {
       const t = setup(owner);

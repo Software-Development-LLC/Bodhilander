@@ -209,7 +209,7 @@ export class ApproveBroker {
       return null;
     }
     const job = db.prepare(`SELECT state, kind FROM crew_job WHERE id = ?`).get(card.job_id) as { state: string; kind: string } | undefined;
-    if (job?.state === 'dropped' && card.kind !== 'build') {
+    if (job?.state === 'dropped' && card.kind !== 'build' && card.kind !== 'deploy') {
       db.prepare(`UPDATE crew_card SET state = 'closed', decision = ? WHERE raise_id = ?`).run(frame.decision, card.raise_id);
       writeAudit(db, frame.hireId, 'card-decision-fenced', { raiseId: frame.raiseId, jobId: card.job_id });
       return null;
@@ -268,7 +268,7 @@ export class ApproveBroker {
           db.prepare(`INSERT OR IGNORE INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, sender, text) VALUES (?, ?, 'build', ?, 'owner', ?, ?, ?)`).run(
             card.raise_id, card.hire_id, frame.epoch, build.requested_by, frame.decidedBy, buildInput(build.repo, build.issue, build.why),
           );
-          db.prepare(`UPDATE crew_build SET job_id = ? WHERE id = ?`).run(card.raise_id, card.raise_id);
+          db.prepare(`UPDATE crew_build SET job_id = ?, approved_at = ? WHERE id = ?`).run(card.raise_id, Date.now(), card.raise_id);
           return 'job';
         }
         db.prepare(`UPDATE crew_build SET state = 'stopped', ended_at = ? WHERE id = ?`).run(Date.now(), card.raise_id);

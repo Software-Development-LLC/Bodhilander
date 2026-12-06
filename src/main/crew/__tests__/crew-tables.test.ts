@@ -213,7 +213,7 @@ describe('crew tables', () => {
       raw.query(`INSERT INTO crew_card (raise_id, job_id, hire_id, thread_key, scope, requested_by, kind, tool, state) VALUES (?, ?, 'h', 't', 'owner', 'p', 'permission', 'Bash', ?)`).run(raise, job, state);
     }
     initializeCrewTables(db);
-    expect(raw.query(`SELECT state, report_owed FROM crew_build WHERE id = 'j1'`).get()).toEqual({ state: 'failed', report_owed: 1 });
+    expect(raw.query(`SELECT state, report_owed FROM crew_build WHERE id = 'j1'`).get()).toEqual({ state: 'failed', report_owed: 2 });
     expect(raw.query(`SELECT id, state FROM crew_job ORDER BY id`).all()).toEqual([{ id: 'j1', state: 'dead' }, { id: 'j2', state: 'parked' }]);
     expect(raw.query(`SELECT raise_id, state FROM crew_card ORDER BY raise_id`).all()).toEqual([
       { raise_id: 'r1', state: 'closed' },

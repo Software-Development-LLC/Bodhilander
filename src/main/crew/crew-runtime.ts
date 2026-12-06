@@ -23,8 +23,8 @@ import { RunSlots } from './run/slots';
 import { RoutineScheduler, SCHEDULE_TICK_MS, type SchedulerHub } from './schedule/scheduler';
 import type { EditInput } from './sync';
 import { mergeRunObservation, usageRecordFor } from './usage-report';
-import { askAnswered } from './asks';
-import { buildEnded, buildLive, buildStarted, expireParkedBuilds, expireStaleBuilds, reportCutOffBuilds } from './run/build';
+import { answerThreadKey, askAnswered } from './asks';
+import { buildEnded, buildLive, buildStarted, expireHeldBuilds, expireParkedBuilds, expireStaleBuilds, reportCutOffBuilds } from './run/build';
 
 export const REMINDER_CHECK_MS = 60 * 60_000;
 /** Just over the Hub's 3 s floor per conversation, so network jitter never makes it drop one. */
@@ -150,7 +150,8 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
     prepare: deps.prepare,
     threadKeyOf: (job) => {
       if (job.kind === 'card') return broker.threadOf(job.id);
-      return job.askId ? (askAnswered(deps.db, job.id)?.threadKey ?? null) : null;
+      const asked = job.askId ? askAnswered(deps.db, job.id) : null;
+      return asked ? answerThreadKey(asked) : null;
     },
     spawn: deps.spawn ?? spawnRun,
     reply: (jobId, text) => {
@@ -244,6 +245,7 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
     guard('reporting builds a restart cut off', () => reportCutOffBuilds(deps.db, deps.hub));
     guard('expiring undecided builds', () => expireStaleBuilds(deps.db, deps.hub, now()));
     guard('timing out parked builds', () => expireParkedBuilds(deps.db, deps.hub, now(), BUILD_DEADLINE_MS));
+    guard('stopping approved builds that never started', () => expireHeldBuilds(deps.db, deps.hub, now()));
     guard('sweeping build folders', () => deps.buildDirs?.sweep((id) => buildLive(deps.db, id)));
   };
 

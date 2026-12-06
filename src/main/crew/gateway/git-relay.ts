@@ -183,11 +183,11 @@ export function underPrefix(prefix: string, dst: string): boolean {
 async function pushBundle(deps: GitDeps, owners: BranchOwners, ctx: PushContext, bundle: string): Promise<PushOutcome> {
   const plan = planPush(ctx.args);
   if (plan.kind === 'refused') return fail(plan.why);
-  if (ctx.branchPrefix && !underPrefix(ctx.branchPrefix, plan.dst)) return fail(`Push a branch named ${ctx.branchPrefix}<issue>-<slug>.`);
   const clone = await cloneRepo(deps, ctx.hireId, ctx.cwd, ctx.clonesRoot);
   if (!clone) return fail('Push from inside a clone made with gh repo clone.');
   const { repo } = clone;
   if (!inScope(ctx.scope, repo)) return fail(`${repo} is not one of this hire's repos.`, repo);
+  if (ctx.branchPrefix && !underPrefix(ctx.branchPrefix, plan.dst) && !owners.owns(ctx.hireId, repo, plan.dst)) return fail(`Push a branch named ${ctx.branchPrefix}<issue>-<slug>.`, repo, plan.dst);
   const read = await ctx.token(repo);
   if (!read) return fail(`No GitHub read access for ${repo} right now.`, repo, plan.dst);
   const mirror = deps.mirror(ctx.hireId, repo);

@@ -408,6 +408,16 @@ describe('decisions on grant, needs_you and build cards', () => {
       expect(job(t, uuid(211))?.text).toBe(`The owner approved the deploy of ${label}, but the Hub did not dispatch it: GitHub answered 422: Workflow does not have a workflow_dispatch trigger. Nothing is running; tell the owner why.`);
     });
 
+    test('a deploy card whose raising job was dropped still tells the hire its outcome, on its thread', () => {
+      const t = setup();
+      card(t, uuid(25), 'deploy', label);
+      t.raw.query(`UPDATE crew_job SET state = 'dropped' WHERE id = ?`).run(RUN.jobId);
+      expect(t.broker.decide({ ...t.decision(uuid(25), 'approved', uuid(215)), text: 'GitHub answered 502.' })).toBe('job');
+      expect(job(t, uuid(215))?.text).toBe(deployDecisionText(label, { decision: 'approved', text: 'GitHub answered 502.' }));
+      expect(t.broker.threadOf(uuid(215))).toBe(RUN.threadKey);
+      expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_audit WHERE event = 'card-decision-fenced'`).get()).toEqual({ n: 0 });
+    });
+
     test('a denial with no text is the owner declining', () => {
       const t = setup();
       card(t, uuid(22), 'deploy', label);

@@ -15,6 +15,8 @@ import type { CrewJob, Prepared, RunChild } from '../run/loop';
 import { initializeCrewTables } from '../crew-tables-sql';
 import { RunSlots } from '../run/slots';
 import { SCHEDULE_TICK_MS } from '../schedule/scheduler';
+import { BUILD_TOKEN_WINDOW_MS } from '../protocol';
+import { HELD_TOO_LONG_TEXT } from '../run/build';
 import { markTainted } from '../taint';
 import { HIRE, MACHINE, PERSON, crewDb, uuid } from './crew-db';
 
@@ -458,13 +460,26 @@ describe('crew runtime', () => {
     await flush();
     t.children[0].finish();
     t.raw.query(`INSERT INTO crew_ask (id, hire_id, job_id, thread_key, scope, requested_by) VALUES (?, ?, ?, 'thread-1', 'owner', ?)`).run(uuid(50), HIRE, uuid(1), PERSON);
-    t.raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, ask_id) VALUES (?, ?, 1, 'owner', ?, 'the answer', ?)`).run(uuid(3), HIRE, PERSON, uuid(50));
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, ask_id) VALUES (?, ?, 1, 'circle', 'bo@bodhi.test', 'the answer', ?)`).run(uuid(3), HIRE, uuid(50));
     t.hub.emit('job', { id: uuid(3) });
     await flush();
     t.children[1].finish();
     expect(t.hub.replies).toEqual([[uuid(1), 'ok']]);
     expect(t.hub.sends).toEqual([[uuid(1), { id: expect.any(String), text: 'ok', tainted: expect.any(Boolean), inboundId: uuid(1) }]]);
     expect((t.hub.sends[0][1] as { id: string }).id).not.toBe(uuid(1));
+  });
+
+  test("the reply to an answer goes to the owner's conversation, never to the person who answered", async () => {
+    const t = setup();
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, state) VALUES (?, ?, 1, 'owner', ?, 'hi', 'done')`).run(uuid(1), HIRE, PERSON);
+    t.raw.query(`INSERT INTO crew_ask (id, hire_id, job_id, thread_key, scope, requested_by) VALUES (?, ?, ?, 'chat:owner', 'owner', ?)`).run(uuid(50), HIRE, uuid(1), PERSON);
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, ask_id) VALUES (?, ?, 1, 'circle', 'bo@bodhi.test', 'the answer', ?)`).run(uuid(3), HIRE, uuid(50));
+    t.hub.emit('job', { id: uuid(3) });
+    await flush();
+    t.children[0].finish();
+    expect(t.hub.replies).toEqual([]);
+    expect(t.hub.sends).toEqual([[uuid(1), expect.objectContaining({ text: 'ok', inboundId: uuid(1) })]]);
+    expect(JSON.stringify(t.hub.sends)).not.toContain('bo@bodhi.test');
   });
 
   test("a routine run's answer is sent to the owner's UPN, headed by the routine, and never as a reply", async () => {
@@ -514,6 +529,28 @@ describe('crew runtime', () => {
     expect(t.hub.replies).toEqual([]);
     expect(t.hub.sends).toEqual([[uuid(2), expect.objectContaining({ inboundId: uuid(3), tainted: false })]]);
     expect(t.dirs.removed).toEqual([`${HIRE}/${uuid(2)}`]);
+  });
+
+  test('an approved build held at prepare stays queued, then is stopped and reported once the token window passes', async () => {
+    const t = setup({ prepare: async () => ({ hold: 'signed-out' }) });
+    const approvedAt = Date.parse('2026-11-27T12:00:00Z');
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, 'build', 1, 'owner', ?, 'Build')`).run(uuid(2), HIRE, PERSON);
+    t.raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, job_id, parent_inbound, requested_by, approved_at) VALUES (?, ?, 'software-development-llc/app', 5, ?, ?, ?, ?)`).run(uuid(2), HIRE, uuid(2), uuid(3), PERSON, approvedAt);
+    const open = () => (t.raw.query(`SELECT COUNT(*) AS n FROM crew_build WHERE state IN ('queued', 'running') AND job_id IS NOT NULL`).get() as { n: number }).n;
+    const states = () => [t.raw.query(`SELECT state FROM crew_build`).get(), t.raw.query(`SELECT state FROM crew_job WHERE id = ?`).get(uuid(2))];
+    t.hub.emit('job', {});
+    await flush();
+    expect(t.children).toEqual([]);
+    expect(states()).toEqual([{ state: 'queued' }, { state: 'queued' }]);
+    t.advance(BUILD_TOKEN_WINDOW_MS - 1);
+    t.timers.find((x) => x.ms === REMINDER_CHECK_MS)?.fn();
+    expect(open()).toBe(1);
+    t.advance(1);
+    t.timers.find((x) => x.ms === REMINDER_CHECK_MS)?.fn();
+    expect(states()).toEqual([{ state: 'stopped' }, { state: 'dead' }]);
+    expect(open()).toBe(0);
+    expect(t.hub.audits.filter(([e]) => e === 'build.end')).toEqual([['build.end', expect.objectContaining({ build: uuid(2), state: 'stopped' }), HIRE]]);
+    expect(t.hub.sends).toEqual([[uuid(2), expect.objectContaining({ inboundId: uuid(3), text: expect.stringContaining(HELD_TOO_LONG_TEXT) })]]);
   });
 
   test('the hourly sweep removes only the folders of builds no longer live', async () => {

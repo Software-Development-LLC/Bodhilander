@@ -6,7 +6,7 @@ import type Database from 'better-sqlite3';
 import log from 'electron-log';
 import { CREW_ORG } from '../gateway/argv';
 import { derivedUuid } from '../hub-client';
-import { MAX_TEXT, type SendFrame } from '../protocol';
+import { BUILD_TOKEN_WINDOW_MS, MAX_TEXT, type SendFrame } from '../protocol';
 import type { Unstamped } from '../protocol-parse';
 import { isTainted } from '../taint';
 import type { BuildEnd, CrewJob } from './loop';
@@ -77,6 +77,7 @@ export function buildReport(repo: string, issue: number, state: BuildEnd, prs: s
 export const BUILD_CARD_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 export const EXPIRED_TEXT = 'No one decided on the build card within a day, so it was dropped. Ask again if it is still wanted.';
 export const RESTARTED_TEXT = 'This machine restarted while it ran, so it was cut off.';
+export const RESTARTED_ON_CARD_TEXT = 'The app restarted while the build waited on a card, so it was cut off.';
 
 type Recipient = Pick<SendFrame, 'inboundId' | 'recipient'>;
 
@@ -149,14 +150,39 @@ export function expireParkedBuilds(db: Database.Database, hub: BuildHub, now: nu
   return expired;
 }
 
+export const HELD_TOO_LONG_TEXT =
+  'The build was approved, but this machine could not start it within a day (signed out, at a usage limit, or not set up), so the approval lapsed and it was stopped. Ask again if it is still wanted.';
+
+/** An approved build no run picked up within the token window would get no write token, so it is stopped and reported here. */
+export function expireHeldBuilds(db: Database.Database, hub: BuildHub, now: number): number {
+  const stale = db
+    .prepare(
+      `SELECT b.id, b.hire_id, b.repo, b.issue, b.parent_inbound, b.state FROM crew_build b JOIN crew_job j ON j.id = b.job_id
+       WHERE b.state = 'queued' AND j.state = 'queued' AND COALESCE(b.approved_at, CAST(strftime('%s', j.created_at) AS INTEGER) * 1000) <= ?`,
+    )
+    .all(now - BUILD_TOKEN_WINDOW_MS) as BuildRow[];
+  let expired = 0;
+  for (const build of stale) {
+    const ended = db.transaction(() => {
+      if (db.prepare(`UPDATE crew_build SET state = 'stopped', ended_at = ? WHERE id = ? AND state = 'queued'`).run(now, build.id).changes === 0) return false;
+      db.prepare(`UPDATE crew_job SET state = 'dead', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND state = 'queued'`).run(build.id);
+      return true;
+    })();
+    if (!ended) continue;
+    expired += 1;
+    reportEnd(db, hub, build, 'stopped', [], HELD_TOO_LONG_TEXT, build.id);
+  }
+  return expired;
+}
+
 /** A build a restart cut off was marked failed before the Hub was reachable; its audit and report go once the owner is known. */
 export function reportCutOffBuilds(db: Database.Database, hub: BuildHub): number {
-  const owed = db.prepare(`SELECT id, hire_id, repo, issue, parent_inbound, state FROM crew_build WHERE report_owed = 1`).all() as BuildRow[];
+  const owed = db.prepare(`SELECT id, hire_id, repo, issue, parent_inbound, state, report_owed FROM crew_build WHERE report_owed > 0`).all() as (BuildRow & { report_owed: number })[];
   let sent = 0;
   for (const build of owed) {
     if (!recipientOf(hub, build)) continue;
     db.prepare(`UPDATE crew_build SET report_owed = 0 WHERE id = ?`).run(build.id);
-    reportEnd(db, hub, build, 'failed', [], RESTARTED_TEXT, build.id);
+    reportEnd(db, hub, build, 'failed', [], build.report_owed === 2 ? RESTARTED_ON_CARD_TEXT : RESTARTED_TEXT, build.id);
     sent += 1;
   }
   return sent;

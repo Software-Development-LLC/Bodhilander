@@ -34,7 +34,7 @@ function rootedFs(base: string): SocketFs {
   };
 }
 
-function setup() {
+function setup(products: string[] = []) {
   const { db } = crewDb();
   const base = fs.mkdtempSync('/tmp/crs-');
   made.push(base);
@@ -46,12 +46,13 @@ function setup() {
   gateway.listen = async (p, run) => void (listened.push(p), runs.push(run));
   const broker = new ApproveBroker({ db, raiseCard: () => true, park: () => {} });
   const manager = new RunServiceManager({
-    host, broker: () => broker, tools: () => ({ tools: () => [], call: async () => textResult('') }), gateway, repos: () => ['acme/app'],
-    github: () => ({ access: 'write' as const, products: [], roleWrites: { deploys: true }, branchPrefix: 'crew/ann/' }),
+    host, broker: () => broker, tools: () => ({ tools: () => [], call: async () => textResult('') }), gateway, repos: () => ['acme/app', 'acme/api'],
+    github: () => ({ access: 'write' as const, products, roleWrites: { deploys: true }, branchPrefix: 'crew/ann/' }),
     buildClones: (hireId: string, buildId: string) => `/ud/crew/${hireId}/builds/${buildId}/repos`,
+    buildRepo: (buildId: string) => (buildId === uuid(2) ? 'acme/api' : null),
     uid: process.getuid!(), execPath: '/app/electron', relayScript: '/app/crew-mcp.js', shimDir: '/app/gh-shim', fsx: rootedFs(base),
   });
-  return { host, manager, listened, runs, base };
+  return { host, manager, listened, runs, base, gateway };
 }
 
 describe('run services', () => {
@@ -63,6 +64,22 @@ describe('run services', () => {
     expect(t.runs[0].buildId).toBeUndefined();
     expect(t.runs[0].clonesRoot).toBeUndefined();
     expect(t.runs[1]).toMatchObject({ buildId: uuid(2), clonesRoot: `/ud/crew/${HIRE}/builds/${uuid(2)}/repos`, branchPrefix: 'crew/ann/' });
+    t.manager.endAll();
+  });
+
+  posixOnly("a build's gateway reaches its own repo only, even for a products hire, and refuses a write to another", async () => {
+    const t = setup(['care']);
+    await t.manager.start(job, 'chat:owner', 'run-1');
+    await t.manager.start({ ...job, id: uuid(2), kind: 'build' }, `build:${uuid(2)}`, 'run-2');
+    await t.manager.start({ ...job, id: uuid(3), kind: 'build' }, `build:${uuid(3)}`, 'run-3');
+    expect(t.runs[0]).toMatchObject({ repos: ['acme/app', 'acme/api'], products: ['care'] });
+    expect(t.runs[1].repos).toEqual(['acme/api']);
+    expect(t.runs[1].products).toBeUndefined();
+    expect(t.runs[2].repos).toEqual([]);
+    for (const repo of ['acme/app', 'software-development-llc/other']) {
+      const r = await t.gateway.handle(t.runs[1], { token: t.runs[1].token, args: ['issue', 'comment', '7', '-R', repo, '--body', 'x'] });
+      expect([repo, r.code, r.stderr]).toEqual([repo, 1, `${repo} is not one of this hire's repos.\n`]);
+    }
     t.manager.endAll();
   });
 
