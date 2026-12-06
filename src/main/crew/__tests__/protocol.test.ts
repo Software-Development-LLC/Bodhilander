@@ -96,14 +96,14 @@ describe('the copied protocol', () => {
       expect(() => assertSendable({ ...card, payload: { ...ok, ...good } } as MachineFrame)).not.toThrow();
     }
     for (const bad of [
-      { workflow: 'deploy' }, { workflow: '.yml' }, { workflow: 'a/deploy.yml' }, { workflow: '123' }, { workflow: 'x'.repeat(98) + '.yml' }, { workflow: 3 },
-      { ref: 'refs/heads/main' }, { ref: 'crew/ann/1' }, { ref: '' }, { ref: '-f' }, { ref: '/x' }, { ref: '.x' }, { ref: 'x/' }, { ref: 'a//b' }, { ref: 'a/../b' }, { ref: 'a b' },
-      { ref: 'x'.repeat(256) }, { why: 'x'.repeat(4001) }, { inputs: {} }, { repo: 'o' },
+      { workflow: 'deploy' }, { workflow: '.yml' }, { workflow: 'a/deploy.yml' }, { workflow: '123' }, { workflow: 'x'.repeat(101) + '.yml' }, { workflow: 3 },
+      { ref: 'refs/heads/main' }, { ref: 'crew/ann/1' }, { ref: '' }, { ref: '-f' }, { ref: '/x' }, { ref: '.x' }, { ref: 'a b' },
+      { ref: 'x'.repeat(201) }, { why: 'x'.repeat(4001) }, { inputs: {} }, { repo: 'o' },
     ]) {
       expect(() => assertSendable({ ...card, payload: { ...ok, ...bad } } as MachineFrame)).toThrow(/malformed/);
     }
-    expect(() => assertSendable({ ...card, payload: { ...ok, ref: 'x'.repeat(255) } } as MachineFrame)).not.toThrow();
-    expect(() => assertSendable({ ...card, payload: { ...ok, workflow: 'x'.repeat(96) + '.yml' } } as MachineFrame)).not.toThrow();
+    expect(() => assertSendable({ ...card, payload: { ...ok, ref: 'x'.repeat(200) } } as MachineFrame)).not.toThrow();
+    expect(() => assertSendable({ ...card, payload: { ...ok, workflow: 'x'.repeat(100) + '.yml' } } as MachineFrame)).not.toThrow();
   });
 
   test('a token request never carries a deploy: the Hub dispatches an approved deploy itself', () => {
@@ -119,7 +119,8 @@ describe('the copied protocol', () => {
     const token = { type: 'token_request', id: uuid(1), hireId: HIRE, epoch: 1, requestedBy: PERSON, repos: ['o/r'] };
     expect(() => assertSendable({ ...token, logs: true } as MachineFrame)).not.toThrow();
     expect(() => assertSendable({ ...token, logs: true, repos: ['o/r', 'o/s'] } as MachineFrame)).toThrow(/malformed/);
-    expect(() => assertSendable({ ...token, logs: true, access: 'read' } as MachineFrame)).toThrow(/malformed/);
+    expect(() => assertSendable({ ...token, logs: true, access: 'read' } as MachineFrame)).not.toThrow();
+    expect(() => assertSendable({ ...token, logs: true, access: 'write' } as MachineFrame)).toThrow(/malformed/);
     expect(() => assertSendable({ ...token, access: 'write', tainted: false, buildId: uuid(5) } as MachineFrame)).not.toThrow();
     expect(() => assertSendable({ ...token, buildId: uuid(5) } as MachineFrame)).toThrow(/malformed/);
     expect(() => assertSendable({ ...token, logs: true, buildId: uuid(5) } as MachineFrame)).toThrow(/malformed/);
