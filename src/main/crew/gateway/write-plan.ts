@@ -67,6 +67,7 @@ const valueFlagsOf = (command: string): Set<string> => new Set([...REPO_FLAGS, .
 /** A boolean flag given a value other than true, which gh reads as off. */
 const NEGATED_FLAG = /^-[^=]+=/;
 export const NEGATED = 'Give a flag on its own to turn it on; a hire never sets one to false.';
+export const NO_QUERY = 'A gh api write takes its values as -f or -F fields, never in a query string or fragment.';
 
 const refuse = (why: string, command: string): WritePlan => ({ kind: 'refused', why, command });
 
@@ -207,6 +208,7 @@ function apiWrite(raw: string[], scope: RepoScope, role: RoleWrites): WritePlan 
   const { method, fields, endpoint } = req;
   const repo = endpointRepo(endpoint);
   if (!repo) return refuse('gh api writes go under repos/<owner>/<repo>/ only.', command);
+  if (/[?#]/.test(endpoint)) return refuse(NO_QUERY, command);
   if (!inScope(scope, repo)) return refuse(`${repo} is not one of this hire's repos.`, command);
   const tail = endpointTail(endpoint);
   if (WORKFLOW_API.test(tail)) return refuse(NO_WORKFLOWS, command);
