@@ -86,6 +86,27 @@ describe('deliverReply', () => {
     expect(t.audits()).toEqual([expect.objectContaining({ event: 'reply-dropped', hire_id: HIRE })]);
   });
 
+  test("a routine's answer whose routine job went stale goes to the owner under the answering job, audited", () => {
+    const t = setup({ name: 'Owner', upn: 'owner@bodhi.test' });
+    const sent: [string, { recipient?: string; text: string }][] = [];
+    const hub = { ...t.hub, sendMessage: (id: string, send: { recipient?: string; text: string }) => (sent.push([id, send]), id === uuid(3)) };
+    expect(deliverReply(t.db, hub, uuid(1), uuid(3), 'the reply', true)).toBe(true);
+    expect(sent.map(([id, s]) => [id, s.recipient, s.text])).toEqual([
+      [uuid(1), 'owner@bodhi.test', 'Routine: Triage.\n\nthe reply'],
+      [uuid(3), 'owner@bodhi.test', 'Routine: Triage.\n\nthe reply'],
+    ]);
+    expect(t.audits()).toEqual([expect.objectContaining({ event: 'reply-to-owner', hire_id: HIRE })]);
+  });
+
+  test('a reply its conversation refuses goes to the owner, and one nobody takes is audited as dropped', () => {
+    const t = setup({ name: 'Owner', upn: 'owner@bodhi.test' });
+    const hub = { ...t.hub, sendReply: (id: string) => (t.replies.push(id), false) };
+    expect(deliverReply(t.db, hub, uuid(2), uuid(2), 'ok')).toBe(true);
+    expect([t.replies, t.sends]).toEqual([[uuid(2)], [uuid(2)]]);
+    expect(deliverReply(t.db, { ...hub, sendMessage: () => false }, uuid(1), uuid(1), 'ok')).toBe(false);
+    expect(t.audits().map((a) => a.event)).toEqual(['reply-to-owner', 'reply-dropped']);
+  });
+
   test("with the owner's UPN unknown or empty, a routine's text is not sent and the drop is audited", () => {
     for (const owner of [null, { name: 'Owner', upn: '' }]) {
       const t = setup(owner);

@@ -64,7 +64,9 @@ export function deliverReply(db: Database.Database, hub: ReplyHub, replyId: stri
   if (job?.state === 'dropped' && replyId !== runJobId) {
     return replyToOwner(db, hub, { replyId, runJobId, hireId: job.hire_id }, text, runTainted(db, job.hire_id, runJobId));
   }
-  if (job?.kind !== 'routine') return hub.sendReply(replyId, text);
+  if (!job) return hub.sendReply(replyId, text);
+  const ids = { replyId, runJobId, hireId: job.hire_id };
+  if (job.kind !== 'routine') return hub.sendReply(replyId, text) || replyToOwner(db, hub, ids, text, runTainted(db, job.hire_id, runJobId));
   const upn = hub.owner()?.upn;
   if (!upn) {
     log.warn(`[Crew] routine job ${replyId} finished, but the owner's UPN is not known yet; its text is not sent`);
@@ -77,5 +79,5 @@ export function deliverReply(db: Database.Database, hub: ReplyHub, replyId: stri
     tainted: runTainted(db, job.hire_id, runJobId),
     recipient: upn,
   };
-  return hub.sendMessage(replyId, send);
+  return hub.sendMessage(replyId, send) || replyToOwner(db, hub, ids, send.text, send.tainted);
 }

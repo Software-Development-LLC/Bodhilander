@@ -531,7 +531,7 @@ export class RunLoop {
 
   private sendReply(jobId: string, text: string): void {
     try {
-      this.deps.reply(jobId, text);
+      if (!this.deps.reply(jobId, text)) log.warn(`[Crew] the reply for job ${jobId} was not sent`);
     } catch (err) {
       log.warn('[Crew] could not send a reply', err);
       try {

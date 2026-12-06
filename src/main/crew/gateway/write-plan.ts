@@ -2,7 +2,7 @@
  * The GitHub writes a write or issues role may make, as an allowlist. Merging, approving,
  * deleting and settings stay a person's: no installation permission can split them off.
  */
-import { argumentRepo, defaultRepo, endpointRepo, flagName, flagValues, hasFlag, inScope, normalizeArgv, positionals, REPO_FLAGS, type RepoScope } from './argv';
+import { argumentRepo, defaultRepo, endpointRepo, flagName, flagValues, hasFlag, inScope, normalizeArgv, positionals, readArgv, REPO_FLAGS, type RepoScope } from './argv';
 
 export type WritePlan =
   | { kind: 'write'; args: string[]; repo: string; command: string; pr?: number; issue?: string }
@@ -65,7 +65,6 @@ const WRITE_VALUES: Record<string, readonly string[]> = {
 const valueFlagsOf = (command: string): Set<string> => new Set([...REPO_FLAGS, ...(WRITE_VALUES[command] ?? [])]);
 
 /** A boolean flag given a value other than true, which gh reads as off. */
-const NEGATED_FLAG = /^-[^=]+=/;
 export const NEGATED = 'Give a flag on its own to turn it on; a hire never sets one to false.';
 export const NO_QUERY = 'A gh api write takes its values as -f or -F fields, never in a query string or fragment.';
 
@@ -121,11 +120,11 @@ function reviewRefusal(rest: string[]): string | null {
 }
 
 /** Why a gh subcommand is refused before its repo is resolved, or null. */
-function cliRefusal(group: string, sub: string, rest: string[], role: RoleWrites, valueFlags: Set<string>): string | null {
+function cliRefusal(group: string, sub: string, rest: string[], role: RoleWrites, valueFlags: Set<string>, negated: boolean): string | null {
   if (hardShape(group, sub, rest)) return HARD_LINE;
   if (!WRITES[group]?.includes(sub)) return `gh ${group} ${sub} is not one of the GitHub writes a hire makes.`;
   if (role.level === 'issues' && group !== 'issue') return ISSUES_ONLY;
-  if (rest.some((a, i) => NEGATED_FLAG.test(a) && !valueFlags.has(rest[i - 1]))) return NEGATED;
+  if (negated) return NEGATED;
   if (outsideText(rest, valueFlags).some((a) => /:\/\/|github\.com/i.test(a))) return 'Name the issue or PR by number, not by URL.';
   if (hasFlag(rest, LOCAL_FLAGS)) return FILE_FLAG;
   return group === 'pr' && sub === 'review' ? reviewRefusal(rest) : null;
@@ -142,8 +141,8 @@ function cliWrite(group: string, sub: string, raw: string[], scope: RepoScope, r
   const command = `${group} ${sub}`;
   if (WORKFLOW_RUNS.has(command)) return refuse(NO_WORKFLOWS, command);
   const valueFlags = valueFlagsOf(command);
-  const rest = normalizeArgv(raw, valueFlags);
-  const why = cliRefusal(group, sub, rest, role, valueFlags);
+  const { argv: rest, negated } = readArgv(raw, valueFlags);
+  const why = cliRefusal(group, sub, rest, role, valueFlags, negated);
   if (why !== null) return refuse(why, command);
   const target = repoOf(group, rest, scope, command);
   if ('kind' in target) return target;

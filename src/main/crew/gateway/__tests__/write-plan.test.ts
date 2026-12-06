@@ -279,6 +279,8 @@ describe('flags read the way gh reads them', () => {
       ['pr', 'review', '5', '--comment=false', '-b', 'x'],
       ['pr', 'review', '5', '--request-changes=0', '-b', 'x'],
       ['pr', 'review', '5', '-c=false', '-r', '-b', 'x'],
+      ['pr', 'review', '5', '-b', '--body', '--comment=false'],
+      ['pr', 'review', '5', '-r', '-b', '-c', '-c=f'],
     ]) expect([argv.join(' '), why(argv)]).toEqual([argv.join(' '), NEGATED]);
     expect(why(['pr', 'review', '5', '--comment=true', '-b', 'x'])).toBeNull();
     expect(why(['pr', 'review', '5', '--comment', '--body', '--comment=false'])).toBeNull();
