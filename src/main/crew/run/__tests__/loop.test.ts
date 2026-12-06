@@ -46,11 +46,13 @@ class FakeChild implements RunChild {
 function setup(opts: {
   maxRuns?: number; leased?: boolean; prepare?: (job: CrewJob) => Promise<Prepared>; replyThrows?: string; finishedThrows?: boolean;
   waitingOnCard?: (jobId: string) => boolean; onSettled?: (jobId: string, outcome: string) => void;
-  onHeld?: (hireId: string, hold: string) => void; writeThrows?: boolean;
+  onHeld?: (hireId: string, hold: string) => void; writeThrows?: boolean; buildDeadlineMs?: number; buildKillGraceMs?: number;
 } = {}) {
   const { raw, db } = crewDb();
   const children: FakeChild[] = [];
   const replies: [string, string][] = [];
+  const builds: [string, string, string][] = [];
+  const timers: { ms: number; fn: () => void; cleared: boolean }[] = [];
   const signedOut: [string, string][] = [];
   const finished: unknown[] = [];
   const observed: unknown[] = [];
@@ -86,6 +88,16 @@ function setup(opts: {
     waitingOnCard: opts.waitingOnCard,
     onSettled: (jobId, outcome) => opts.onSettled?.(jobId, outcome),
     onHeld: opts.onHeld,
+    onBuildEnded: (job, state, text) => builds.push([job.id, state, text]),
+    buildDeadlineMs: opts.buildDeadlineMs,
+    buildKillGraceMs: opts.buildKillGraceMs,
+    setTimer: (fn, ms) => {
+      const t = { ms, fn, cleared: false };
+      timers.push(t);
+      return () => {
+        t.cleared = true;
+      };
+    },
     now: () => clock,
     newId: () => uuid(500 + ++ids),
   });
@@ -94,7 +106,7 @@ function setup(opts: {
       .run(uuid(n), hireId, kind, PERSON, `text ${n}`, `2026-01-01 00:00:${String(n).padStart(2, '0')}`);
   const state = (n: number) => raw.query(`SELECT state, attempts FROM crew_job WHERE id = ?`).get(uuid(n)) as { state: string; attempts: number };
   const lastRun = () => raw.query(`SELECT outcome, account_id, session_id, reply_text FROM crew_run ORDER BY rowid DESC LIMIT 1`).get() as Record<string, unknown>;
-  return { raw, loop, children, replies, signedOut, finished, observed, limited, job, state, lastRun, advance: (ms: number) => (clock += ms) };
+  return { raw, loop, children, replies, builds, timers, signedOut, finished, observed, limited, job, state, lastRun, advance: (ms: number) => (clock += ms) };
 }
 
 describe('run loop', () => {
@@ -484,5 +496,164 @@ describe('spawnRun', () => {
       process.off('uncaughtException', onUncaught);
     }
     expect(raised).toEqual([]);
+  });
+});
+
+describe('build runs', () => {
+  test('a build parked on a card stays a build: no report, its session kept, and the decision resumes it on its own thread', async () => {
+    const t = setup({ maxRuns: 1 });
+    t.job(1, HIRE, 'build');
+    await t.loop.tick();
+    expect(t.loop.park(uuid(1))).toBe(true);
+    t.children[0].finish('waiting on a card', 'sess-b');
+    expect(t.builds).toEqual([]);
+    expect(t.state(1).state).toBe('parked');
+    expect(t.lastRun().outcome).toBe('parked');
+    expect(t.raw.query(`SELECT session_id FROM crew_thread WHERE thread_key = ?`).get(`build:${uuid(1)}`)).toEqual({ session_id: 'sess-b' });
+    t.job(2, HIRE, 'message');
+    t.raw.run(`UPDATE crew_job SET state = 'queued', text = 'approved' WHERE id = ?`, [uuid(1)]);
+    await t.loop.tick();
+    expect(t.children).toHaveLength(3);
+    expect(t.raw.query(`SELECT thread_key FROM crew_run WHERE job_id = ? ORDER BY rowid DESC LIMIT 1`).get(uuid(1))).toEqual({ thread_key: `build:${uuid(1)}` });
+    (t.children.find((c) => c.input === 'approved') as FakeChild).finish('https://github.com/o/r/pull/9 open');
+    expect(t.builds).toEqual([[uuid(1), 'done', 'https://github.com/o/r/pull/9 open']]);
+  });
+
+  test('a decision that lands before the parked run exits is not undone by the park', async () => {
+    const t = setup();
+    t.job(1, HIRE, 'build');
+    await t.loop.tick();
+    t.loop.park(uuid(1));
+    t.raw.run(`UPDATE crew_job SET state = 'queued', text = 'approved' WHERE id = ?`, [uuid(1)]);
+    t.children[0].exit();
+    expect(t.state(1).state).toBe('queued');
+    await t.loop.tick();
+    expect(t.children).toHaveLength(2);
+  });
+
+  test('a build runs beside a chat of the same hire, on its own thread, and a chat interrupt leaves it going', async () => {
+    const t = setup({ maxRuns: 1 });
+    t.job(1, HIRE, 'build');
+    t.job(2, HIRE, 'message');
+    await t.loop.tick();
+    expect(t.children).toHaveLength(2);
+    expect(t.raw.query(`SELECT thread_key FROM crew_run WHERE job_id = ?`).get(uuid(1))).toEqual({ thread_key: `build:${uuid(1)}` });
+    const build = t.children.find((c) => c.input === 'text 1') as FakeChild;
+    const chat = t.children.find((c) => c.input === 'text 2') as FakeChild;
+    t.loop.interrupt(HIRE);
+    expect(build.signals).toEqual([]);
+    expect(chat.signals).toEqual(['SIGINT']);
+    chat.exit();
+    await t.loop.whenIdle(HIRE);
+    expect(t.state(1).state).toBe('running');
+  });
+
+  test('a finished build reports through onBuildEnded, never as a chat reply, and does not run again', async () => {
+    const t = setup();
+    t.job(1, HIRE, 'build');
+    await t.loop.tick();
+    t.children[0].finish('https://github.com/o/r/pull/9 open');
+    expect(t.builds).toEqual([[uuid(1), 'done', 'https://github.com/o/r/pull/9 open']]);
+    expect(t.replies).toEqual([]);
+    expect(t.state(1).state).toBe('done');
+  });
+
+  test('a build that dies fails once; it is never retried', async () => {
+    const t = setup();
+    t.job(1, HIRE, 'build');
+    await t.loop.tick();
+    t.children[0].exit();
+    expect(t.builds).toEqual([[uuid(1), 'failed', '']]);
+    expect(t.state(1).state).toBe('dead');
+    await t.loop.tick();
+    expect(t.children).toHaveLength(1);
+  });
+
+  test('a build past its deadline is stopped and reported timed out', async () => {
+    const t = setup({ buildDeadlineMs: 8 * 3_600_000 });
+    t.job(1, HIRE, 'build');
+    await t.loop.tick();
+    expect(t.timers.map((x) => x.ms)).toEqual([8 * 3_600_000]);
+    t.timers[0].fn();
+    expect(t.children[0].signals).toEqual(['SIGINT']);
+    t.children[0].exit();
+    expect(t.builds).toEqual([[uuid(1), 'timed_out', '']]);
+    expect(t.timers[1].cleared).toBe(true);
+  });
+
+  test('a resumed build gets only what is left of its deadline since it first started', async () => {
+    const t = setup({ buildDeadlineMs: 8 * 3_600_000 });
+    t.job(1, HIRE, 'build');
+    t.raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, job_id, state, started_at) VALUES (?, ?, 'o/r', 1, 'p', ?, 'running', ?)`).run(uuid(1), HIRE, uuid(1), 1_000 - 3 * 3_600_000);
+    await t.loop.tick();
+    expect(t.timers.map((x) => x.ms)).toEqual([5 * 3_600_000]);
+  });
+
+  test('a build resumed after its deadline has passed is stopped at once', async () => {
+    const t = setup({ buildDeadlineMs: 8 * 3_600_000 });
+    t.job(1, HIRE, 'build');
+    t.raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, job_id, state, started_at) VALUES (?, ?, 'o/r', 1, 'p', ?, 'running', ?)`).run(uuid(1), HIRE, uuid(1), 1_000 - 9 * 3_600_000);
+    await t.loop.tick();
+    expect(t.timers.map((x) => x.ms)).toEqual([0]);
+  });
+
+  test('a build that ignores the deadline SIGINT is killed after the grace period', async () => {
+    const t = setup({ buildDeadlineMs: 8 * 3_600_000, buildKillGraceMs: 10_000 });
+    t.job(1, HIRE, 'build');
+    await t.loop.tick();
+    t.timers[0].fn();
+    expect(t.timers.map((x) => x.ms)).toEqual([8 * 3_600_000, 10_000]);
+    expect(t.children[0].signals).toEqual(['SIGINT']);
+    t.timers[1].fn();
+    expect(t.children[0].signals).toEqual(['SIGINT', 'SIGKILL']);
+    t.children[0].exit();
+    expect(t.builds).toEqual([[uuid(1), 'timed_out', '']]);
+  });
+
+  test('a finished build reports its usage, as a chat run does', async () => {
+    const t = setup();
+    t.job(1, HIRE, 'build');
+    await t.loop.tick();
+    t.children[0].finish('built');
+    expect(t.finished).toEqual([expect.objectContaining({ accountId: 'acct-a', usage: expect.objectContaining({ input_tokens: 10, output_tokens: 5 }) })]);
+    expect((t.finished[0] as FinishedRun).job.kind).toBe('build');
+  });
+
+  test('a build cut off by the usage limit holds its account, reports its usage, and fails without a retry', async () => {
+    const t = setup();
+    t.job(1, HIRE, 'build');
+    await t.loop.tick();
+    t.children[0].out({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1_787_767_200, rateLimitType: 'five_hour' } });
+    t.children[0].out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'limit', usage: { input_tokens: 3, output_tokens: 1 } });
+    t.children[0].exit();
+    expect(t.limited).toEqual([['acct-a', 1_787_767_200_000]]);
+    expect(t.finished).toEqual([expect.objectContaining({ usage: expect.objectContaining({ input_tokens: 3 }) })]);
+    expect(t.builds).toEqual([[uuid(1), 'failed', 'limit']]);
+    expect(t.lastRun().outcome).toBe('rate-limited');
+    expect(t.state(1).state).toBe('dead');
+  });
+
+  test('a build whose account is signed out reports the account and fails', async () => {
+    const t = setup();
+    t.job(1, HIRE, 'build');
+    await t.loop.tick();
+    t.children[0].err('API Error: 401 {"type":"error","error":{"type":"authentication_error"}} Unauthorized');
+    t.children[0].exit();
+    expect(t.signedOut).toEqual([[HIRE, 'acct-a']]);
+    expect(t.builds).toEqual([[uuid(1), 'failed', '']]);
+    expect(t.lastRun().outcome).toBe('signed-out');
+  });
+
+  test('stopping a hire with builds stops its build, which reports stopped; the deadline is cleared', async () => {
+    const t = setup();
+    t.job(1, HIRE, 'build');
+    await t.loop.tick();
+    t.loop.interrupt(HIRE, { builds: true });
+    expect(t.children[0].signals).toEqual(['SIGINT']);
+    t.children[0].exit();
+    await t.loop.whenIdle(HIRE, { builds: true });
+    expect(t.builds).toEqual([[uuid(1), 'stopped', '']]);
+    expect(t.timers[0].cleared).toBe(true);
+    expect(t.state(1).state).toBe('dead');
   });
 });

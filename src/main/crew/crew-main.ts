@@ -18,11 +18,16 @@ import { startCrewRuntime, type CrewRuntime } from './crew-runtime';
 import { hostGit } from './gateway/git-exec';
 import { wslGit } from './gateway/wsl-git';
 import { GithubGateway, runGh, WINDOWS_PUSH_MESSAGE, type GatewayRun } from './gateway/github-gateway';
-import { handbookFor, pinnedSkills, restoreSkills, roleFetchHosts } from './handbook';
+import { branchPrefixFor, buildHandbookFor, handbookFor, pinnedSkills, restoreSkills, roleFetchHosts } from './handbook';
+import { readCheckLog } from './gateway/check-log';
+import { markTainted } from './taint';
+import { inScope } from './gateway/argv';
+import type { CheckLogAnswer, CheckLogAsk, WorkJob } from './tools/work-tools';
 import { Holds, hireTimeZone } from './holds';
 import { MACHINE_ID_PREF, type HubClient } from './hub-client';
 import { getCrewHub, setCrewHubReplaced, setCrewInterrupt, startCrewHub, stopCrewHub } from './hub-service';
 import type { RefusedFrame, TokenFrame } from './protocol';
+import { roleLevel } from './protocol-parse';
 import type { CrewJob, Prepared } from './run/loop';
 import { sweepLetGo } from './let-go';
 import { cachedHire, type HomeDeps } from './home';
@@ -33,7 +38,7 @@ import { HireDayUsage } from './run/hire-usage';
 import { hireAccountRef, prepareRun, type PrepareDeps } from './run/prepare';
 import { sendFileAccess } from './run/sandbox-settings';
 import { absoluteBin } from './run/claude-bin';
-import { hirePaths } from './run/scope';
+import { buildPaths, hirePaths, sweepBuildDirs } from './run/scope';
 import { listDir } from './list-dir';
 import { httpsTransport } from './tools/web-fetch';
 import { RunServiceManager, runGit, ServicesNotReady } from './run/services';
@@ -102,7 +107,7 @@ export function forwardRefused(gw: Pick<GithubGateway, 'onRefused'>, frame: Refu
 
 /** The gateway's token request, sent on whichever Hub is live, carrying the thread's taint as given. */
 export function tokenRequester(hub: () => Pick<HubClient, 'sendTokenRequest'> | null): ConstructorParameters<typeof GithubGateway>[0]['requestToken'] {
-  return (jobId, id, requestedBy, repos, access, tainted) => hub()?.sendTokenRequest(jobId, id, requestedBy, repos, access, tainted) ?? false;
+  return (jobId, id, requestedBy, repos, access, tainted, extra) => hub()?.sendTokenRequest(jobId, id, requestedBy, repos, access, tainted, extra) ?? false;
 }
 
 function hireRepos(hireId: string): string[] {
@@ -115,8 +120,10 @@ function hireRepos(hireId: string): string[] {
   }
 }
 
-/** What a hire's role may do on GitHub and the products it covers, from the cached hire and role. */
-function hireGithub(hireId: string): Pick<GatewayRun, 'products' | 'access'> {
+export type HireGithub = Required<Pick<GatewayRun, 'products' | 'access' | 'roleWrites' | 'branchPrefix'>>;
+
+/** What a hire's role may do on GitHub, the products it covers and its branch prefix, from the cached hire and role. */
+export function hireGithub(hireId: string): HireGithub {
   const db = getDatabase();
   const parse = (raw: string | undefined): Record<string, unknown> => {
     try {
@@ -129,7 +136,12 @@ function hireGithub(hireId: string): Pick<GatewayRun, 'products' | 'access'> {
   const roleId = typeof hire.roleId === 'string' ? hire.roleId : '';
   const role = parse((db.prepare(`SELECT data FROM crew_role_cache WHERE role_id = ?`).get(roleId) as { data: string } | undefined)?.data);
   const products = Array.isArray(hire.products) ? hire.products.filter((p): p is string => typeof p === 'string') : [];
-  return { products, access: role.githubAccess === 'write' ? 'write' : 'read' };
+  return {
+    products,
+    access: roleLevel(role.githubAccess),
+    roleWrites: { deploys: role.deploys === true },
+    branchPrefix: branchPrefixFor(db, hireId),
+  };
 }
 
 function ensureServices(): RunServiceManager {
@@ -154,6 +166,8 @@ function ensureServices(): RunServiceManager {
     gateway: gw,
     repos: hireRepos,
     github: hireGithub,
+    buildClones: (hireId, buildId) => buildPaths(hirePaths(app.getPath('userData'), hireId), buildId).repos,
+    buildRepo: (buildId) => (db.prepare(`SELECT repo FROM crew_build WHERE id = ?`).get(buildId) as { repo: string } | undefined)?.repo ?? null,
     drop: (hireId) => hirePaths(app.getPath('userData'), hireId).drop,
     uid,
     execPath: process.execPath,
@@ -195,7 +209,50 @@ function crewToolDeps(db: ReturnType<typeof getDatabase>): Parameters<typeof cre
     fetchTransport: httpsTransport,
     fetchHosts: (hireId) => roleFetchHosts(db, hireId),
     editRoutine: routineHere,
+    has: (feature) => runtimeHub?.has(feature) ?? false,
+    hireGithub: (hireId) => ({ ...hireGithub(hireId), repos: hireRepos(hireId) }),
+    readCheckLog: (job, threadKey, ask) => checkLogFor(db, job, threadKey, ask),
   };
+}
+
+async function logTaint(gw: Pick<GithubGateway, 'isOwnRepo' | 'ciJobVerdict'>, repo: string, jobs: number[], token: string): Promise<string | null> {
+  if (!(await gw.isOwnRepo(repo, token))) return 'outside-repo';
+  const verdicts = await Promise.all(jobs.map((j) => gw.ciJobVerdict(repo, j, token).catch(() => 'check-failed')));
+  return verdicts.find((v) => v !== null) ?? null;
+}
+
+function buildRepos(db: ReturnType<typeof getDatabase>, buildId: string): string[] {
+  const row = db.prepare(`SELECT repo FROM crew_build WHERE id = ?`).get(buildId) as { repo: string } | undefined;
+  return row ? [row.repo.toLowerCase()] : [];
+}
+
+/** read_check_log in the main process: the run's scope is checked here, and the Hub checks it again at mint. */
+export async function checkLogFor(
+  db: ReturnType<typeof getDatabase>,
+  job: WorkJob,
+  threadKey: string,
+  ask: CheckLogAsk,
+  gw: Pick<GithubGateway, 'logsToken' | 'isOwnRepo' | 'ciJobVerdict'> | null = gateway,
+  fetchLog: (url: string, init?: RequestInit) => Promise<Response> = (url, init) => fetch(url, init),
+): Promise<CheckLogAnswer> {
+  if (!gw) return { ok: false, reason: 'GitHub is not set up on this machine yet.' };
+  const row = db.prepare(`SELECT requested_by, kind FROM crew_job WHERE id = ?`).get(job.id) as { requested_by: string; kind: string } | undefined;
+  const build = row?.kind === 'build';
+  const github = { ...hireGithub(job.hireId), ...(build ? { products: [] } : {}) };
+  const repos = build ? buildRepos(db, job.id) : hireRepos(job.hireId);
+  if (!inScope({ repos, open: github.products.length > 0 }, ask.repo)) return { ok: false, reason: `${ask.repo} is not one of your repos.` };
+  const run: GatewayRun = { jobId: job.id, hireId: job.hireId, threadKey, requestedBy: row?.requested_by ?? '', repos, ...github, token: '' };
+  let token: string | null = null;
+  const logsToken = async (repo: string) => {
+    const t = await gw.logsToken(run, repo);
+    if (typeof t === 'string') token = t;
+    return t;
+  };
+  const answer = await readCheckLog({ logsToken, fetch: fetchLog }, ask);
+  if (!answer.ok) return answer;
+  const why = token === null ? 'check-failed' : await logTaint(gw, ask.repo, answer.jobs, token);
+  if (why !== null) markTainted(db, job.hireId, threadKey, `github:${why}`);
+  return answer;
 }
 
 /** On Windows every run is prepared inside BodhiCrew; nothing is built off Windows. */
@@ -216,8 +273,8 @@ function ensureWindowsCrew(signIn: CrewSignIn): WindowsCrew | null {
     tools: (job, threadKey) => crewTools(crewToolDeps(db), job, threadKey),
     repos: hireRepos,
     github: hireGithub,
-    onLost: (hireId) => runtime?.interrupt(hireId),
-    handbook: (hireId) => handbookFor(db, hireId, runtimeHub?.products() ?? null),
+    onLost: (hireId) => runtime?.interrupt(hireId, { builds: true }),
+    handbook: (hireId) => handbookFor(db, hireId, runtimeHub?.products() ?? null, (f) => runtimeHub?.has(f) ?? false),
     skills: (hireId) => pinnedSkills(db, hireId),
     timeZone: (hireId) => hireTimeZone(cachedHire(db, hireId)),
     audit: (event, detail) => writeAudit(db, null, event, detail),
@@ -275,7 +332,8 @@ export function crewPrepareDeps(signIn: CrewSignIn): PrepareDeps {
     claudePath: runClaude(),
     env: process.env,
     timeZone: (hireId) => hireTimeZone(cachedHire(getDatabase(), hireId)),
-    handbook: (hireId) => handbookFor(getDatabase(), hireId, runtimeHub?.products() ?? null),
+    handbook: (hireId) => handbookFor(getDatabase(), hireId, runtimeHub?.products() ?? null, (f) => runtimeHub?.has(f) ?? false),
+    buildHandbook: (hireId, buildId) => buildHandbookFor(getDatabase(), hireId, buildId),
     restoreSkills: (paths, hireId) => restoreSkills(paths, pinnedSkills(getDatabase(), hireId)),
     holds,
     usage: getUsage,
@@ -340,6 +398,12 @@ function attach(hub: HubClient): CrewRuntime {
       tellOwner: tellOwnerHere,
     },
     home: crewHomeDeps(hub, signIn),
+    buildDirs: {
+      remove: (hireId, buildId) => fs.rmSync(buildPaths(hirePaths(app.getPath('userData'), hireId), buildId).dir, { recursive: true, force: true }),
+      sweep: (live) => {
+        sweepBuildDirs(path.join(app.getPath('userData'), 'crew'), live);
+      },
+    },
   });
   const onToken = (frame: TokenFrame) => gateway?.onToken(frame);
   const onRefused = (frame: RefusedFrame) => gateway && forwardRefused(gateway, frame);
@@ -365,7 +429,7 @@ export function startCrew(): CrewRuntime {
     log.error('[Crew] could not end leftover runs', err);
   }
   setCrewHubReplaced((hub) => attach(hub));
-  setCrewInterrupt((hireId) => runtime?.interrupt(hireId));
+  setCrewInterrupt((hireId) => runtime?.interrupt(hireId, { builds: true }));
   const hub = startCrewHub();
   return runtime && runtimeHub === hub ? runtime : attach(hub);
 }

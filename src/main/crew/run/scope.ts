@@ -40,6 +40,37 @@ export function hirePaths(userData: string, hireId: string): HirePaths {
   };
 }
 
+/** A build's own folder, its cwd; its clones sit inside it, apart from the hire's. */
+export function buildPaths(paths: HirePaths, buildId: string): { dir: string; repos: string } {
+  if (!isBuildId(buildId)) throw new Error(`not a build id: ${buildId}`);
+  const dir = path.join(paths.root, 'builds', buildId);
+  return { dir, repos: path.join(dir, 'repos') };
+}
+
+const isBuildId = (id: string): boolean => /^[A-Za-z0-9-]+$/.test(id);
+
+const listDirs = (dir: string): string[] => {
+  try {
+    return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+  } catch {
+    return [];
+  }
+};
+
+/** Removes every build folder under `crewRoot` whose build is not `live`, including ones no build row knows. */
+export function sweepBuildDirs(crewRoot: string, live: (buildId: string) => boolean): string[] {
+  const removed: string[] = [];
+  for (const hire of listDirs(crewRoot)) {
+    const builds = path.join(crewRoot, hire, 'builds');
+    for (const id of listDirs(builds)) {
+      if (isBuildId(id) && live(id)) continue;
+      fs.rmSync(path.join(builds, id), { recursive: true, force: true });
+      removed.push(id);
+    }
+  }
+  return removed;
+}
+
 export function cwdFor(paths: HirePaths, scope: RunScope): string {
   return scope === 'owner' ? paths.owner : paths.circle;
 }

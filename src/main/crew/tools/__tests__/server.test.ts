@@ -2,7 +2,8 @@ import { describe, expect, mock, test } from 'bun:test';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 
-const { crewTools, bundlePath, BUILD_MESSAGE } = await import('../server');
+const { crewTools, bundlePath } = await import('../server');
+import { CREW_TOOL_NAMES } from '../../protocol';
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { markTainted } from '../../taint';
 import type { HubAnswer } from '../../hub-client';
@@ -35,11 +36,10 @@ function setup(scope: 'owner' | 'circle' = 'owner') {
 }
 
 describe('Crew tools', () => {
-  test('every tool the run settings allow without a card is one this server advertises, and start_build is not among them', () => {
+  test('the server lists exactly the published tool names, and the run settings allow each without a card', () => {
     const names = setup().tools.tools().map((t) => t.name);
-    for (const name of SELF_CHECKED_TOOLS) expect(names).toContain(name);
-    expect(names).toContain('start_build');
-    expect(SELF_CHECKED_TOOLS as readonly string[]).not.toContain('start_build');
+    expect(names).toEqual([...CREW_TOOL_NAMES]);
+    expect([...SELF_CHECKED_TOOLS]).toEqual([...CREW_TOOL_NAMES]);
   });
 
   test('note_write sends the prefixed path at the cached rev, 0 for a new note, under the run scope', async () => {
@@ -150,11 +150,6 @@ describe('Crew tools', () => {
     expect(bundlePath('skills/a.md')).toBe('skills/a.md');
   });
 
-  test('start_build is refused until phase 2', async () => {
-    const t = setup();
-    const r = await t.tools.call('start_build', { issue: '1' });
-    expect(r).toEqual({ content: [{ type: 'text', text: BUILD_MESSAGE }], isError: true });
-  });
 });
 
 describe('send to another hire', () => {

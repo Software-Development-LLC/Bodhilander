@@ -73,8 +73,8 @@ export function planPush(args: string[]): PushPlan {
 const under = (p: string, root: string): boolean => p.startsWith(root.endsWith('/') ? root : `${root}/`);
 
 /** The org repo a clone stands for, read from the folder's name two levels under the hire's clones; the folder itself is never opened. */
-export async function cloneRepo(deps: GitDeps, hireId: string, cwd: string): Promise<{ repo: string } | null> {
-  const root = await deps.resolve(deps.clonesRoot(hireId));
+export async function cloneRepo(deps: GitDeps, hireId: string, cwd: string, clonesRoot?: string): Promise<{ repo: string } | null> {
+  const root = await deps.resolve(clonesRoot ?? deps.clonesRoot(hireId));
   if (!root || !posix.isAbsolute(cwd) || cwd.split('/').some((s) => s === '..' || s === '.') || !under(cwd, root)) return null;
   const [owner, name] = cwd.slice(root.length).split('/').filter(Boolean);
   if (!owner || !name) return null;
@@ -147,6 +147,10 @@ export interface PushContext {
   token(repo: string): Promise<string | null>;
   /** A write token, or what to tell the hire instead. */
   writeToken(repo: string): Promise<string | { why: string }>;
+  /** Every pushed branch must start with this, such as `crew/ann/`. */
+  branchPrefix?: string;
+  /** A build's own clones folder, in place of the hire's. */
+  clonesRoot?: string;
 }
 
 export type PushOutcome = GitResult & { repo?: string; branch?: string; refusedWhy?: string };
@@ -169,13 +173,22 @@ export async function push(deps: GitDeps, owners: BranchOwners, ctx: PushContext
   return fail(plan.kind === 'refused' ? plan.why : (held?.refused ?? NO_BUNDLE));
 }
 
+/** The name part of a hire's prefix follows renames and the id after it does not, so a branch from before a rename is still the hire's. */
+export function underPrefix(prefix: string, dst: string): boolean {
+  if (dst.startsWith(prefix)) return true;
+  const id = /^crew\/(?:[a-z0-9-]*-)?([a-z0-9]+)\/$/.exec(prefix)?.[1];
+  return id !== undefined && new RegExp(`^crew/(?:[a-z0-9-]*-)?${id}/`).test(dst);
+}
+
 async function pushBundle(deps: GitDeps, owners: BranchOwners, ctx: PushContext, bundle: string): Promise<PushOutcome> {
   const plan = planPush(ctx.args);
   if (plan.kind === 'refused') return fail(plan.why);
-  const clone = await cloneRepo(deps, ctx.hireId, ctx.cwd);
+  const clone = await cloneRepo(deps, ctx.hireId, ctx.cwd, ctx.clonesRoot);
   if (!clone) return fail('Push from inside a clone made with gh repo clone.');
   const { repo } = clone;
   if (!inScope(ctx.scope, repo)) return fail(`${repo} is not one of this hire's repos.`, repo);
+  const ownedOutsidePrefix = ctx.clonesRoot === undefined && owners.owns(ctx.hireId, repo, plan.dst);
+  if (ctx.branchPrefix && !underPrefix(ctx.branchPrefix, plan.dst) && !ownedOutsidePrefix) return fail(`Push a branch named ${ctx.branchPrefix}<issue>-<slug>.`, repo, plan.dst);
   const read = await ctx.token(repo);
   if (!read) return fail(`No GitHub read access for ${repo} right now.`, repo, plan.dst);
   const mirror = deps.mirror(ctx.hireId, repo);
@@ -207,6 +220,8 @@ async function pushVia(
   const { repo, mirror, existing, outgoing, read } = p;
   const taken = await inMirror(deps, mirror, ['fetch', '--quiet', '--no-tags', p.bundle, `+${p.ref}:${outgoing}`]);
   if (taken.code !== 0) return fail(`Could not read ${p.src} from the push.`, repo, p.dst);
+  const refused = await contentRefusal(deps, mirror, outgoing);
+  if (refused) return fail(refused, repo, p.dst);
   const write = await ctx.writeToken(repo);
   if (typeof write !== 'string') return fail(write.why, repo, p.dst);
   const lease = p.lease && existing !== null ? [`--force-with-lease=refs/heads/${p.dst}:${existing}`] : [];
@@ -217,4 +232,38 @@ async function pushVia(
     if (existing === null) owners.record(ctx.hireId, repo, p.dst);
   }
   return { code: pushed.code, stdout: scrub(pushed.stdout), stderr: scrub(pushed.stderr), repo, branch: p.dst };
+}
+
+const GITLINK = '160000';
+const guarded = (path: string): boolean => path === '.github' || path.startsWith('.github/') || path === '.gitmodules' || path === 'CODEOWNERS' || path.endsWith('/CODEOWNERS');
+
+/** The new mode and path of each entry in `git log --raw -z` output. */
+function rawEntries(fields: string[]): { mode: string; path: string }[] {
+  const entries: { mode: string; path: string }[] = [];
+  let i = 0;
+  while (i < fields.length) {
+    const head = fields[i].replace(/^\n+/, '');
+    const colons = /^:+/.exec(head)?.[0].length ?? 0;
+    if (colons === 0) {
+      i += 1;
+      continue;
+    }
+    entries.push({ mode: head.slice(colons).split(' ')[colons], path: fields[i + 1] ?? '' });
+    i += 2;
+  }
+  return entries;
+}
+
+/** Why the commits a push adds may not go out: CI config, review owners, submodules, or a new history. Merges are read as combined diffs. */
+export async function contentRefusal(deps: GitDeps, mirror: string, outgoing: string): Promise<string | null> {
+  const roots = await inMirror(deps, mirror, ['rev-list', '--max-parents=0', outgoing, '--not', '--branches']);
+  if (roots.code !== 0) return 'Could not read the commits in the push.';
+  if (roots.stdout.trim()) return "A push may not start a new history; build on the repo's branches.";
+  const raw = await inMirror(deps, mirror, ['log', '--raw', '--cc', '--no-renames', '-z', '--format=', outgoing, '--not', '--branches']);
+  if (raw.code !== 0) return 'Could not read the commits in the push.';
+  for (const { mode, path } of rawEntries(raw.stdout.split('\0'))) {
+    if (mode === GITLINK) return `A push may not add a submodule (${path}).`;
+    if (guarded(path)) return `A push may not change ${path}; CI config, CODEOWNERS and submodules are a person's to change.`;
+  }
+  return null;
 }

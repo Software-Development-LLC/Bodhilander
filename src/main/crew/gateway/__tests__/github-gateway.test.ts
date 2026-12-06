@@ -2,6 +2,7 @@ import net from 'node:net';
 import { afterEach, describe, expect, mock, test } from 'bun:test';
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import type { GatewayRun } from '../github-gateway';
 import type { GitDeps } from '../git-relay';
@@ -15,11 +16,31 @@ mock.module('electron-log', () => ({ default: { warn: (...a: unknown[]) => warne
 const { GithubGateway, ITEM_CHECK_CONCURRENCY, Slots, TAINTED_WRITE_MESSAGE, TOKEN_REUSE_MS, VISIBILITY_REUSE_MS, FAILED_LOOKUP_REUSE_MS, WINDOWS_PUSH_MESSAGE, WRITE_MESSAGE, planGh } = await import('../github-gateway');
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { clearCloneTaint, clonesTainted, isTainted, markTainted, wrapUntrusted } from '../../taint';
+import { ISSUES_ONLY, NO_WORKFLOWS } from '../write-plan';
 
 // Runs inside WSL2 on Windows, never natively, so native Windows CI skips it.
 const posixOnly = test.skipIf(process.platform === 'win32');
 
 const REPOS = ['acme/app'];
+/** Waits for both pipes to drain as well as the exit: under load, Bun's child_process can emit 'close' before the last 'data'. */
+/** Output goes to files, not pipes: a pipe's end-of-file can be lost when the child exits at once, and the read never returns. */
+async function runToEnd(cmd: string[], o: { cwd?: string; env: Record<string, string>; timeoutMs?: number }) {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-run-'));
+  const [outFile, errFile] = [path.join(out, 'stdout'), path.join(out, 'stderr')];
+  const proc = Bun.spawn(cmd, { cwd: o.cwd, env: o.env, stdin: 'ignore', stdout: Bun.file(outFile), stderr: Bun.file(errFile) });
+  let stuck = false;
+  const timer = setTimeout(() => {
+    stuck = true;
+    proc.kill('SIGKILL');
+  }, o.timeoutMs ?? 15_000);
+  const status = await proc.exited;
+  clearTimeout(timer);
+  const read = (f: string) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '');
+  const [stdout, stderr] = [read(outFile), read(errFile)];
+  fs.rmSync(out, { recursive: true, force: true });
+  return { status: stuck ? null : status, stdout, stderr: stuck ? `${stderr}[stuck: ${cmd.join(' ')}]` : stderr };
+}
+
 const SHIM_DIR = path.join(import.meta.dir, '..', '..', '..', '..', '..', 'resources', 'crew', 'gh-shim');
 const OTHER = '55555555-5555-4555-8555-555555555555';
 
@@ -139,13 +160,15 @@ function setup(answer: 'token' | 'none' = 'token', repos: string[] = REPOS, gran
   let clock = 1_000;
   let ids = 0;
   const requests: [string, string, string, string[], string, boolean][] = [];
+  const extras: unknown[] = [];
   const ran: [string[], Record<string, string>][] = [];
   const shipped: [string, Record<string, unknown>, string][] = [];
   const meta = new Map<string, { code: number; stdout: string; stderr: string }>();
   const gw: GithubGateway = new GithubGateway({
     db,
-    requestToken: (jobId, id, requestedBy, repos, access, tainted) => {
+    requestToken: (jobId, id, requestedBy, repos, access, tainted, extra) => {
       requests.push([jobId, id, requestedBy, repos, access, tainted]);
+      extras.push(extra);
       const n = requests.length;
       if (answer === 'token' && access === 'write' && tainted) queueMicrotask(() => gw.onRefused(id, 'tainted'));
       else if (answer === 'token') queueMicrotask(() => gw.onToken({ type: 'token', id, token: `tok-${n}`, expiresAt: 0, repos: grant(repos), ...(access === 'write' ? { access } : {}) }));
@@ -160,7 +183,7 @@ function setup(answer: 'token' | 'none' = 'token', repos: string[] = REPOS, gran
     pushOff,
   });
   const run = (requestedBy = PERSON): GatewayRun => ({ jobId: uuid(1), hireId: HIRE, threadKey: 'chat:owner', requestedBy, repos, token: 'a'.repeat(64) });
-  return { raw, db, gw, requests, ran, shipped, meta, run, advance: (ms: number) => (clock += ms) };
+  return { raw, db, gw, requests, extras, ran, shipped, meta, run, advance: (ms: number) => (clock += ms) };
 }
 
 function fakeGit(fetchCode = 0) {
@@ -268,14 +291,7 @@ describe('GithubGateway', () => {
     await t.gw.listen(sock, t.run());
     expect(fs.statSync(sock).mode & 0o777).toBe(0o600);
     const env = { PATH: process.env.PATH ?? '', CREW_NODE: 'node', CREW_GH_SHIM_JS: path.join(SHIM_DIR, 'gh-shim.js'), CREW_GH_SOCKET: sock, CREW_GH_TOKEN: 'a'.repeat(64) };
-    const answer = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
-      const child = spawn(path.join(SHIM_DIR, 'gh'), ['pr', 'create'], { env });
-      let stdout = '';
-      let stderr = '';
-      child.stdout.on('data', (c) => (stdout += c));
-      child.stderr.on('data', (c) => (stderr += c));
-      child.on('close', (status) => resolve({ status, stdout, stderr }));
-    });
+    const answer = await runToEnd([path.join(SHIM_DIR, 'gh'), 'pr', 'create'], { env });
     t.gw.close(uuid(1));
     expect(answer).toEqual({ status: 1, stdout: '', stderr: `${WRITE_MESSAGE}\n` });
   }, 30_000);
@@ -409,6 +425,91 @@ describe('GithubGateway', () => {
   describe('writes', () => {
     const T = 'a'.repeat(64);
     const writer = (t: ReturnType<typeof setup>, over: Partial<GatewayRun> = {}): GatewayRun => ({ ...t.run(), access: 'write', ...over });
+
+    test('a build write asks for its token with the build id; a chat write does not', async () => {
+      const t = setup('token', ['acme/app']);
+      await t.gw.handle(writer(t, { buildId: uuid(9) }), { token: T, args: ['issue', 'comment', '5', '-b', 'hi', '-R', 'acme/app'] });
+      await t.gw.handle(writer(t, { jobId: uuid(2) }), { token: T, args: ['issue', 'comment', '5', '-b', 'hi', '-R', 'acme/app'] });
+      expect(t.extras).toEqual([{ buildId: uuid(9) }, undefined]);
+    });
+
+    test('the role settings reach the write plan', async () => {
+      const t = setup('token', ['acme/app']);
+      const refused = await t.gw.handle(writer(t), { token: T, args: ['pr', 'review', '5', '--approve', '-R', 'acme/app'] });
+      expect(refused.stderr).toContain('never merge, approve');
+      const dispatch = ['workflow', 'run', 'deploy.yml', '--ref', 'development', '-R', 'acme/app'];
+      for (const roleWrites of [{}, { deploys: true }]) expect((await t.gw.handle(writer(t, { roleWrites }), { token: T, args: dispatch })).stderr).toBe(`${NO_WORKFLOWS}\n`);
+      expect(t.requests).toEqual([]);
+      const comment = await t.gw.handle(writer(t), { token: T, args: ['pr', 'review', '5', '--request-changes', '-b', 'x', '-R', 'acme/app'] });
+      expect(comment.code).toBe(0);
+    });
+
+    describe('issues level', () => {
+      const triage = (t: ReturnType<typeof setup>) => writer(t, { access: 'issues' });
+
+      const item = (url: string, pr = false) => ({ code: 0, stdout: JSON.stringify({ html_url: url, ...(pr ? { pull_request: {} } : {}) }), stderr: '' });
+
+      test('issue writes run under a write token', async () => {
+        const t = setup('token', ['acme/app']);
+        t.meta.set('repos/acme/app/issues/5', item('https://github.com/acme/app/issues/5'));
+        const out = await t.gw.handle(triage(t), { token: T, args: ['issue', 'edit', '5', '--add-label', 'bug', '-R', 'acme/app'] });
+        expect(out.code).toBe(0);
+        expect(t.requests.map(([, , , repos, access]) => [repos, access])).toEqual([[['acme/app'], 'write']]);
+      });
+
+      test('a PR write or a push is refused before any token', async () => {
+        const { git } = fakeGit();
+        const t = setup('token', ['acme/app'], undefined, git);
+        expect((await t.gw.handle(triage(t), { token: T, args: ['pr', 'comment', '5', '-b', 'hi', '-R', 'acme/app'] })).stderr).toBe(`${ISSUES_ONLY}\n`);
+        expect((await t.gw.handle(triage(t), { token: T, git: ['push', 'origin', 'x'], cwd: '/hire/repos/acme/app' })).stderr).toBe(`${ISSUES_ONLY}\n`);
+        expect(t.requests).toEqual([]);
+        expect(t.ran).toEqual([]);
+      });
+
+      test.each([
+        ['issue', 'comment', '5', '-b', 'hi', '-R', 'acme/app'],
+        ['issue', 'edit', '5', '--add-label', 'bug', '-R', 'acme/app'],
+        ['api', '-X', 'POST', 'repos/acme/app/issues/5/comments', '-f', 'body=hi'],
+        ['api', '-X', 'POST', 'repos/acme/app/issues/5/labels', '-f', 'labels[]=bug'],
+      ])('%j on a pull request is refused after asking GitHub what 5 is', async (...args) => {
+        for (const answer of [item('https://github.com/acme/app/pull/5', true), item('https://github.com/acme/app/pull/5'), { code: 0, stdout: JSON.stringify({ pull_request: {}, html_url: 'x' }), stderr: '' }, { code: 1, stdout: '', stderr: 'HTTP 404' }, { code: 0, stdout: 'not json', stderr: '' }]) {
+          const t = setup('token', ['acme/app']);
+          t.meta.set('repos/acme/app/issues/5', answer);
+          const out = await t.gw.handle(triage(t), { token: T, args });
+          expect(out.stderr).toBe(`${ISSUES_ONLY}\n`);
+          expect(t.ran.map(([a]) => a)).toEqual([['api', 'repos/acme/app/issues/5']]);
+        }
+        const ok = setup('token', ['acme/app']);
+        ok.meta.set('repos/acme/app/issues/5', item('https://github.com/acme/app/issues/5'));
+        expect((await ok.gw.handle(triage(ok), { token: T, args })).code).toBe(0);
+        expect(ok.ran.map(([a]) => a[1])).toEqual(['repos/acme/app/issues/5', args[1]]);
+      });
+
+      test('a comment edited by id is checked through the comment, and a write role is not checked', async () => {
+        const t = setup('token', ['acme/app']);
+        t.meta.set('repos/acme/app/issues/comments/9', item('https://github.com/acme/app/pull/4#issuecomment-9'));
+        expect((await t.gw.handle(triage(t), { token: T, args: ['api', '-X', 'PATCH', 'repos/acme/app/issues/comments/9', '-f', 'body=b'] })).stderr).toBe(`${ISSUES_ONLY}\n`);
+        const w = setup('token', ['acme/app']);
+        expect((await w.gw.handle(writer(w), { token: T, args: ['issue', 'comment', '5', '-b', 'hi', '-R', 'acme/app'] })).code).toBe(0);
+        expect(w.ran.map(([a]) => a[0])).toEqual(['issue']);
+      });
+    });
+
+    test('a logs token is asked for with logs set, and kept apart from read tokens', async () => {
+      const t = setup('token', ['acme/app']);
+      expect(await t.gw.logsToken(t.run(), 'acme/app')).toBe('tok-1');
+      expect(await t.gw.tokenFor(t.run(), ['acme/app'])).toBe('tok-2');
+      expect(await t.gw.logsToken(t.run(), 'acme/app')).toBe('tok-1');
+      expect(t.extras).toEqual([{ logs: true }, undefined]);
+    });
+
+    test("a refused logs token carries the Hub's reason", async () => {
+      const t = setup('none', ['acme/app']);
+      const asked = t.gw.logsToken(t.run(), 'acme/app');
+      await Promise.resolve();
+      t.gw.onRefused(uuid(301), 'The Crew GitHub App does not have Actions: read', 'scope');
+      expect(await asked).toEqual({ why: 'The Crew GitHub App does not have Actions: read' });
+    });
 
     test('a write role writes under a write token for the one repo, audited locally and to the Hub', async () => {
       const t = setup('token', ['acme/app']);
@@ -608,26 +709,20 @@ describe('GithubGateway', () => {
       const sock = path.join(dir, 'gh.sock');
       await t.gw.listen(sock, run);
       const env = { PATH: process.env.PATH ?? '', CREW_NODE: 'node', CREW_GH_SHIM_JS: path.join(SHIM_DIR, 'gh-shim.js'), CREW_GH_SOCKET: sock, CREW_GH_TOKEN: T, CREW_GIT_DROP: paths.drop, CREW_REAL_GIT: 'git' };
-      const gitPush = (...args: string[]) => new Promise<{ status: number | null; stderr: string }>((resolve) => {
-        const child = spawn('sh', [path.join(SHIM_DIR, 'git'), 'push', ...args], { cwd: clone, env });
-        let stderr = '';
-        const stuck = setTimeout(() => (child.kill('SIGKILL'), resolve({ status: null, stderr: `${stderr}[stuck: push ${args.join(' ')}]` })), 40_000);
-        child.stderr.on('data', (c) => (stderr += c));
-        child.on('close', (status) => (clearTimeout(stuck), resolve({ status, stderr })));
-      });
+      const gitPush = (...args: string[]) => runToEnd(['sh', path.join(SHIM_DIR, 'git'), 'push', ...args], { cwd: clone, env });
       try {
         expect(await gitPush('origin', 'feat/x')).toMatchObject({ status: 0 });
         expect(sh(upstream, 'rev-parse', 'refs/heads/feat/x')).toBe(sh(clone, 'rev-parse', 'HEAD'));
         expect(await gitPush('origin', 'main:feat/y')).toMatchObject({ status: 0 });
         expect(sh(upstream, 'rev-parse', 'refs/heads/feat/y')).toBe(sh(clone, 'rev-parse', 'main'));
-        expect((await gitPush('origin', 'feat/x:main')).stderr).toContain('Hires never push to main');
+        expect(await gitPush('origin', 'feat/x:main')).toMatchObject({ status: 1, stderr: expect.stringContaining('Hires never push to main') });
         expect(fs.readdirSync(paths.drop)).toEqual([]);
         expect(fs.readdirSync(path.join(ud, 'crew-secrets'))).toEqual([]);
         expect(sh(git.mirror(HIRE, 'acme/app'), 'for-each-ref', 'refs/crew')).toBe('');
       } finally {
         t.gw.close(run.jobId);
       }
-    }, 130_000);
+    }, 30_000);
 
     test('run-controlled audit text is cut to what the Hub takes, and an empty command still ships', async () => {
       const t = setup('token', ['acme/app']);
@@ -912,6 +1007,16 @@ describe('GithubGateway', () => {
           await t.gw.handle(writer(t), { token: T, args: [...args] });
           expect([args.join(' '), isTainted(t.db, HIRE, 'chat:owner')]).toEqual([args.join(' '), true]);
         }
+      });
+
+      test("a check log's job is judged by the run it belongs to", async () => {
+        for (const [actor, want] of [[{ login: 'alice', type: 'User' }, null], [{ login: 'dependabot[bot]', type: 'Bot' }, 'bot']] as const) {
+          const t = own();
+          t.meta.set(`repos/${OWN}/actions/jobs/40`, json({ id: 40, run_id: 12 }));
+          t.meta.set(`repos/${OWN}/actions/runs/12`, ciRun(actor));
+          expect(await t.gw.ciJobVerdict(OWN.toUpperCase(), 40, 'tok')).toBe(want);
+        }
+        expect(await own().gw.ciJobVerdict(OWN, 40, 'tok')).toBe('check-failed');
       });
 
       const taintWhy = (t: ReturnType<typeof setup>) => (t.raw.query(`SELECT source FROM crew_taint WHERE thread_key = 'chat:owner'`).get() as { source: string } | null)?.source ?? null;

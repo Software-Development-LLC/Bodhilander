@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { CREW_TOOL_NAMES } from '../../protocol';
 import { WSL_BIN_DIR, WSL_NODE_DIR, buildWslRunSettings, isUnder, wslHirePaths, type WslSandboxInput } from '../sandbox-settings';
 
 const H = '/home/crew/.bodhilander/crew/hires/h1';
@@ -119,7 +120,7 @@ describe('WSL2 per-level file-tool denies', () => {
 });
 
 describe('what a WSL2 run may do without a card', () => {
-  const crewTools = ['note_read', 'note_write', 'skill_propose', 'send', 'send_file', 'web_fetch', 'routines'].map((t) => `mcp__crew_tools__${t}`);
+  const crewTools = CREW_TOOL_NAMES.map((t) => `mcp__crew_tools__${t}`);
   const skillReads = ['Read', 'Glob', 'Grep'].flatMap((t) => [`${t}(/${H}/skills)`, `${t}(/${H}/skills/**)`]);
   const readDenyCovers = (deny: string[], p: string) =>
     deny.some((r) => {
@@ -127,11 +128,10 @@ describe('what a WSL2 run may do without a card', () => {
       return !!m && isUnder(p, m[1]);
     });
 
-  test('the self-checked Crew tools and reads of skills/ are allowed in both scopes, and start_build is not', () => {
+  test('the self-checked Crew tools and reads of skills/ are allowed in both scopes', () => {
     for (const scope of ['owner', 'circle'] as const) {
       const { allow, deny } = buildWslRunSettings(input({ scope })).permissions;
       expect(allow).toEqual([...crewTools, ...skillReads]);
-      expect(allow).not.toContain('mcp__crew_tools__start_build');
       expect(readDenyCovers(deny, `${H}/run`)).toBe(true);
       expect(readDenyCovers(deny, wslHirePaths('h1').skills)).toBe(false);
     }

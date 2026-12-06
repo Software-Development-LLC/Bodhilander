@@ -9,6 +9,7 @@ import {
   MACHINE_FRAME_TYPES,
   MAX_FRAME_BYTES,
   MAX_TEXT,
+  NEEDS_YOU_CHOICES,
   REFUSED_REASONS,
   SYNC_KINDS,
   parseMachineFrame,
@@ -16,7 +17,18 @@ import {
   type HubFrameType,
   type MachineFrame,
   type Lease,
+  ROLE_GITHUB_ACCESS,
+  type RoleGithubAccess,
 } from './protocol';
+
+/** A machine frame before the outbox stamps it with its hire and epoch. */
+export type Unstamped<F> = Omit<F, 'type' | 'hireId' | 'epoch'>;
+
+export const roleLevel = (v: unknown): RoleGithubAccess => ((ROLE_GITHUB_ACCESS as readonly unknown[]).includes(v) ? (v as RoleGithubAccess) : 'read');
+
+/** The Hub's own deploy payload rules, so a card raised here is one the Hub takes. */
+export const isWorkflowFile = (v: unknown): v is string => typeof v === 'string' && /^\w[\w.-]{0,99}\.ya?ml$/.test(v);
+export const isDeployRef = (v: unknown): v is string => typeof v === 'string' && /^(?!refs\/|crew\/)\w[\w./-]{0,199}$/.test(v);
 
 export type ParseResult =
   | { ok: true; frame: HubFrame }
@@ -67,7 +79,8 @@ const SHAPES: Partial<Record<HubFrameType, (f: Obj) => boolean>> = {
     f.text.length <= MAX_TEXT &&
     isStr(f.from) &&
     (f.fromHireId === undefined || isUuidV4(f.fromHireId)) &&
-    (f.tainted === undefined || typeof f.tainted === 'boolean'),
+    (f.tainted === undefined || typeof f.tainted === 'boolean') &&
+    (f.askId === undefined || isUuidV4(f.askId)),
   ack: (f) => isNonEmpty(f.id),
   renew: (f) => isInt(f.seq) && isEpoch(f.hubTime) && checkLeases(f.leases),
   refused: (f) => isNonEmpty(f.id) && isNonEmpty(f.reason) && (f.why === undefined || (isStr(f.why) && f.why.length <= MAX_TEXT)),
@@ -85,7 +98,9 @@ const SHAPES: Partial<Record<HubFrameType, (f: Obj) => boolean>> = {
     (f.current === undefined || isSyncObject(f.current)),
   artifact: (f) => isUuidV4(f.id) && isNonEmpty(f.name) && isNonEmpty(f.url) && isEpoch(f.expiresAt),
   card_decision: (f) =>
-    isUuidV4(f.id) && isUuidV4(f.hireId) && isEpoch(f.epoch) && isUuidV4(f.raiseId) && (f.decision === 'approved' || f.decision === 'denied') && isNonEmpty(f.decidedBy),
+    isUuidV4(f.id) && isUuidV4(f.hireId) && isEpoch(f.epoch) && isUuidV4(f.raiseId) && (f.decision === 'approved' || f.decision === 'denied') && isNonEmpty(f.decidedBy) &&
+    (f.choice === undefined || (NEEDS_YOU_CHOICES as readonly unknown[]).includes(f.choice)) &&
+    (f.text === undefined || (isStr(f.text) && f.text.length <= MAX_TEXT)),
   token: (f) => isUuidV4(f.id) && isNonEmpty(f.token) && isEpoch(f.expiresAt) && Array.isArray(f.repos) && f.repos.every(isNonEmpty),
   usage: (f) =>
     isUuidV4(f.id) &&

@@ -8,7 +8,8 @@ import type Database from 'better-sqlite3';
 import { writeAudit } from '../audit';
 import { textResult, type McpServerHandler, type McpTool } from '../mcp/host';
 import { NOTE_MAX_CHARS, cachedNote, parseNotePath, snapshotShared } from '../notes';
-import { MAX_FRAME_BYTES, MAX_SKILL_BYTES, MAX_TEXT, type CardRaiseFrame, type NoteWriteFrame, type RunScope, type SendFrame, type SkillFile, type Unstamped } from '../protocol';
+import { MAX_FRAME_BYTES, MAX_SKILL_BYTES, MAX_TEXT, type CardRaiseFrame, type NoteWriteFrame, type RunScope, type SendFrame, type SkillFile } from '../protocol';
+import type { Unstamped } from '../protocol-parse';
 import type { HubAnswer, FileInput } from '../hub-client';
 import { isTainted, markTainted, wrapUntrusted } from '../taint';
 import { findTeammate, teamHires, teamOf } from '../team';
@@ -16,9 +17,9 @@ import { checkAndRead, type FileAccess, type FileCheckHooks } from './send-file'
 import { fetchPage, type FetchTransport } from './web-fetch';
 import { ROUTINES_TOOL, routinesTool } from './routines';
 import type { RoutineEditResult, RoutineRequest } from '../routines';
+import { WORK_TOOLS, workTools, type WorkDeps } from './work-tools';
 
 export const SKILL_PROPOSAL_MAX_BYTES = 1024 * 1024;
-export const BUILD_MESSAGE = 'Builds arrive in phase 2.';
 export const OVER_FRAME_MESSAGE = `This is too large to send to the Hub in one piece (${MAX_FRAME_BYTES / 1024} KB once encoded). Make it smaller.`;
 
 export interface ToolsJob {
@@ -27,7 +28,7 @@ export interface ToolsJob {
   scope: RunScope;
 }
 
-export interface ToolsDeps {
+export interface ToolsDeps extends Pick<WorkDeps, 'has' | 'hireGithub' | 'readCheckLog' | 'platform' | 'maxBuildRuns'> {
   db: Database.Database;
   raiseCard(jobId: string, raise: Unstamped<CardRaiseFrame>): boolean;
   sendMessage(jobId: string, send: Unstamped<SendFrame>): boolean;
@@ -88,11 +89,7 @@ const TOOLS: McpTool[] = [
     },
   },
   ROUTINES_TOOL,
-  {
-    name: 'start_build',
-    description: 'Start a build on an issue.',
-    inputSchema: { type: 'object', properties: { issue: { type: 'string' } } },
-  },
+  ...WORK_TOOLS,
 ];
 
 /** Relative, normalised, inside the bundle: no `..`, no absolute path, no backslash, no empty part. */
@@ -121,6 +118,7 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
   const sharedAtStart = snapshotShared(deps.db, job.hireId);
   const tainted = () => isTainted(deps.db, job.hireId, threadKey);
   const routines = routinesTool(deps, job, tainted);
+  const work = workTools(deps, job, threadKey, newId, tainted, () => inbound());
   /** The stamp is added later; the largest epoch stands in for it, so a frame that fits here still fits then. */
   const fitsFrame = (type: string, body: object): boolean =>
     Buffer.byteLength(JSON.stringify({ type, ...body, hireId: job.hireId, epoch: Number.MAX_SAFE_INTEGER }), 'utf8') <= MAX_FRAME_BYTES;
@@ -277,7 +275,7 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
       if (name === 'note_write') return noteWrite(args);
       if (name === 'skill_propose') return skillPropose(args);
       if (name === 'routines') return routines(args);
-      return textResult(BUILD_MESSAGE, true);
+      return (await work(name, args)) ?? textResult(`No tool named ${name}.`, true);
     },
   };
 }

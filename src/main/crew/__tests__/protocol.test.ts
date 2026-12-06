@@ -9,13 +9,18 @@ import {
   MACHINE_FRAME_TYPES,
   MAX_FRAME_BYTES,
   MAX_TEXT,
+  CREW_TOOL_NAMES,
+  HUB_FEATURES,
+  NEEDS_YOU_CHOICES,
   PROTOCOL_VERSION,
+  ROLE_GITHUB_ACCESS,
+  GITHUB_ACCESS,
   REFUSED_REASONS,
   authMessage,
   linkMessage,
   type MachineFrame,
 } from '../protocol';
-import { assertSendable, cutText, isUuidV4, parseHubFrame } from '../protocol-parse';
+import { assertSendable, cutText, isUuidV4, parseHubFrame, roleLevel } from '../protocol-parse';
 import { HIRE, MACHINE, PERSON, uuid } from './crew-db';
 
 describe('the copied protocol', () => {
@@ -66,6 +71,79 @@ describe('the copied protocol', () => {
     expect([...REFUSED_REASONS]).toEqual(['stale-epoch', 'not-home', 'unknown', 'wrong-hire', 'closed', 'scope', 'paused', 'malformed', 'rate-limited', 'denied']);
     expect([...ERROR_REASONS]).toEqual(['protocol-version', 'bad-auth', 'pending', 'unlinked', 'auth-timeout', 'replaced']);
     expect([...LINK_ERRORS]).toEqual(['bad-request', 'bad-signature', 'clock-skew', 'replayed', 'already-linked']);
+  });
+
+  test('the people, grant, needs-you, build and check-log additions match the contract', () => {
+    expect([...HUB_FEATURES]).toEqual(['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy']);
+    expect([...MACHINE_CARD_KINDS]).toEqual(['permission', 'skill_change', 'note_patch', 'move', 'grant', 'needs_you', 'build', 'deploy']);
+    expect([...NEEDS_YOU_CHOICES]).toEqual(['done', 'cant', 'reply']);
+    expect(CREW_TOOL_NAMES).toContain('raise_needs_you');
+    expect(CREW_TOOL_NAMES.at(-1)).toBe('request_deploy');
+    expect(CREW_TOOL_NAMES).toHaveLength(14);
+  });
+
+  test('the deploy and role-level additions match amendment 1', () => {
+    expect([...ROLE_GITHUB_ACCESS]).toEqual(['read', 'issues', 'write']);
+    expect([...GITHUB_ACCESS]).toEqual(['read', 'write']);
+    expect(['read', 'issues', 'write', 'admin', undefined, 3].map(roleLevel)).toEqual(['read', 'issues', 'write', 'read', 'read', 'read']);
+  });
+
+  test('a deploy card names one workflow file and one bare branch', () => {
+    const card = { type: 'card_raise', id: uuid(1), hireId: HIRE, epoch: 1, tainted: false, kind: 'deploy' };
+    const ok = { repo: 'o/r', workflow: 'deploy.yml', ref: 'development', why: 'w' };
+    expect(() => assertSendable({ ...card, payload: ok } as MachineFrame)).not.toThrow();
+    for (const good of [{ workflow: 'release-prod.yaml' }, { ref: 'production' }, { ref: 'release/2.1' }, { ref: 'main' }]) {
+      expect(() => assertSendable({ ...card, payload: { ...ok, ...good } } as MachineFrame)).not.toThrow();
+    }
+    for (const bad of [
+      { workflow: 'deploy' }, { workflow: '.yml' }, { workflow: 'a/deploy.yml' }, { workflow: '123' }, { workflow: 'x'.repeat(101) + '.yml' }, { workflow: 3 },
+      { ref: 'refs/heads/main' }, { ref: 'crew/ann/1' }, { ref: '' }, { ref: '-f' }, { ref: '/x' }, { ref: '.x' }, { ref: 'a b' },
+      { ref: 'x'.repeat(201) }, { why: 'x'.repeat(4001) }, { inputs: {} }, { repo: 'o' },
+    ]) {
+      expect(() => assertSendable({ ...card, payload: { ...ok, ...bad } } as MachineFrame)).toThrow(/malformed/);
+    }
+    expect(() => assertSendable({ ...card, payload: { ...ok, ref: 'x'.repeat(200) } } as MachineFrame)).not.toThrow();
+    expect(() => assertSendable({ ...card, payload: { ...ok, workflow: 'x'.repeat(100) + '.yml' } } as MachineFrame)).not.toThrow();
+  });
+
+  test('a token request never carries a deploy: the Hub dispatches an approved deploy itself', () => {
+    const token = { type: 'token_request', id: uuid(1), hireId: HIRE, epoch: 1, requestedBy: PERSON, repos: ['o/r'], tainted: true, access: 'write' };
+    expect(() => assertSendable(token as MachineFrame)).not.toThrow();
+    expect(() => assertSendable({ ...token, deployId: uuid(5) } as MachineFrame)).toThrow(/malformed/);
+  });
+
+  test('an ask names a recipient; a logs token is one repo and never a build write', () => {
+    const send = { type: 'send', id: uuid(1), hireId: uuid(2), epoch: 1, text: 'hi', tainted: false, ask: true };
+    expect(() => assertSendable({ ...send, recipient: 'Ann Lee' } as MachineFrame)).not.toThrow();
+    expect(() => assertSendable({ ...send, inboundId: uuid(3) } as MachineFrame)).toThrow(/malformed/);
+    const token = { type: 'token_request', id: uuid(1), hireId: HIRE, epoch: 1, requestedBy: PERSON, repos: ['o/r'] };
+    expect(() => assertSendable({ ...token, logs: true } as MachineFrame)).not.toThrow();
+    expect(() => assertSendable({ ...token, logs: true, repos: ['o/r', 'o/s'] } as MachineFrame)).toThrow(/malformed/);
+    expect(() => assertSendable({ ...token, logs: true, access: 'read' } as MachineFrame)).not.toThrow();
+    expect(() => assertSendable({ ...token, logs: true, access: 'write' } as MachineFrame)).toThrow(/malformed/);
+    expect(() => assertSendable({ ...token, access: 'write', tainted: false, buildId: uuid(5) } as MachineFrame)).not.toThrow();
+    expect(() => assertSendable({ ...token, buildId: uuid(5) } as MachineFrame)).toThrow(/malformed/);
+    expect(() => assertSendable({ ...token, logs: true, buildId: uuid(5) } as MachineFrame)).toThrow(/malformed/);
+  });
+
+  test('grant, needs_you and build cards are checked by payload', () => {
+    const card = { type: 'card_raise', id: uuid(1), hireId: HIRE, epoch: 1, tainted: false };
+    expect(() => assertSendable({ ...card, kind: 'grant', payload: { repos: ['o/a'], why: 'w' } } as MachineFrame)).not.toThrow();
+    expect(() => assertSendable({ ...card, kind: 'grant', payload: { repos: [], why: 'w' } } as MachineFrame)).toThrow(/malformed/);
+    expect(() => assertSendable({ ...card, kind: 'grant', payload: { repos: Array.from({ length: 11 }, (_, i) => `o/r${i}`), why: 'w' } } as MachineFrame)).toThrow(/malformed/);
+    expect(() => assertSendable({ ...card, kind: 'needs_you', payload: { title: 'Sign the form', detail: '' } } as MachineFrame)).not.toThrow();
+    expect(() => assertSendable({ ...card, kind: 'needs_you', payload: { title: '', detail: '' } } as MachineFrame)).toThrow(/malformed/);
+    expect(() => assertSendable({ ...card, kind: 'build', payload: { repo: 'o/r', issue: 4, why: 'w' } } as MachineFrame)).not.toThrow();
+    expect(() => assertSendable({ ...card, kind: 'build', payload: { repo: 'o/r', issue: 0, why: 'w' } } as MachineFrame)).toThrow(/malformed/);
+  });
+
+  test('a deliver may carry askId and a decision its choice and text', () => {
+    const deliver = { type: 'deliver', id: uuid(1), hireId: HIRE, epoch: 1, scope: 'owner', requestedBy: PERSON, text: 'yes', from: 'Ann' };
+    expect(parseHubFrame(JSON.stringify({ ...deliver, askId: uuid(2) })).ok).toBe(true);
+    expect(parseHubFrame(JSON.stringify({ ...deliver, askId: 'x' })).ok).toBe(false);
+    const decision = { type: 'card_decision', id: uuid(1), hireId: HIRE, epoch: 2, raiseId: uuid(2), decision: 'approved', decidedBy: 'p' };
+    expect(parseHubFrame(JSON.stringify({ ...decision, choice: 'reply', text: 'done it' })).ok).toBe(true);
+    expect(parseHubFrame(JSON.stringify({ ...decision, choice: 'maybe' })).ok).toBe(false);
   });
 
   test('the machine has no execute and no decide frame', () => {

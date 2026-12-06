@@ -6,7 +6,8 @@ import type Database from 'better-sqlite3';
 import log from 'electron-log';
 import { writeAudit } from './audit';
 import { derivedUuid } from './hub-client';
-import type { SendFrame, Unstamped } from './protocol';
+import type { SendFrame } from './protocol';
+import type { Unstamped } from './protocol-parse';
 import { isTainted } from './taint';
 
 const HEADING_CHARS = 80;
@@ -35,10 +36,37 @@ export function isRoutineJob(db: Database.Database, jobId: string): boolean {
   return job?.kind === 'routine';
 }
 
+type ReplyIds = { replyId: string; runJobId: string; hireId: string };
+
+/** A reply whose conversation can no longer be sent into goes to the owner, stamped by the run's own job; either way it is audited. */
+function replyToOwner(db: Database.Database, hub: ReplyHub, ids: ReplyIds, text: string, tainted: boolean): boolean {
+  const upn = hub.owner()?.upn;
+  const sent = !!upn && hub.sendMessage(ids.runJobId, { id: derivedUuid(`reply-to-owner:${ids.runJobId}`), text, tainted, recipient: upn });
+  if (!sent) log.warn(`[Crew] the reply from job ${ids.runJobId} could not be sent to its conversation or the owner`);
+  writeAudit(db, ids.hireId, sent ? 'reply-to-owner' : 'reply-dropped', { jobId: ids.runJobId, replyTo: ids.replyId });
+  return sent;
+}
+
+/** An answer's reply goes into the asking conversation, or to the owner when that job can no longer be sent under. */
+function replyToAsker(db: Database.Database, hub: ReplyHub, ids: ReplyIds, text: string): boolean {
+  const tainted = runTainted(db, ids.hireId, ids.runJobId);
+  if (hub.sendMessage(ids.replyId, { id: derivedUuid(`answer-reply:${ids.runJobId}`), text, tainted, inboundId: ids.replyId })) return true;
+  return replyToOwner(db, hub, ids, text, tainted);
+}
+
 /** `replyId` is the job the answer belongs to; `runJobId` the job whose run produced it. */
-export function deliverReply(db: Database.Database, hub: ReplyHub, replyId: string, runJobId: string, text: string): boolean {
-  const job = db.prepare(`SELECT kind, hire_id, text FROM crew_job WHERE id = ?`).get(replyId) as { kind: string; hire_id: string; text: string } | undefined;
-  if (job?.kind !== 'routine') return hub.sendReply(replyId, text);
+export function deliverReply(db: Database.Database, hub: ReplyHub, replyId: string, runJobId: string, text: string, answersAsk = false): boolean {
+  const job = db.prepare(`SELECT kind, hire_id, text, state FROM crew_job WHERE id = ?`).get(replyId) as { kind: string; hire_id: string; text: string; state: string } | undefined;
+  if (answersAsk && job?.kind !== 'routine') {
+    const hireId = job?.hire_id ?? (db.prepare(`SELECT hire_id FROM crew_job WHERE id = ?`).get(runJobId) as { hire_id: string } | undefined)?.hire_id;
+    if (hireId !== undefined) return replyToAsker(db, hub, { replyId, runJobId, hireId }, text);
+  }
+  if (job?.state === 'dropped' && replyId !== runJobId) {
+    return replyToOwner(db, hub, { replyId, runJobId, hireId: job.hire_id }, text, runTainted(db, job.hire_id, runJobId));
+  }
+  if (!job) return hub.sendReply(replyId, text);
+  const ids = { replyId, runJobId, hireId: job.hire_id };
+  if (job.kind !== 'routine') return hub.sendReply(replyId, text) || replyToOwner(db, hub, ids, text, runTainted(db, job.hire_id, runJobId));
   const upn = hub.owner()?.upn;
   if (!upn) {
     log.warn(`[Crew] routine job ${replyId} finished, but the owner's UPN is not known yet; its text is not sent`);
@@ -51,5 +79,5 @@ export function deliverReply(db: Database.Database, hub: ReplyHub, replyId: stri
     tainted: runTainted(db, job.hire_id, runJobId),
     recipient: upn,
   };
-  return hub.sendMessage(replyId, send);
+  return hub.sendMessage(replyId, send) || replyToOwner(db, hub, ids, send.text, send.tainted);
 }

@@ -6,8 +6,12 @@ import { createHash } from 'crypto';
 import {
   canonicalJson,
   contentHash,
+  branchPrefixFor,
+  buildHandbookFor,
+  generateBuildHandbook,
   generateHandbook,
   handbookFor,
+  hireSlug,
   parseFetchHosts,
   parseRoleMd,
   roleFetchHosts,
@@ -223,6 +227,14 @@ describe('reading the handbook and skills for a hire', () => {
     expect(md).toContain('every organization repo');
     expect(md).toContain('you can push branches');
     expect(md).toContain('- Your lead: Boss.');
+    const all = () => true;
+    expect(handbookFor(db, HIRE, null, all, 'darwin')).toContain('`start_build`');
+    expect(handbookFor(db, HIRE, null, all, 'linux')).toContain('`start_build`');
+    expect(handbookFor(db, HIRE, null, all, 'win32')).not.toContain('`start_build`');
+    db.prepare(`UPDATE crew_role_cache SET data = json_set(data, '$.githubAccess', 'issues')`).run();
+    expect(handbookFor(db, HIRE, null)).toContain('you can file, edit, label and comment on issues');
+    db.prepare(`UPDATE crew_role_cache SET data = json_set(data, '$.githubAccess', 'admin')`).run();
+    expect(handbookFor(db, HIRE, null)).toContain('answers reads only');
   });
 
   test('the handbook comes from the hire and its synced role', () => {
@@ -280,5 +292,108 @@ describe('restoring skills/', () => {
     expect(fs.existsSync(path.join(paths.skills, 'old'))).toBe(false);
     expect(fs.readFileSync(path.join(paths.skills, 'triage.md'), 'utf8')).toBe('# Triage\n');
     expect(fs.readFileSync(path.join(paths.skills, 'board', 'read.md'), 'utf8')).toBe('# Board\n');
+  });
+});
+
+describe('the tools section', () => {
+  const base = { hireName: 'Eng', role: parseRoleMd('Body'), repos: [] as string[] };
+  const all = () => true;
+
+  test('every hire is told to use a tool rather than refuse or send the owner to an admin', () => {
+    const md = generateHandbook(base);
+    expect(md).toContain('## Your tools');
+    expect(md).toContain("Never tell anyone you can't, and never send your owner to an admin, for something a tool here does.");
+    expect(md).toContain('`routines`');
+  });
+
+  test('a tool the Hub cannot take yet is not named', () => {
+    const md = generateHandbook({ ...base, githubAccess: 'write' });
+    for (const tool of ['request_repos', 'ask_person', 'message_person', 'raise_needs_you', 'read_check_log', 'start_build']) expect(md).not.toContain(`\`${tool}\``);
+  });
+
+  test('each Hub feature names its tools; start_build only for a write role', () => {
+    const read = generateHandbook({ ...base, has: all });
+    for (const tool of ['request_repos', 'ask_person', 'message_person', 'raise_needs_you', 'read_check_log']) expect(read).toContain(`\`${tool}\``);
+    expect(read).not.toContain('`start_build`');
+    expect(generateHandbook({ ...base, githubAccess: 'write', has: all })).toContain('`start_build`');
+    expect(generateHandbook({ ...base, githubAccess: 'write', has: all, canBuild: false })).not.toContain('`start_build`');
+    const onlyLogs = generateHandbook({ ...base, has: (f) => f === 'check-logs' });
+    expect(onlyLogs).toContain('`read_check_log`');
+    expect(onlyLogs).not.toContain('`ask_person`');
+  });
+
+  test('a write role gets its branch prefix, and a reviewing role still never approves', () => {
+    const md = generateHandbook({ ...base, githubAccess: 'write', branchPrefix: 'crew/eng/' });
+    expect(md).toContain('`crew/eng/<issue>-<slug>`');
+    expect(md).toContain('Never approve a PR');
+    expect(md).not.toContain('a person approves it');
+    const reviewer = generateHandbook({ ...base, githubAccess: 'write', approvesPrs: true, deploys: true });
+    expect(reviewer).toContain('Never approve a PR');
+    expect(reviewer).toContain('Review a PR with --comment or --request-changes; a person approves it.');
+    expect(reviewer).not.toContain('You may approve');
+    expect(generateHandbook({ ...base, branchPrefix: 'crew/eng/', deploys: true })).not.toContain('crew/eng/');
+  });
+
+  test('request_deploy is named only for a write role that deploys, on a Hub that takes deploys, and nothing offers a re-run', () => {
+    const deployer = generateHandbook({ ...base, githubAccess: 'write', deploys: true, has: all });
+    expect(deployer).toContain('`request_deploy`');
+    expect(deployer).toContain('the Hub dispatches it and tells this thread whether it started');
+    expect(deployer).toContain('You never start, re-run or cancel a workflow yourself.');
+    expect(deployer).not.toContain('gh workflow run');
+    for (const md of [
+      generateHandbook({ ...base, githubAccess: 'write', deploys: true }),
+      generateHandbook({ ...base, githubAccess: 'write', deploys: true, has: (f) => f !== 'deploy' }),
+      generateHandbook({ ...base, githubAccess: 'write', has: all }),
+      generateHandbook({ ...base, githubAccess: 'issues', deploys: true, has: all }),
+      generateHandbook({ ...base, deploys: true, has: all }),
+    ]) {
+      expect(md).not.toContain('`request_deploy`');
+      expect(md).not.toContain('gh workflow run');
+    }
+  });
+
+  test('an issues role is told it writes issues only, with no branches, builds or PR approvals', () => {
+    const md = generateHandbook({ ...base, githubAccess: 'issues', branchPrefix: 'crew/tri/', approvesPrs: true, has: all });
+    expect(md).toContain('you can file, edit, label and comment on issues, never push or open pull requests');
+    expect(md).toContain('Reading outside content does, for the rest of the session');
+    expect(md).not.toContain('you can push branches');
+    expect(md).not.toContain('answers reads only');
+    expect(md).not.toContain('crew/tri/');
+    expect(md).not.toContain('`start_build`');
+    expect(md).not.toContain('You may approve a PR');
+  });
+
+  test('builds are listed with their state and PRs', () => {
+    const md = generateHandbook({ ...base, builds: [{ repo: 'o/app', issue: 3, state: 'done', prs: ['https://github.com/o/app/pull/9'] }] });
+    expect(md).toContain('## Builds');
+    expect(md).toContain('- o/app#3: done, https://github.com/o/app/pull/9.');
+    expect(generateHandbook(base)).not.toContain('## Builds');
+  });
+});
+
+describe('a build handbook', () => {
+  test('a hire slug is the name and a short id, else the id alone', () => {
+    expect(hireSlug('Ann  Lee!', HIRE)).toBe('ann-lee-11111111');
+    expect(hireSlug('Ann Lee', '22222222-0000')).toBe('ann-lee-22222222');
+    expect(hireSlug('***', 'AB-12cd-ef99')).toBe('ab12cdef');
+    expect(hireSlug('Ann', '--')).toBe('ann-hire');
+  });
+
+  test('names the issue, the branch prefix and the PR into development', () => {
+    const md = generateBuildHandbook({ hireName: 'Ann', roleName: 'Engineer', repo: 'o/app', issue: 12, branchPrefix: 'crew/ann/' });
+    expect(md).toStartWith('# Build of o/app#12');
+    expect(md).toContain('crew/ann/12-<slug>');
+    expect(md).toContain('Closes #12');
+    expect(md).toContain('development');
+  });
+
+  test("is read from the hire's build and role, and the hire's handbook lists its builds", () => {
+    const { db } = crewDb();
+    seed(db, { hire: { name: 'Ann Lee' } });
+    expect(branchPrefixFor(db, HIRE)).toBe('crew/ann-lee-11111111/');
+    expect(() => buildHandbookFor(db, HIRE, uuid(5))).toThrow(SteeringUnavailable);
+    db.prepare(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state, pr_urls, ended_at) VALUES (?, ?, 'o/app', 12, 'p', 'done', ?, 5)`).run(uuid(5), HIRE, JSON.stringify(['https://github.com/o/app/pull/9']));
+    expect(buildHandbookFor(db, HIRE, uuid(5))).toContain('crew/ann-lee-11111111/12-<slug>');
+    expect(handbookFor(db, HIRE, null)).toContain('- o/app#12: done, https://github.com/o/app/pull/9.');
   });
 });

@@ -9,12 +9,14 @@ mock.module('../../account-identity', () => ({
 const { startCrewRuntime, REMINDER_CHECK_MS, TYPING_EVERY_MS } = await import('../crew-runtime');
 const { CrewSignIn, LOGIN_LIFETIME_MS } = await import('../crew-token');
 const { Holds } = await import('../holds');
-const { ERROR_REPLY } = await import('../run/loop');
+const { BUILD_DEADLINE_MS, ERROR_REPLY } = await import('../run/loop');
 import type { AccountUsage, ClaudeAccount } from '../../../shared/types';
 import type { CrewJob, Prepared, RunChild } from '../run/loop';
 import { initializeCrewTables } from '../crew-tables-sql';
 import { RunSlots } from '../run/slots';
 import { SCHEDULE_TICK_MS } from '../schedule/scheduler';
+import { BUILD_TOKEN_WINDOW_MS } from '../protocol';
+import { HELD_TOO_LONG_TEXT } from '../run/build';
 import { markTainted } from '../taint';
 import { HIRE, MACHINE, PERSON, crewDb, uuid } from './crew-db';
 
@@ -91,6 +93,7 @@ function setup(over: { prepare?: (job: CrewJob) => Promise<Prepared> } = {}) {
   const loggedIn: { a1: boolean | undefined } = { a1: undefined };
   const timers: { fn: () => void; ms: number; live: boolean }[] = [];
   let clock = Date.parse('2026-11-27T12:00:00Z');
+  const dirs = { removed: [] as string[], swept: [] as string[][], present: [] as string[] };
   const deps: Parameters<typeof startCrewRuntime>[0] = {
     db, hub, signIn, holds, accounts: () => accounts,
     prepare: over.prepare ?? (async (job) => ({ command: 'claude', args: [], cwd: '/', env: {}, input: job.text, accountId: 'a1', sessionId: null, token: null })),
@@ -103,6 +106,10 @@ function setup(over: { prepare?: (job: CrewJob) => Promise<Prepared> } = {}) {
       return c;
     },
     runEnded: (jobId) => void ended.push(jobId),
+    buildDirs: {
+      remove: (hireId, buildId) => void dirs.removed.push(`${hireId}/${buildId}`),
+      sweep: (live) => void dirs.swept.push(dirs.present.filter((id) => !live(id))),
+    },
     now: () => clock,
     setInterval: (fn, ms) => {
       const t = { fn, ms, live: true };
@@ -113,7 +120,7 @@ function setup(over: { prepare?: (job: CrewJob) => Promise<Prepared> } = {}) {
   };
   const rt = startCrewRuntime(deps);
   const job = (n: number) => raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text) VALUES (?, ?, 1, 'owner', ?, 'hi')`).run(uuid(n), HIRE, PERSON);
-  return { deps, raw, db, hub, rt, children, records, reminders, timers, signIn, holds, job, ended, loggedIn, advance: (ms: number) => (clock += ms) };
+  return { deps, raw, db, hub, rt, children, records, reminders, timers, signIn, holds, job, ended, loggedIn, dirs, advance: (ms: number) => (clock += ms) };
 }
 
 describe('crew runtime', () => {
@@ -446,6 +453,36 @@ describe('crew runtime', () => {
     expect(t.timers.some((x) => x.ms === TYPING_EVERY_MS)).toBe(false);
   });
 
+  test('the asking run and the run that brings its answer both reach the conversation, under different frame ids', async () => {
+    const t = setup();
+    t.job(1);
+    t.hub.emit('job', { id: uuid(1) });
+    await flush();
+    t.children[0].finish();
+    t.raw.query(`INSERT INTO crew_ask (id, hire_id, job_id, thread_key, scope, requested_by) VALUES (?, ?, ?, 'thread-1', 'owner', ?)`).run(uuid(50), HIRE, uuid(1), PERSON);
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, ask_id) VALUES (?, ?, 1, 'circle', 'bo@bodhi.test', 'the answer', ?)`).run(uuid(3), HIRE, uuid(50));
+    t.hub.emit('job', { id: uuid(3) });
+    await flush();
+    t.children[1].finish();
+    expect(t.hub.replies).toEqual([[uuid(1), 'ok']]);
+    expect(t.hub.sends).toEqual([[uuid(1), { id: expect.any(String), text: 'ok', tainted: expect.any(Boolean), inboundId: uuid(1) }]]);
+    expect((t.hub.sends[0][1] as { id: string }).id).not.toBe(uuid(1));
+  });
+
+  test("the reply to an answer goes to the owner's conversation, never to the person who answered", async () => {
+    const t = setup();
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, state) VALUES (?, ?, 1, 'owner', ?, 'hi', 'done')`).run(uuid(1), HIRE, PERSON);
+    t.raw.query(`INSERT INTO crew_ask (id, hire_id, job_id, thread_key, scope, requested_by) VALUES (?, ?, ?, 'chat:owner', 'owner', ?)`).run(uuid(50), HIRE, uuid(1), PERSON);
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, ask_id) VALUES (?, ?, 1, 'circle', 'bo@bodhi.test', 'the answer', ?)`).run(uuid(3), HIRE, uuid(50));
+    t.hub.emit('job', { id: uuid(3) });
+    await flush();
+    t.children[0].finish();
+    expect(t.hub.replies).toEqual([]);
+    expect(t.hub.sends).toEqual([[uuid(1), expect.objectContaining({ text: 'ok', inboundId: uuid(1) })]]);
+    expect(JSON.stringify(t.hub.sends)).not.toContain('bo@bodhi.test');
+    expect(t.raw.query(`SELECT thread_key FROM crew_run WHERE job_id = ?`).get(uuid(3))).toEqual({ thread_key: `chat:owner:ask:${uuid(50)}` });
+  });
+
   test("a routine run's answer is sent to the owner's UPN, headed by the routine, and never as a reply", async () => {
     const t = setup();
     t.raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, 'routine', 1, 'owner', ?, ?)`).run(uuid(2), HIRE, PERSON, 'Triage the board.\nPost what needs a decision.');
@@ -477,6 +514,95 @@ describe('crew runtime', () => {
     t.children[0].finish();
     expect(t.hub.sends).toEqual([]);
     expect(t.hub.replies).toEqual([]);
+  });
+
+  test('a build run marks its build running, and its end records the PR and reports to the asking conversation', async () => {
+    const t = setup();
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, 'build', 1, 'owner', ?, 'Build')`).run(uuid(2), HIRE, PERSON);
+    t.raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, job_id, parent_inbound, requested_by) VALUES (?, ?, 'software-development-llc/app', 5, ?, ?, ?)`).run(uuid(2), HIRE, uuid(2), uuid(3), PERSON);
+    t.hub.emit('job', {});
+    await flush();
+    expect(t.hub.audits.map(([e]) => e)).toContain('build.start');
+    expect((t.raw.query(`SELECT state FROM crew_build`).get() as { state: string }).state).toBe('running');
+    t.children[0].finish();
+    expect((t.raw.query(`SELECT state FROM crew_build`).get() as { state: string }).state).toBe('done');
+    expect(t.hub.audits.map(([e]) => e)).toContain('build.end');
+    expect(t.hub.replies).toEqual([]);
+    expect(t.hub.sends).toEqual([[uuid(2), expect.objectContaining({ inboundId: uuid(3), tainted: false })]]);
+    expect(t.dirs.removed).toEqual([`${HIRE}/${uuid(2)}`]);
+  });
+
+  test('an approved build held at prepare stays queued, then is stopped and reported once the token window passes', async () => {
+    const t = setup({ prepare: async () => ({ hold: 'signed-out' }) });
+    const approvedAt = Date.parse('2026-11-27T12:00:00Z');
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, 'build', 1, 'owner', ?, 'Build')`).run(uuid(2), HIRE, PERSON);
+    t.raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, job_id, parent_inbound, requested_by, approved_at) VALUES (?, ?, 'software-development-llc/app', 5, ?, ?, ?, ?)`).run(uuid(2), HIRE, uuid(2), uuid(3), PERSON, approvedAt);
+    const open = () => (t.raw.query(`SELECT COUNT(*) AS n FROM crew_build WHERE state IN ('queued', 'running') AND job_id IS NOT NULL`).get() as { n: number }).n;
+    const states = () => [t.raw.query(`SELECT state FROM crew_build`).get(), t.raw.query(`SELECT state FROM crew_job WHERE id = ?`).get(uuid(2))];
+    t.hub.emit('job', {});
+    await flush();
+    expect(t.children).toEqual([]);
+    expect(states()).toEqual([{ state: 'queued' }, { state: 'queued' }]);
+    t.advance(BUILD_TOKEN_WINDOW_MS - 1);
+    t.timers.find((x) => x.ms === REMINDER_CHECK_MS)?.fn();
+    expect(open()).toBe(1);
+    t.advance(1);
+    t.timers.find((x) => x.ms === REMINDER_CHECK_MS)?.fn();
+    expect(states()).toEqual([{ state: 'stopped' }, { state: 'dead' }]);
+    expect(open()).toBe(0);
+    expect(t.hub.audits.filter(([e]) => e === 'build.end')).toEqual([['build.end', expect.objectContaining({ build: uuid(2), state: 'stopped' }), HIRE]]);
+    expect(t.hub.sends).toEqual([[uuid(2), expect.objectContaining({ inboundId: uuid(3), text: expect.stringContaining(HELD_TOO_LONG_TEXT) })]]);
+  });
+
+  test('the hourly sweep removes only the folders of builds no longer live', async () => {
+    const t = setup();
+    t.raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state) VALUES (?, ?, 'o/r', 1, ?, 'queued'), (?, ?, 'o/r', 2, ?, 'running'), (?, ?, 'o/r', 3, ?, 'done'), (?, ?, 'o/r', 4, ?, 'failed')`)
+      .run(uuid(20), HIRE, PERSON, uuid(21), HIRE, PERSON, uuid(22), HIRE, PERSON, uuid(23), HIRE, PERSON);
+    t.dirs.present.push(uuid(20), uuid(21), uuid(22), uuid(23), uuid(24));
+    t.timers.find((x) => x.ms === REMINDER_CHECK_MS)?.fn();
+    expect(t.dirs.swept.at(-1)).toEqual([uuid(22), uuid(23), uuid(24)]);
+    expect(t.dirs.removed).toEqual([]);
+  });
+
+  test('a build a restart cut off is reported at start, or at welcome once the owner is known', () => {
+    const t = setup();
+    t.rt.stop();
+    t.hub.ownerUpn = null;
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, state, text) VALUES (?, ?, 'build', 1, 'owner', ?, 'dead', 'Build')`).run(uuid(2), HIRE, PERSON);
+    t.raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, job_id, requested_by, state, report_owed) VALUES (?, ?, 'software-development-llc/app', 5, ?, ?, 'failed', 1)`).run(uuid(2), HIRE, uuid(2), PERSON);
+    const rt = startCrewRuntime(t.deps);
+    expect(t.hub.sends).toEqual([]);
+    t.hub.ownerUpn = 'owner@bodhi.test';
+    t.hub.emit('welcome', {});
+    expect(t.hub.audits.filter(([e]) => e === 'build.end')).toEqual([['build.end', expect.objectContaining({ build: uuid(2), state: 'failed' }), HIRE]]);
+    expect(t.hub.sends).toEqual([[uuid(2), expect.objectContaining({ recipient: 'owner@bodhi.test' })]]);
+    rt.stop();
+  });
+
+  test('an undecided build card older than a day is expired on the hourly sweep', () => {
+    const t = setup();
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text) VALUES (?, ?, 1, 'owner', ?, 'hi')`).run(uuid(1), HIRE, PERSON);
+    t.raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, parent_job, parent_inbound, requested_by, created_at) VALUES (?, ?, 'software-development-llc/app', 5, ?, ?, ?, '2026-11-27 11:00:00')`).run(uuid(2), HIRE, uuid(1), uuid(3), PERSON);
+    t.advance(22 * 3_600_000);
+    t.timers.find((x) => x.ms === REMINDER_CHECK_MS)?.fn();
+    expect((t.raw.query(`SELECT state FROM crew_build`).get() as { state: string }).state).toBe('queued');
+    t.advance(2 * 3_600_000);
+    t.timers.find((x) => x.ms === REMINDER_CHECK_MS)?.fn();
+    expect((t.raw.query(`SELECT state FROM crew_build`).get() as { state: string }).state).toBe('stopped');
+    expect(t.hub.sends).toEqual([[uuid(1), expect.objectContaining({ inboundId: uuid(3) })]]);
+  });
+
+  test('a build parked on a card past the build deadline is timed out on the hourly sweep', () => {
+    const t = setup();
+    const startedAt = t.advance(0);
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text, state) VALUES (?, ?, 'build', 1, 'owner', ?, 'Build', 'parked')`).run(uuid(2), HIRE, PERSON);
+    t.raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, job_id, parent_inbound, requested_by, state, started_at) VALUES (?, ?, 'software-development-llc/app', 5, ?, ?, ?, 'running', ?)`).run(uuid(2), HIRE, uuid(2), uuid(3), PERSON, startedAt);
+    t.advance(BUILD_DEADLINE_MS - 1);
+    t.timers.find((x) => x.ms === REMINDER_CHECK_MS)?.fn();
+    expect((t.raw.query(`SELECT state FROM crew_build`).get() as { state: string }).state).toBe('running');
+    t.advance(1);
+    t.timers.find((x) => x.ms === REMINDER_CHECK_MS)?.fn();
+    expect((t.raw.query(`SELECT state FROM crew_build`).get() as { state: string }).state).toBe('timed_out');
   });
 
   test('typing that fails never holds the run', async () => {

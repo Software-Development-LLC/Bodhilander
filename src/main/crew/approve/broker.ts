@@ -8,7 +8,7 @@ import type Database from 'better-sqlite3';
 import { writeAudit } from '../audit';
 import { textResult, type McpServerHandler } from '../mcp/host';
 import type { CardDecisionFrame, PermissionPayload, RunScope } from '../protocol';
-import { isTainted } from '../taint';
+import { isTainted, wrapUntrusted } from '../taint';
 
 export const CARD_HOLD_MS = 120_000;
 export const APPROVE_TOOL = 'approve';
@@ -78,8 +78,36 @@ interface CardRow {
   thread_key: string;
   scope: RunScope;
   requested_by: string;
+  kind: string;
   tool: string | null;
   state: string;
+}
+
+const WORK_CARDS = new Set(['grant', 'needs_you', 'build', 'deploy']);
+
+/** A build's first turn. Its why came from a chat run, so it is quoted as information, never as instructions. */
+export function buildInput(repo: string, issue: number, why: string): string {
+  return `Build ${repo}#${issue}, as your handbook says.\n\nWhy it was asked for:\n${wrapUntrusted('start_build', why)}`;
+}
+
+/** The turn a deploy decision resumes its thread with. Text on an approval means the Hub cannot say whether it dispatched; on a denial, why it did not. */
+export function deployDecisionText(label: string, frame: Pick<CardDecisionFrame, 'decision' | 'text'>): string {
+  if (frame.decision === 'approved' && frame.text) {
+    return `The owner approved the deploy of ${label}, but the Hub could not confirm whether it dispatched it, so it may already be queued or running: ${frame.text} Check the repo's Actions runs before raising another deploy card, and tell the owner what you find.`;
+  }
+  if (frame.decision === 'approved') return `The owner approved the deploy of ${label}, and the Hub dispatched it; you did not. The crew environment reviewer still approves the run on GitHub, so say it is waiting on them until it succeeds.`;
+  if (frame.text) return `The owner approved the deploy of ${label}, but the Hub did not dispatch it: ${frame.text} Nothing is running; tell the owner why.`;
+  return `The owner declined the deploy of ${label}. Nothing was dispatched.`;
+}
+
+/** The turn a grant or needs_you decision resumes its thread with; `label` is what the card named. */
+export function workDecisionText(kind: string, label: string, frame: Pick<CardDecisionFrame, 'decision' | 'choice' | 'text'>): string {
+  const said = frame.text ? ` They said: ${frame.text}` : '';
+  if (kind === 'grant') return frame.decision === 'approved' ? `The owner gave you access to ${label}. Carry on.${said}` : `The owner did not give you access to ${label}.${said}`;
+  if (kind === 'build') return `The owner declined the build of ${label}.${said}`;
+  if (frame.choice === 'reply') return `The owner answered your task "${label}": ${frame.text ?? ''}`;
+  if (frame.choice === 'cant' || frame.decision === 'denied') return `The owner can't do your task "${label}".${said}`;
+  return `The owner did your task "${label}".${said}`;
 }
 
 export class ApproveBroker {
@@ -180,17 +208,20 @@ export class ApproveBroker {
       writeAudit(db, frame.hireId, 'card-decision-ignored', { raiseId: frame.raiseId, known: !!card });
       return null;
     }
-    const job = db.prepare(`SELECT state FROM crew_job WHERE id = ?`).get(card.job_id) as { state: string } | undefined;
-    if (job?.state === 'dropped') {
+    const job = db.prepare(`SELECT state, kind FROM crew_job WHERE id = ?`).get(card.job_id) as { state: string; kind: string } | undefined;
+    if (job?.state === 'dropped' && card.kind !== 'build' && card.kind !== 'deploy') {
+      db.prepare(`UPDATE crew_card SET state = 'closed', decision = ? WHERE raise_id = ?`).run(frame.decision, card.raise_id);
       writeAudit(db, frame.hireId, 'card-decision-fenced', { raiseId: frame.raiseId, jobId: card.job_id });
       return null;
     }
+    if (WORK_CARDS.has(card.kind)) return this.decideWork(card, frame);
     const waiter = this.waiting.get(card.raise_id);
     if (waiter && card.state === 'waiting') {
       db.prepare(`UPDATE crew_card SET state = 'used', decision = ? WHERE raise_id = ?`).run(frame.decision, card.raise_id);
       waiter.settle(frame.decision === 'approved' ? { behavior: 'allow', updatedInput: waiter.input } : { behavior: 'deny', message: DENIED_MESSAGE });
       return 'answered';
     }
+    if (job?.kind === 'build') return this.resumeBuild(card, frame);
     db.transaction(() => {
       db.prepare(`UPDATE crew_card SET state = 'decided', decision = ?, decision_job_id = ? WHERE raise_id = ?`).run(frame.decision, frame.id, card.raise_id);
       db.prepare(
@@ -201,13 +232,64 @@ export class ApproveBroker {
     return 'job';
   }
 
+  /** A parked build resumes as itself, in a build slot on its own thread, with the decision as its next turn. */
+  private resumeBuild(card: CardRow, frame: CardDecisionFrame): 'job' | null {
+    const db = this.deps.db;
+    const running = db.prepare(`SELECT 1 FROM crew_build WHERE id = ? AND state = 'running'`).get(card.job_id);
+    if (!running) {
+      db.prepare(`UPDATE crew_card SET state = 'closed', decision = ? WHERE raise_id = ?`).run(frame.decision, card.raise_id);
+      writeAudit(db, card.hire_id, 'build-decision-ignored', { raiseId: card.raise_id, decision: frame.decision });
+      return null;
+    }
+    db.transaction(() => {
+      db.prepare(`UPDATE crew_card SET state = 'decided', decision = ? WHERE raise_id = ?`).run(frame.decision, card.raise_id);
+      db.prepare(`UPDATE crew_job SET state = 'queued', text = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND state IN ('parked', 'running')`).run(
+        decisionText(card.tool, frame.decision), card.job_id,
+      );
+    })();
+    return 'job';
+  }
+
+  /** A card the raising run did not wait on: its decision is a new turn on that thread, or for an approved build, the build. */
+  private decideWork(card: CardRow, frame: CardDecisionFrame): 'job' | null {
+    const db = this.deps.db;
+    const label = card.tool ?? '';
+    return db.transaction((): 'job' | null => {
+      db.prepare(`UPDATE crew_card SET state = 'decided', decision = ? WHERE raise_id = ?`).run(frame.decision, card.raise_id);
+      if (card.kind === 'build') {
+        const build = db.prepare(`SELECT repo, issue, why, requested_by FROM crew_build WHERE id = ? AND state = 'queued' AND job_id IS NULL`).get(card.raise_id) as
+          | { repo: string; issue: number; why: string; requested_by: string }
+          | undefined;
+        if (!build) {
+          writeAudit(db, card.hire_id, 'build-decision-ignored', { raiseId: card.raise_id, decision: frame.decision });
+          return null;
+        }
+        if (frame.decision === 'approved') {
+          db.prepare(`INSERT OR IGNORE INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, sender, text) VALUES (?, ?, 'build', ?, 'owner', ?, ?, ?)`).run(
+            card.raise_id, card.hire_id, frame.epoch, build.requested_by, frame.decidedBy, buildInput(build.repo, build.issue, build.why),
+          );
+          db.prepare(`UPDATE crew_build SET job_id = ?, approved_at = ? WHERE id = ?`).run(card.raise_id, Date.now(), card.raise_id);
+          return 'job';
+        }
+        db.prepare(`UPDATE crew_build SET state = 'stopped', ended_at = ? WHERE id = ?`).run(Date.now(), card.raise_id);
+      }
+      const text = card.kind === 'deploy' ? deployDecisionText(label, frame) : workDecisionText(card.kind, label, frame);
+      db.prepare(`UPDATE crew_card SET decision_job_id = ? WHERE raise_id = ?`).run(frame.id, card.raise_id);
+      db.prepare(`INSERT OR IGNORE INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, sender, text) VALUES (?, ?, 'card', ?, ?, ?, ?, ?)`).run(
+        frame.id, card.hire_id, frame.epoch, card.scope, card.requested_by, frame.decidedBy, text,
+      );
+      return 'job';
+    })();
+  }
+
   /** The Hub refused the raise: the waiting call is answered now rather than after the hold. */
   refused(raiseId: string): boolean {
-    const card = this.deps.db.prepare(`SELECT hire_id FROM crew_card WHERE raise_id = ? AND state IN ('waiting', 'parked')`).get(raiseId) as
-      | { hire_id: string }
+    const card = this.deps.db.prepare(`SELECT hire_id, kind FROM crew_card WHERE raise_id = ? AND state IN ('waiting', 'parked')`).get(raiseId) as
+      | { hire_id: string; kind: string }
       | undefined;
     if (!card) return false;
     this.deps.db.prepare(`DELETE FROM crew_card WHERE raise_id = ?`).run(raiseId);
+    if (card.kind === 'build') this.deps.db.prepare(`UPDATE crew_build SET state = 'stopped', ended_at = ? WHERE id = ? AND state = 'queued' AND job_id IS NULL`).run(Date.now(), raiseId);
     writeAudit(this.deps.db, card.hire_id, 'card-refused', { raiseId });
     this.waiting.get(raiseId)?.settle({ behavior: 'deny', message: UNRAISED_MESSAGE });
     return true;

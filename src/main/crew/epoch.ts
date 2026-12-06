@@ -5,6 +5,7 @@
  */
 import type Database from 'better-sqlite3';
 import type { DeliverFrame } from './protocol';
+import { answerTurn, askFor } from './asks';
 
 export type DeliveryOutcome = 'stored' | 'duplicate' | 'stale';
 
@@ -83,12 +84,17 @@ export class EpochFence {
       const current = this.known(frame.hireId);
       if (current !== null && frame.epoch > current) this.observe(frame.hireId, frame.epoch);
       const stale = current !== null && frame.epoch < current;
+      const ask = frame.askId === undefined ? null : askFor(this.db, frame.hireId, frame.askId);
+      const turn = ask ? { scope: ask.scope, requestedBy: ask.requestedBy, text: answerTurn(ask, frame.from, frame.text) } : frame;
       const result = this.db
         .prepare(
-          `INSERT OR IGNORE INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, sender, text, state, from_hire_id, tainted)
-           VALUES (?, ?, 'message', ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT OR IGNORE INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, sender, text, state, from_hire_id, tainted, ask_id)
+           VALUES (?, ?, 'message', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(frame.id, frame.hireId, frame.epoch, frame.scope, frame.requestedBy, frame.from, frame.text, stale ? 'dropped' : 'queued', frame.fromHireId ?? null, frame.tainted === true ? 1 : 0);
+        .run(
+          frame.id, frame.hireId, frame.epoch, turn.scope, turn.requestedBy, frame.from, turn.text, stale ? 'dropped' : 'queued', frame.fromHireId ?? null,
+          frame.tainted === true || frame.askId !== undefined ? 1 : 0, frame.askId ?? null,
+        );
       if (result.changes === 0) return 'duplicate';
       return stale ? 'stale' : 'stored';
     })();

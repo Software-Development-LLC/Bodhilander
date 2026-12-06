@@ -12,7 +12,7 @@ import { EpochFence } from './epoch';
 import { LeaseClock, systemClocks, type Clocks } from './lease';
 import { LocalOutbox } from './local-outbox';
 import { applyNoteResult } from './notes';
-import { assertSendable, cutText, isErrorReason, parseHubFrame, trimTrailingSlashes } from './protocol-parse';
+import { assertSendable, cutText, isErrorReason, parseHubFrame, trimTrailingSlashes, type Unstamped } from './protocol-parse';
 import { CrewSync, type EditInput } from './sync';
 import {
   HEARTBEAT_MS,
@@ -53,7 +53,6 @@ import {
   type TypingFrame,
   type ArtifactRequestFrame,
   type MovePayload,
-  type Unstamped,
   type UsageRecordFrame,
   type WelcomeFrame,
 } from './protocol';
@@ -83,6 +82,10 @@ export function derivedUuid(seed: string): string {
   const h = b.subarray(0, 16).toString('hex');
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
+
+const CARD_FEATURE: Partial<Record<CardRaiseFrame['kind'], HubFeature>> = { grant: 'repo-grant', needs_you: 'needs-you', build: 'build', deploy: 'deploy' };
+
+type TokenKindExtra = { logs?: boolean; buildId?: string };
 
 /** The features this machine understands, of those the challenge advertised. */
 export function advertisedFeatures(raw: unknown): HubFeature[] {
@@ -289,6 +292,11 @@ export class HubClient extends EventEmitter {
   /** The Hub's product catalog from the latest welcome; null when it sent none or does not take products on a hire edit. */
   products(): Product[] | null {
     return this.hireProducts() ? this.catalog : null;
+  }
+
+  /** Whether the connected Hub advertised `feature` on its challenge. */
+  has(feature: HubFeature): boolean {
+    return this.features.includes(feature);
   }
 
   /** Whether the connected Hub advertised hire-to-hire sends on its challenge. */
@@ -755,6 +763,8 @@ export class HubClient extends EventEmitter {
 
   /** Queue a card raised by a job's run, stamped with the job's epoch. False when fenced or gone. */
   sendCard(jobId: string, raise: Unstamped<CardRaiseFrame>): boolean {
+    const needs = CARD_FEATURE[raise.kind];
+    if (needs && !this.has(needs)) return false;
     const stamp = this.fence.stampFor(jobId);
     if (!stamp) return false;
     const frame: CardRaiseFrame = { type: 'card_raise', ...raise, hireId: stamp.hireId, epoch: stamp.epoch };
@@ -804,6 +814,7 @@ export class HubClient extends EventEmitter {
   /** Queue a run's send through the outbox, stamped with its job's epoch. False when fenced or gone. */
   sendMessage(jobId: string, send: Unstamped<SendFrame>): boolean {
     if (send.toHireId !== undefined && !this.hireSend()) return false;
+    if (send.ask && !this.has('people')) return false;
     const stamp = this.fence.stampFor(jobId);
     if (!stamp) return false;
     const frame: SendFrame = { type: 'send', ...send, text: cutText(send.text), hireId: stamp.hireId, epoch: stamp.epoch };
@@ -843,14 +854,25 @@ export class HubClient extends EventEmitter {
     });
   }
 
+  private tokenKind(access: GithubAccess, extra: TokenKindExtra): { logs: true } | { buildId: string } | Record<string, never> {
+    if (extra.logs) return { logs: true };
+    if (extra.buildId && access === 'write' && this.has('build')) return { buildId: extra.buildId };
+    return {};
+  }
+
   /**
    * Ask for a read token for a job's requester; the answer arrives as a `token` or `refused` event with this id.
    * Sent only on an open connection and never queued: nobody is waiting for a token minted after a reconnect.
    */
-  sendTokenRequest(jobId: string, id: string, requestedBy: string, repos: string[], access: GithubAccess = 'read', tainted = true): boolean {
+  sendTokenRequest(jobId: string, id: string, requestedBy: string, repos: string[], access: GithubAccess = 'read', tainted = true, extra: TokenKindExtra = {}): boolean {
     const stamp = this.fence.stampFor(jobId);
     if (!stamp || this.phase !== 'open') return false;
-    const frame: TokenRequestFrame = { type: 'token_request', id, hireId: stamp.hireId, epoch: stamp.epoch, requestedBy, repos, ...(access === 'write' ? { access } : {}), ...(this.features.includes('token-taint') ? { tainted } : {}) };
+    if (extra.logs && !this.has('check-logs')) return false;
+    const kind = this.tokenKind(access, extra);
+    const frame: TokenRequestFrame = {
+      type: 'token_request', id, hireId: stamp.hireId, epoch: stamp.epoch, requestedBy, repos,
+      ...(access === 'write' && !extra.logs ? { access } : {}), ...(this.features.includes('token-taint') ? { tainted } : {}), ...kind,
+    };
     this.send(frame);
     return true;
   }

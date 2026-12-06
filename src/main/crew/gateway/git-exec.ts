@@ -1,5 +1,5 @@
 /** The gateway's own git on this machine: no user or system config, no hooks, a token only by credential helper. */
-import { execFile } from 'child_process';
+import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { hirePaths } from '../run/scope';
@@ -52,6 +52,68 @@ export function takeDropFile(from: string, held: string, max = MAX_BUNDLE_BYTES)
   }
 }
 
+function readCapped(file: string): { text: string; over: boolean } {
+  const size = fs.statSync(file).size;
+  if (size <= MAX_OUTPUT) return { text: fs.readFileSync(file, 'utf8'), over: false };
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(MAX_OUTPUT);
+    return { text: buf.subarray(0, fs.readSync(fd, buf, 0, MAX_OUTPUT, 0)).toString('utf8'), over: true };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// A soft cap: output can run past it by what the process writes in one watch interval.
+const WATCH_MS = 25;
+export const OUTPUT_TOO_BIG = `git wrote more than ${MAX_OUTPUT / 1024 / 1024} MiB of output, so it was stopped.`;
+
+const fileSize = (file: string): number => {
+  try {
+    return fs.statSync(file).size;
+  } catch {
+    return 0;
+  }
+};
+
+/**
+ * Output goes to files, not pipes, so the result waits only on the exit and never on a pipe's end-of-file.
+ * The files are watched while it runs, and a process that writes past the cap is killed then, not at exit.
+ */
+export function runToFiles(cmd: string, args: string[], env: Record<string, string>, cwd: string, io: string, timeoutMs = 300_000): Promise<GitResult> {
+  const [outFile, errFile] = [path.join(io, 'stdout'), path.join(io, 'stderr')];
+  const out = fs.openSync(outFile, 'w', 0o600);
+  const err = fs.openSync(errFile, 'w', 0o600);
+  let child: ReturnType<typeof spawn>;
+  try {
+    child = spawn(cmd, args, { env, cwd, stdio: ['ignore', out, err] });
+  } finally {
+    fs.closeSync(out);
+    fs.closeSync(err);
+  }
+  return new Promise<GitResult>((resolve) => {
+    let settled = false;
+    let overflowed = false;
+    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+    const watch = setInterval(() => {
+      if (fileSize(outFile) <= MAX_OUTPUT && fileSize(errFile) <= MAX_OUTPUT) return;
+      overflowed = true;
+      child.kill('SIGKILL');
+    }, WATCH_MS);
+    const settle = (exit: number | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearInterval(watch);
+      const [o, e] = [readCapped(outFile), readCapped(errFile)];
+      if (overflowed) return resolve({ code: 1, stdout: o.text, stderr: OUTPUT_TOO_BIG });
+      resolve({ code: exit === 0 && !o.over && !e.over ? 0 : Math.max(exit ?? 1, 1), stdout: o.text, stderr: e.text });
+    };
+    child.once('error', () => settle(null));
+    child.once('exit', (code) => settle(code));
+  });
+}
+
 /** `secretsDir` sits in userData beside `crew`, where no run can read. */
 export function hostGit(userData: string, gitPath: string): GitDeps {
   const secretsDir = path.join(userData, 'crew-secrets');
@@ -72,6 +134,7 @@ export function hostGit(userData: string, gitPath: string): GitDeps {
     },
     exec: async (args, opts) => {
       const scratch = fs.mkdtempSync(path.join(secretsDir, 'git-'));
+      const io = fs.mkdtempSync(path.join(secretsDir, 'io-'));
       try {
         let auth: string[] = ['-c', 'credential.helper='];
         let file: string | undefined;
@@ -80,15 +143,10 @@ export function hostGit(userData: string, gitPath: string): GitDeps {
           fs.writeFileSync(file, opts.token, { mode: 0o600 });
           auth = CREDENTIAL_ARGS;
         }
-        return await new Promise<GitResult>((resolve) => {
-          execFile(gitPath, [...auth, ...args], { env: gitEnv(scratch, file), cwd: scratch, maxBuffer: MAX_OUTPUT, timeout: 300_000 }, (err, stdout, stderr) => {
-            const failed = (err as { code?: unknown } | null)?.code;
-            const code = typeof failed === 'number' ? failed : Number(!!err);
-            resolve({ code, stdout: String(stdout), stderr: String(stderr) });
-          });
-        });
+        return await runToFiles(gitPath, [...auth, ...args], gitEnv(scratch, file), scratch, io);
       } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
+        fs.rmSync(io, { recursive: true, force: true });
       }
     },
   };

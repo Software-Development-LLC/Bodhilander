@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { BUNDLE_TOO_BIG, NO_BUNDLE } from '../git-relay';
-import { hostGit, takeDropFile } from '../git-exec';
+import { hostGit, OUTPUT_TOO_BIG, runToFiles, takeDropFile } from '../git-exec';
 import { hirePaths } from '../../run/scope';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'git-exec-'));
@@ -88,5 +88,48 @@ describe.skipIf(process.platform === 'win32')('the host git credential', () => {
     expect(out.stdout).toContain('password=tok-1');
     expect(out.stdout).toContain('username=x-access-token');
     expect(fs.readdirSync(path.join(userData, 'crew-secrets'))).toEqual([]);
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('running a command to files', () => {
+  const env = { PATH: process.env.PATH ?? '/usr/bin:/bin' };
+  const io = () => fs.mkdtempSync(path.join(root, 'io-'));
+
+  test('the exit code and both streams come back once it exits', async () => {
+    const out = await runToFiles('sh', ['-c', 'echo out; echo err >&2; exit 3'], env, root, io());
+    expect(out).toEqual({ code: 3, stdout: 'out\n', stderr: 'err\n' });
+  });
+
+  test('output past the cap is cut and reads as a failure', async () => {
+    const out = await runToFiles('sh', ['-c', 'head -c 4194305 /dev/zero'], env, root, io());
+    expect(out.code).toBe(1);
+    expect(out.stdout.length).toBe(4 * 1024 * 1024);
+  });
+
+  test('a command that keeps writing is killed once its output passes the cap, long before its time is up', async () => {
+    const started = Date.now();
+    const dir = io();
+    const out = await runToFiles('sh', ['-c', 'exec cat /dev/zero'], env, root, dir, 60_000);
+    expect(out).toEqual({ code: 1, stdout: expect.any(String), stderr: OUTPUT_TOO_BIG });
+    expect(out.stdout.length).toBe(4 * 1024 * 1024);
+    expect(Date.now() - started).toBeLessThan(20_000);
+  });
+
+  test('a command that keeps writing to stderr is killed the same way', async () => {
+    const started = Date.now();
+    const out = await runToFiles('sh', ['-c', 'exec cat /dev/zero >&2'], env, root, io(), 60_000);
+    expect(out).toEqual({ code: 1, stdout: '', stderr: OUTPUT_TOO_BIG });
+    expect(Date.now() - started).toBeLessThan(20_000);
+  });
+
+  test('a command past its time is killed and reads as a failure', async () => {
+    const started = Date.now();
+    const out = await runToFiles('sh', ['-c', 'exec sleep 30'], env, root, io(), 200);
+    expect(out.code).toBe(1);
+    expect(Date.now() - started).toBeLessThan(10_000);
+  });
+
+  test('a command that cannot start reads as a failure', async () => {
+    expect((await runToFiles(path.join(root, 'no-such-git'), [], env, root, io())).code).toBe(1);
   });
 });

@@ -51,7 +51,7 @@ mock.module('../wsl-reap', () => ({
   takeLeftoverRuns: (...a: Parameters<typeof realWslReap.takeLeftoverRuns>) => (cleanup.push('take'), realWslReap.takeLeftoverRuns(...a)),
 }));
 
-const { startCrew, stopCrew, tokenRequester, forwardRefused } = await import('../crew-main');
+const { startCrew, stopCrew, tokenRequester, forwardRefused, hireGithub } = await import('../crew-main');
 
 async function onPlatform(platform: NodeJS.Platform, fn: () => Promise<void>): Promise<void> {
   const real = Object.getOwnPropertyDescriptor(process, 'platform');
@@ -127,6 +127,15 @@ describe('Crew in the main process', () => {
     expect(hub.listenerCount('job')).toBe(1);
     stopCrew();
   });
+
+  test('a Hub interrupt stops the hire\'s builds as well as its runs', () => onPlatform('linux', async () => {
+    const rt = startCrew();
+    const calls: unknown[][] = [];
+    rt.interrupt = (...a) => void calls.push(a);
+    interrupt?.(HIRE);
+    expect(calls).toEqual([[HIRE, { builds: true }]]);
+    stopCrew();
+  }));
 });
 
 describe('the gateway token request', () => {
@@ -146,5 +155,24 @@ describe('a Hub refusal', () => {
     const got: unknown[][] = [];
     forwardRefused({ onRefused: (...a: unknown[]) => void got.push(a) } as never, { type: 'refused', id: 'r1', reason: 'denied', why: 'tainted' });
     expect(got).toEqual([['r1', 'tainted', 'denied']]);
+  });
+});
+
+describe("a hire's GitHub reach, from the cached hire and role", () => {
+  test('carries the role level as given and turns deploys on only when the role says true', () => {
+    raw.query(`INSERT OR REPLACE INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(HIRE, JSON.stringify({ name: 'Ann Lee', roleId: 'role-1', products: ['care', 7] }));
+    const cases: [Record<string, unknown>, string, boolean][] = [
+      [{ githubAccess: 'issues', deploys: true }, 'issues', true],
+      [{ githubAccess: 'issues' }, 'issues', false],
+      [{ githubAccess: 'write', deploys: true }, 'write', true],
+      [{ githubAccess: 'write' }, 'write', false],
+      [{ githubAccess: 'write', deploys: 'yes' }, 'write', false],
+    ];
+    for (const [role, access, deploys] of cases) {
+      raw.query(`INSERT OR REPLACE INTO crew_role_cache (role_id, rev, data) VALUES ('role-1', 1, ?)`).run(JSON.stringify(role));
+      const got = hireGithub(HIRE);
+      expect({ access: got.access, roleWrites: got.roleWrites, products: got.products }).toEqual({ access, roleWrites: { deploys }, products: ['care'] });
+      expect(got.branchPrefix).toBe('crew/ann-lee-11111111/');
+    }
   });
 });

@@ -14,14 +14,17 @@ import type { CrewSignIn, Reminder } from './crew-token';
 import type { Holds } from './holds';
 import type { UsageInput } from './hub-client';
 import { hireBody, isMoveRaisedHere, moveDecided, type HomeDeps } from './home';
-import type { CardDecisionFrame, CardRaiseFrame, EditResultFrame, SendFrame, Unstamped } from './protocol';
+import type { CardDecisionFrame, CardRaiseFrame, EditResultFrame, SendFrame } from './protocol';
+import type { Unstamped } from './protocol-parse';
 import { deliverReply, isRoutineJob } from './routine-reply';
 import { HOLD_STATES } from './protocol';
-import { ERROR_REPLY, RunLoop, spawnRun, type CrewJob, type Prepared, type RunChild, type PreparedRun } from './run/loop';
+import { BUILD_DEADLINE_MS, ERROR_REPLY, RunLoop, spawnRun, type CrewJob, type Prepared, type RunChild, type PreparedRun, type RunFilter } from './run/loop';
 import { RunSlots } from './run/slots';
 import { RoutineScheduler, SCHEDULE_TICK_MS, type SchedulerHub } from './schedule/scheduler';
 import type { EditInput } from './sync';
 import { mergeRunObservation, usageRecordFor } from './usage-report';
+import { answerThreadKey, askAnswered } from './asks';
+import { buildEnded, buildLive, buildStarted, expireHeldBuilds, expireParkedBuilds, expireStaleBuilds, reportCutOffBuilds } from './run/build';
 
 export const REMINDER_CHECK_MS = 60 * 60_000;
 /** Just over the Hub's 3 s floor per conversation, so network jitter never makes it drop one. */
@@ -66,13 +69,15 @@ export interface CrewRuntimeDeps {
   schedule?: { hub: SchedulerHub; machineId(): string | null; tellOwner(text: string): void };
   /** Tells the owner how a move card raised here was decided. */
   home?: HomeDeps;
+  /** Build folders: one removed as its build ends, and the rest swept against the builds still live. */
+  buildDirs?: { remove(hireId: string, buildId: string): void; sweep(live: (buildId: string) => boolean): void };
 }
 
 export interface CrewRuntime {
   loop: RunLoop;
   changer: AccountChanger;
   broker: ApproveBroker;
-  interrupt(hireId: string): void;
+  interrupt(hireId: string, filter?: RunFilter): void;
   /** Interrupts the hire's run and resolves once it has exited, killing it after the grace period. */
   stopHire(hireId: string, graceMs?: number): Promise<void>;
   checkReminders(): number;
@@ -143,9 +148,16 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
     slots: deps.slots ?? new RunSlots(deps.maxRuns),
     canStart: (hireId, epoch) => deps.hub.canStart(hireId, epoch),
     prepare: deps.prepare,
-    threadKeyOf: (job) => (job.kind === 'card' ? broker.threadOf(job.id) : null),
+    threadKeyOf: (job) => {
+      if (job.kind === 'card') return broker.threadOf(job.id);
+      const asked = job.askId ? askAnswered(deps.db, job.id) : null;
+      return asked ? answerThreadKey(asked) : null;
+    },
     spawn: deps.spawn ?? spawnRun,
-    reply: (jobId, text) => deliverReply(deps.db, deps.hub, broker.replyIdOf(jobId), jobId, text),
+    reply: (jobId, text) => {
+      const asked = askAnswered(deps.db, jobId);
+      return deliverReply(deps.db, deps.hub, broker.replyIdOf(asked?.jobId ?? jobId), jobId, text, asked !== null);
+    },
     onSignedOut: (_hireId, accountId) => deps.signIn.recordAuthFailure(accountId, now()),
     onRateLimited: (accountId, until) => deps.holds.recordRateLimit(accountId, until),
     onUsageObserved: (accountId: string, observation: UsageObservation) => {
@@ -168,9 +180,13 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
       reportedHold.set(hireId, 'active');
     },
     onWorking: (job) => {
+      if (job.kind === 'build') buildStarted(deps.db, deps.hub, job, now());
       if (job.kind !== 'message' || typingTimers.has(job.id)) return;
       typing(job.id);
       typingTimers.set(job.id, setInt(() => typing(job.id), TYPING_EVERY_MS));
+    },
+    onBuildEnded: (job, state, text) => {
+      if (buildEnded(deps.db, deps.hub, job, state, text, now())) guard('removing a build folder', () => deps.buildDirs?.remove(job.hireId, job.id));
     },
     onSettled: (jobId, outcome) => {
       stopTyping(jobId);
@@ -225,6 +241,14 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
     return sent;
   };
 
+  const sweepBuilds = () => {
+    guard('reporting builds a restart cut off', () => reportCutOffBuilds(deps.db, deps.hub));
+    guard('expiring undecided builds', () => expireStaleBuilds(deps.db, deps.hub, now()));
+    guard('timing out parked builds', () => expireParkedBuilds(deps.db, deps.hub, now(), BUILD_DEADLINE_MS));
+    guard('stopping approved builds that never started', () => expireHeldBuilds(deps.db, deps.hub, now()));
+    guard('sweeping build folders', () => deps.buildDirs?.sweep((id) => buildLive(deps.db, id)));
+  };
+
   const listeners: [string, Parameters<EventEmitter['on']>[1]][] = [
     ['job', tick],
     ['renewed', tick],
@@ -232,6 +256,7 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
       'welcome',
       () => {
         settle();
+        sweepBuilds();
         replyOwed();
         tick();
       },
@@ -263,8 +288,10 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
   replyOwed();
   const reminderTimer = setInt(() => {
     checkReminders();
+    sweepBuilds();
   }, REMINDER_CHECK_MS);
   checkReminders();
+  sweepBuilds();
   const stop = () => {
     clearInt(reminderTimer);
     if (scheduleTimer !== null) clearInt(scheduleTimer);
@@ -279,14 +306,15 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
     loop: runLoop,
     changer,
     broker,
-    interrupt: (hireId) => {
-      runLoop.interrupt(hireId);
+    interrupt: (hireId, filter) => {
+      runLoop.interrupt(hireId, filter);
     },
     stopHire: async (hireId, graceMs = STOP_GRACE_MS) => {
-      runLoop.interrupt(hireId);
-      if (await within(runLoop.whenIdle(hireId), graceMs)) return;
-      runLoop.kill(hireId);
-      await within(runLoop.whenIdle(hireId), graceMs);
+      const all = { builds: true };
+      runLoop.interrupt(hireId, all);
+      if (await within(runLoop.whenIdle(hireId, all), graceMs)) return;
+      runLoop.kill(hireId, all);
+      await within(runLoop.whenIdle(hireId, all), graceMs);
     },
     checkReminders,
     scheduler,

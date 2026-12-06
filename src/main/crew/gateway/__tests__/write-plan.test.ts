@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { FILE_FLAG, HARD_LINE, planWrite } from '../write-plan';
-import type { RepoScope } from '../argv';
+import { FILE_FLAG, HARD_LINE, ISSUES_ONLY, NEGATED, NO_HEADER, NO_QUERY, NO_WORKFLOWS, ONE_ISSUE, planWrite, type RoleWrites } from '../write-plan';
+import { normalizeArgv, type RepoScope } from '../argv';
 
 const ONE: RepoScope = { repos: ['acme/app'], open: false };
 const TWO: RepoScope = { repos: ['acme/app', 'acme/api'], open: false };
@@ -31,7 +31,8 @@ describe('planWrite allowlist', () => {
 
   test('a command outside the allowlist is refused by name', () => {
     expect(why(['release', 'create', 'v1'])).toBe('gh release create is not one of the GitHub writes a hire makes.');
-    expect(why(['workflow', 'run', 'ci.yml'])).toBe('gh workflow run is not one of the GitHub writes a hire makes.');
+    expect(why(['workflow', 'enable', 'ci.yml'])).toBe('gh workflow enable is not one of the GitHub writes a hire makes.');
+    expect(why(['workflow', 'run', 'ci.yml', '--ref', 'development'])).toBe(NO_WORKFLOWS);
   });
 });
 
@@ -122,5 +123,195 @@ describe('planWrite products scope', () => {
     expect(planWrite(['issue', 'create', '-R', 'Software-Development-LLC/bodhi-x', '--title', 't', '--body', 'b'], OPEN)).toMatchObject({ kind: 'write', repo: 'software-development-llc/bodhi-x' });
     expect(why(['issue', 'create', '-R', 'acme/app', '--title', 't', '--body', 'b'], OPEN)).toBe("acme/app is not one of this hire's repos.");
     expect(why(['issue', 'create', '--title', 't', '--body', 'b'], OPEN)).toBe('Name the repo with -R.');
+  });
+});
+
+describe('role writes', () => {
+  const roleWhy = (argv: string[], role: RoleWrites): string | null => {
+    const plan = planWrite(argv, ONE, role);
+    return plan.kind === 'refused' ? plan.why : null;
+  };
+
+  test('no role approves a PR, by CLI or by API; comments and requested changes stay', () => {
+    for (const role of [{}, { deploys: true }, { level: 'write' as const }]) {
+      for (const argv of [['pr', 'review', '5', '--approve'], ['pr', 'review', '5', '-a', '-b', 'lgtm'], ['pr', 'review', '5', '--approve=true'], ['pr', 'review', '5', '--comment', '--approve']]) {
+        expect(roleWhy(argv, role)).toBe(HARD_LINE);
+      }
+      for (const fields of [['-f', 'event=APPROVE'], ['-f', 'event=approve'], ['-F', 'event=APPROVE', '-f', 'body=lgtm'], ['-f', 'body=Approved, ship it'], ['-f', 'event=COMMENT', '-f', 'event=APPROVE']]) {
+        expect(roleWhy(['api', 'repos/acme/app/pulls/5/reviews', ...fields], role)).toContain('never APPROVE');
+      }
+      expect(roleWhy(['api', '-X', 'POST', 'repos/acme/app/pulls/5/reviews/9/events', '-f', 'event=APPROVE'], role)).toContain('not one of the GitHub writes');
+      expect(roleWhy(['api', '-X', 'PUT', 'repos/acme/app/pulls/5/reviews/9', '-f', 'event=APPROVE'], role)).toBe(HARD_LINE);
+      for (const endpoint of ['repos/acme/app/pulls/5/reviews?event=APPROVE', 'repos/acme/app/pulls/5/reviews#x', '/repos/acme/app/issues/5/comments?x=1']) {
+        expect(roleWhy(['api', '-X', 'POST', endpoint, '-f', 'event=COMMENT'], role)).toBe(NO_QUERY);
+      }
+      for (const header of [['-H', 'x-http-method-override:PUT'], ['--header', 'X-HTTP-Method-Override: DELETE'], ['-Haccept:application/json'], ['--header=x: y']]) {
+        expect(roleWhy(['api', '-X', 'POST', 'repos/acme/app/pulls/5/reviews', '-f', 'event=COMMENT', ...header], role)).toBe(NO_HEADER);
+      }
+      expect(roleWhy(['pr', 'review', '5', '--request-changes', '-b', 'x'], role)).toBeNull();
+      expect(roleWhy(['pr', 'review', '5', '--comment', '-b', 'x'], role)).toBeNull();
+      expect(roleWhy(['api', 'repos/acme/app/pulls/5/reviews', '-f', 'event=REQUEST_CHANGES', '-f', 'body=x'], role)).toBeNull();
+      expect(roleWhy(['api', 'repos/acme/app/pulls/5/reviews', '-f', 'event=COMMENT', '-f', 'body=x'], role)).toBeNull();
+    }
+  });
+
+  test('merge and delete stay refused for every role, runs and artifacts included', () => {
+    const all = { deploys: true };
+    expect(roleWhy(['pr', 'merge', '5'], all)).toBe(HARD_LINE);
+    expect(roleWhy(['pr', 'close', '5', '--delete-branch'], all)).toBe(HARD_LINE);
+    expect(roleWhy(['run', 'delete', '9'], all)).toBe(HARD_LINE);
+    expect(roleWhy(['api', '-X', 'PUT', 'repos/acme/app/pulls/5/merge'], all)).toBe(HARD_LINE);
+    for (const path of ['actions/runs/9', 'actions/runs/9/logs', 'actions/artifacts/3']) expect(roleWhy(['api', '-X', 'DELETE', `repos/acme/app/${path}`], all)).toBe(HARD_LINE);
+  });
+
+  test('no role starts, re-runs or cancels a workflow, by CLI or by API', () => {
+    for (const role of [{}, { deploys: true }, { deploys: true, level: 'write' as const }, { deploys: true, level: 'issues' as const }]) {
+      for (const argv of [
+        ['workflow', 'run', 'deploy.yml', '--ref', 'development'],
+        ['workflow', 'run', 'deploy.yml', '--ref', 'development', '-R', 'acme/app'],
+        ['run', 'rerun', '42', '-R', 'acme/app'],
+        ['run', 'rerun', '42', '--failed'],
+        ['run', 'cancel', '42'],
+      ]) expect([argv.join(' '), roleWhy(argv, role)]).toEqual([argv.join(' '), NO_WORKFLOWS]);
+      for (const tail of [
+        'actions/workflows/deploy.yml/dispatches', 'actions/workflows/1234/dispatches', 'actions/runs/42/rerun', 'actions/runs/42/rerun-failed-jobs',
+        'actions/jobs/7/rerun', 'actions/runs/42/cancel', 'actions/runs/42/force-cancel',
+      ]) expect([tail, roleWhy(['api', '-X', 'POST', `repos/acme/app/${tail}`, '-f', 'ref=development'], role)]).toEqual([tail, NO_WORKFLOWS]);
+    }
+    expect(roleWhy(['workflow', 'enable', 'ci.yml'], { deploys: true })).toBe('gh workflow enable is not one of the GitHub writes a hire makes.');
+  });
+
+  test('an issues role writes issues, their labels and comments', () => {
+    const issues = { level: 'issues' as const };
+    for (const [argv, issue] of [
+      [['issue', 'create', '--title', 't', '--body', 'b'], undefined],
+      [['issue', 'comment', '7', '--body', 'b'], 'issues/7'],
+      [['issue', 'edit', 'acme/app#7', '--add-label', 'bug', '--remove-label', 'triage'], 'issues/7'],
+      [['issue', 'close', '#7'], 'issues/7'],
+      [['issue', 'reopen', '7'], 'issues/7'],
+      [['api', '-X', 'POST', 'repos/acme/app/issues', '-f', 'title=t'], undefined],
+      [['api', '-X', 'POST', 'repos/acme/app/issues/7/comments', '-f', 'body=b'], 'issues/7'],
+      [['api', '-X', 'POST', 'repos/acme/app/issues/7/labels', '-f', 'labels[]=bug'], 'issues/7'],
+      [['api', '-X', 'PATCH', 'repos/acme/app/issues/7', '-f', 'state=closed'], 'issues/7'],
+      [['api', '-X', 'PATCH', 'repos/acme/app/issues/comments/9', '-f', 'body=b'], 'issues/comments/9'],
+    ] as const) {
+      const plan = planWrite([...argv], ONE, issues);
+      expect(plan).toMatchObject({ kind: 'write', repo: 'acme/app' });
+      expect([argv.join(' '), 'issue' in plan ? plan.issue : undefined]).toEqual([argv.join(' '), issue]);
+    }
+  });
+
+  test('an issues role names the issue it writes to, and a write role is not asked which', () => {
+    for (const argv of [['issue', 'comment', '--body', 'b'], ['issue', 'edit', '--add-label', 'bug'], ['issue', 'edit', '5', '7', '--add-label', 'bug'], ['issue', 'close', '5', 'acme/app#7'], ['issue', 'edit', 'feat']]) {
+      expect([argv.join(' '), roleWhy(argv, { level: 'issues' })]).toEqual([argv.join(' '), ONE_ISSUE]);
+    }
+    expect(planWrite(['issue', 'edit', '5', '7', '--add-label', 'bug'], ONE, { level: 'write' })).toMatchObject({ kind: 'write' });
+    expect(planWrite(['issue', 'comment', '7', '--body', 'b'], ONE, { level: 'write' })).not.toHaveProperty('issue');
+    expect(planWrite(['api', '-X', 'POST', 'repos/acme/app/issues/7/comments', '-f', 'body=b'], ONE, {})).not.toHaveProperty('issue');
+  });
+
+  test('an issues role never writes a PR, a label of the repo, a workflow or a deletion', () => {
+    const issues = { level: 'issues' as const, deploys: true };
+    for (const argv of [
+      ['pr', 'create', '--head', 'feat/x', '--title', 't', '--body', 'b'],
+      ['pr', 'comment', '7', '--body', 'b'],
+      ['pr', 'edit', '7', '--add-label', 'bug'],
+      ['pr', 'review', '7', '--comment', '--body', 'b'],
+      ['api', '-X', 'POST', 'repos/acme/app/pulls', '-f', 'title=t'],
+      ['api', '-X', 'PATCH', 'repos/acme/app/pulls/7', '-f', 'title=t'],
+      ['api', '-X', 'POST', 'repos/acme/app/pulls/7/reviews', '-f', 'event=COMMENT'],
+      ['api', '-X', 'POST', 'repos/acme/app/pulls/7/comments', '-f', 'body=b'],
+    ]) expect(roleWhy(argv, issues)).toBe(ISSUES_ONLY);
+    expect(roleWhy(['label', 'create', 'bug'], issues)).toBe('gh label create is not one of the GitHub writes a hire makes.');
+    expect(roleWhy(['issue', 'delete', '7'], issues)).toBe(HARD_LINE);
+    expect(roleWhy(['api', '-X', 'DELETE', 'repos/acme/app/issues/7/labels/bug'], issues)).toBe(HARD_LINE);
+    expect(roleWhy(['api', '-X', 'POST', 'repos/acme/app/labels', '-f', 'name=bug'], issues)).toContain('is not one of the GitHub writes');
+  });
+
+  test('a write role keeps its PR writes', () => {
+    expect(planWrite(['pr', 'comment', '7', '--body', 'b'], ONE, { level: 'write' })).toMatchObject({ kind: 'write' });
+    expect(planWrite(['api', '-X', 'POST', 'repos/acme/app/pulls/7/comments', '-f', 'body=b'], ONE, { level: 'write' })).toMatchObject({ kind: 'write' });
+  });
+
+  test('runs, run logs and artifacts are never deleted, whatever the role', () => {
+    const all = { deploys: true };
+    for (const tail of ['actions/runs/42', 'actions/runs/42/logs', 'actions/artifacts/7']) expect(roleWhy(['api', '-X', 'DELETE', `repos/acme/app/${tail}`], all)).toBe(HARD_LINE);
+    expect(roleWhy(['api', '-X', 'DELETE', 'repos/acme/app/actions/runs/42?x=1'], all)).toBe(NO_QUERY);
+    expect(roleWhy(['run', 'delete', '42'], all)).toBe(HARD_LINE);
+  });
+});
+
+describe('flags read the way gh reads them', () => {
+  const values = new Set(['-b', '--body', '-F', '-R']);
+
+  test.each([
+    [['-ab', 'lgtm'], ['-a', '-b', 'lgtm']],
+    [['-abx'], ['-a', '-b', 'x']],
+    [['-bx'], ['-b', 'x']],
+    [['-b=x'], ['-b', 'x']],
+    [['-bx=y'], ['-b', 'x=y']],
+    [['--body=x=y'], ['--body', 'x=y']],
+    [['--body', '-a'], ['--body', '-a']],
+    [['-a=true'], ['-a']],
+    [['-a=1', '--comment=True'], ['-a', '--comment']],
+    [['-a=false'], ['-a=false']],
+    [['--comment=0'], ['--comment=0']],
+    [['-ca=false'], ['-c', '-a=false']],
+    [['-F/etc/passwd'], ['-F', '/etc/passwd']],
+    [['-RFoo/bar', '7'], ['-R', 'Foo/bar', '7']],
+    [['-b'], ['-b']],
+    [['7', '--', '-ab'], ['7', '--', '-ab']],
+    [['-'], ['-']],
+  ])('%j reads as %j', (argv, flags) => {
+    expect(normalizeArgv(argv, values)).toEqual(flags);
+  });
+
+  test('approval is refused in every form gh accepts', () => {
+    for (const argv of [
+      ['pr', 'review', '5', '--comment=false', '-a=true'],
+      ['pr', 'review', '5', '--comment=false', '-ab', 'lgtm'],
+      ['pr', 'review', '5', '-ca'],
+      ['pr', 'review', '5', '-ba', '-a'],
+      ['pr', 'review', '5', '-c', '-a=1'],
+    ]) expect([argv.join(' '), why(argv)]).toEqual([argv.join(' '), HARD_LINE]);
+    expect(why(['pr', 'review', '5', '-cblgtm'])).toBeNull();
+  });
+
+  test('a review mode switched off is refused', () => {
+    for (const argv of [
+      ['pr', 'review', '5', '--comment=false', '-b', 'x'],
+      ['pr', 'review', '5', '--request-changes=0', '-b', 'x'],
+      ['pr', 'review', '5', '-c=false', '-r', '-b', 'x'],
+      ['pr', 'review', '5', '-b', '--body', '--comment=false'],
+      ['pr', 'review', '5', '-r', '-b', '-c', '-c=f'],
+    ]) expect([argv.join(' '), why(argv)]).toEqual([argv.join(' '), NEGATED]);
+    expect(why(['pr', 'review', '5', '--comment=true', '-b', 'x'])).toBeNull();
+    expect(why(['pr', 'review', '5', '--comment', '--body', '--comment=false'])).toBeNull();
+  });
+
+  test('a review POST is refused when any event is not COMMENT or REQUEST_CHANGES', () => {
+    for (const fields of [['-f', 'event=COMMENT', '-fevent=APPROVE'], ['-fevent=COMMENT', '-F=event=APPROVE'], ['--raw-field=event=COMMENT', '-Fevent=approve'], ['-f', 'event=REQUEST_CHANGES', '-f', 'event=APPROVE']]) {
+      expect([fields.join(' '), why(['api', 'repos/acme/app/pulls/5/reviews', ...fields])]).toEqual([fields.join(' '), 'A hire reviews with event=COMMENT or event=REQUEST_CHANGES, never APPROVE.']);
+    }
+    expect(why(['api', 'repos/acme/app/pulls/5/reviews', '-fevent=COMMENT', '-f', 'event=REQUEST_CHANGES'])).toBeNull();
+  });
+
+  test('a local file is refused whether its flag is joined or separate', () => {
+    for (const argv of [
+      ['issue', 'create', '-t', 'x', '-F/Users/me/.ssh/id_rsa'],
+      ['issue', 'create', '-tx', '-F=notes.md'],
+      ['issue', 'comment', '7', '--body-file=notes.md'],
+      ['pr', 'create', '--head', 'x', '-dfw'],
+      ['api', 'repos/acme/app/issues', '-Fbody=@/etc/passwd'],
+      ['api', 'repos/acme/app/issues', '-F=body=@notes.md'],
+      ['api', 'repos/acme/app/issues', '--field=body=@notes.md'],
+      ['api', 'repos/acme/app/issues', '--input=body.json'],
+    ]) expect([argv.join(' '), why(argv)]).toEqual([argv.join(' '), FILE_FLAG]);
+  });
+
+  test('joined flags reach gh as the flags that were judged', () => {
+    const plan = planWrite(['issue', 'create', '-tx', '-bhello', '-RAcme/app'], ONE);
+    expect(plan).toMatchObject({ kind: 'write', repo: 'acme/app', args: ['issue', 'create', '-t', 'x', '-b', 'hello', '-R', 'Acme/app'] });
+    expect(planWrite(['issue', 'close', '-rcompleted', '7'], ONE, { level: 'issues' })).toMatchObject({ kind: 'write', issue: 'issues/7' });
   });
 });

@@ -12,13 +12,13 @@ import type { Duplex } from 'stream';
 import type Database from 'better-sqlite3';
 import log from 'electron-log';
 import { writeAudit } from '../audit';
-import { GH_WRITE_DETAIL_KEYS, GH_WRITE_DETAIL_MAX, MAX_TOKEN_REPOS, type GithubAccess, type TokenFrame } from '../protocol';
+import { GH_WRITE_DETAIL_KEYS, GH_WRITE_DETAIL_MAX, MAX_TOKEN_REPOS, type GithubAccess, type RoleGithubAccess, type TokenFrame } from '../protocol';
 import { tokenMatches } from '../run/sockets';
 import { clonesTainted, isTainted, markClonesTainted, markTainted, wrapUntrusted } from '../taint';
 import { argumentRepo, CREW_ORG, defaultRepo, endpointRepo, flagName, flagValues, inScope, positionals, REPO_FLAGS, scopeOf, targetsOf, type RepoScope } from './argv';
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
 import { authorCheck, checkRunsVerdict, ciRunVerdict, headRunsVerdict, jobRunId, listVerdict, postedCalls, postedVerdict, pullHead, reshapes, restVerdict, runCalls, statusesVerdict, type AuthorCheck } from './read-authors';
-import { planWrite } from './write-plan';
+import { ISSUES_ONLY, planWrite, type RoleWrites } from './write-plan';
 
 export const TOKEN_REUSE_MS = 5 * 60_000;
 export const VISIBILITY_REUSE_MS = 60_000;
@@ -168,9 +168,27 @@ export interface GatewayRun {
   repos: string[];
   /** A products hire: any org repo passes locally and the Hub decides at mint. */
   products?: string[];
-  /** The role's GitHub access; only a write role's writes are planned at all. */
-  access?: GithubAccess;
+  /** The role's GitHub level; a read role's writes are not planned at all. */
+  access?: RoleGithubAccess;
+  /** What the role adds to the write allowlist. */
+  roleWrites?: RoleWrites;
+  /** A build run: its write tokens carry this build id. */
+  buildId?: string;
+  /** A build's own clones folder. */
+  clonesRoot?: string;
+  /** Every pushed branch must start with this. */
+  branchPrefix?: string;
   token: string;
+}
+
+export interface TokenExtra {
+  buildId?: string;
+  logs?: boolean;
+}
+
+function tokenExtra(logs: boolean, access: GithubAccess, buildId: string | undefined): TokenExtra | undefined {
+  if (logs) return { logs: true };
+  return access === 'write' && buildId ? { buildId } : undefined;
 }
 
 export interface GhResult {
@@ -183,7 +201,7 @@ export interface GhResult {
 
 export interface GatewayDeps {
   db: Database.Database;
-  requestToken(jobId: string, id: string, requestedBy: string, repos: string[], access: GithubAccess, tainted: boolean): boolean;
+  requestToken(jobId: string, id: string, requestedBy: string, repos: string[], access: GithubAccess, tainted: boolean, extra?: TokenExtra): boolean;
   run(args: string[], env: Record<string, string>): Promise<GhResult>;
   /** Ships an audit event to the Hub. */
   sendAudit?(event: string, detail: Record<string, unknown>, hireId: string): void;
@@ -313,28 +331,52 @@ export class GithubGateway {
   }
 
   /** The Hub may grant fewer repos than asked; the token is kept under the ones it covers. */
-  async grantFor(run: GatewayRun, repos: string[], access: GithubAccess): Promise<GrantAnswer> {
-    const key = this.key(run, repos, access);
+  async grantFor(run: GatewayRun, repos: string[], access: GithubAccess, logs = false): Promise<GrantAnswer> {
+    const key = `${logs ? 'logs\n' : ''}${this.key(run, repos, access)}`;
     const tainted = isTainted(this.deps.db, run.hireId, run.threadKey) || (access === 'write' && clonesTainted(this.deps.db, run.hireId));
     const cached = access === 'write' && tainted ? undefined : this.cache.get(key);
     if (cached && this.now() - cached.mintedAt < TOKEN_REUSE_MS) return { token: cached.token, repos: cached.repos, access: cached.access };
     this.cache.delete(key);
+    const grant = await this.mint(run, repos, access, tainted, tokenExtra(logs, access, run.buildId));
+    if (grant === null || 'refused' in grant) return grant;
+    if (grant.access !== access) return null;
+    const asked = new Set(repos.map((r) => r.toLowerCase()));
+    const entry: Cached = { token: grant.token, mintedAt: this.now(), repos: grant.repos.filter((r) => asked.has(r)), access };
+    if (!logs) this.cache.set(this.key(run, entry.repos, access), entry);
+    this.cache.set(key, entry);
+    return { token: entry.token, repos: entry.repos, access };
+  }
+
+  /** Whether an issue or issue comment is an issue's, read fresh: GitHub takes issues:write on a PR's too. */
+  private async notPullRequest(repo: string, path: string, token: string): Promise<boolean> {
+    const read = await this.runGh(['api', `repos/${repo}/${path}`], token);
+    if (read.code !== 0) return false;
+    try {
+      const item = JSON.parse(read.stdout) as { pull_request?: unknown; html_url?: unknown };
+      return item.pull_request === undefined && typeof item.html_url === 'string' && !/\/pull\/\d+/.test(item.html_url);
+    } catch {
+      return false;
+    }
+  }
+
+  /** One token request to the Hub and its answer, or null when none came in time. */
+  private mint(run: GatewayRun, repos: string[], access: GithubAccess, tainted: boolean, extra: TokenExtra | undefined): Promise<GrantAnswer> {
     const id = this.newId();
-    const grant = await new Promise<GrantAnswer>((resolve) => {
+    return new Promise<GrantAnswer>((resolve) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         resolve(null);
       }, this.deps.tokenWaitMs ?? TOKEN_WAIT_MS);
       this.pending.set(id, { resolve, timer, tainted });
-      if (!this.deps.requestToken(run.jobId, id, run.requestedBy, repos, access, tainted)) this.onRefused(id);
+      if (!this.deps.requestToken(run.jobId, id, run.requestedBy, repos, access, tainted, extra)) this.onRefused(id);
     });
-    if (grant === null || 'refused' in grant) return grant;
-    if (grant.access !== access) return null;
-    const asked = new Set(repos.map((r) => r.toLowerCase()));
-    const entry: Cached = { token: grant.token, mintedAt: this.now(), repos: grant.repos.filter((r) => asked.has(r)), access };
-    this.cache.set(this.key(run, entry.repos, access), entry);
-    this.cache.set(key, entry);
-    return { token: entry.token, repos: entry.repos, access };
+  }
+
+  /** A token that reads one repo's Actions logs, the Hub's reason for none, or null. */
+  async logsToken(run: GatewayRun, repo: string): Promise<string | { why: string } | null> {
+    const grant = await this.grantFor(run, [repo], 'read', true);
+    if (grant && 'refused' in grant) return { why: grant.refused };
+    return grant && 'token' in grant && grant.repos.includes(repo.toLowerCase()) ? grant.token : null;
   }
 
   /** A token for exactly one repo at `access`, or null. */
@@ -361,6 +403,10 @@ export class GithubGateway {
     } catch (err) {
       log.warn('[Crew] could not ship a GitHub write audit', err);
     }
+  }
+
+  async isOwnRepo(repo: string, token: string): Promise<boolean> {
+    return (await this.notOwnRepo(repo, token)) === null;
   }
 
   /**
@@ -456,6 +502,11 @@ export class GithubGateway {
     return outs.map((o, i) => (o.code === 0 ? verdicts[i](o.stdout) : this.checkFailed(calls[i], o))).find((why) => why !== null) ?? null;
   }
 
+  /** Why the log of `job` is not clean to read, or null when its run is this repo's and no other bot started it. */
+  ciJobVerdict(repo: string, job: number, token: string): Promise<string | null> {
+    return this.ciVerdict({ kind: 'ci', repo: repo.toLowerCase(), job: String(job) }, token);
+  }
+
   private async ciVerdict(check: Extract<AuthorCheck, { kind: 'ci' }>, token: string): Promise<string | null> {
     let runId = check.run ?? null;
     if (check.job !== undefined) {
@@ -525,11 +576,11 @@ export class GithubGateway {
 
   private async handleWrite(run: GatewayRun, args: string[], scope: RepoScope): Promise<GhResult> {
     const command = args.slice(0, 2).join(' ');
-    if (run.access !== 'write') {
+    if (run.access !== 'write' && run.access !== 'issues') {
       this.audit(run, 'gh.write-refused', { command, reason: 'role' });
       return refusedResult(WRITE_MESSAGE);
     }
-    const plan = planWrite(args, scope);
+    const plan = planWrite(args, scope, { ...run.roleWrites, level: run.access });
     if (plan.kind === 'refused') {
       this.audit(run, 'gh.write-refused', { command: plan.command, reason: plan.why });
       return refusedResult(plan.why);
@@ -539,6 +590,10 @@ export class GithubGateway {
     if (typeof token !== 'string') {
       this.audit(run, 'gh.write-refused', { ...detail, reason: token.why === TAINTED_WRITE_MESSAGE ? 'tainted' : 'no write grant' });
       return refusedResult(token.why);
+    }
+    if (plan.issue !== undefined && !(await this.notPullRequest(plan.repo, plan.issue, token))) {
+      this.audit(run, 'gh.write-refused', { ...detail, reason: 'pull request' });
+      return refusedResult(ISSUES_ONLY);
     }
     const result = await this.runGh(plan.args, token);
     this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });
@@ -577,7 +632,7 @@ export class GithubGateway {
     if (token === null) return refusedResult(`No GitHub read access for ${lower} right now.`);
     const fresh = await this.inTurn(run.hireId, () => refreshMirror(git, run.hireId, lower, token));
     if (fresh.code !== 0) return refusedResult(`Could not fetch ${lower} from GitHub.`);
-    return { code: 0, stdout: '', stderr: '', then: [...trustMirror(git.mirror(run.hireId, lower)), 'clone', '--quiet', '--no-hardlinks', git.mirror(run.hireId, lower), `${git.clonesRoot(run.hireId)}/${lower}`] };
+    return { code: 0, stdout: '', stderr: '', then: [...trustMirror(git.mirror(run.hireId, lower)), 'clone', '--quiet', '--no-hardlinks', git.mirror(run.hireId, lower), `${run.clonesRoot ?? git.clonesRoot(run.hireId)}/${lower}`] };
   }
 
   private async handleGit(run: GatewayRun, args: string[], cwd: string, bundle?: string): Promise<GhResult> {
@@ -587,7 +642,7 @@ export class GithubGateway {
     if (sub === 'push') return this.handlePush(run, args, cwd, bundle);
     if (!git) return refusedResult(`git ${sub} is not set up on this machine.`);
     const scope = runScope(run);
-    const clone = await cloneRepo(git, run.hireId, cwd);
+    const clone = await cloneRepo(git, run.hireId, cwd, run.clonesRoot);
     if (!clone) return refusedResult(`Run git ${sub} inside a clone made with gh repo clone.`);
     if (!inScope(scope, clone.repo)) return refusedResult(`${clone.repo} is not one of this hire's repos.`);
     const token = await this.repoToken(run, clone.repo, 'read');
@@ -601,14 +656,14 @@ export class GithubGateway {
     const git = this.deps.git;
     if (run.access !== 'write') {
       this.audit(run, 'gh.write-refused', { command: 'git push', reason: 'role' });
-      return refusedResult(WRITE_MESSAGE);
+      return refusedResult(run.access === 'issues' ? ISSUES_ONLY : WRITE_MESSAGE);
     }
     if (this.deps.pushOff) {
       this.audit(run, 'gh.write-refused', { command: 'git push', reason: 'platform' });
       return refusedResult(this.deps.pushOff);
     }
     if (!git) return refusedResult('git push is not set up on this machine.');
-    const out = await this.inTurn(run.hireId, () => push(git, branchOwners(this.deps.db), { hireId: run.hireId, scope: runScope(run), cwd, args: args.slice(1), bundle, token: (repo) => this.repoToken(run, repo, 'read'), writeToken: (repo) => this.writeToken(run, repo) }));
+    const out = await this.inTurn(run.hireId, () => push(git, branchOwners(this.deps.db), { hireId: run.hireId, scope: runScope(run), cwd, args: args.slice(1), bundle, token: (repo) => this.repoToken(run, repo, 'read'), writeToken: (repo) => this.writeToken(run, repo), branchPrefix: run.branchPrefix, clonesRoot: run.clonesRoot }));
     const detail = { command: 'git push', ...(out.repo ? { repo: out.repo } : {}), ...(out.branch ? { branch: out.branch } : {}) };
     this.audit(run, out.code === 0 ? 'gh.write' : 'gh.write-refused', out.code === 0 ? detail : { ...detail, reason: out.refusedWhy ?? `git exit ${out.code}` });
     if (out.refusedWhy) return refusedResult(out.refusedWhy);

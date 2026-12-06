@@ -2,8 +2,12 @@ import { describe, expect, mock, test } from 'bun:test';
 
 mock.module('electron-log', () => ({ default: { info() {}, warn() {}, error() {} } }));
 
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { crewDb } from '../../__tests__/crew-db';
-import { branchOwners, BUNDLE_TOO_BIG, NO_BUNDLE, OUTGOING, planPush, push, pushRefusal, SAFE_GIT, type GitDeps, type GitResult } from '../git-relay';
+import { branchOwners, BUNDLE_TOO_BIG, contentRefusal, NO_BUNDLE, OUTGOING, planPush, push, pushRefusal, SAFE_GIT, underPrefix, type GitDeps, type GitResult } from '../git-relay';
 import type { RepoScope } from '../argv';
 
 const SCOPE: RepoScope = { repos: ['acme/app'], open: false };
@@ -22,6 +26,9 @@ interface FakeOpts {
   remoteHead?: string | null;
   pushCode?: number;
   pushErr?: string;
+  /** What `git log --raw` and `git rev-list --max-parents=0` print for the outgoing commits. */
+  raw?: string;
+  roots?: string;
 }
 
 function fakeGit(o: FakeOpts = {}) {
@@ -56,6 +63,8 @@ function fakeGit(o: FakeOpts = {}) {
       if (a.includes('symbolic-ref')) return ((head = a.at(-1)!.replace('refs/heads/', '')), ok());
       if (a.includes('--verify')) return o.existing ? ok(`${o.existing}\n`) : { code: 1, stdout: '', stderr: '' };
       if (a.includes('push')) return { code: o.pushCode ?? 0, stdout: '', stderr: o.pushErr ?? '' };
+      if (a.includes('log') && a.includes('--raw')) return ok(o.raw ?? '');
+      if (a.includes('rev-list') && a.includes('--max-parents=0')) return ok(o.roots ?? '');
       return ok();
     },
   };
@@ -67,10 +76,10 @@ let lastBranch = '';
 const tokens = async (_repo: string) => 'ghs_READ';
 const writeTokens = async (_repo: string): Promise<string | { why: string }> => 'ghs_WRITE';
 
-function ctx(args: string[], cwd = `/c/${HIRE}/acme/app`, bundle: string | null = BUNDLE) {
+function ctx(args: string[], cwd = `/c/${HIRE}/acme/app`, bundle: string | null = BUNDLE, extra: { branchPrefix?: string; clonesRoot?: string } = {}) {
   const src = args.filter((a) => !a.startsWith('-'))[1]?.split(':')[0] ?? '';
   lastBranch = src;
-  return { hireId: HIRE, scope: SCOPE, cwd, args, bundle: bundle ?? undefined, token: tokens, writeToken: writeTokens };
+  return { hireId: HIRE, scope: SCOPE, cwd, args, bundle: bundle ?? undefined, token: tokens, writeToken: writeTokens, ...extra };
 }
 const isFetch = (c: { args: string[] }) => c.args.includes('fetch') && c.args.includes(HELD);
 
@@ -299,5 +308,137 @@ describe('push', () => {
     const out = await push(fakeGit({ pushCode: 1, pushErr: 'fatal: https://x:ghs_WRITE@github.com ghs_READ' }).deps, branchOwners(db), ctx(['origin', 'x']));
     expect(out.code).toBe(1);
     expect(out.stderr).toBe('fatal: https://x:***@github.com ***');
+  });
+});
+
+describe('a branch under the hire prefix', () => {
+  test('a branch named before a rename is still under it, by the id; another id or a bare name is not', () => {
+    const prefix = 'crew/ann-lee-1a2b3c4d/';
+    expect(underPrefix(prefix, 'crew/ann-lee-1a2b3c4d/7-fix')).toBe(true);
+    expect(underPrefix(prefix, 'crew/ann-1a2b3c4d/7-fix')).toBe(true);
+    expect(underPrefix(prefix, 'crew/1a2b3c4d/7-fix')).toBe(true);
+    expect(underPrefix(prefix, 'crew/ann-lee-9a2b3c4d/7-fix')).toBe(false);
+    expect(underPrefix(prefix, 'crew/ann-1a2b3c4d-9a2b3c4d/7-fix')).toBe(false);
+    expect(underPrefix(prefix, 'crew/ann-lee/7-fix')).toBe(false);
+    expect(underPrefix(prefix, 'feat/1a2b3c4d/7-fix')).toBe(false);
+  });
+});
+
+describe('push checks', () => {
+  const pushed = (calls: { args: string[] }[]) => calls.some((c) => c.args.includes('push') && c.args.some((a) => a.startsWith('https://')));
+
+  test('with a branch prefix, only a branch under it is pushed', async () => {
+    const { db } = crewDb();
+    const { deps, calls } = fakeGit();
+    const out = await push(deps, branchOwners(db), ctx(['origin', 'feat/x'], undefined, undefined, { branchPrefix: 'crew/ann/' }));
+    expect(out.refusedWhy).toBe('Push a branch named crew/ann/<issue>-<slug>.');
+    expect(pushed(calls)).toBe(false);
+    expect((await push(deps, branchOwners(db), ctx(['origin', 'crew/ann/7-fix'], undefined, undefined, { branchPrefix: 'crew/ann/' }))).code).toBe(0);
+  });
+
+  test('a branch the hire already owns is pushed outside the prefix, so an open PR from before it can still be updated', async () => {
+    const { db } = crewDb();
+    const owners = branchOwners(db);
+    owners.record(HIRE, 'acme/app', 'feat/x');
+    owners.record('hire-2', 'acme/app', 'feat/y');
+    const { deps, calls } = fakeGit({ existing: 'abc' });
+    expect((await push(deps, owners, ctx(['origin', 'feat/x'], undefined, undefined, { branchPrefix: 'crew/ann/' }))).code).toBe(0);
+    expect(pushed(calls)).toBe(true);
+    const other = fakeGit({ existing: 'abc' });
+    expect((await push(other.deps, owners, ctx(['origin', 'feat/y'], undefined, undefined, { branchPrefix: 'crew/ann/' }))).refusedWhy).toBe('Push a branch named crew/ann/<issue>-<slug>.');
+    expect(pushed(other.calls)).toBe(false);
+  });
+
+  test("a build never pushes outside the prefix, even to a branch the hire owns; a chat run's push to it still goes", async () => {
+    const { db } = crewDb();
+    const owners = branchOwners(db);
+    owners.record(HIRE, 'acme/app', 'feat/x');
+    const build = fakeGit({ existing: 'abc' });
+    const out = await push(build.deps, owners, ctx(['origin', 'feat/x'], '/b/one/acme/app', undefined, { branchPrefix: 'crew/ann/', clonesRoot: '/b/one' }));
+    expect(out.refusedWhy).toBe('Push a branch named crew/ann/<issue>-<slug>.');
+    expect(pushed(build.calls)).toBe(false);
+    const chat = fakeGit({ existing: 'abc' });
+    expect((await push(chat.deps, owners, ctx(['origin', 'feat/x'], undefined, undefined, { branchPrefix: 'crew/ann/' }))).code).toBe(0);
+    expect(pushed(chat.calls)).toBe(true);
+  });
+
+  test.each([
+    [':100644 100644 aaa bbb M\0.github/workflows/ci.yml\0', '.github/workflows/ci.yml'],
+    [':000000 100644 000 bbb A\0.github/CODEOWNERS\0', '.github/CODEOWNERS'],
+    [':100644 100644 aaa bbb M\0docs/CODEOWNERS\0', 'docs/CODEOWNERS'],
+    [':000000 100644 000 bbb A\0.gitmodules\0', '.gitmodules'],
+    [':000000 120000 000 bbb A\0.github\0', '.github'],
+    [':000000 160000 000 bbb A\0vendor/lib\0', 'vendor/lib'],
+    ['\n::100644 100644 100644 a b c MM\0.github/dependabot.yml\0', '.github/dependabot.yml'],
+    [':000000 100644 000 bbb A\0.github/workflows/\u00e9.yml\0', '.github/workflows/\u00e9.yml'],
+  ])('a push whose commits change %j is refused before it reaches GitHub', async (raw, path) => {
+    const { db } = crewDb();
+    const { deps, calls } = fakeGit({ raw: `:100644 100644 aaa bbb M\0src/a.ts\0${raw}` });
+    const out = await push(deps, branchOwners(db), ctx(['origin', 'feat/x']));
+    expect(out.refusedWhy).toContain(path);
+    expect(pushed(calls)).toBe(false);
+  });
+
+  test('a push carrying a root commit is refused', async () => {
+    const { db } = crewDb();
+    const { deps, calls } = fakeGit({ roots: 'abc123\n' });
+    expect((await push(deps, branchOwners(db), ctx(['origin', 'feat/x']))).refusedWhy).toBe('A push may not start a new history; build on the repo\'s branches.');
+    expect(pushed(calls)).toBe(false);
+  });
+
+  test('only commits not already on the mirror are read, merges as combined diffs', async () => {
+    const { db } = crewDb();
+    const { deps, calls } = fakeGit();
+    expect((await push(deps, branchOwners(db), ctx(['origin', 'feat/x']))).code).toBe(0);
+    const log = calls.find((c) => c.args.includes('log'))?.args ?? [];
+    expect(log).toEqual(expect.arrayContaining(['--raw', '--cc', '--no-renames', '-z', '--not', '--branches']));
+  });
+
+  test('a build pushes from its own clones folder', async () => {
+    const { db } = crewDb();
+    const { deps, resolved } = fakeGit();
+    const out = await push(deps, branchOwners(db), ctx(['origin', 'feat/x'], '/b/one/acme/app', undefined, { clonesRoot: '/b/one' }));
+    expect(out.code).toBe(0);
+    expect(resolved).toEqual(['/b/one']);
+  });
+});
+
+describe('push content, read from real git', () => {
+  const realGit = () => {
+    const run = (args: string[], cwd?: string) => {
+      const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+      return { code: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
+    };
+    return { exec: async (args: string[]) => run(args), mirror: () => '', clonesRoot: () => '', resolve: async () => null, takeBundle: async () => ({ refused: 'x' }) };
+  };
+  const repoWith = (file: string): { dir: string; sha: string } => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-relay-'));
+    const g = (...args: string[]) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.protectNTFS=false', '-C', dir, ...args], { encoding: 'utf8', input: 'x' }).stdout.trim();
+    g('init', '-q', '-b', 'main');
+    g('commit', '-q', '--allow-empty', '-m', 'root');
+    // Straight into the index, with Git for Windows' NTFS name check off, so a name Windows cannot put on disk is still a path in the commit.
+    const blob = g('hash-object', '-w', '--stdin');
+    for (const name of ['ok.txt', file]) g('update-index', '--add', '--cacheinfo', `100644,${blob},${name}`);
+    const tree = g('write-tree');
+    const sha = g('commit-tree', tree, '-p', 'HEAD', '-m', 'out');
+    return { dir, sha };
+  };
+
+  test.each(['.github/workflows/\u00e9.yml', '.github/workflows/a"b.yml', '.github/workflows/tab\there.yml'])('a workflow named %j is refused', async (file) => {
+    const { dir, sha } = repoWith(file);
+    try {
+      expect(await contentRefusal(realGit(), dir, sha)).toBe(`A push may not change ${file}; CI config, CODEOWNERS and submodules are a person's to change.`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('an ordinary file passes', async () => {
+    const { dir, sha } = repoWith('src/\u00e9.ts');
+    try {
+      expect(await contentRefusal(realGit(), dir, sha)).toBeNull();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
