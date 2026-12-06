@@ -114,6 +114,14 @@ describe('raise_needs_you', () => {
     for (let i = 0; i < 5; i++) expect((await t.call('raise_needs_you', { title: `Task ${i}` })).error).toBe(false);
     expect(await t.call('raise_needs_you', { title: 'One more' })).toEqual({ text: TOO_MANY_NEEDS_YOU, error: true });
   });
+
+  test('a card whose job was dropped no longer counts as open', async () => {
+    const t = setup();
+    for (let i = 0; i < 5; i++) await t.call('raise_needs_you', { title: `Task ${i}` });
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text, state) SELECT ?, hire_id, kind, epoch, scope, requested_by, text, 'dropped' FROM crew_job WHERE id = ?`).run(uuid(9), uuid(1));
+    t.raw.query(`UPDATE crew_card SET job_id = ? WHERE kind = 'needs_you'`).run(uuid(9));
+    expect((await t.call('raise_needs_you', { title: 'One more' })).error).toBe(false);
+  });
 });
 
 describe('read_check_log', () => {

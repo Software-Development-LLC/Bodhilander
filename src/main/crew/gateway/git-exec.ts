@@ -84,7 +84,7 @@ export function runToFiles(cmd: string, args: string[], env: Record<string, stri
       settled = true;
       clearTimeout(timer);
       const [o, e] = [readCapped(outFile), readCapped(errFile)];
-      resolve({ code: exit === 0 && !o.over && !e.over ? 0 : (exit || 1), stdout: o.text, stderr: e.text });
+      resolve({ code: exit === 0 && !o.over && !e.over ? 0 : Math.max(exit ?? 1, 1), stdout: o.text, stderr: e.text });
     };
     child.once('error', () => settle(null));
     child.once('exit', (code) => settle(code));

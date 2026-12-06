@@ -180,7 +180,7 @@ describe('approve broker', () => {
     expect(t.broker.refused(uuid(101))).toBe(false);
   });
 
-  test('a decision for a card whose job the fence dropped makes no card job', async () => {
+  test('a decision for a card whose job the fence dropped makes no card job, and closes the card', async () => {
     const t = setup();
     const answer = t.broker.ask(RUN, ASK);
     t.timers[0]();
@@ -189,6 +189,7 @@ describe('approve broker', () => {
     expect(t.broker.decide(t.decision(uuid(101), 'approved'))).toBeNull();
     expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_job WHERE kind = 'card'`).get()).toEqual({ n: 0 });
     expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_audit WHERE event = 'card-decision-fenced'`).get()).toEqual({ n: 1 });
+    expect(t.raw.query(`SELECT state, decision FROM crew_card WHERE raise_id = ?`).get(uuid(101))).toEqual({ state: 'closed', decision: 'approved' });
   });
 
   test('a run that ends some other way while its card waits closes the card, so a late decision makes no second reply', async () => {

@@ -393,7 +393,9 @@ function attach(hub: HubClient): CrewRuntime {
     home: crewHomeDeps(hub, signIn),
     buildDirs: {
       remove: (hireId, buildId) => fs.rmSync(buildPaths(hirePaths(app.getPath('userData'), hireId), buildId).dir, { recursive: true, force: true }),
-      sweep: (live) => void sweepBuildDirs(path.join(app.getPath('userData'), 'crew'), live),
+      sweep: (live) => {
+        sweepBuildDirs(path.join(app.getPath('userData'), 'crew'), live);
+      },
     },
   });
   const onToken = (frame: TokenFrame) => gateway?.onToken(frame);

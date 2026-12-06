@@ -27,8 +27,8 @@ export type Unstamped<F> = Omit<F, 'type' | 'hireId' | 'epoch'>;
 export const roleLevel = (v: unknown): RoleGithubAccess => ((ROLE_GITHUB_ACCESS as readonly unknown[]).includes(v) ? (v as RoleGithubAccess) : 'read');
 
 /** The Hub's own deploy payload rules, so a card raised here is one the Hub takes. */
-export const isWorkflowFile = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}\.ya?ml$/.test(v);
-export const isDeployRef = (v: unknown): v is string => typeof v === 'string' && /^(?!refs\/|crew\/)[A-Za-z0-9_][A-Za-z0-9_.\/-]{0,199}$/.test(v);
+export const isWorkflowFile = (v: unknown): v is string => typeof v === 'string' && /^\w[\w.-]{0,99}\.ya?ml$/.test(v);
+export const isDeployRef = (v: unknown): v is string => typeof v === 'string' && /^(?!refs\/|crew\/)\w[\w./-]{0,199}$/.test(v);
 
 export type ParseResult =
   | { ok: true; frame: HubFrame }

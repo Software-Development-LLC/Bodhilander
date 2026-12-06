@@ -203,7 +203,7 @@ export function workTools(deps: WorkDeps, job: WorkJob, threadKey: string, newId
       writeAudit(deps.db, job.hireId, 'needs-you-refused', { jobId: job.id, reason: 'command' });
       return textResult(NOT_FOR_COMMANDS, true);
     }
-    const open = deps.db.prepare(`SELECT COUNT(*) AS n FROM crew_card WHERE hire_id = ? AND kind = 'needs_you' AND state = 'parked'`).get(job.hireId) as { n: number };
+    const open = deps.db.prepare(`SELECT COUNT(*) AS n FROM crew_card WHERE hire_id = ? AND kind = 'needs_you' AND state = 'parked' AND job_id NOT IN (SELECT id FROM crew_job WHERE state = 'dropped')`).get(job.hireId) as { n: number };
     if (open.n >= MAX_OPEN_NEEDS_YOU) return textResult(TOO_MANY_NEEDS_YOU, true);
     return raise('needs_you', { title, detail }, title)
       ? textResult('Given to the owner. Stop here; their answer comes back to this thread.')

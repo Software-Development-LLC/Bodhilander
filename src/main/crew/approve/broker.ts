@@ -210,6 +210,7 @@ export class ApproveBroker {
     }
     const job = db.prepare(`SELECT state, kind FROM crew_job WHERE id = ?`).get(card.job_id) as { state: string; kind: string } | undefined;
     if (job?.state === 'dropped' && card.kind !== 'build') {
+      db.prepare(`UPDATE crew_card SET state = 'closed', decision = ? WHERE raise_id = ?`).run(frame.decision, card.raise_id);
       writeAudit(db, frame.hireId, 'card-decision-fenced', { raiseId: frame.raiseId, jobId: card.job_id });
       return null;
     }

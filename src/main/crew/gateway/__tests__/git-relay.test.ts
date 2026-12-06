@@ -7,7 +7,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { crewDb } from '../../__tests__/crew-db';
-import { branchOwners, BUNDLE_TOO_BIG, contentRefusal, NO_BUNDLE, OUTGOING, planPush, push, pushRefusal, SAFE_GIT, type GitDeps, type GitResult } from '../git-relay';
+import { branchOwners, BUNDLE_TOO_BIG, contentRefusal, NO_BUNDLE, OUTGOING, planPush, push, pushRefusal, SAFE_GIT, underPrefix, type GitDeps, type GitResult } from '../git-relay';
 import type { RepoScope } from '../argv';
 
 const SCOPE: RepoScope = { repos: ['acme/app'], open: false };
@@ -308,6 +308,19 @@ describe('push', () => {
     const out = await push(fakeGit({ pushCode: 1, pushErr: 'fatal: https://x:ghs_WRITE@github.com ghs_READ' }).deps, branchOwners(db), ctx(['origin', 'x']));
     expect(out.code).toBe(1);
     expect(out.stderr).toBe('fatal: https://x:***@github.com ***');
+  });
+});
+
+describe('a branch under the hire prefix', () => {
+  test('a branch named before a rename is still under it, by the id; another id or a bare name is not', () => {
+    const prefix = 'crew/ann-lee-1a2b3c4d/';
+    expect(underPrefix(prefix, 'crew/ann-lee-1a2b3c4d/7-fix')).toBe(true);
+    expect(underPrefix(prefix, 'crew/ann-1a2b3c4d/7-fix')).toBe(true);
+    expect(underPrefix(prefix, 'crew/1a2b3c4d/7-fix')).toBe(true);
+    expect(underPrefix(prefix, 'crew/ann-lee-9a2b3c4d/7-fix')).toBe(false);
+    expect(underPrefix(prefix, 'crew/ann-1a2b3c4d-9a2b3c4d/7-fix')).toBe(false);
+    expect(underPrefix(prefix, 'crew/ann-lee/7-fix')).toBe(false);
+    expect(underPrefix(prefix, 'feat/1a2b3c4d/7-fix')).toBe(false);
   });
 });
 

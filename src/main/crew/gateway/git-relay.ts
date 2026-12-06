@@ -173,10 +173,17 @@ export async function push(deps: GitDeps, owners: BranchOwners, ctx: PushContext
   return fail(plan.kind === 'refused' ? plan.why : (held?.refused ?? NO_BUNDLE));
 }
 
+/** The name part of a hire's prefix follows renames and the id after it does not, so a branch from before a rename is still the hire's. */
+export function underPrefix(prefix: string, dst: string): boolean {
+  if (dst.startsWith(prefix)) return true;
+  const id = /^crew\/(?:[a-z0-9-]*-)?([a-z0-9]+)\/$/.exec(prefix)?.[1];
+  return id !== undefined && new RegExp(`^crew/(?:[a-z0-9-]*-)?${id}/`).test(dst);
+}
+
 async function pushBundle(deps: GitDeps, owners: BranchOwners, ctx: PushContext, bundle: string): Promise<PushOutcome> {
   const plan = planPush(ctx.args);
   if (plan.kind === 'refused') return fail(plan.why);
-  if (ctx.branchPrefix && !plan.dst.startsWith(ctx.branchPrefix)) return fail(`Push a branch named ${ctx.branchPrefix}<issue>-<slug>.`);
+  if (ctx.branchPrefix && !underPrefix(ctx.branchPrefix, plan.dst)) return fail(`Push a branch named ${ctx.branchPrefix}<issue>-<slug>.`);
   const clone = await cloneRepo(deps, ctx.hireId, ctx.cwd, ctx.clonesRoot);
   if (!clone) return fail('Push from inside a clone made with gh repo clone.');
   const { repo } = clone;
