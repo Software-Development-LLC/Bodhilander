@@ -115,6 +115,13 @@ describe.skipIf(process.platform === 'win32')('running a command to files', () =
     expect(Date.now() - started).toBeLessThan(20_000);
   });
 
+  test('a command that keeps writing to stderr is killed the same way', async () => {
+    const started = Date.now();
+    const out = await runToFiles('sh', ['-c', 'exec cat /dev/zero >&2'], env, root, io(), 60_000);
+    expect(out).toEqual({ code: 1, stdout: '', stderr: OUTPUT_TOO_BIG });
+    expect(Date.now() - started).toBeLessThan(20_000);
+  });
+
   test('a command past its time is killed and reads as a failure', async () => {
     const started = Date.now();
     const out = await runToFiles('sh', ['-c', 'exec sleep 30'], env, root, io(), 200);

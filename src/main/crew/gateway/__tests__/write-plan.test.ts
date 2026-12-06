@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { FILE_FLAG, HARD_LINE, ISSUES_ONLY, NEGATED, NO_QUERY, NO_WORKFLOWS, ONE_ISSUE, planWrite, type RoleWrites } from '../write-plan';
+import { FILE_FLAG, HARD_LINE, ISSUES_ONLY, NEGATED, NO_HEADER, NO_QUERY, NO_WORKFLOWS, ONE_ISSUE, planWrite, type RoleWrites } from '../write-plan';
 import { normalizeArgv, type RepoScope } from '../argv';
 
 const ONE: RepoScope = { repos: ['acme/app'], open: false };
@@ -144,6 +144,9 @@ describe('role writes', () => {
       expect(roleWhy(['api', '-X', 'PUT', 'repos/acme/app/pulls/5/reviews/9', '-f', 'event=APPROVE'], role)).toBe(HARD_LINE);
       for (const endpoint of ['repos/acme/app/pulls/5/reviews?event=APPROVE', 'repos/acme/app/pulls/5/reviews#x', '/repos/acme/app/issues/5/comments?x=1']) {
         expect(roleWhy(['api', '-X', 'POST', endpoint, '-f', 'event=COMMENT'], role)).toBe(NO_QUERY);
+      }
+      for (const header of [['-H', 'x-http-method-override:PUT'], ['--header', 'X-HTTP-Method-Override: DELETE'], ['-Haccept:application/json'], ['--header=x: y']]) {
+        expect(roleWhy(['api', '-X', 'POST', 'repos/acme/app/pulls/5/reviews', '-f', 'event=COMMENT', ...header], role)).toBe(NO_HEADER);
       }
       expect(roleWhy(['pr', 'review', '5', '--request-changes', '-b', 'x'], role)).toBeNull();
       expect(roleWhy(['pr', 'review', '5', '--comment', '-b', 'x'], role)).toBeNull();

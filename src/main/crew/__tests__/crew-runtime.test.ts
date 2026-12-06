@@ -480,6 +480,7 @@ describe('crew runtime', () => {
     expect(t.hub.replies).toEqual([]);
     expect(t.hub.sends).toEqual([[uuid(1), expect.objectContaining({ text: 'ok', inboundId: uuid(1) })]]);
     expect(JSON.stringify(t.hub.sends)).not.toContain('bo@bodhi.test');
+    expect(t.raw.query(`SELECT thread_key FROM crew_run WHERE job_id = ?`).get(uuid(3))).toEqual({ thread_key: `chat:owner:ask:${uuid(50)}` });
   });
 
   test("a routine run's answer is sent to the owner's UPN, headed by the routine, and never as a reply", async () => {
