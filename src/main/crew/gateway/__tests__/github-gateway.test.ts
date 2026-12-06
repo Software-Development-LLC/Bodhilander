@@ -974,7 +974,7 @@ describe('GithubGateway', () => {
           [['github-actions', 'sonarqube'], [], 'github:check-app'],
           [['github-actions'], [{ state: 'success', description: 'x', creator: { login: 'alice', type: 'User' } }], 'github:commit-status'],
         ] as const) {
-          for (const args of [['pr', 'checks', '3'], ['pr', 'checks', '3', '--json', 'name,description']]) {
+          for (const args of [['pr', 'checks', '3'], ['pr', 'checks', '3', '--json', 'name,description'], ['pr', 'checks', '3', '--json', 'state,description']]) {
             const t = own();
             checks(t, [...slugs], [...statuses]);
             await t.gw.handle(writer(t), { token: T, args });
@@ -990,7 +990,12 @@ describe('GithubGateway', () => {
           ['github:unchecked-read', (t) => checks(t, ['github-actions']), ['pr', 'checks', 'feat/x']],
           ['github:check-failed', (t) => (checks(t, ['github-actions']), t.meta.set(`repos/${OWN}/pulls/3`, { code: 1, stdout: '', stderr: 'HTTP 502\n' })), ['pr', 'checks', '3']],
           ['github:check-failed', (t) => (checks(t, ['github-actions']), t.meta.set(`repos/${OWN}/commits/${SHA}/statuses?per_page=100`, { code: 1, stdout: '', stderr: 'HTTP 502\n' })), ['pr', 'checks', '3']],
-          ['github:unreadable', (t) => (checks(t, ['github-actions']), t.meta.set(`repos/${OWN}/pulls/3`, json({ head: { sha: 'main' } }))), ['pr', 'checks', '3']],
+          ['github:unreadable', (t) => {
+            checks(t, ['github-actions']);
+            t.meta.set(`repos/${OWN}/pulls/3`, json({ head: { sha: 'main' } }));
+            t.meta.set(`repos/${OWN}/commits/main/check-runs?per_page=100`, json({ check_runs: [] }));
+            t.meta.set(`repos/${OWN}/commits/main/statuses?per_page=100`, json([]));
+          }, ['pr', 'checks', '3']],
           ['github:unreadable', (t) => (checks(t, ['github-actions']), t.meta.set(`repos/${OWN}/commits/${SHA}/check-runs?per_page=100`, json([]))), ['pr', 'checks', '3']],
           ['github:unreadable', (t) => (checks(t, ['github-actions']), t.meta.set(`repos/${OWN}/commits/${SHA}/statuses?per_page=100`, json({}))), ['pr', 'checks', '3']],
         ];
