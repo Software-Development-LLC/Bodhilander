@@ -248,6 +248,58 @@ describe('crew runtime', () => {
     expect(t.hub.audits).toEqual([['hold', { state: 'held:setup' }, HIRE]]);
   });
 
+  test("a setup hold with a reason tells the job's conversation once, without its reply", async () => {
+    const t = setup({ prepare: async () => ({ hold: 'held:setup', reason: 'the tools host is down' }) });
+    t.job(1);
+    t.hub.emit('job', {});
+    await flush();
+    t.hub.emit('job', {});
+    await flush();
+    expect(t.hub.sends).toEqual([[uuid(1), expect.objectContaining({ inboundId: uuid(1), text: expect.stringContaining('the tools host is down') })]]);
+    expect(t.hub.replies).toEqual([]);
+    t.rt.stop();
+    const again = startCrewRuntime(t.deps);
+    t.hub.emit('job', {});
+    await flush();
+    expect(t.hub.sends).toHaveLength(1);
+    again.stop();
+  });
+
+  test("a held answer to an ask tells the asking owner conversation, never the person who answered", async () => {
+    const t = setup({ prepare: async () => ({ hold: 'held:setup', reason: 'the tools host is down' }) });
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, state) VALUES (?, ?, 1, 'owner', ?, 'hi', 'done')`).run(uuid(1), HIRE, PERSON);
+    t.raw.query(`INSERT INTO crew_ask (id, hire_id, job_id, thread_key, scope, requested_by) VALUES (?, ?, ?, 'chat:owner', 'owner', ?)`).run(uuid(50), HIRE, uuid(1), PERSON);
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, ask_id) VALUES (?, ?, 1, 'circle', 'bo@bodhi.test', 'the answer', ?)`).run(uuid(3), HIRE, uuid(50));
+    t.hub.emit('job', { id: uuid(3) });
+    await flush();
+    expect(t.hub.sends).toEqual([[uuid(1), expect.objectContaining({ inboundId: uuid(1), text: expect.stringContaining('the tools host is down') })]]);
+    expect(t.hub.replies).toEqual([]);
+  });
+
+  test.each([
+    ['asked from a circle conversation', 'circle', uuid(50)],
+    ['whose ask this machine never sent', 'owner', uuid(51)],
+  ])('a held answer %s tells nobody', async (_name, scope, askId) => {
+    const t = setup({ prepare: async () => ({ hold: 'held:setup', reason: 'the tools host is down' }) });
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, state) VALUES (?, ?, 1, ?, ?, 'hi', 'done')`).run(uuid(1), HIRE, scope, PERSON);
+    t.raw.query(`INSERT INTO crew_ask (id, hire_id, job_id, thread_key, scope, requested_by) VALUES (?, ?, ?, 'chat:x', ?, ?)`).run(uuid(50), HIRE, uuid(1), scope, PERSON);
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, ask_id) VALUES (?, ?, 1, 'owner', 'bo@bodhi.test', 'the answer', ?)`).run(uuid(3), HIRE, askId);
+    t.hub.emit('job', { id: uuid(3) });
+    await flush();
+    expect(t.hub.sends).toEqual([]);
+    expect(t.raw.query(`SELECT json_extract(detail, '$.outcome') AS outcome FROM crew_audit WHERE event = 'held-notice'`).all()).toEqual([{ outcome: 'not-applicable' }]);
+  });
+
+  test("a held card decision tells the conversation of the message job it parked", async () => {
+    const t = setup({ prepare: async () => ({ hold: 'held:setup', reason: 'the tools host is down' }) });
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, state) VALUES (?, ?, 1, 'owner', ?, 'hi', 'parked')`).run(uuid(1), HIRE, PERSON);
+    t.raw.query(`INSERT INTO crew_card (raise_id, job_id, hire_id, thread_key, scope, requested_by, kind, state, decision_job_id) VALUES (?, ?, ?, 'chat:owner', 'owner', ?, 'approve', 'decided', ?)`).run(uuid(60), uuid(1), HIRE, PERSON, uuid(4));
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, 'card', 1, 'owner', ?, 'approved')`).run(uuid(4), HIRE, PERSON);
+    t.hub.emit('job', { id: uuid(4) });
+    await flush();
+    expect(t.hub.sends).toEqual([[uuid(1), expect.objectContaining({ inboundId: uuid(1), text: expect.stringContaining('the tools host is down') })]]);
+  });
+
   test('a signed-out hire that recovers tells the Hub it is active once; a repeat check sends nothing', async () => {
     let hold: string | null = 'held:signed-out';
     const run: Prepared = { command: 'claude', args: [], cwd: '/', env: {}, input: 'hi', accountId: 'a1', sessionId: null, token: null };

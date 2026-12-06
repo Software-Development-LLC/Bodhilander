@@ -10,7 +10,7 @@ mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, 
 
 const { WslRuns, wslAccountDir, wslIdentity, WSL_MCP_RELAY, listLevelsScript, parseLevels } = await import('../wsl-run');
 const { CrewSignIn } = await import('../crew-token');
-const { HOLD_SETUP, HOLD_SIGNED_OUT } = await import('../run/prepare');
+const { HOLD_SETUP, HOLD_SIGNED_OUT, SETUP_REASONS } = await import('../run/prepare');
 const { SteeringUnavailable } = await import('../handbook');
 const { markTainted, clonesTainted } = await import('../taint');
 const { CLONES_REMADE } = await import('../run/prepare');
@@ -182,7 +182,7 @@ describe('a run prepared inside BodhiCrew', () => {
 
   test('a bad TMPDIR parent holds setup before any agent starts, and records nothing', async () => {
     const t = setup({ parent: 'symbolic link|0|777' });
-    expect(await t.runs.prepare(job(), 'chat:owner', 'run-1')).toEqual({ hold: HOLD_SETUP });
+    expect(await t.runs.prepare(job(), 'chat:owner', 'run-1')).toMatchObject({ hold: HOLD_SETUP, reason: SETUP_REASONS.repair });
     expect(t.agents).toHaveLength(0);
     expect(t.recorded.size).toBe(0);
     expect(t.unregistered).toContain(uuid(1));
@@ -190,7 +190,7 @@ describe('a run prepared inside BodhiCrew', () => {
 
   test('an agent version mismatch reinstalls once, then holds setup and cleans up', async () => {
     const t = setup({ agentVersion: '0.9.0' });
-    expect(await t.runs.prepare(job(), 'chat:owner', 'run-1')).toEqual({ hold: HOLD_SETUP });
+    expect(await t.runs.prepare(job(), 'chat:owner', 'run-1')).toMatchObject({ hold: HOLD_SETUP, reason: SETUP_REASONS.repair });
     expect(t.reinstalls).toEqual([1]);
     expect(t.agents).toHaveLength(2);
     expect(t.agents.every((a) => a.killed)).toBe(true);
@@ -200,7 +200,7 @@ describe('a run prepared inside BodhiCrew', () => {
 
   test('a socket root the agent refuses holds setup', async () => {
     const t = setup({ agentAnswer: 'socket-root' });
-    expect(await t.runs.prepare(job(), 'chat:owner', 'run-1')).toEqual({ hold: HOLD_SETUP });
+    expect(await t.runs.prepare(job(), 'chat:owner', 'run-1')).toMatchObject({ hold: HOLD_SETUP, reason: SETUP_REASONS.repair });
   });
 
   test('ending a run stops its agent, retires the MCP token and removes the TMPDIR', async () => {
@@ -250,17 +250,17 @@ describe('a run prepared inside BodhiCrew', () => {
   test('a skill path that leaves the skills dir or needs shell quoting is refused', async () => {
     for (const bad of ['../owner/CLAUDE.md', 'a b.md', 'x;rm -rf ~.md', "q'.md"]) {
       const t = setup({ skills: () => [{ path: bad, content: 'x' }] });
-      expect(await t.runs.prepare(job(), 'chat:owner', 'run-1')).toEqual({ hold: HOLD_SETUP });
+      expect(await t.runs.prepare(job(), 'chat:owner', 'run-1')).toMatchObject({ hold: HOLD_SETUP, reason: SETUP_REASONS.steering });
       expect(t.agents).toHaveLength(0);
     }
   });
 
   test('steering the Hub has not synced holds setup before any agent starts', async () => {
     const t = setup({ handbook: () => { throw new SteeringUnavailable('the role has not synced'); } });
-    expect(await t.runs.prepare(job(), 'chat:owner', 'run-1')).toEqual({ hold: HOLD_SETUP });
+    expect(await t.runs.prepare(job(), 'chat:owner', 'run-1')).toMatchObject({ hold: HOLD_SETUP, reason: SETUP_REASONS.steering });
     expect(t.agents).toHaveLength(0);
     const u = setup({ skills: () => { throw new SteeringUnavailable('no bundle'); } });
-    expect(await u.runs.prepare(job(), 'chat:owner', 'run-1')).toEqual({ hold: HOLD_SETUP });
+    expect(await u.runs.prepare(job(), 'chat:owner', 'run-1')).toMatchObject({ hold: HOLD_SETUP, reason: SETUP_REASONS.steering });
     expect(u.agents).toHaveLength(0);
   });
 

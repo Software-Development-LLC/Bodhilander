@@ -28,6 +28,23 @@ export const HOLD_MISSING = 'held:missing';
 export const HOLD_SIGNED_OUT = 'held:signed-out';
 export const HOLD_SETUP = 'held:setup';
 
+/** What the owner is told when a run is held for setup, by the failure that held it. */
+export const SETUP_REASONS = {
+  steering: "my skills for this role haven't synced to this machine yet",
+  services: "the Crew tools host on this machine isn't running",
+  repair: 'Crew setup on this machine needs repair',
+  temp: 'my folder on this machine is inside a temporary folder',
+} as const;
+
+/** A setup hold for a known failure, or null when the error is not one setup can clear. */
+export function setupHold(err: unknown): { hold: string; reason: string; detail: string } | null {
+  let reason: string | null = null;
+  if (err instanceof SteeringUnavailable) reason = SETUP_REASONS.steering;
+  else if (err instanceof ServicesNotReady) reason = SETUP_REASONS.services;
+  else if (err instanceof SocketRootError) reason = SETUP_REASONS.repair;
+  return reason ? { hold: HOLD_SETUP, reason, detail: (err as Error).message } : null;
+}
+
 export interface PrepareDeps {
   db: Database.Database;
   signIn: CrewSignIn;
@@ -140,15 +157,15 @@ function regenerate(paths: HirePaths, cwd: string, readHandbook: () => string, g
   restoreSkills?.(paths);
 }
 
-/** False when the Hub's steering for the hire has not synced; any other failure throws. */
-function steer(deps: PrepareDeps, hireId: string, paths: HirePaths, cwd: string, build: { id: string; repos: string } | null): boolean {
+/** The setup hold when the Hub's steering for the hire has not synced; any other failure throws. */
+function steer(deps: PrepareDeps, hireId: string, paths: HirePaths, cwd: string, build: { id: string; repos: string } | null): Held | null {
   const restore = deps.restoreSkills;
   const handbook = build ? () => buildHandbookOf(deps, hireId, build.id) : () => deps.handbook(hireId);
   try {
     regenerate(paths, cwd, handbook, hireGitconfig(deps.db, hireId), restore && ((p) => restore(p, hireId)), build ? [build.repos] : []);
-    return true;
+    return null;
   } catch (err) {
-    if (err instanceof SteeringUnavailable) return false;
+    if (err instanceof SteeringUnavailable) return setupHold(err);
     throw err;
   }
 }
@@ -230,6 +247,8 @@ async function prepareWindowsRun(deps: PrepareDeps, job: CrewJob, threadKey: str
   return held ? { hold: held } : windows.prepare(job, threadKey, runId);
 }
 
+type Held = Extract<Prepared, { hold: string }>;
+
 type RunAccount = NonNullable<ReturnType<typeof resolveAccountRef>>;
 
 /** The hire's account, signed in and under its usage limits, with the Crew token when the sign-in mode uses one. */
@@ -245,12 +264,13 @@ async function admitAccount(deps: PrepareDeps, job: CrewJob, now: number): Promi
   return held ? { hold: held } : { account, token };
 }
 
-/** Null when the run's services cannot start yet, which holds the run as setup. */
-async function startServices(deps: PrepareDeps, job: CrewJob, threadKey: string, runId: string): Promise<RunServices | null> {
+/** The setup hold when the run's services cannot start yet. */
+async function startServices(deps: PrepareDeps, job: CrewJob, threadKey: string, runId: string): Promise<{ services: RunServices } | Held> {
   try {
-    return await deps.services(job, threadKey, runId);
+    return { services: await deps.services(job, threadKey, runId) };
   } catch (err) {
-    if (err instanceof SocketRootError || err instanceof ServicesNotReady) return null;
+    const held = setupHold(err);
+    if (held) return held;
     throw err;
   }
 }
@@ -296,14 +316,16 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
 
   const paths = hirePaths(deps.userData, job.hireId);
   const underTemp = deps.underTemp ?? ((dir: string) => underTempDir(dir, deps.env.TMPDIR));
-  if (underTemp(deps.userData) || underTemp(paths.root)) return { hold: HOLD_SETUP };
+  if (underTemp(deps.userData) || underTemp(paths.root)) return { hold: HOLD_SETUP, reason: SETUP_REASONS.temp, detail: paths.root };
 
-  const services = await startServices(deps, job, threadKey, runId);
-  if (!services) return { hold: HOLD_SETUP };
+  const started = await startServices(deps, job, threadKey, runId);
+  if ('hold' in started) return started;
+  const { services } = started;
   const build = job.kind === 'build' ? { id: job.id, ...buildPaths(paths, job.id) } : null;
   if (!build) remakeTaintedClones(deps.db, job, threadKey, paths.repos, now);
   const cwd = build?.dir ?? cwdFor(paths, job.scope);
-  if (!steer(deps, job.hireId, paths, cwd, build)) return { hold: HOLD_SETUP };
+  const unsteered = steer(deps, job.hireId, paths, cwd, build);
+  if (unsteered) return unsteered;
   const { settings, settingsPath, mcpConfigPath } = writeRunFiles(deps, { job, runId, paths, build, services, configDir: account.configDir });
 
   const { sessionId, input } = chooseSession(deps.db, job, threadKey, now, deps.timeZone(job.hireId), account.id);
