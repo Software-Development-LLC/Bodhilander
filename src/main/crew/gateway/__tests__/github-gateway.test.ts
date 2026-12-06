@@ -1397,6 +1397,9 @@ describe('GithubGateway', () => {
           [['api', `repos/${OWN}/commits/${'c'.repeat(40)}`], `commits/${'c'.repeat(40)}`, null, true],
           [['api', `repos/${OWN}/commits?sha=abc1234`], 'commits?sha=abc1234', null, true],
           [['api', `repos/${OWN}/git/commits/${'c'.repeat(40)}`], `git/commits/${'c'.repeat(40)}`, null, true],
+          [['api', `repos/${OWN}/compare/main...refs/pull/5/head`], 'compare/main...refs/pull/5/head', null, true],
+          [['api', `repos/${OWN}/commits?sha=pull/5/head`], 'commits?sha=pull/5/head', null, true],
+          [['api', `repos/${OWN}/compare/main...refs/heads/feat`], 'compare/main...refs/heads/feat', null, false],
         ];
         for (const [args, path, pullAnswer, tainted] of cases) {
           const t = own();
@@ -1411,9 +1414,17 @@ describe('GithubGateway', () => {
         deleted.meta.set(`repos/${OWN}/issues/3`, json({ user: null, body: 'x' }));
         await deleted.gw.handle(writer(deleted), { token: T, args: ['pr', 'diff', '3'] });
         expect(taintWhy(deleted)).toBe('github:unnamed-author');
-        const quiet = own();
-        await quiet.gw.handle(writer(quiet), { token: T, args: ['pr', 'view', '3'] });
-        expect(quiet.ran.map(([a]) => a.at(-1))).not.toContain(`repos/${OWN}/pulls/3`);
+        for (const args of [['pr', 'view', '3'], ['pr', 'diff', '3']]) {
+          const quiet = own();
+          await quiet.gw.handle(writer(quiet), { token: T, args });
+          expect([args.join(' '), quiet.ran.map(([a]) => a.at(-1)).includes(`repos/${OWN}/pulls/3`)]).toEqual([args.join(' '), false]);
+        }
+        const failed = own();
+        failed.meta.set(`repos/${OWN}/pulls/3/commits`, unlinked);
+        failed.meta.set(`repos/${OWN}/pulls/3`, { code: 1, stdout: '', stderr: 'HTTP 502' });
+        warned.length = 0;
+        await failed.gw.handle(writer(failed), { token: T, args: ['pr', 'diff', '3'] });
+        expect(warned.some(([msg]) => String(msg).includes(`repos/${OWN}/pulls/3 `))).toBe(true);
       });
 
       test('pages printed back to back are each checked, and a bot on a later page taints', async () => {

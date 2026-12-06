@@ -385,14 +385,17 @@ export class GithubGateway {
     }
     if (check.kind === 'runs') return this.eachVerdict(runCalls(outs[0].stdout, check.repo), token, (out) => ciRunVerdict(out, check.repo));
     if (check.kind === 'list') return listVerdict(outs[0].stdout, repos, check) ?? (check.viaApp ? this.eachVerdict(postedCalls(outs[0].stdout), token, postedVerdict) : null);
-    const own = check.ownCommits ? await this.commitsAreOwn(check.ownCommits, token) : false;
-    return outs.map((o) => restVerdict(o.stdout, own)).find((why) => why !== null) ?? null;
+    const verdict = (own: boolean) => outs.map((o) => restVerdict(o.stdout, own)).find((why) => why !== null) ?? null;
+    const strict = verdict(false);
+    if (strict !== 'unnamed-author' || !check.ownCommits || !(await this.commitsAreOwn(check.ownCommits, token))) return strict;
+    return verdict(true);
   }
 
   /** Whether the commits read were pushed to this repo: always for its own refs, and for a pull only from a person's same-repo head. */
   private async commitsAreOwn(own: { repo: string; pull?: string[] }, token: string): Promise<boolean> {
     if (!own.pull) return true;
     const result = await this.runGh(own.pull, token).catch(failedRun);
+    if (result.code !== 0) this.checkFailed(own.pull, result);
     return result.code === 0 && 'sha' in pullHead(result.stdout, own.repo);
   }
 

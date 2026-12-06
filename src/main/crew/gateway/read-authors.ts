@@ -104,8 +104,8 @@ function apiCheck(args: string[]): AuthorCheck {
 
 const FIELD_FLAGS = new Set(['-f', '--raw-field', '-F', '--field']);
 const COMMIT_READ = new RegExp(String.raw`${REPO_PATH}(?:branches(?:\/[^?#]+)?|commits(?:\/([^/?#]+))?|compare\/([^?#]+)|pulls\/(\d+)\/commits)${PATH_END}`, 'i');
-/** A sha can name a fork's commit through this repo, and `owner:ref` names a fork's branch, so neither is this repo's own. */
-const ownRef = (ref: string): boolean => ref !== '' && !ref.includes(':') && !/^[0-9a-f]{7,40}$/i.test(ref);
+/** A sha, `owner:ref` or a pull's ref can name a fork's commit through this repo, so none of them is this repo's own. */
+const ownRef = (ref: string): boolean => ref !== '' && !ref.includes(':') && !/^[0-9a-f]{7,40}$/i.test(ref) && !/^(?:refs\/)?pull\//i.test(ref);
 
 function ownCommitsOf(endpoint: string, args: string[]): { repo: string; pull?: string[] } | null {
   const m = COMMIT_READ.exec(endpoint);
@@ -190,6 +190,10 @@ export function authorCheck(args: string[], repo: string | null): AuthorCheck {
   const n = itemNumber(rest);
   if (n === null) return UNCHECKED;
   if (command === 'pr checks') return { kind: 'checks', repo: repo.toLowerCase(), pr: n };
+  return itemCheck(command, rest, repo, n);
+}
+
+function itemCheck(command: string, rest: string[], repo: string, n: string): AuthorCheck {
   const issue = [['api', `repos/${repo}/issues/${n}`]];
   const comments = [['api', '--paginate', `repos/${repo}/issues/${n}/comments`]];
   const commits = [['api', '--paginate', `repos/${repo}/pulls/${n}/commits`]];
