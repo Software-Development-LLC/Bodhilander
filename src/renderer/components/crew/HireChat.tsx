@@ -32,8 +32,10 @@ const MessageView: React.FC<{ entry: ChatEntry; hireName: string; onRetry(): voi
   const mine = entry.from === 'owner';
   let who = hireName;
   if (mine) who = entry.via === 'teams' ? 'You, in Teams' : 'You';
+  const classes = ['crew-chat__msg', mine ? 'crew-chat__msg--owner' : 'crew-chat__msg--hire'];
+  if (entry.local) classes.push(`crew-chat__msg--${entry.local.state}`);
   return (
-    <div className={`crew-chat__msg crew-chat__msg--${mine ? 'owner' : 'hire'}${entry.local ? ` crew-chat__msg--${entry.local.state}` : ''}`}>
+    <div className={classes.join(' ')}>
       <div className="crew-chat__who">
         {who} · {new Date(entry.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
       </div>
@@ -140,7 +142,7 @@ export const HireChat: React.FC<HireChatProps> = ({ hireId, hireName, api, now =
   const setLocal = (id: string, local: ChatEntry['local'] | null) =>
     setHistory((h) => ({
       ...h,
-      entries: h.entries.map((e) => (e.id === id && e.local ? (local ? { ...e, local } : { ...e, local: undefined }) : e)),
+      entries: h.entries.map((e) => (e.id === id && e.local ? { ...e, local: local ?? undefined } : e)),
     }));
 
   const deliver = async (id: string, text: string) => {

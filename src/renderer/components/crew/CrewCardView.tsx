@@ -55,11 +55,7 @@ export const CrewCardView: React.FC<CrewCardViewProps> = ({ card, answering, ope
         <strong>{cardKindText(card.kind)}</strong>
         <span className="crew-card__meta">{new Date(card.raisedAt).toLocaleString()}</span>
       </div>
-      {card.lines.map((line, i) => (
-        <p key={i} className="crew-card__summary">
-          {line}
-        </p>
-      ))}
+      <p className="crew-card__summary">{card.lines.join('\n')}</p>
       {card.status && <div className="crew-card__meta">{card.status}</div>}
       {card.open && !answering && openHint && <div className="crew-card__meta">{openHint}</div>}
       {card.open && answering && (

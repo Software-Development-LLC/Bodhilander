@@ -35,7 +35,10 @@ const CARD_REFUSALS: Record<string, string> = {
   malformed: 'Reply needs words.',
 };
 
-const refusedText = (texts: Record<string, string>, reason: string, why?: string): string => why || texts[reason] || `Crew Hub refused it (${reason}).`;
+const refusedText = (texts: Record<string, string>, reason: string, why?: string): string => {
+  if (why) return why;
+  return texts[reason] ?? `Crew Hub refused it (${reason}).`;
+};
 
 export function chatPageFrom(answer: ChatReadAnswer): CrewChatPage {
   switch (answer.state) {
