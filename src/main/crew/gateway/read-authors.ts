@@ -15,7 +15,10 @@ export type AuthorCheck =
   | { kind: 'list'; args: string[]; authors: boolean; bots: BotsAllowed; viaApp: boolean }
   /** The same run list again, answering each run's id; a run started between the two queries is not seen. */
   | { kind: 'runs'; args: string[]; repo: string }
-  /** A pull request's checks, clean only when a person opened it from this repo and Actions or the Crew App made every check. */
+  /**
+   * A pull request's checks, clean only when a person opened it from this repo and Actions or the Crew App made every check.
+   * The head is read after gh printed, so a push between the two is judged on the newer commit.
+   */
   | { kind: 'checks'; repo: string; pr: string };
 
 export type BotsAllowed = 'any' | 'templated' | 'none';
@@ -51,10 +54,10 @@ const NO_TEXT_FIELDS = new Set(['number', 'state', 'url', 'author']);
 const TEMPLATED_FIELDS = new Set([...NO_TEXT_FIELDS, 'title', 'headRefName', 'labels']);
 const TEMPLATED_BOTS = new Set(['app/dependabot', 'dependabot[bot]']);
 const CLEAN = new Set(['label list', 'repo view']);
-/** Run fields with no text a run's trigger chose; a workflow's name is the repo's own. */
-const RUN_FIELDS = new Set(['databaseId', 'number', 'status', 'conclusion', 'createdAt', 'startedAt', 'updatedAt', 'url', 'attempt', 'headSha', 'event', 'workflowDatabaseId', 'workflowName']);
+/** Run fields with no text a run's trigger chose; a workflow's name can come from a fork's own workflow file. */
+const RUN_FIELDS = new Set(['databaseId', 'number', 'status', 'conclusion', 'createdAt', 'startedAt', 'updatedAt', 'url', 'attempt', 'headSha', 'event', 'workflowDatabaseId']);
 /** Check fields with no text the check's app chose; `link` is a url the app picks. */
-const CHECK_FIELDS = new Set(['bucket', 'state', 'startedAt', 'completedAt', 'event', 'workflow']);
+const CHECK_FIELDS = new Set(['bucket', 'state', 'startedAt', 'completedAt', 'event']);
 const TRUSTED_CHECK_APPS = new Set(['github-actions', CREW_APP_SLUG]);
 const LIMIT_FLAGS = new Set(['-L', '--limit']);
 const ORDER_FLAGS = new Set(['-O', '--order']);
@@ -122,7 +125,7 @@ function onlyFields(rest: string[], safe: Set<string>): boolean {
   return fields.length > 0 && fields.every((f) => safe.has(f));
 }
 
-/** The newest 100 releases cover any list of up to 100 in gh's newest-first order. */
+/** The newest 100 releases cover any list of up to 100, as long as REST and gh both order newest first. */
 function releaseListCheck(rest: string[], repo: string): AuthorCheck {
   const [limit = '30', ...more] = flagValues(rest, LIMIT_FLAGS);
   if (more.length > 0 || !/^\d+$/.test(limit) || Number(limit) > 100 || flagValues(rest, ORDER_FLAGS).some((o) => o !== 'desc')) return UNCHECKED;
@@ -238,7 +241,7 @@ function viaOtherApp(o: Record<string, unknown>): boolean {
   return !!app && app.slug !== CREW_APP_SLUG;
 }
 
-/** An author GitHub could not name, such as a deleted account or an unlinked commit email, is not a person. */
+/** A `user` or `author` GitHub could not name, such as a deleted account or an unlinked commit email, is not a person. */
 const unnamedAuthor = (o: Record<string, unknown>): boolean => o.user === null || o.author === null;
 
 function holds(value: unknown, found: (o: Record<string, unknown>) => boolean): boolean {

@@ -934,10 +934,10 @@ describe('GithubGateway', () => {
         expect(filtered.ran.filter(([a]) => a[0] === 'run').at(-1)?.[0]).toEqual(['run', 'list', '-b', 'main', '-L', '5', '-R', OWN, '--json', 'databaseId']);
         expect(isTainted(filtered.db, HIRE, 'chat:owner')).toBe(false);
         const fields = own();
-        await fields.gw.handle(writer(fields), { token: T, args: ['run', 'list', '--json', 'databaseId,status,conclusion,workflowName,headSha,url'] });
+        await fields.gw.handle(writer(fields), { token: T, args: ['run', 'list', '--json', 'databaseId,status,conclusion,workflowDatabaseId,headSha,url'] });
         expect(fields.ran.filter(([a]) => a[0] === 'run' || a[1]?.includes('/actions/'))).toHaveLength(1);
         expect(isTainted(fields.db, HIRE, 'chat:owner')).toBe(false);
-        for (const [args, checked] of [[['--json=status,url'], false], [['--json', 'status', '--json', 'url'], false], [['--json=status,displayTitle'], true], [['--json', 'status', '--json', 'displayTitle'], true]] as const) {
+        for (const [args, checked] of [[['--json=status,url'], false], [['--json', 'status', '--json', 'url'], false], [['--json=status,displayTitle'], true], [['--json', 'status,workflowName'], true], [['--json', 'status', '--json', 'displayTitle'], true]] as const) {
           const t = own();
           t.meta.set(`repos/${OWN}/actions/runs/12`, ciRun({ login: 'dependabot[bot]', type: 'Bot' }));
           await t.gw.handle(writer(t), { token: T, args: ['run', 'list', ...args] });
@@ -960,6 +960,11 @@ describe('GithubGateway', () => {
           expect(t.ran.at(-1)?.[0]).toEqual(['api', `repos/${OWN}/releases?per_page=100`]);
           expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(tainted);
         }
+        const filtered = own();
+        filtered.meta.set(`repos/${OWN}/releases?per_page=100`, releases({ login: 'github-actions[bot]', type: 'Bot' }));
+        await filtered.gw.handle(writer(filtered), { token: T, args: ['release', 'list', '--exclude-drafts', '--exclude-pre-releases'] });
+        expect(filtered.ran.at(-1)?.[0]).toEqual(['api', `repos/${OWN}/releases?per_page=100`]);
+        expect(isTainted(filtered.db, HIRE, 'chat:owner')).toBe(true);
         for (const args of [['release', 'list', '-L', '101'], ['release', 'list', '--limit=x'], ['release', 'list', '-O', 'asc'], ['release', 'list', '-L', '5', '-L', '6']]) {
           const t = own();
           t.meta.set(`repos/${OWN}/releases?per_page=100`, releases({ login: 'alice', type: 'User' }));
@@ -989,10 +994,10 @@ describe('GithubGateway', () => {
         }
         const fields = own();
         checks(fields, ['sonarqube']);
-        await fields.gw.handle(writer(fields), { token: T, args: ['pr', 'checks', '3', '--json', 'bucket,state,workflow,event,startedAt,completedAt'] });
+        await fields.gw.handle(writer(fields), { token: T, args: ['pr', 'checks', '3', '--json', 'bucket,state,event,startedAt,completedAt'] });
         expect(isTainted(fields.db, HIRE, 'chat:owner')).toBe(false);
         expect(fields.ran.filter(([a]) => a[1]?.includes('/commits/'))).toEqual([]);
-        for (const asked of ['bucket,state,workflow,link', 'link']) {
+        for (const asked of ['bucket,state,link', 'link', 'bucket,workflow']) {
           const link = own();
           checks(link, ['sonarqube']);
           await link.gw.handle(writer(link), { token: T, args: ['pr', 'checks', '3', '--json', asked] });
@@ -1021,6 +1026,15 @@ describe('GithubGateway', () => {
           arrange(t);
           await t.gw.handle(writer(t), { token: T, args });
           expect([i, taintWhy(t)]).toEqual([i, want]);
+        }
+        const page = (slug: string) => JSON.stringify({ check_runs: [{ app: { slug } }] });
+        for (const [runs, statuses, want] of [[page('github-actions') + page('bodhi-crew'), '[][]', null], [page('github-actions') + page('sonarqube'), '[]', 'github:check-app'], [page('github-actions'), '[]\n[{"state":"success"}]', 'github:commit-status']] as const) {
+          const t = own();
+          checks(t, ['github-actions']);
+          t.meta.set(`repos/${OWN}/commits/${SHA}/check-runs?per_page=100`, { code: 0, stdout: runs, stderr: '' });
+          t.meta.set(`repos/${OWN}/commits/${SHA}/statuses?per_page=100`, { code: 0, stdout: statuses, stderr: '' });
+          await t.gw.handle(writer(t), { token: T, args: ['pr', 'checks', '3'] });
+          expect([runs, statuses, taintWhy(t)]).toEqual([runs, statuses, want]);
         }
       });
 
