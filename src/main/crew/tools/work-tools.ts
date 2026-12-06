@@ -181,7 +181,7 @@ export function workTools(deps: WorkDeps, job: WorkJob, threadKey: string, newId
     if (!person || person.length > 320) return textResult('person must be their UPN or display name.', true);
     if (!text || text.length > MAX_TEXT) return textResult(`The text must be 1 to ${MAX_TEXT} characters.`, true);
     const id = newId();
-    if (ask) recordAsk(deps.db, { id, hireId: job.hireId, jobId: job.id, threadKey, scope: job.scope, requestedBy: row()?.requested_by ?? '', person, question: text });
+    if (ask) recordAsk(deps.db, { id, hireId: job.hireId, jobId: job.id, threadKey, scope: job.scope, requestedBy: row()?.requested_by ?? '', person, text });
     if (!deps.sendMessage(job.id, { id, text, tainted: tainted(), recipient: person, ...(ask ? { ask: true } : {}) })) {
       if (ask) deps.db.prepare(`DELETE FROM crew_ask WHERE id = ?`).run(id);
       return textResult('The message could not be queued.', true);

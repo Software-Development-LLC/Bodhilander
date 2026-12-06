@@ -81,7 +81,7 @@ describe('ask_person and message_person', () => {
     const t = setup();
     await t.call('ask_person', { person: 'Bo Lee', ask: 'Which env?' });
     expect(t.sends).toEqual([{ id: uuid(51), text: 'Which env?', tainted: false, recipient: 'Bo Lee', ask: true }]);
-    expect(t.raw.query(`SELECT job_id, thread_key, scope FROM crew_ask WHERE id = ?`).get(uuid(51))).toEqual({ job_id: uuid(1), thread_key: 'chat:owner', scope: 'owner' });
+    expect(t.raw.query(`SELECT job_id, thread_key, scope, person, question FROM crew_ask WHERE id = ?`).get(uuid(51))).toEqual({ job_id: uuid(1), thread_key: 'chat:owner', scope: 'owner', person: 'Bo Lee', question: 'Which env?' });
   });
 
   test('a message is a plain send, with the thread taint, and records no ask', async () => {

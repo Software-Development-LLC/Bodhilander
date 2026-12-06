@@ -71,7 +71,8 @@ function pushLong(a: string, next: string | undefined, valueFlags: ReadonlySet<s
  */
 export function normalizeArgv(args: readonly string[], valueFlags: ReadonlySet<string>): string[] {
   const out: string[] = [];
-  for (let i = 0; i < args.length; i += 1) {
+  let i = 0;
+  while (i < args.length) {
     const a = args[i];
     if (a === '--') {
       out.push(...args.slice(i));
@@ -81,7 +82,7 @@ export function normalizeArgv(args: readonly string[], valueFlags: ReadonlySet<s
     if (a.startsWith('--')) took = pushLong(a, args[i + 1], valueFlags, out);
     else if (a.length > 1 && a.startsWith('-')) took = pushShortGroup(a, args[i + 1], valueFlags, out);
     else out.push(a);
-    if (took) i += 1;
+    i += took ? 2 : 1;
   }
   return out;
 }

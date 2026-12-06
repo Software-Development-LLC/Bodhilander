@@ -7,7 +7,7 @@ const ANSWERER = 'bo@bodhi.test';
 const answer = (n: number, askId?: string, hireId = HIRE) => ({
   type: 'deliver' as const, id: uuid(n), hireId, epoch: 1, scope: 'circle' as const, requestedBy: ANSWERER, text: 'yes, Tuesday', from: 'Bo', ...(askId ? { askId } : {}),
 });
-const ownerAsk = (hireId = HIRE) => ({ id: uuid(50), hireId, jobId: uuid(1), threadKey: 'chat:owner', scope: 'owner' as const, requestedBy: PERSON, person: ANSWERER, question: 'Is the window\nstill Tuesday?' });
+const ownerAsk = (hireId = HIRE) => ({ id: uuid(50), hireId, jobId: uuid(1), threadKey: 'chat:owner', scope: 'owner' as const, requestedBy: PERSON, person: ANSWERER, text: 'Is the window\nstill Tuesday?' });
 
 describe('asks', () => {
   test('a circle-scope answer, as the Hub sends it, is matched to an owner ask by its id', () => {
