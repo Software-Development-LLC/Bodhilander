@@ -4,6 +4,7 @@
  */
 import type Database from 'better-sqlite3';
 import log from 'electron-log';
+import { writeAudit } from '../audit';
 import { CREW_ORG } from '../gateway/argv';
 import { derivedUuid } from '../hub-client';
 import { BUILD_TOKEN_WINDOW_MS, MAX_TEXT, type SendFrame } from '../protocol';
@@ -120,7 +121,10 @@ export function expireStaleBuilds(db: Database.Database, hub: BuildHub, now: num
     const stopped = db.prepare(`UPDATE crew_build SET state = 'stopped', ended_at = ? WHERE id = ? AND state = 'queued' AND job_id IS NULL`).run(now, build.id);
     if (stopped.changes === 0) continue;
     expired += 1;
-    reportEnd(db, hub, build, 'stopped', [], EXPIRED_TEXT, build.parent_job ?? build.id);
+    const stamp = build.parent_job ?? build.id;
+    if (reportEnd(db, hub, build, 'stopped', [], EXPIRED_TEXT, stamp) || (stamp !== build.id && reportEnd(db, hub, build, 'stopped', [], EXPIRED_TEXT, build.id))) continue;
+    log.warn(`[Crew] build ${build.id} expired, but its report could not be sent`);
+    writeAudit(db, build.hire_id, 'report-dropped', { build: build.id });
   }
   return expired;
 }

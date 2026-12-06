@@ -127,6 +127,19 @@ describe('builds that never reach the end of a run', () => {
     expect(expireStaleBuilds(s.db, s.hub, NOW)).toBe(0);
   });
 
+  test("an expired card's report whose asking job is fenced is retried as the build, and audited when that fails too", () => {
+    for (const takes of [[uuid(20)], []]) {
+      const s = setup();
+      undecided(s, uuid(20), '2026-06-01 11:59:59');
+      const tried: string[] = [];
+      const hub = { ...s.hub, sendMessage: (jobId: string) => (tried.push(jobId), takes.includes(jobId)) };
+      expect(expireStaleBuilds(s.db, hub, NOW)).toBe(1);
+      expect(tried).toEqual([uuid(1), uuid(20)]);
+      const dropped = s.raw.query(`SELECT detail FROM crew_audit WHERE event = 'report-dropped'`).all();
+      expect(dropped).toEqual(takes.length > 0 ? [] : [{ detail: JSON.stringify({ build: uuid(20) }) }]);
+    }
+  });
+
   test('a build parked on a card past its deadline times out, is reported, and its card can no longer resume it', () => {
     const s = setup();
     const DEADLINE = 1000;
