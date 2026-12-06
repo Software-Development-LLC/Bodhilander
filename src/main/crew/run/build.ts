@@ -124,7 +124,8 @@ function reportToOwner(db: Database.Database, hub: BuildHub, build: BuildRow, te
   const live = jobs.find((job) => fence.stampFor(job.id) !== null);
   if (!live) return false;
   const report = buildReport(build.repo, build.issue, 'stopped', [], text);
-  const send = { id: derivedUuid(`build-report-owner:${build.id}`), text: `${undeliveredHeading(`the conversation that asked for ${build.repo}#${build.issue}`)}\n\n${report}` };
+  const heading = undeliveredHeading(`the conversation that asked for ${build.repo}#${build.issue}`);
+  const send = { id: derivedUuid(`build-report-owner:${build.id}`), text: `${heading}\n\n${report}` };
   return hub.sendMessage(live.id, { ...send, tainted: buildTainted(db, build), recipient: upn });
 }
 
