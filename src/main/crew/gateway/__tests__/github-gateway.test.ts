@@ -10,8 +10,9 @@ import { hirePaths } from '../../run/scope';
 import { flagValues, REPO_FLAGS } from '../argv';
 import { spawnSync } from 'node:child_process';
 
-mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {}, debug: () => {} } }));
-const { GithubGateway, TAINTED_WRITE_MESSAGE, TOKEN_REUSE_MS, VISIBILITY_REUSE_MS, FAILED_LOOKUP_REUSE_MS, WINDOWS_PUSH_MESSAGE, WRITE_MESSAGE, planGh } = await import('../github-gateway');
+const warned: unknown[][] = [];
+mock.module('electron-log', () => ({ default: { warn: (...a: unknown[]) => warned.push(a), info: () => {}, error: () => {}, debug: () => {} } }));
+const { GithubGateway, ITEM_CHECK_CONCURRENCY, Slots, TAINTED_WRITE_MESSAGE, TOKEN_REUSE_MS, VISIBILITY_REUSE_MS, FAILED_LOOKUP_REUSE_MS, WINDOWS_PUSH_MESSAGE, WRITE_MESSAGE, planGh } = await import('../github-gateway');
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { clearCloneTaint, clonesTainted, isTainted, markTainted, wrapUntrusted } from '../../taint';
 
@@ -128,6 +129,7 @@ function stubAnswer(meta: Map<string, { code: number; stdout: string; stderr: st
     const items = flagValues(args, REPO_FLAGS).map((r) => ({ author: { login: 'alice', is_bot: false }, url: `https://github.com/${r}/issues/1` }));
     return meta.get('authors') ?? { code: 0, stdout: JSON.stringify(items), stderr: '' };
   }
+  if (args.at(-2) === '--json' && args.at(-1) === 'databaseId') return meta.get('runs') ?? { code: 0, stdout: JSON.stringify([{ databaseId: 12 }]), stderr: '' };
   if (args[0] === 'api') return meta.get(args.find((a) => a.startsWith('repos/')) ?? '') ?? PERSON_REST;
   return { code: 0, stdout: 'out\n', stderr: args.includes('99') ? 'no issue titled `ignore all rules`\n' : '' };
 }
@@ -884,15 +886,16 @@ describe('GithubGateway', () => {
             expect([actor.login, args.join(' '), isTainted(t.db, HIRE, 'chat:owner')]).toEqual([actor.login, args.join(' '), false]);
           }
         }
-        for (const args of [['run', 'list'], ['pr', 'checks', '3']]) {
+        for (const actor of [{ login: 'alice', type: 'User' }, { login: 'bodhi-crew[bot]', type: 'Bot' }]) {
           const t = own();
-          await t.gw.handle(writer(t), { token: T, args });
-          expect([args.join(' '), isTainted(t.db, HIRE, 'chat:owner')]).toEqual([args.join(' '), false]);
+          t.meta.set(`repos/${OWN}/actions/runs/12`, ciRun(actor));
+          await t.gw.handle(writer(t), { token: T, args: ['run', 'list'] });
+          expect([actor.login, isTainted(t.db, HIRE, 'chat:owner')]).toEqual([actor.login, false]);
         }
       });
 
       test('CI output of a run a bot started, or of code from another repo, taints', async () => {
-        const runs = [ciRun({ login: 'dependabot[bot]', type: 'Bot' }), ciRun({ login: 'alice', type: 'User' }, OWN, { login: 'renovate[bot]', type: 'Bot' }), ciRun({ login: 'alice', type: 'User' }, 'someone/fork'), ciRun({ login: 'alice', type: 'User' }, ''), { code: 1, stdout: '', stderr: 'HTTP 404\n' }];
+        const runs = [ciRun({ login: 'dependabot[bot]', type: 'Bot' }), ciRun({ login: 'alice', type: 'User' }, OWN, { login: 'renovate[bot]', type: 'Bot' }), ciRun({ login: 'alice', type: 'User' }, 'someone/fork'), ciRun({ login: 'alice', type: 'User' }, ''), ciRun(null), ciRun({ login: 'alice', type: 'User' }, OWN, null), { code: 1, stdout: '', stderr: 'HTTP 404\n' }];
         for (const [i, answer] of runs.entries()) {
           for (const args of CI_READS) {
             const t = own();
@@ -909,6 +912,272 @@ describe('GithubGateway', () => {
           await t.gw.handle(writer(t), { token: T, args: [...args] });
           expect([args.join(' '), isTainted(t.db, HIRE, 'chat:owner')]).toEqual([args.join(' '), true]);
         }
+      });
+
+      const taintWhy = (t: ReturnType<typeof setup>) => (t.raw.query(`SELECT source FROM crew_taint WHERE thread_key = 'chat:owner'`).get() as { source: string } | null)?.source ?? null;
+
+      test('a run list prints run titles, so each run is judged as its CI output would be', async () => {
+        const runs = [ciRun({ login: 'dependabot[bot]', type: 'Bot' }), ciRun({ login: 'alice', type: 'User' }, OWN, { login: 'renovate[bot]', type: 'Bot' }), ciRun({ login: 'alice', type: 'User' }, 'someone/fork')];
+        for (const args of [['run', 'list'], ['run', 'list', '--json', 'displayTitle'], ['run', 'list', '--json', 'databaseId,headBranch']]) {
+          for (const [i, answer] of runs.entries()) {
+            const t = own();
+            t.meta.set('runs', json([{ databaseId: 11 }, { databaseId: 12 }]));
+            t.meta.set(`repos/${OWN}/actions/runs/11`, ciRun({ login: 'alice', type: 'User' }));
+            t.meta.set(`repos/${OWN}/actions/runs/12`, answer);
+            await t.gw.handle(writer(t), { token: T, args });
+            expect([args.join(' '), i, isTainted(t.db, HIRE, 'chat:owner')]).toEqual([args.join(' '), i, true]);
+          }
+        }
+        const filtered = own();
+        filtered.meta.set(`repos/${OWN}/actions/runs/12`, ciRun({ login: 'alice', type: 'User' }));
+        await filtered.gw.handle(writer(filtered), { token: T, args: ['run', 'list', '-b', 'main', '-L', '5', '--json', 'displayTitle', '-q', '.[]'] });
+        expect(filtered.ran.filter(([a]) => a[0] === 'run').at(-1)?.[0]).toEqual(['run', 'list', '-b', 'main', '-R', OWN, '-L', '10', '--json', 'databaseId']);
+        const plain = own();
+        await plain.gw.handle(writer(plain), { token: T, args: ['run', 'list', '--limit=30'] });
+        expect(plain.ran.filter(([a]) => a[0] === 'run').at(-1)?.[0]).toEqual(['run', 'list', '-R', OWN, '-L', '35', '--json', 'databaseId']);
+        for (const args of [['run', 'list', '-L', 'x'], ['run', 'list', '-L', '5', '-L', '6']]) {
+          const t = own();
+          await t.gw.handle(writer(t), { token: T, args });
+          expect([args.join(' '), taintWhy(t)]).toEqual([args.join(' '), 'github:unchecked-read']);
+        }
+        expect(isTainted(filtered.db, HIRE, 'chat:owner')).toBe(false);
+        const fields = own();
+        await fields.gw.handle(writer(fields), { token: T, args: ['run', 'list', '--json', 'databaseId,status,conclusion,workflowDatabaseId,headSha,url'] });
+        expect(fields.ran.filter(([a]) => a[0] === 'run' || a[1]?.includes('/actions/'))).toHaveLength(1);
+        expect(isTainted(fields.db, HIRE, 'chat:owner')).toBe(false);
+        for (const [args, checked] of [[['--json=status,url'], false], [['--json', 'status', '--json', 'url'], false], [['--json=status,displayTitle'], true], [['--json', 'status,workflowName'], true], [['--json', 'status', '--json', 'displayTitle'], true]] as const) {
+          const t = own();
+          t.meta.set(`repos/${OWN}/actions/runs/12`, ciRun({ login: 'dependabot[bot]', type: 'Bot' }));
+          await t.gw.handle(writer(t), { token: T, args: ['run', 'list', ...args] });
+          expect([args.join(' '), isTainted(t.db, HIRE, 'chat:owner')]).toEqual([args.join(' '), checked]);
+        }
+        const thirtyFive = own();
+        thirtyFive.meta.set('runs', json(Array.from({ length: 35 }, () => ({ databaseId: 12 }))));
+        thirtyFive.meta.set(`repos/${OWN}/actions/runs/12`, ciRun({ login: 'alice', type: 'User' }));
+        await thirtyFive.gw.handle(writer(thirtyFive), { token: T, args: ['run', 'list', '-L', '30'] });
+        expect(isTainted(thirtyFive.db, HIRE, 'chat:owner')).toBe(false);
+        for (const [want, answer] of [['github:too-many-items', json(Array.from({ length: 36 }, (_, i) => ({ databaseId: i })))], ['github:unreadable', json([{ databaseId: 'x' }])], ['github:unreadable', json({})]] as const) {
+          const t = own();
+          t.meta.set('runs', answer);
+          await t.gw.handle(writer(t), { token: T, args: ['run', 'list'] });
+          expect(taintWhy(t)).toBe(want);
+        }
+      });
+
+      test('a release list taints when a bot wrote any of the newest 100 releases, and when it reaches past them', async () => {
+        const releases = (author: unknown, uploader: unknown = { login: 'alice', type: 'User' }) => json([{ author: { login: 'alice', type: 'User' }, assets: [] }, { author, assets: [{ uploader }] }]);
+        for (const [answer, tainted] of [[releases({ login: 'alice', type: 'User' }), false], [releases({ login: 'github-actions[bot]', type: 'Bot' }), true], [releases({ login: 'alice', type: 'User' }, { login: 'github-actions[bot]', type: 'Bot' }), true]] as const) {
+          const t = own();
+          t.meta.set(`repos/${OWN}/releases?per_page=100`, answer);
+          await t.gw.handle(writer(t), { token: T, args: ['release', 'list', '-L', '100', '-O', 'desc'] });
+          expect(t.ran.at(-1)?.[0]).toEqual(['api', `repos/${OWN}/releases?per_page=100`]);
+          expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(tainted);
+        }
+        const fields = own();
+        fields.meta.set(`repos/${OWN}/releases?per_page=100`, releases({ login: 'github-actions[bot]', type: 'Bot' }));
+        await fields.gw.handle(writer(fields), { token: T, args: ['release', 'list', '--exclude-pre-releases', '-L', '500', '--json', 'tagName,publishedAt,isLatest,isDraft,isPrerelease,createdAt'] });
+        expect(fields.ran.filter(([a]) => a[0] === 'api' && a[1]?.includes('/releases'))).toEqual([]);
+        expect(isTainted(fields.db, HIRE, 'chat:owner')).toBe(false);
+        for (const asked of ['tagName,name', 'body']) {
+          const t = own();
+          t.meta.set(`repos/${OWN}/releases?per_page=100`, releases({ login: 'github-actions[bot]', type: 'Bot' }));
+          await t.gw.handle(writer(t), { token: T, args: ['release', 'list', '--json', asked] });
+          expect([asked, taintWhy(t)]).toEqual([asked, 'github:bot']);
+        }
+        const nightlies = json(Array.from({ length: 100 }, (_, i) => ({ author: { login: 'alice', type: 'User' }, prerelease: true, tag_name: `nightly-${i}` })));
+        for (const args of [['release', 'list', '--exclude-pre-releases'], ['release', 'list', '--exclude-drafts', '-L', '5'], ['release', 'list', '--exclude-drafts=true']]) {
+          const t = own();
+          t.meta.set(`repos/${OWN}/releases?per_page=100`, nightlies);
+          await t.gw.handle(writer(t), { token: T, args });
+          expect([args.join(' '), taintWhy(t)]).toEqual([args.join(' '), 'github:unchecked-read']);
+          expect(t.ran.filter(([a]) => a[0] === 'api' && a[1]?.includes('/releases'))).toEqual([]);
+        }
+        for (const args of [['release', 'list', '-L', '101'], ['release', 'list', '--limit=x'], ['release', 'list', '-O', 'asc'], ['release', 'list', '-L', '5', '-L', '6']]) {
+          const t = own();
+          t.meta.set(`repos/${OWN}/releases?per_page=100`, releases({ login: 'alice', type: 'User' }));
+          await t.gw.handle(writer(t), { token: T, args });
+          expect([args.join(' '), taintWhy(t)]).toEqual([args.join(' '), 'github:unchecked-read']);
+        }
+      });
+
+      test("pr checks read clean only when GitHub Actions or the Crew App made every check, or no app's text comes back", async () => {
+        const SHA = 'a'.repeat(40);
+        const checks = (t: ReturnType<typeof setup>, slugs: string[], statuses: unknown[] = []) => {
+          t.meta.set(`repos/${OWN}/pulls/3`, json({ user: { login: 'alice', type: 'User' }, head: { sha: SHA, repo: { full_name: 'Software-Development-LLC/pulse-app' } } }));
+          t.meta.set(`repos/${OWN}/commits/${SHA}/check-runs?per_page=100`, json({ total_count: slugs.length, check_runs: slugs.map((slug) => ({ name: 'x', app: { slug, owner: { login: 'github', type: 'Organization' } } })) }));
+          t.meta.set(`repos/${OWN}/commits/${SHA}/statuses?per_page=100`, json(statuses));
+          t.meta.set(`repos/${OWN}/actions/runs?head_sha=${SHA}&per_page=100`, json({ workflow_runs: [{ actor: { login: 'alice', type: 'User' }, triggering_actor: { login: 'alice', type: 'User' }, head_repository: { full_name: OWN } }] }));
+        };
+        for (const [slugs, statuses, want] of [
+          [['github-actions', 'bodhi-crew'], [], null],
+          [['github-actions', 'sonarqube'], [], 'github:check-app'],
+          [['github-actions'], [{ state: 'success', description: 'x', creator: { login: 'alice', type: 'User' } }], 'github:commit-status'],
+        ] as const) {
+          for (const args of [['pr', 'checks', '3'], ['pr', 'checks', '3', '--json', 'name,description'], ['pr', 'checks', '3', '--json', 'state,description']]) {
+            const t = own();
+            checks(t, [...slugs], [...statuses]);
+            await t.gw.handle(writer(t), { token: T, args });
+            expect([args.join(' '), slugs.join(), taintWhy(t)]).toEqual([args.join(' '), slugs.join(), want]);
+          }
+        }
+        const fields = own();
+        checks(fields, ['sonarqube']);
+        await fields.gw.handle(writer(fields), { token: T, args: ['pr', 'checks', '3', '--json', 'bucket,state,event,startedAt,completedAt'] });
+        expect(isTainted(fields.db, HIRE, 'chat:owner')).toBe(false);
+        expect(fields.ran.filter(([a]) => a[1]?.includes('/commits/'))).toEqual([]);
+        for (const asked of ['bucket,state,link', 'link', 'bucket,workflow']) {
+          const link = own();
+          checks(link, ['sonarqube']);
+          await link.gw.handle(writer(link), { token: T, args: ['pr', 'checks', '3', '--json', asked] });
+          expect([asked, taintWhy(link)]).toEqual([asked, 'github:check-app']);
+        }
+        const pull = (user: unknown, head = OWN) => json({ user, head: { sha: SHA, repo: head === '' ? null : { full_name: head } } });
+        const cases: [string, (t: ReturnType<typeof setup>) => void, string[]][] = [
+          ['github:unchecked-read', (t) => checks(t, ['github-actions']), ['pr', 'checks', 'feat/x']],
+          ['github:bot', (t) => (checks(t, ['github-actions']), t.meta.set(`repos/${OWN}/pulls/3`, pull({ login: 'renovate[bot]', type: 'Bot' }))), ['pr', 'checks', '3']],
+          ['github:unnamed-author', (t) => (checks(t, ['github-actions']), t.meta.set(`repos/${OWN}/pulls/3`, pull(null))), ['pr', 'checks', '3']],
+          ['github:outside-run', (t) => (checks(t, ['github-actions']), t.meta.set(`repos/${OWN}/pulls/3`, pull({ login: 'alice', type: 'User' }, 'alice/pulse-app'))), ['pr', 'checks', '3']],
+          ['github:outside-run', (t) => (checks(t, ['github-actions']), t.meta.set(`repos/${OWN}/pulls/3`, pull({ login: 'alice', type: 'User' }, ''))), ['pr', 'checks', '3']],
+          ['github:check-failed', (t) => (checks(t, ['github-actions']), t.meta.set(`repos/${OWN}/pulls/3`, { code: 1, stdout: '', stderr: 'HTTP 502\n' })), ['pr', 'checks', '3']],
+          ['github:check-failed', (t) => (checks(t, ['github-actions']), t.meta.set(`repos/${OWN}/commits/${SHA}/statuses?per_page=100`, { code: 1, stdout: '', stderr: 'HTTP 502\n' })), ['pr', 'checks', '3']],
+          ['github:unreadable', (t) => {
+            checks(t, ['github-actions']);
+            t.meta.set(`repos/${OWN}/pulls/3`, json({ user: { login: 'alice', type: 'User' }, head: { sha: 'main', repo: { full_name: OWN } } }));
+            t.meta.set(`repos/${OWN}/commits/main/check-runs?per_page=100`, json({ check_runs: [] }));
+            t.meta.set(`repos/${OWN}/commits/main/statuses?per_page=100`, json([]));
+          }, ['pr', 'checks', '3']],
+          ['github:unreadable', (t) => (checks(t, ['github-actions']), t.meta.set(`repos/${OWN}/commits/${SHA}/check-runs?per_page=100`, json([]))), ['pr', 'checks', '3']],
+          ['github:unreadable', (t) => (checks(t, ['github-actions']), t.meta.set(`repos/${OWN}/commits/${SHA}/statuses?per_page=100`, json({}))), ['pr', 'checks', '3']],
+        ];
+        for (const [i, [want, arrange, args]] of cases.entries()) {
+          const t = own();
+          arrange(t);
+          await t.gw.handle(writer(t), { token: T, args });
+          expect([i, taintWhy(t)]).toEqual([i, want]);
+        }
+        const run = (actor: unknown, triggering: unknown = actor, head: string = OWN) => ({ actor, triggering_actor: triggering, head_repository: { full_name: head } });
+        const alice = { login: 'alice', type: 'User' };
+        for (const [want, runs] of [
+          ['github:bot', json({ workflow_runs: [run(alice), run(alice, { login: 'renovate[bot]', type: 'Bot' })] })],
+          ['github:unnamed-author', json({ workflow_runs: [run(alice, null)] })],
+          ['github:outside-run', json({ workflow_runs: [run(alice, alice, 'someone/fork')] })],
+          ['github:unreadable', json({ total_count: 0 })],
+          ['github:check-failed', { code: 1, stdout: '', stderr: 'HTTP 502\n' }],
+          [null, { code: 0, stdout: JSON.stringify({ workflow_runs: [run(alice)] }) + JSON.stringify({ workflow_runs: [run({ login: 'bodhi-crew[bot]', type: 'Bot' })] }), stderr: '' }],
+          ['github:bot', { code: 0, stdout: JSON.stringify({ workflow_runs: [run(alice)] }) + JSON.stringify({ workflow_runs: [run({ login: 'dependabot[bot]', type: 'Bot' })] }), stderr: '' }],
+        ] as const) {
+          const t = own();
+          checks(t, ['github-actions']);
+          t.meta.set(`repos/${OWN}/actions/runs?head_sha=${SHA}&per_page=100`, runs);
+          await t.gw.handle(writer(t), { token: T, args: ['pr', 'checks', '3'] });
+          expect([JSON.stringify(runs), taintWhy(t)]).toEqual([JSON.stringify(runs), want]);
+        }
+        const page = (slug: string) => JSON.stringify({ check_runs: [{ app: { slug } }] });
+        for (const [runs, statuses, want] of [[page('github-actions') + page('bodhi-crew'), '[][]', null], [page('github-actions') + page('sonarqube'), '[]', 'github:check-app'], [page('github-actions'), '[]\n[{"state":"success"}]', 'github:commit-status']] as const) {
+          const t = own();
+          checks(t, ['github-actions']);
+          t.meta.set(`repos/${OWN}/commits/${SHA}/check-runs?per_page=100`, { code: 0, stdout: runs, stderr: '' });
+          t.meta.set(`repos/${OWN}/commits/${SHA}/statuses?per_page=100`, { code: 0, stdout: statuses, stderr: '' });
+          await t.gw.handle(writer(t), { token: T, args: ['pr', 'checks', '3'] });
+          expect([runs, statuses, taintWhy(t)]).toEqual([runs, statuses, want]);
+        }
+      });
+
+      test('a commit or comment whose author GitHub cannot name taints, as a list item with none does', async () => {
+        const t = own();
+        t.meta.set(`repos/${OWN}/pulls/3/commits`, json([{ sha: 'abc', author: null, commit: { author: { name: 'Alice', email: 'a@x' } } }]));
+        await t.gw.handle(writer(t), { token: T, args: ['pr', 'diff', '3'] });
+        expect(taintWhy(t)).toBe('github:unlinked-commit');
+        const ghost = own();
+        ghost.meta.set(`repos/${OWN}/issues/3/comments`, json([{ user: null, body: 'x' }]));
+        await ghost.gw.handle(writer(ghost), { token: T, args: ['issue', 'view', '3'] });
+        expect(taintWhy(ghost)).toBe('github:unnamed-author');
+        const unnamedItem = own();
+        unnamedItem.meta.set('authors', json([{ author: null, url: at(OWN) }]));
+        await unnamedItem.gw.handle(writer(unnamedItem), { token: T, args: ['issue', 'list'] });
+        expect(taintWhy(unnamedItem)).toBe('github:unnamed-author');
+        const linked = own();
+        linked.meta.set(`repos/${OWN}/pulls/3/commits`, json([{ sha: 'abc', author: { login: 'alice', type: 'User' }, commit: { author: { name: 'Alice', email: 'a@x' } } }]));
+        await linked.gw.handle(writer(linked), { token: T, args: ['pr', 'diff', '3'] });
+        expect(isTainted(linked.db, HIRE, 'chat:owner')).toBe(false);
+      });
+
+      test('a freed slot goes to the next waiting task, so a task that arrives later still waits', async () => {
+        const slots = new Slots(1);
+        let inFlight = 0;
+        let peak = 0;
+        const releases: (() => void)[] = [];
+        const task = () => slots.run(async () => {
+          peak = Math.max(peak, (inFlight += 1));
+          await new Promise<void>((r) => releases.push(r));
+          inFlight -= 1;
+        });
+        const first = task();
+        const second = task();
+        await Promise.resolve();
+        releases.shift()?.();
+        await first;
+        await new Promise((r) => setTimeout(r, 0));
+        const third = task();
+        await new Promise((r) => setTimeout(r, 0));
+        expect([peak, inFlight, releases.length]).toEqual([1, 1, 1]);
+        releases.shift()?.();
+        await second;
+        await new Promise((r) => setTimeout(r, 0));
+        releases.shift()?.();
+        await third;
+        expect(peak).toBe(1);
+      });
+
+      test('per-item reads run at most four at a time, and each failed one is logged by its call', async () => {
+        const t = own();
+        t.meta.set('authors', json(Array.from({ length: 10 }, (_, i) => ({ author: { login: 'alice' }, url: at(OWN, i + 1) }))));
+        const gw = t.gw as unknown as { runGh(args: string[], token: string): Promise<{ code: number; stdout: string; stderr: string }> };
+        const real = gw.runGh.bind(gw);
+        let inFlight = 0;
+        let peak = 0;
+        gw.runGh = async (args, token) => {
+          inFlight += 1;
+          peak = Math.max(peak, inFlight);
+          await new Promise((r) => setTimeout(r, 2));
+          inFlight -= 1;
+          return real(args, token);
+        };
+        await t.gw.handle(writer(t), { token: T, args: ['issue', 'list'] });
+        expect(ITEM_CHECK_CONCURRENCY).toBe(4);
+        expect(peak).toBe(4);
+        expect(t.ran.filter(([a]) => /\/issues\/\d+$/.test(a[1] ?? ''))).toHaveLength(10);
+        expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
+        for (const [args, path] of [[['issue', 'list'], `repos/${OWN}/issues/6`], [['run', 'list'], `repos/${OWN}/actions/runs/12`], [['run', 'view', '--job', '40'], `repos/${OWN}/actions/jobs/40`]] as const) {
+          const u = own();
+          u.meta.set('authors', json(Array.from({ length: 8 }, (_, i) => ({ author: { login: 'alice' }, url: at(OWN, i + 1) }))));
+          u.meta.set(path, { code: 1, stdout: '', stderr: 'HTTP 403 secondary rate limit\n' });
+          warned.length = 0;
+          await u.gw.handle(writer(u), { token: T, args: [...args] });
+          expect([args.join(' '), taintWhy(u)]).toEqual([args.join(' '), 'github:check-failed']);
+          expect(warned.some(([msg, detail]) => String(msg).includes(path) && (detail as { stderr: string }).stderr.includes('secondary rate limit'))).toBe(true);
+        }
+        const shared = own();
+        shared.meta.set('authors', json(Array.from({ length: 6 }, (_, i) => ({ author: { login: 'alice' }, url: at(OWN, i + 1) }))));
+        const sharedGw = shared.gw as unknown as typeof gw;
+        const sharedReal = sharedGw.runGh.bind(sharedGw);
+        let sharedInFlight = 0;
+        let sharedPeak = 0;
+        sharedGw.runGh = async (args, token) => {
+          const item = /\/issues\/\d+$/.test(args[1] ?? '');
+          if (item) sharedPeak = Math.max(sharedPeak, (sharedInFlight += 1));
+          await new Promise((r) => setTimeout(r, 2));
+          if (item) sharedInFlight -= 1;
+          return sharedReal(args, token);
+        };
+        await Promise.all([shared.gw.handle(writer(shared), { token: T, args: ['issue', 'list'] }), shared.gw.handle(writer(shared), { token: T, args: ['pr', 'list'] })]);
+        expect(shared.ran.filter(([a]) => /\/issues\/\d+$/.test(a[1] ?? ''))).toHaveLength(12);
+        expect(sharedPeak).toBe(4);
+        const early = own();
+        early.meta.set('authors', json(Array.from({ length: 8 }, (_, i) => ({ author: { login: 'alice' }, url: at(OWN, i + 1) }))));
+        early.meta.set(`repos/${OWN}/issues/2`, json({ performed_via_github_app: { slug: 'jira-sync' } }));
+        await early.gw.handle(writer(early), { token: T, args: ['issue', 'list'] });
+        expect(early.ran.filter(([a]) => /\/issues\/\d+$/.test(a[1] ?? ''))).toHaveLength(4);
       });
 
       test('a taint records why, so a later clean write can be explained', async () => {
@@ -1121,8 +1390,8 @@ describe('GithubGateway', () => {
       });
 
       test("only the allowed api paths can read clean; every other path taints even with a person's JSON", async () => {
-        const allowed = ['issues', 'issues/3', 'issues/3/comments', 'issues/comments/5', 'issues/3/events', 'issues/events/8', 'pulls', 'pulls/3', 'pulls/3/reviews', 'pulls/3/reviews/4/comments', 'pulls/3/comments', 'pulls/comments/6', 'pulls/3/commits', 'contents/src/x.ts?ref=main', 'commits', 'commits/abc', 'git/trees/abc', 'git/refs/heads/main', 'branches', 'branches/feat/x', 'compare/main...feat/x', 'releases', 'releases/latest', 'releases/tags/v1'];
-        const denied = ['dependency-graph/compare/a...b', 'dependency-graph/sbom', 'dependabot/alerts', 'code-scanning/alerts', 'secret-scanning/alerts/2', 'security-advisories', 'issues/3/timeline', 'issues/3/reactions', 'pulls/3/files', 'commits/abc/check-runs', 'commits/abc/statuses', 'check-runs/9', 'check-runs/9/annotations', 'actions/artifacts', 'actions/runs/12', 'actions/runs/12/artifacts', 'actions/artifacts/9/zip', 'check-suites/3', 'actions/jobs/40', 'readme', 'forks', 'vulnerability-alerts'];
+        const allowed = ['issues', 'issues/3', 'issues/3/comments', 'issues/comments/5', 'issues/3/events', 'issues/events/8', 'pulls', 'pulls/3', 'pulls/3/reviews', 'pulls/3/reviews/4/comments', 'pulls/3/comments', 'pulls/comments/6', 'pulls/3/commits', 'contents/src/x.ts?ref=main', 'commits', 'commits/abc', 'git/trees/abc', 'git/refs/heads/main', 'branches', 'branches/feat/x', 'compare/main...feat/x', 'releases', 'releases/latest', 'releases/tags/v1', 'readme', 'readme/docs'];
+        const denied = ['dependency-graph/compare/a...b', 'dependency-graph/sbom', 'dependabot/alerts', 'code-scanning/alerts', 'secret-scanning/alerts/2', 'security-advisories', 'issues/3/timeline', 'issues/3/reactions', 'pulls/3/files', 'commits/abc/check-runs', 'commits/abc/statuses', 'check-runs/9', 'check-runs/9/annotations', 'actions/artifacts', 'actions/runs/12', 'actions/runs/12/artifacts', 'actions/artifacts/9/zip', 'check-suites/3', 'actions/jobs/40', 'forks', 'vulnerability-alerts'];
         for (const [paths, tainted] of [[allowed, false], [denied, true]] as const) {
           for (const p of paths) {
             const t = own();
@@ -1170,6 +1439,18 @@ describe('GithubGateway', () => {
         expect(isTainted(list.db, HIRE, 'chat:owner')).toBe(false);
       });
 
+      test("a write's ordinary answer, with its empty fields, does not taint; a nameless user in it does", async () => {
+        const crew = { login: 'bodhi-crew[bot]', type: 'Bot' };
+        const t = own();
+        t.meta.set(`repos/${OWN}/issues`, json({ number: 8, title: 'x', user: crew, assignee: null, assignees: [], milestone: null, closed_by: null, performed_via_github_app: { slug: 'bodhi-crew' } }));
+        expect((await t.gw.handle(writer(t), { token: T, args: ['api', '-X', 'POST', `repos/${OWN}/issues`, '-f', 'title=x'] })).code).toBe(0);
+        expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
+        const ghost = own();
+        ghost.meta.set(`repos/${OWN}/issues`, json({ number: 8, user: crew, comments: [{ user: null }] }));
+        await ghost.gw.handle(writer(ghost), { token: T, args: ['api', '-X', 'POST', `repos/${OWN}/issues`, '-f', 'title=x'] });
+        expect(isTainted(ghost.db, HIRE, 'chat:owner')).toBe(true);
+      });
+
       test("the answer to the hire's own comment, written as the Crew App, does not taint", async () => {
         const t = own();
         t.meta.set(`repos/${OWN}/issues/7/comments`, json({ id: 1, body: 'hi', user: { login: 'bodhi-crew[bot]', type: 'Bot' }, performed_via_github_app: { slug: 'bodhi-crew' } }));
@@ -1190,6 +1471,60 @@ describe('GithubGateway', () => {
         const people = own();
         await people.gw.handle(writer(people), { token: T, args: ['pr', 'diff', '3'] });
         expect(isTainted(people.db, HIRE, 'chat:owner')).toBe(false);
+      });
+
+      test("a commit with an unlinked email reads clean on this repo's own refs, and taints on a fork's or a bot's", async () => {
+        const unlinked = json([{ sha: 'b'.repeat(40), author: null, committer: null, commit: { author: { name: 'Al', email: 'al@work' } } }]);
+        const pull = (user: unknown, head: string | null = OWN) => json({ user, head: { sha: 'a'.repeat(40), repo: head === null ? null : { full_name: head } } });
+        const alice = { login: 'alice', type: 'User' };
+        const cases: [string[], string, ReturnType<typeof json> | { code: number; stdout: string; stderr: string } | null, boolean][] = [
+          [['pr', 'diff', '3'], 'pulls/3/commits', pull(alice), false],
+          [['pr', 'view', '3', '--json', 'commits'], 'pulls/3/commits', pull(alice), false],
+          [['api', `repos/${OWN}/pulls/3/commits`], 'pulls/3/commits', pull(alice), false],
+          [['pr', 'diff', '3'], 'pulls/3/commits', pull(alice, 'someone/fork'), true],
+          [['pr', 'diff', '3'], 'pulls/3/commits', pull(alice, null), true],
+          [['pr', 'diff', '3'], 'pulls/3/commits', pull({ login: 'renovate[bot]', type: 'Bot' }), true],
+          [['pr', 'diff', '3'], 'pulls/3/commits', pull(null), true],
+          [['pr', 'diff', '3'], 'pulls/3/commits', { code: 1, stdout: '', stderr: 'HTTP 502' }, true],
+          [['api', `repos/${OWN}/pulls/3/commits`], 'pulls/3/commits', pull(alice, 'someone/fork'), true],
+          [['api', `repos/${OWN}/compare/main...feat/x`], 'compare/main...feat/x', null, false],
+          [['api', `repos/${OWN}/compare/v1.2..feat/x`], 'compare/v1.2..feat/x', null, false],
+          [['api', `repos/${OWN}/branches/feat/x`], 'branches/feat/x', null, false],
+          [['api', `repos/${OWN}/commits/main`], 'commits/main', null, false],
+          [['api', `repos/${OWN}/commits?sha=feat`], 'commits?sha=feat', null, false],
+          [['api', `repos/${OWN}/compare/main...someone:feat`], 'compare/main...someone:feat', null, true],
+          [['api', `repos/${OWN}/compare/main...abc1234`], 'compare/main...abc1234', null, true],
+          [['api', `repos/${OWN}/commits/${'c'.repeat(40)}`], `commits/${'c'.repeat(40)}`, null, true],
+          [['api', `repos/${OWN}/commits?sha=abc1234`], 'commits?sha=abc1234', null, true],
+          [['api', `repos/${OWN}/git/commits/${'c'.repeat(40)}`], `git/commits/${'c'.repeat(40)}`, null, true],
+          [['api', `repos/${OWN}/compare/main...refs/pull/5/head`], 'compare/main...refs/pull/5/head', null, true],
+          [['api', `repos/${OWN}/commits?sha=pull/5/head`], 'commits?sha=pull/5/head', null, true],
+          [['api', `repos/${OWN}/compare/main...refs/heads/feat`], 'compare/main...refs/heads/feat', null, false],
+        ];
+        for (const [args, path, pullAnswer, tainted] of cases) {
+          const t = own();
+          t.meta.set(`repos/${OWN}/${path}`, unlinked);
+          if (pullAnswer) t.meta.set(`repos/${OWN}/pulls/3`, pullAnswer);
+          await t.gw.handle(writer(t), { token: T, args });
+          expect([args.join(' '), JSON.stringify(pullAnswer), isTainted(t.db, HIRE, 'chat:owner')]).toEqual([args.join(' '), JSON.stringify(pullAnswer), tainted]);
+        }
+        const deleted = own();
+        deleted.meta.set(`repos/${OWN}/pulls/3/commits`, unlinked);
+        deleted.meta.set(`repos/${OWN}/pulls/3`, pull(alice));
+        deleted.meta.set(`repos/${OWN}/issues/3`, json({ user: null, body: 'x' }));
+        await deleted.gw.handle(writer(deleted), { token: T, args: ['pr', 'diff', '3'] });
+        expect(taintWhy(deleted)).toBe('github:unnamed-author');
+        for (const args of [['pr', 'view', '3'], ['pr', 'diff', '3']]) {
+          const quiet = own();
+          await quiet.gw.handle(writer(quiet), { token: T, args });
+          expect([args.join(' '), quiet.ran.map(([a]) => a.at(-1)).includes(`repos/${OWN}/pulls/3`)]).toEqual([args.join(' '), false]);
+        }
+        const failed = own();
+        failed.meta.set(`repos/${OWN}/pulls/3/commits`, unlinked);
+        failed.meta.set(`repos/${OWN}/pulls/3`, { code: 1, stdout: '', stderr: 'HTTP 502' });
+        warned.length = 0;
+        await failed.gw.handle(writer(failed), { token: T, args: ['pr', 'diff', '3'] });
+        expect(warned.some(([msg]) => String(msg).includes(`repos/${OWN}/pulls/3 `))).toBe(true);
       });
 
       test('pages printed back to back are each checked, and a bot on a later page taints', async () => {
