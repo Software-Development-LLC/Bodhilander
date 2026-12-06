@@ -12,7 +12,11 @@ export type AuthorCheck =
    * The same list or search again, answering each item's repo and, unless `authors` is false, its author.
    * `bots` says which bots' items may come back; `viaApp` that each item must be asked over REST who posted it.
    */
-  | { kind: 'list'; args: string[]; authors: boolean; bots: BotsAllowed; viaApp: boolean };
+  | { kind: 'list'; args: string[]; authors: boolean; bots: BotsAllowed; viaApp: boolean }
+  /** The same run list again, answering each run's id, so each run can be judged as CI output is. */
+  | { kind: 'runs'; args: string[]; repo: string }
+  /** A pull request's checks, clean only when GitHub Actions or the Crew App made every one. */
+  | { kind: 'checks'; repo: string; pr: string };
 
 export type BotsAllowed = 'any' | 'templated' | 'none';
 
@@ -27,7 +31,7 @@ const REPO_PATH = String.raw`^\/?repos\/([^/?#]+\/[^/?#]+)\/`;
 const PATH_END = String.raw`\/?(?:[?#].*)?$`;
 const ISSUES = String.raw`issues(?:\/\d+(?:\/(?:comments|events))?|\/(?:comments|events)(?:\/\d+)?)?`;
 const PULLS = String.raw`pulls(?:\/\d+(?:\/(?:reviews(?:\/\d+(?:\/comments)?)?|comments|commits))?|\/comments(?:\/\d+)?)?`;
-const FILES = String.raw`contents(?:\/[^?#]*)?|commits(?:\/[^/?#]+)?|git\/[^?#]+|branches(?:\/[^?#]+)?|compare\/[^?#]+|releases(?:\/[^?#]+)?`;
+const FILES = String.raw`readme(?:\/[^?#]*)?|contents(?:\/[^?#]*)?|commits(?:\/[^/?#]+)?|git\/[^?#]+|branches(?:\/[^?#]+)?|compare\/[^?#]+|releases(?:\/[^?#]+)?`;
 /** The only api paths whose answer can leave the thread clean, once no bot wrote it. */
 const ALLOWED_API = new RegExp(`${REPO_PATH}(?:${ISSUES}|${PULLS}|${FILES})${PATH_END}`, 'i');
 const CI_LOGS = new RegExp(`${REPO_PATH}actions\\/(?:runs\\/(\\d+)(?:\\/attempts\\/\\d+)?|jobs\\/(\\d+))\\/logs${PATH_END}`, 'i');
@@ -40,16 +44,26 @@ const LISTS = new Set(['issue list', 'pr list', 'search issues', 'search prs', '
 const BOT_HARMLESS_LISTS = new Set(['issue list', 'pr list']);
 const POSTED_LISTS = new Set(['issue list', 'pr list', 'search issues', 'search prs']);
 const NO_TEXT_FIELDS = new Set(['number', 'state', 'url', 'author']);
-/** Dependabot builds its pr titles, branches and labels from a template, so only those of its fields may come back. */
+/**
+ * Dependabot builds its pr titles, branches and labels from a template, so only those of its fields may come back.
+ * The package names in them come from upstream, but only for packages the repo's own manifests already name.
+ */
 const TEMPLATED_FIELDS = new Set([...NO_TEXT_FIELDS, 'title', 'headRefName', 'labels']);
 const TEMPLATED_BOTS = new Set(['app/dependabot', 'dependabot[bot]']);
-const CLEAN = new Set(['run list', 'pr checks', 'release list', 'label list', 'repo view']);
+const CLEAN = new Set(['label list', 'repo view']);
+/** Run fields with no text a run's trigger chose; a workflow's name is the repo's own. */
+const RUN_FIELDS = new Set(['databaseId', 'number', 'status', 'conclusion', 'createdAt', 'startedAt', 'updatedAt', 'url', 'attempt', 'headSha', 'event', 'workflowDatabaseId', 'workflowName']);
+/** Check fields with no text the check's app chose. */
+const CHECK_FIELDS = new Set(['bucket', 'state', 'link', 'startedAt', 'completedAt', 'event', 'workflow']);
+const TRUSTED_CHECK_APPS = new Set(['github-actions', CREW_APP_SLUG]);
+const LIMIT_FLAGS = new Set(['-L', '--limit']);
+const ORDER_FLAGS = new Set(['-O', '--order']);
 const JOB_FLAGS = new Set(['-j', '--job']);
 const NESTED_AUTHORS = /(^|,)\s*(comments|reviews|latestReviews|commits)\s*(,|$)/;
 const ITEM_REPO = /^https:\/\/(?:github\.com|api\.github\.com\/repos)\/([^/]+\/[^/?#]+)\//i;
 const ITEM_NUMBER = /^https:\/\/(?:github\.com|api\.github\.com\/repos)\/([^/]+\/[^/?#]+)\/(?:issues|pulls?)\/(\d+)$/i;
 /** Each item is asked once over REST, so a longer list taints rather than fan out further. */
-export const MAX_POSTED_CHECKS = 30;
+export const MAX_ITEM_CHECKS = 30;
 
 const normalPath = (a: string): string => a.replace(/\/{2,}/g, '/');
 const REPO_NAME = /^[\w.-]+\/[\w.-]+$/;
@@ -100,11 +114,25 @@ function itemNumber(rest: string[]): string | null {
   return hash <= 0 || REPO_NAME.test(selector.slice(0, hash)) ? n : null;
 }
 
+const jsonFields = (rest: string[]): string[] => flagValues(rest, JSON_FLAG).flatMap((f) => f.split(',')).map((f) => f.trim());
+
+/** Whether a command asked only for fields in `safe`; with no `--json` it prints text. */
+function onlyFields(rest: string[], safe: Set<string>): boolean {
+  const fields = jsonFields(rest);
+  return fields.length > 0 && fields.every((f) => safe.has(f));
+}
+
+/** The newest 100 releases cover any list of up to 100 in gh's newest-first order. */
+function releaseListCheck(rest: string[], repo: string): AuthorCheck {
+  const [limit = '30', ...more] = flagValues(rest, LIMIT_FLAGS);
+  if (more.length > 0 || !/^\d+$/.test(limit) || Number(limit) > 100 || flagValues(rest, ORDER_FLAGS).some((o) => o !== 'desc')) return UNCHECKED;
+  return { kind: 'rest', calls: [['api', `repos/${repo}/releases?per_page=100`]] };
+}
+
 /** The re-run is a second query, so an item that moves out of a `-L` window between the two is not seen. */
 function listCheck(args: string[], command: string, rest: string[]): AuthorCheck {
-  const asked = flagValues(rest, JSON_FLAG);
-  if (asked.some((f) => NESTED_AUTHORS.test(f))) return UNCHECKED;
-  const fields = asked.flatMap((f) => f.split(',')).map((f) => f.trim());
+  if (flagValues(rest, JSON_FLAG).some((f) => NESTED_AUTHORS.test(f))) return UNCHECKED;
+  const fields = jsonFields(rest);
   const text = fields.length === 0 || fields.some((f) => !NO_TEXT_FIELDS.has(f));
   return { kind: 'list', args: [...withoutFlags(args, OUTPUT_FLAGS), '--json', 'author,url'], authors: true, bots: botsAllowed(command, fields, text), viaApp: text && POSTED_LISTS.has(command) };
 }
@@ -116,6 +144,7 @@ function botsAllowed(command: string, fields: string[], text: boolean): BotsAllo
   return 'none';
 }
 
+/** A run's annotations are written by its own steps, as its logs are, so both are judged by the run. */
 function runViewCheck(rest: string[], repo: string): AuthorCheck {
   const [job, ...moreJobs] = flagValues(rest, JOB_FLAGS);
   const [run, ...more] = positionals(rest);
@@ -135,8 +164,12 @@ export function authorCheck(args: string[], repo: string | null): AuthorCheck {
   if (repo === null) return UNCHECKED;
   if (command === 'release view') return releaseCheck(rest, repo);
   if (command === 'run view') return runViewCheck(rest, repo);
+  if (command === 'release list') return releaseListCheck(rest, repo);
+  if (command === 'run list') return onlyFields(rest, RUN_FIELDS) ? { kind: 'clean' } : { kind: 'runs', args: [...withoutFlags(args, OUTPUT_FLAGS), '--json', 'databaseId'], repo: repo.toLowerCase() };
+  if (command === 'pr checks' && onlyFields(rest, CHECK_FIELDS)) return { kind: 'clean' };
   const n = itemNumber(rest);
   if (n === null) return UNCHECKED;
+  if (command === 'pr checks') return { kind: 'checks', repo: repo.toLowerCase(), pr: n };
   const issue = [['api', `repos/${repo}/issues/${n}`]];
   const comments = [['api', '--paginate', `repos/${repo}/issues/${n}/comments`]];
   const commits = [['api', '--paginate', `repos/${repo}/pulls/${n}/commits`]];
@@ -205,11 +238,14 @@ function viaOtherApp(o: Record<string, unknown>): boolean {
   return !!app && app.slug !== CREW_APP_SLUG;
 }
 
+/** An author GitHub could not name, such as a deleted account or an unlinked commit email, is not a person. */
+const unnamedAuthor = (o: Record<string, unknown>): boolean => o.user === null || o.author === null;
+
 function holdsBot(value: unknown): boolean {
   if (Array.isArray(value)) return value.some(holdsBot);
   if (value === null || typeof value !== 'object') return false;
   const o = value as Record<string, unknown>;
-  return untrustedBot(o) || viaOtherApp(o) || Object.values(o).some(holdsBot);
+  return untrustedBot(o) || viaOtherApp(o) || unnamedAuthor(o) || Object.values(o).some(holdsBot);
 }
 
 /** Why a REST answer may hold outside text: not JSON, or a bot other than the Crew App wrote some of it. */
@@ -266,7 +302,7 @@ export function listVerdict(stdout: string, repos: readonly string[], check: { a
 /** The REST reads that say whether another app posted each item of a list `listVerdict` passed, or why they cannot be made. */
 export function postedCalls(stdout: string): string[][] | string {
   const items = (JSON.parse(stdout) as ListItem[]).filter((item) => !templatedBot(item?.author));
-  if (items.length > MAX_POSTED_CHECKS) return 'too-many-items';
+  if (items.length > MAX_ITEM_CHECKS) return 'too-many-items';
   const calls: string[][] = [];
   for (const item of items) {
     const m = typeof item?.url === 'string' ? ITEM_NUMBER.exec(item.url) : null;
@@ -282,4 +318,42 @@ export function postedVerdict(stdout: string): string | null {
   const item = values?.length === 1 ? values[0] : null;
   if (item === null || typeof item !== 'object' || Array.isArray(item)) return 'unreadable';
   return viaOtherApp(item as Record<string, unknown>) ? 'via-app' : null;
+}
+
+/** The REST reads of each run a `run list` re-run answered, or why they cannot be made. */
+export function runCalls(stdout: string, repo: string): string[][] | string {
+  let runs: unknown;
+  try {
+    runs = JSON.parse(stdout);
+  } catch {
+    return 'unreadable';
+  }
+  if (!Array.isArray(runs)) return 'unreadable';
+  if (runs.length > MAX_ITEM_CHECKS) return 'too-many-items';
+  const ids = runs.map((r) => (r as { databaseId?: unknown } | null)?.databaseId);
+  if (!ids.every((id) => typeof id === 'number' && Number.isInteger(id))) return 'unreadable';
+  return ids.map((id) => ['api', `repos/${repo}/actions/runs/${id as number}`]);
+}
+
+/** The commit a pull request's checks ran on, from GitHub's answer for that pull request. */
+export function headSha(stdout: string): string | null {
+  const values = jsonValues(stdout);
+  const sha = (values?.length === 1 ? (values[0] as { head?: { sha?: unknown } | null } | null)?.head?.sha : null) ?? null;
+  return typeof sha === 'string' && /^[0-9a-f]{40}$/.test(sha) ? sha : null;
+}
+
+/** A check run another app made carries that app's text; GitHub Actions' runs carry the repo's own. */
+export function checkRunsVerdict(stdout: string): string | null {
+  const pages = jsonValues(stdout);
+  const runs = pages?.map((p) => (p as { check_runs?: unknown } | null)?.check_runs);
+  if (!runs?.every(Array.isArray)) return 'unreadable';
+  const slug = (r: unknown): unknown => (r as { app?: { slug?: unknown } | null } | null)?.app?.slug;
+  return (runs as unknown[][]).flat().every((r) => TRUSTED_CHECK_APPS.has(slug(r) as string)) ? null : 'check-app';
+}
+
+/** A commit status is always posted by something outside the repo's workflows, so any taints. */
+export function statusesVerdict(stdout: string): string | null {
+  const pages = jsonValues(stdout);
+  if (!pages?.every(Array.isArray)) return 'unreadable';
+  return (pages as unknown[][]).every((p) => p.length === 0) ? null : 'commit-status';
 }

@@ -17,11 +17,13 @@ import { tokenMatches } from '../run/sockets';
 import { clonesTainted, isTainted, markClonesTainted, markTainted, wrapUntrusted } from '../taint';
 import { argumentRepo, CREW_ORG, defaultRepo, endpointRepo, flagName, flagValues, inScope, positionals, REPO_FLAGS, scopeOf, targetsOf, type RepoScope } from './argv';
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
-import { authorCheck, ciRunVerdict, jobRunId, listVerdict, postedCalls, postedVerdict, reshapes, restVerdict, type AuthorCheck } from './read-authors';
+import { authorCheck, checkRunsVerdict, ciRunVerdict, headSha, jobRunId, listVerdict, postedCalls, postedVerdict, reshapes, restVerdict, runCalls, statusesVerdict, type AuthorCheck } from './read-authors';
 import { planWrite } from './write-plan';
 
 export const TOKEN_REUSE_MS = 5 * 60_000;
 export const VISIBILITY_REUSE_MS = 60_000;
+/** How many per-item REST reads one check runs at once, to stay clear of GitHub's secondary rate limits. */
+export const ITEM_CHECK_CONCURRENCY = 4;
 export const FAILED_LOOKUP_REUSE_MS = 10_000;
 export const TOKEN_WAIT_MS = 20_000;
 export const MAX_OUTPUT_BYTES = 5 * 1024 * 1024;
@@ -251,6 +253,7 @@ export class GithubGateway {
   private readonly pending = new Map<string, Pending>();
   private readonly servers = new Map<string, { server: net.Server; conns: Set<net.Socket> }>();
   private readonly mirrorTurns = new Map<string, Promise<unknown>>();
+  /** Shared across hires and tokens on purpose: visibility belongs to the repo, not to whoever asked. */
   private readonly ownRepos = new Map<string, { why: string | null; until: number }>();
   private readonly ownLookups = new Map<string, Promise<string | null>>();
   private readonly now: () => number;
@@ -372,34 +375,62 @@ export class GithubGateway {
     if (check.kind === 'clean') return null;
     if (check.kind === 'taint') return check.why;
     if (check.kind === 'ci') return this.ciVerdict(check, token);
-    const calls = check.kind === 'list' ? [check.args] : check.calls;
+    if (check.kind === 'checks') return this.checksVerdict(check, token);
+    const calls = check.kind === 'list' || check.kind === 'runs' ? [check.args] : check.calls;
     const outs = await Promise.all(calls.map((c) => this.runGh(c, token).catch(failedRun)));
     const broke = outs.find((o) => o.code !== 0);
     if (broke) {
       log.warn(`[Crew] could not check who wrote a read of ${repos.join(', ')}, so it taints`, { code: broke.code, stderr: broke.stderr.slice(0, 200) });
       return 'check-failed';
     }
-    if (check.kind === 'list') return listVerdict(outs[0].stdout, repos, check) ?? (check.viaApp ? this.postedVerdict(outs[0].stdout, token) : null);
+    if (check.kind === 'runs') return this.eachVerdict(runCalls(outs[0].stdout, check.repo), token, (out) => ciRunVerdict(out, check.repo));
+    if (check.kind === 'list') return listVerdict(outs[0].stdout, repos, check) ?? (check.viaApp ? this.eachVerdict(postedCalls(outs[0].stdout), token, postedVerdict) : null);
     return outs.map((o) => restVerdict(o.stdout)).find((why) => why !== null) ?? null;
   }
 
-  /** A person's list item may have been posted through another app, which gh's JSON does not say, so each is asked over REST. */
-  private async postedVerdict(list: string, token: string): Promise<string | null> {
-    const calls = postedCalls(list);
+  /** Runs each call ITEM_CHECK_CONCURRENCY at a time and stops at the first that taints; each failed read is logged. */
+  private async eachVerdict(calls: string[][] | string, token: string, verdict: (stdout: string) => string | null): Promise<string | null> {
     if (typeof calls === 'string') return calls;
+    for (let i = 0; i < calls.length; i += ITEM_CHECK_CONCURRENCY) {
+      const batch = calls.slice(i, i + ITEM_CHECK_CONCURRENCY);
+      const outs = await Promise.all(batch.map((c) => this.runGh(c, token).catch(failedRun)));
+      for (const [j, o] of outs.entries()) {
+        const why = o.code === 0 ? verdict(o.stdout) : this.checkFailed(batch[j], o);
+        if (why !== null) return why;
+      }
+    }
+    return null;
+  }
+
+  private checkFailed(call: string[], result: GhResult): string {
+    log.warn(`[Crew] could not check ${call.at(-1) ?? ''} for outside text, so the read taints`, { code: result.code, stderr: result.stderr.slice(0, 200) });
+    return 'check-failed';
+  }
+
+  private async checksVerdict(check: Extract<AuthorCheck, { kind: 'checks' }>, token: string): Promise<string | null> {
+    const pullCall = ['api', `repos/${check.repo}/pulls/${check.pr}`];
+    const pull = await this.runGh(pullCall, token).catch(failedRun);
+    if (pull.code !== 0) return this.checkFailed(pullCall, pull);
+    const sha = headSha(pull.stdout);
+    if (sha === null) return 'unreadable';
+    const calls = [['api', '--paginate', `repos/${check.repo}/commits/${sha}/check-runs?per_page=100`], ['api', '--paginate', `repos/${check.repo}/commits/${sha}/statuses?per_page=100`]];
+    const verdicts = [checkRunsVerdict, statusesVerdict];
     const outs = await Promise.all(calls.map((c) => this.runGh(c, token).catch(failedRun)));
-    return outs.map((o) => (o.code === 0 ? postedVerdict(o.stdout) : 'check-failed')).find((why) => why !== null) ?? null;
+    return outs.map((o, i) => (o.code === 0 ? verdicts[i](o.stdout) : this.checkFailed(calls[i], o))).find((why) => why !== null) ?? null;
   }
 
   private async ciVerdict(check: Extract<AuthorCheck, { kind: 'ci' }>, token: string): Promise<string | null> {
     let runId = check.run ?? null;
     if (check.job !== undefined) {
-      const job = await this.runGh(['api', `repos/${check.repo}/actions/jobs/${check.job}`], token).catch(failedRun);
-      runId = job.code === 0 ? jobRunId(job.stdout) : null;
+      const jobCall = ['api', `repos/${check.repo}/actions/jobs/${check.job}`];
+      const job = await this.runGh(jobCall, token).catch(failedRun);
+      if (job.code !== 0) return this.checkFailed(jobCall, job);
+      runId = jobRunId(job.stdout);
     }
     if (runId === null) return 'check-failed';
-    const answer = await this.runGh(['api', `repos/${check.repo}/actions/runs/${runId}`], token).catch(failedRun);
-    return answer.code === 0 ? ciRunVerdict(answer.stdout, check.repo) : 'check-failed';
+    const call = ['api', `repos/${check.repo}/actions/runs/${runId}`];
+    const answer = await this.runGh(call, token).catch(failedRun);
+    return answer.code === 0 ? ciRunVerdict(answer.stdout, check.repo) : this.checkFailed(call, answer);
   }
 
   /** The visibility lookups and the author check run together; a repo that is not the org's own answers first. */

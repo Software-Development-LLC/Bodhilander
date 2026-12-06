@@ -59,6 +59,13 @@ describe('restVerdict', () => {
     expect(restVerdict(JSON.stringify({ user: { login: 'x', is_bot: true } }))).toBe('bot');
   });
 
+  test('an author GitHub cannot name is not a person; a git author with no login is not a GitHub author', () => {
+    expect(restVerdict(JSON.stringify([{ user: null, body: 'x' }]))).toBe('bot');
+    expect(restVerdict(JSON.stringify([{ sha: 'a', author: null, commit: { author: { name: 'A', email: 'a@x' } } }]))).toBe('bot');
+    expect(restVerdict(JSON.stringify([{ sha: 'a', author: { login: 'alice', type: 'User' }, commit: { author: { name: 'A', email: 'a@x' } } }]))).toBeNull();
+    expect(restVerdict(JSON.stringify({ user: { login: 'alice' }, merged_by: null, closed_by: null }))).toBeNull();
+  });
+
   test('an answer that is not one or more JSON values is unreadable', () => {
     for (const out of ['', 'diff --git', '"x"', '[1] x', '[1]]', '[{"a":"]"}', '{"a":1}{']) expect([out, restVerdict(out)]).toEqual([out, 'unreadable']);
   });
