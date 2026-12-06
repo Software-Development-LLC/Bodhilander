@@ -231,10 +231,12 @@ export async function checkLogFor(
   fetchLog: (url: string, init?: RequestInit) => Promise<Response> = (url, init) => fetch(url, init),
 ): Promise<CheckLogAnswer> {
   if (!gw) return { ok: false, reason: 'GitHub is not set up on this machine yet.' };
-  const github = hireGithub(job.hireId);
-  const repos = hireRepos(job.hireId);
+  const row = db.prepare(`SELECT requested_by, kind FROM crew_job WHERE id = ?`).get(job.id) as { requested_by: string; kind: string } | undefined;
+  const build = row?.kind === 'build';
+  const builtRepo = build ? (db.prepare(`SELECT repo FROM crew_build WHERE id = ?`).get(job.id) as { repo: string } | undefined)?.repo : undefined;
+  const github = { ...hireGithub(job.hireId), ...(build ? { products: [] } : {}) };
+  const repos = build ? (builtRepo ? [builtRepo.toLowerCase()] : []) : hireRepos(job.hireId);
   if (!inScope({ repos, open: github.products.length > 0 }, ask.repo)) return { ok: false, reason: `${ask.repo} is not one of your repos.` };
-  const row = db.prepare(`SELECT requested_by FROM crew_job WHERE id = ?`).get(job.id) as { requested_by: string } | undefined;
   const run: GatewayRun = { jobId: job.id, hireId: job.hireId, threadKey, requestedBy: row?.requested_by ?? '', repos, ...github, token: '' };
   let token: string | null = null;
   const logsToken = async (repo: string) => {

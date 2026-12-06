@@ -2,7 +2,8 @@ import { describe, expect, mock, test } from 'bun:test';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 
-const { BUILD_CARD_MAX_AGE_MS, EXPIRED_TEXT, RESTARTED_ON_CARD_TEXT, RESTARTED_TEXT, buildEnded, buildReport, buildStarted, expireParkedBuilds, expireStaleBuilds, PARKED_TOO_LONG_TEXT, prUrlsIn, reportCutOffBuilds } = await import('../build');
+const { BUILD_CARD_MAX_AGE_MS, EXPIRED_TEXT, HELD_TOO_LONG_TEXT, RESTARTED_ON_CARD_TEXT, RESTARTED_TEXT, buildEnded, buildReport, buildStarted, expireHeldBuilds, expireParkedBuilds, expireStaleBuilds, PARKED_TOO_LONG_TEXT, prUrlsIn, reportCutOffBuilds } = await import('../build');
+const { BUILD_TOKEN_WINDOW_MS } = await import('../../protocol');
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { markTainted } from '../../taint';
 import type { CrewJob } from '../loop';
@@ -36,6 +37,19 @@ describe('prUrlsIn', () => {
 });
 
 describe('build lifecycle', () => {
+  test('a held build with no approval time is timed from its job, and stopped once the token window passes', () => {
+    const s = setup();
+    s.raw.query(`UPDATE crew_job SET created_at = '2026-11-27 12:00:00' WHERE id = ?`).run(BUILD);
+    const created = Date.parse('2026-11-27T12:00:00Z');
+    expect(s.raw.query(`SELECT approved_at FROM crew_build WHERE id = ?`).get(BUILD)).toEqual({ approved_at: null });
+    expect(expireHeldBuilds(s.db, s.hub, created + BUILD_TOKEN_WINDOW_MS - 1)).toBe(0);
+    expect(s.row().state).toBe('queued');
+    expect(expireHeldBuilds(s.db, s.hub, created + BUILD_TOKEN_WINDOW_MS)).toBe(1);
+    expect(s.row().state).toBe('stopped');
+    expect(s.raw.query(`SELECT state FROM crew_job WHERE id = ?`).get(BUILD)).toEqual({ state: 'dead' });
+    expect(s.sends).toEqual([{ jobId: BUILD, send: expect.objectContaining({ text: expect.stringContaining(HELD_TOO_LONG_TEXT) }) }]);
+  });
+
   test('a started build is running and audits build.start', () => {
     const s = setup();
     expect(buildStarted(s.db, s.hub, s.job, 1000)).toBe(true);

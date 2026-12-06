@@ -243,6 +243,18 @@ describe('read_check_log taint', () => {
     expect(isTainted(db, HIRE, 'chat:outside')).toBe(true);
   });
 
+  test("a build reads logs from its own repo only, never the hire's other repos or products", async () => {
+    raw.query(`INSERT OR REPLACE INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(HIRE, JSON.stringify({ name: 'Ann Lee', roleId: 'engineer', repos: [`${ORG}/app`, `${ORG}/other`], products: ['care'] }));
+    raw.query(`INSERT OR REPLACE INTO crew_role_cache (role_id, rev, data) VALUES ('engineer', 1, ?)`).run(JSON.stringify({ role: 'engineer', roleMd: ENGINEER_MD, githubAccess: 'write' }));
+    raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES ('job-bl', ?, 'build', 1, 'owner', 'owner-1', 'b')`).run(HIRE);
+    raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by) VALUES ('job-bl', ?, ?, 12, 'owner-1')`).run(HIRE, `${ORG}/App`);
+    const gw = { logsToken: async () => 'tok', isOwnRepo: async () => true, ciJobVerdict: async () => null };
+    const ask = (j: string, repo: string) => checkLogFor(db, { id: j, hireId: HIRE, scope: 'owner' } as never, 'chat:b', { repo, jobId: 5 }, gw as never, fetchLog);
+    for (const repo of [`${ORG}/other`, `${ORG}/elsewhere`]) expect(await ask('job-bl', repo)).toEqual({ ok: false, reason: `${repo} is not one of your repos.` });
+    expect((await ask('job-bl', `${ORG}/app`)).ok).toBe(true);
+    expect(JSON.stringify(await ask('job-cl', `${ORG}/elsewhere`))).not.toContain('not one of your repos');
+  });
+
   test('a log from a run a bot started, or whose run cannot be checked, taints though the repo is the org own', async () => {
     seedHire();
     asked.length = 0;

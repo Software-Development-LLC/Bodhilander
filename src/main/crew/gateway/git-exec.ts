@@ -64,7 +64,8 @@ function readCapped(file: string): { text: string; over: boolean } {
   }
 }
 
-const WATCH_MS = 100;
+// A soft cap: output can run past it by what the process writes in one watch interval.
+const WATCH_MS = 25;
 export const OUTPUT_TOO_BIG = `git wrote more than ${MAX_OUTPUT / 1024 / 1024} MiB of output, so it was stopped.`;
 
 const fileSize = (file: string): number => {

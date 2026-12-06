@@ -349,6 +349,19 @@ describe('push checks', () => {
     expect(pushed(other.calls)).toBe(false);
   });
 
+  test("a build never pushes outside the prefix, even to a branch the hire owns; a chat run's push to it still goes", async () => {
+    const { db } = crewDb();
+    const owners = branchOwners(db);
+    owners.record(HIRE, 'acme/app', 'feat/x');
+    const build = fakeGit({ existing: 'abc' });
+    const out = await push(build.deps, owners, ctx(['origin', 'feat/x'], '/b/one/acme/app', undefined, { branchPrefix: 'crew/ann/', clonesRoot: '/b/one' }));
+    expect(out.refusedWhy).toBe('Push a branch named crew/ann/<issue>-<slug>.');
+    expect(pushed(build.calls)).toBe(false);
+    const chat = fakeGit({ existing: 'abc' });
+    expect((await push(chat.deps, owners, ctx(['origin', 'feat/x'], undefined, undefined, { branchPrefix: 'crew/ann/' }))).code).toBe(0);
+    expect(pushed(chat.calls)).toBe(true);
+  });
+
   test.each([
     [':100644 100644 aaa bbb M\0.github/workflows/ci.yml\0', '.github/workflows/ci.yml'],
     [':000000 100644 000 bbb A\0.github/CODEOWNERS\0', '.github/CODEOWNERS'],

@@ -187,7 +187,8 @@ async function pushBundle(deps: GitDeps, owners: BranchOwners, ctx: PushContext,
   if (!clone) return fail('Push from inside a clone made with gh repo clone.');
   const { repo } = clone;
   if (!inScope(ctx.scope, repo)) return fail(`${repo} is not one of this hire's repos.`, repo);
-  if (ctx.branchPrefix && !underPrefix(ctx.branchPrefix, plan.dst) && !owners.owns(ctx.hireId, repo, plan.dst)) return fail(`Push a branch named ${ctx.branchPrefix}<issue>-<slug>.`, repo, plan.dst);
+  const ownedOutsidePrefix = ctx.clonesRoot === undefined && owners.owns(ctx.hireId, repo, plan.dst);
+  if (ctx.branchPrefix && !underPrefix(ctx.branchPrefix, plan.dst) && !ownedOutsidePrefix) return fail(`Push a branch named ${ctx.branchPrefix}<issue>-<slug>.`, repo, plan.dst);
   const read = await ctx.token(repo);
   if (!read) return fail(`No GitHub read access for ${repo} right now.`, repo, plan.dst);
   const mirror = deps.mirror(ctx.hireId, repo);
