@@ -385,7 +385,15 @@ export class GithubGateway {
     }
     if (check.kind === 'runs') return this.eachVerdict(runCalls(outs[0].stdout, check.repo), token, (out) => ciRunVerdict(out, check.repo));
     if (check.kind === 'list') return listVerdict(outs[0].stdout, repos, check) ?? (check.viaApp ? this.eachVerdict(postedCalls(outs[0].stdout), token, postedVerdict) : null);
-    return outs.map((o) => restVerdict(o.stdout)).find((why) => why !== null) ?? null;
+    const own = check.ownCommits ? await this.commitsAreOwn(check.ownCommits, token) : false;
+    return outs.map((o) => restVerdict(o.stdout, own)).find((why) => why !== null) ?? null;
+  }
+
+  /** Whether the commits read were pushed to this repo: always for its own refs, and for a pull only from a person's same-repo head. */
+  private async commitsAreOwn(own: { repo: string; pull?: string[] }, token: string): Promise<boolean> {
+    if (!own.pull) return true;
+    const result = await this.runGh(own.pull, token).catch(failedRun);
+    return result.code === 0 && 'sha' in pullHead(result.stdout, own.repo);
   }
 
   /** Runs each call ITEM_CHECK_CONCURRENCY at a time and stops at the first that taints; each failed read is logged. */

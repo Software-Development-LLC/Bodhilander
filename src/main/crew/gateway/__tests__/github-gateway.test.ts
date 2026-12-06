@@ -895,7 +895,7 @@ describe('GithubGateway', () => {
       });
 
       test('CI output of a run a bot started, or of code from another repo, taints', async () => {
-        const runs = [ciRun({ login: 'dependabot[bot]', type: 'Bot' }), ciRun({ login: 'alice', type: 'User' }, OWN, { login: 'renovate[bot]', type: 'Bot' }), ciRun({ login: 'alice', type: 'User' }, 'someone/fork'), ciRun({ login: 'alice', type: 'User' }, ''), { code: 1, stdout: '', stderr: 'HTTP 404\n' }];
+        const runs = [ciRun({ login: 'dependabot[bot]', type: 'Bot' }), ciRun({ login: 'alice', type: 'User' }, OWN, { login: 'renovate[bot]', type: 'Bot' }), ciRun({ login: 'alice', type: 'User' }, 'someone/fork'), ciRun({ login: 'alice', type: 'User' }, ''), ciRun(null), ciRun({ login: 'alice', type: 'User' }, OWN, null), { code: 1, stdout: '', stderr: 'HTTP 404\n' }];
         for (const [i, answer] of runs.entries()) {
           for (const args of CI_READS) {
             const t = own();
@@ -1371,6 +1371,49 @@ describe('GithubGateway', () => {
         const people = own();
         await people.gw.handle(writer(people), { token: T, args: ['pr', 'diff', '3'] });
         expect(isTainted(people.db, HIRE, 'chat:owner')).toBe(false);
+      });
+
+      test("a commit with an unlinked email reads clean on this repo's own refs, and taints on a fork's or a bot's", async () => {
+        const unlinked = json([{ sha: 'b'.repeat(40), author: null, committer: null, commit: { author: { name: 'Al', email: 'al@work' } } }]);
+        const pull = (user: unknown, head: string | null = OWN) => json({ user, head: { sha: 'a'.repeat(40), repo: head === null ? null : { full_name: head } } });
+        const alice = { login: 'alice', type: 'User' };
+        const cases: [string[], string, ReturnType<typeof json> | { code: number; stdout: string; stderr: string } | null, boolean][] = [
+          [['pr', 'diff', '3'], 'pulls/3/commits', pull(alice), false],
+          [['pr', 'view', '3', '--json', 'commits'], 'pulls/3/commits', pull(alice), false],
+          [['api', `repos/${OWN}/pulls/3/commits`], 'pulls/3/commits', pull(alice), false],
+          [['pr', 'diff', '3'], 'pulls/3/commits', pull(alice, 'someone/fork'), true],
+          [['pr', 'diff', '3'], 'pulls/3/commits', pull(alice, null), true],
+          [['pr', 'diff', '3'], 'pulls/3/commits', pull({ login: 'renovate[bot]', type: 'Bot' }), true],
+          [['pr', 'diff', '3'], 'pulls/3/commits', pull(null), true],
+          [['pr', 'diff', '3'], 'pulls/3/commits', { code: 1, stdout: '', stderr: 'HTTP 502' }, true],
+          [['api', `repos/${OWN}/pulls/3/commits`], 'pulls/3/commits', pull(alice, 'someone/fork'), true],
+          [['api', `repos/${OWN}/compare/main...feat/x`], 'compare/main...feat/x', null, false],
+          [['api', `repos/${OWN}/compare/v1.2..feat/x`], 'compare/v1.2..feat/x', null, false],
+          [['api', `repos/${OWN}/branches/feat/x`], 'branches/feat/x', null, false],
+          [['api', `repos/${OWN}/commits/main`], 'commits/main', null, false],
+          [['api', `repos/${OWN}/commits?sha=feat`], 'commits?sha=feat', null, false],
+          [['api', `repos/${OWN}/compare/main...someone:feat`], 'compare/main...someone:feat', null, true],
+          [['api', `repos/${OWN}/compare/main...abc1234`], 'compare/main...abc1234', null, true],
+          [['api', `repos/${OWN}/commits/${'c'.repeat(40)}`], `commits/${'c'.repeat(40)}`, null, true],
+          [['api', `repos/${OWN}/commits?sha=abc1234`], 'commits?sha=abc1234', null, true],
+          [['api', `repos/${OWN}/git/commits/${'c'.repeat(40)}`], `git/commits/${'c'.repeat(40)}`, null, true],
+        ];
+        for (const [args, path, pullAnswer, tainted] of cases) {
+          const t = own();
+          t.meta.set(`repos/${OWN}/${path}`, unlinked);
+          if (pullAnswer) t.meta.set(`repos/${OWN}/pulls/3`, pullAnswer);
+          await t.gw.handle(writer(t), { token: T, args });
+          expect([args.join(' '), JSON.stringify(pullAnswer), isTainted(t.db, HIRE, 'chat:owner')]).toEqual([args.join(' '), JSON.stringify(pullAnswer), tainted]);
+        }
+        const deleted = own();
+        deleted.meta.set(`repos/${OWN}/pulls/3/commits`, unlinked);
+        deleted.meta.set(`repos/${OWN}/pulls/3`, pull(alice));
+        deleted.meta.set(`repos/${OWN}/issues/3`, json({ user: null, body: 'x' }));
+        await deleted.gw.handle(writer(deleted), { token: T, args: ['pr', 'diff', '3'] });
+        expect(taintWhy(deleted)).toBe('github:unnamed-author');
+        const quiet = own();
+        await quiet.gw.handle(writer(quiet), { token: T, args: ['pr', 'view', '3'] });
+        expect(quiet.ran.map(([a]) => a.at(-1))).not.toContain(`repos/${OWN}/pulls/3`);
       });
 
       test('pages printed back to back are each checked, and a bot on a later page taints', async () => {

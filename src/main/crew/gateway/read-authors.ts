@@ -6,8 +6,8 @@ export type AuthorCheck =
   | { kind: 'taint'; why: string }
   /** CI output, clean only when the run that made it is this repo's and no bot but the Crew App started it. */
   | { kind: 'ci'; repo: string; run?: string; job?: string }
-  /** Raw REST answers to scan for a bot author. */
-  | { kind: 'rest'; calls: string[][] }
+  /** Raw REST answers to scan for a bot author. `ownCommits` says their commits were pushed to this repo, once `pull`, if given, shows a person's same-repo head. */
+  | { kind: 'rest'; calls: string[][]; ownCommits?: { repo: string; pull?: string[] } }
   /**
    * The same list or search again, answering each item's repo and, unless `authors` is false, its author.
    * `bots` says which bots' items may come back; `viaApp` that each item must be asked over REST who posted it.
@@ -97,7 +97,24 @@ function apiCheck(args: string[]): AuthorCheck {
   const logs = CI_LOGS.exec(endpoint);
   if (logs) return { kind: 'ci', repo: logs[1].toLowerCase(), run: logs[2], job: logs[3] };
   if (!ALLOWED_API.test(endpoint)) return OUTSIDE_ENDPOINT;
-  return { kind: 'rest', calls: [withoutFlags(args, RESHAPE_FLAGS, RESHAPE_SWITCHES)] };
+  const calls = [withoutFlags(args, RESHAPE_FLAGS, RESHAPE_SWITCHES)];
+  const ownCommits = ownCommitsOf(endpoint, args);
+  return ownCommits ? { kind: 'rest', calls, ownCommits } : { kind: 'rest', calls };
+}
+
+const FIELD_FLAGS = new Set(['-f', '--raw-field', '-F', '--field']);
+const COMMIT_READ = new RegExp(String.raw`${REPO_PATH}(?:branches(?:\/[^?#]+)?|commits(?:\/([^/?#]+))?|compare\/([^?#]+)|pulls\/(\d+)\/commits)${PATH_END}`, 'i');
+/** A sha can name a fork's commit through this repo, and `owner:ref` names a fork's branch, so neither is this repo's own. */
+const ownRef = (ref: string): boolean => ref !== '' && !ref.includes(':') && !/^[0-9a-f]{7,40}$/i.test(ref);
+
+function ownCommitsOf(endpoint: string, args: string[]): { repo: string; pull?: string[] } | null {
+  const m = COMMIT_READ.exec(endpoint);
+  if (!m || flagValues(args, FIELD_FLAGS).length > 0) return null;
+  const repo = m[1].toLowerCase();
+  const sha = /[?&]sha=([^&#]*)/.exec(endpoint)?.[1];
+  if (m[4] !== undefined) return { repo, pull: ['api', `repos/${repo}/pulls/${m[4]}`] };
+  if (m[3] !== undefined) return m[3].split(/\.{2,3}/).every(ownRef) ? { repo } : null;
+  return (m[2] === undefined || ownRef(m[2])) && (sha === undefined || ownRef(sha)) ? { repo } : null;
 }
 
 const JSON_FLAG = new Set(['--json']);
@@ -176,11 +193,13 @@ export function authorCheck(args: string[], repo: string | null): AuthorCheck {
   const issue = [['api', `repos/${repo}/issues/${n}`]];
   const comments = [['api', '--paginate', `repos/${repo}/issues/${n}/comments`]];
   const commits = [['api', '--paginate', `repos/${repo}/pulls/${n}/commits`]];
+  const ownCommits = { repo: repo.toLowerCase(), pull: ['api', `repos/${repo}/pulls/${n}`] };
   if (command === 'issue view') return { kind: 'rest', calls: [...issue, ...comments] };
-  if (command === 'pr diff') return { kind: 'rest', calls: [...issue, ...commits] };
+  if (command === 'pr diff') return { kind: 'rest', calls: [...issue, ...commits], ownCommits };
   if (command === 'pr view') {
     const withCommits = flagValues(rest, JSON_FLAG).some((f) => /(^|,)\s*commits\s*(,|$)/.test(f)) ? commits : [];
-    return { kind: 'rest', calls: [...issue, ...comments, ['api', '--paginate', `repos/${repo}/pulls/${n}/comments`], ['api', '--paginate', `repos/${repo}/pulls/${n}/reviews`], ...withCommits] };
+    const calls = [...issue, ...comments, ['api', '--paginate', `repos/${repo}/pulls/${n}/comments`], ['api', '--paginate', `repos/${repo}/pulls/${n}/reviews`], ...withCommits];
+    return withCommits.length > 0 ? { kind: 'rest', calls, ownCommits } : { kind: 'rest', calls };
   }
   return UNCHECKED;
 }
@@ -253,12 +272,17 @@ function holds(value: unknown, found: (o: Record<string, unknown>) => boolean): 
 
 const holdsBot = (value: unknown): boolean => holds(value, (o) => untrustedBot(o) || viaOtherApp(o));
 
-/** Why a REST answer may hold outside text: not JSON, a bot other than the Crew App wrote some of it, or an author has no name. */
-export function restVerdict(stdout: string): 'unreadable' | 'bot' | 'unnamed-author' | null {
+const isCommit = (o: Record<string, unknown>): boolean => typeof o.sha === 'string' && typeof o.commit === 'object' && o.commit !== null;
+
+/**
+ * Why a REST answer may hold outside text: not JSON, a bot other than the Crew App wrote some of it, or an author has no name.
+ * With `ownCommits`, a commit whose email links to no account is a writer's, since only a writer pushes to this repo.
+ */
+export function restVerdict(stdout: string, ownCommits = false): 'unreadable' | 'bot' | 'unnamed-author' | null {
   const values = jsonValues(stdout);
   if (values === null) return 'unreadable';
   if (values.some(holdsBot)) return 'bot';
-  return values.some((v) => holds(v, unnamedAuthor)) ? 'unnamed-author' : null;
+  return values.some((v) => holds(v, (o) => unnamedAuthor(o) && !(ownCommits && isCommit(o)))) ? 'unnamed-author' : null;
 }
 
 /** A workflow run is clean only if this repo's own code ran and no outside bot started it. */
@@ -266,6 +290,8 @@ export function ciRunVerdict(stdout: string, repo: string): string | null {
   const values = jsonValues(stdout);
   if (values?.length !== 1) return 'unreadable';
   if (holdsBot(values[0])) return 'bot';
+  const run = values[0] as { actor?: unknown; triggering_actor?: unknown } | null;
+  if (run?.actor === null || run?.triggering_actor === null) return 'unnamed-author';
   const head = (values[0] as { head_repository?: { full_name?: unknown } | null } | null)?.head_repository?.full_name;
   return typeof head === 'string' && head.toLowerCase() === repo ? null : 'outside-run';
 }

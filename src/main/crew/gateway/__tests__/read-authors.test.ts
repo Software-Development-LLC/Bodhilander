@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { authorCheck, listVerdict, postedCalls, postedVerdict, restVerdict } from '../read-authors';
+import { authorCheck, ciRunVerdict, listVerdict, postedCalls, postedVerdict, restVerdict } from '../read-authors';
 
 const R = 'software-development-llc/app';
 const item = (author: unknown, repo = R) => ({ author, url: `https://github.com/${repo}/pull/1` });
@@ -65,6 +65,36 @@ describe('restVerdict', () => {
     expect(restVerdict(JSON.stringify([{ user: null }, { user: { login: 'renovate[bot]' } }]))).toBe('bot');
     expect(restVerdict(JSON.stringify([{ sha: 'a', author: { login: 'alice', type: 'User' }, commit: { author: { name: 'A', email: 'a@x' } } }]))).toBeNull();
     expect(restVerdict(JSON.stringify({ user: { login: 'alice' }, merged_by: null, closed_by: null }))).toBeNull();
+  });
+
+  test("on this repo's own commits, only a commit's missing account is let through", () => {
+    const unlinked = { sha: 'a', author: null, committer: null, commit: { author: { name: 'A', email: 'a@x' } } };
+    expect(restVerdict(JSON.stringify({ base_commit: unlinked, commits: [unlinked] }), true)).toBeNull();
+    expect(restVerdict(JSON.stringify({ name: 'main', commit: unlinked }), true)).toBeNull();
+    expect(restVerdict(JSON.stringify([{ sha: 'a', author: null, commit: null }]), true)).toBe('unnamed-author');
+    expect(restVerdict(JSON.stringify([{ author: null, commit: { message: 'x' } }]), true)).toBe('unnamed-author');
+    expect(restVerdict(JSON.stringify([{ user: null, body: 'x' }]), true)).toBe('unnamed-author');
+    expect(restVerdict(JSON.stringify([unlinked, { sha: 'b', author: { login: 'renovate[bot]' }, commit: {} }]), true)).toBe('bot');
+  });
+
+  test("only reads of this repo's own refs, or of a pull's commits once its head is checked, treat commits as the repo's own", () => {
+    const own = (path: string, ...more: string[]) => (authorCheck(['api', `repos/${R}/${path}`, ...more], R) as { ownCommits?: unknown }).ownCommits ?? null;
+    expect(own('compare/main..feat/x')).toEqual({ repo: R });
+    expect(own('branches')).toEqual({ repo: R });
+    expect(own('commits')).toEqual({ repo: R });
+    expect(own('pulls/3/commits')).toEqual({ repo: R, pull: ['api', `repos/${R}/pulls/3`] });
+    for (const path of ['compare/main...someone:feat', 'compare/main...', 'commits/abcdef1', 'commits?sha=ABCDEF1', 'issues/3', 'git/commits/abcdef1']) expect([path, own(path)]).toEqual([path, null]);
+    expect(own('commits', '-F', 'sha=main')).toBeNull();
+    expect((authorCheck(['pr', 'view', '3'], R) as { ownCommits?: unknown }).ownCommits).toBeUndefined();
+    expect((authorCheck(['pr', 'diff', '3'], R) as { ownCommits?: unknown }).ownCommits).toEqual({ repo: R, pull: ['api', `repos/${R}/pulls/3`] });
+  });
+
+  test('a run whose actor or triggering actor GitHub cannot name taints', () => {
+    const run = (actor: unknown, triggering: unknown) => JSON.stringify({ actor, triggering_actor: triggering, head_repository: { full_name: R } });
+    const alice = { login: 'alice', type: 'User' };
+    expect(ciRunVerdict(run(alice, alice), R)).toBeNull();
+    expect(ciRunVerdict(run(null, alice), R)).toBe('unnamed-author');
+    expect(ciRunVerdict(run(alice, null), R)).toBe('unnamed-author');
   });
 
   test('an answer that is not one or more JSON values is unreadable', () => {
