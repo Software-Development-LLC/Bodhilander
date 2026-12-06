@@ -4,6 +4,7 @@ mock.module('electron-log', () => ({ default: { debug: () => {}, warn: () => {},
 const { deliverReply, isRoutineJob, routineHeading, undeliveredHeading } = await import('../routine-reply');
 const { MAX_TEXT } = await import('../protocol');
 const { EpochFence } = await import('../epoch');
+const { markTainted } = await import('../taint');
 const { crewDb, HIRE, PERSON, uuid } = await import('./crew-db');
 const { derivedUuid } = await import('../hub-client');
 
@@ -137,6 +138,30 @@ describe('deliverReply', () => {
     expect(deliverReply(t.db, fenced, uuid(2), uuid(2), 'ok')).toBe(false);
     expect(fenced.sent.map(([id, s]) => [id, s.recipient])).toEqual([[uuid(2), 'owner@bodhi.test']]);
     expect(t.audits().map((a) => a.event)).toEqual(['reply-dropped']);
+  });
+
+  test("an owner fallback carries the answering run's taint, from a refused conversation or a fenced routine", () => {
+    for (const tainted of [false, true]) {
+      const t = setup(OWNER);
+      fenceAt(t.db, 2);
+      answerJob(t.db, 2);
+      t.db.prepare(`INSERT INTO crew_run (id, job_id, hire_id, thread_key) VALUES ('r3', ?, ?, 'thread-3')`).run(uuid(3), HIRE);
+      if (tainted) markTainted(t.db, HIRE, 'thread-3', 'web');
+      const hub = fencedHub(t.db, OWNER);
+      expect(deliverReply(t.db, hub, uuid(2), uuid(3), 'from a chat')).toBe(true);
+      expect(deliverReply(t.db, hub, uuid(1), uuid(3), 'from a routine')).toBe(true);
+      const toOwner = hub.sent.filter(([id]) => id === uuid(3)) as [string, { tainted?: boolean }][];
+      expect(toOwner.map(([, s]) => s.tainted)).toEqual([tainted, tainted]);
+    }
+  });
+
+  test('a reply for a job this machine no longer has is audited as dropped', () => {
+    const t = setup(OWNER);
+    answerJob(t.db, 1);
+    const hub = fencedHub(t.db, OWNER);
+    expect(deliverReply(t.db, hub, uuid(9), uuid(3), 'the reply')).toBe(false);
+    expect(hub.replies).toEqual([uuid(9)]);
+    expect(t.audits()).toEqual([{ event: 'reply-dropped', hire_id: HIRE, detail: JSON.stringify({ jobId: uuid(3), replyTo: uuid(9) }) }]);
   });
 
   test('a conversation with no asker is named by its scope alone in the owner heading', () => {

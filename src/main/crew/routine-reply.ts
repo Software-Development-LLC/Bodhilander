@@ -75,14 +75,20 @@ function replyToAsker(db: Database.Database, hub: ReplyHub, ids: ReplyIds, text:
 /** `replyId` is the job the answer belongs to; `runJobId` the job whose run produced it. */
 export function deliverReply(db: Database.Database, hub: ReplyHub, replyId: string, runJobId: string, text: string, answersAsk = false): boolean {
   const job = db.prepare(`SELECT kind, hire_id, text, state FROM crew_job WHERE id = ?`).get(replyId) as { kind: string; hire_id: string; text: string; state: string } | undefined;
+  const runHire = () => (db.prepare(`SELECT hire_id FROM crew_job WHERE id = ?`).get(runJobId) as { hire_id: string } | undefined)?.hire_id;
   if (answersAsk && job?.kind !== 'routine') {
-    const hireId = job?.hire_id ?? (db.prepare(`SELECT hire_id FROM crew_job WHERE id = ?`).get(runJobId) as { hire_id: string } | undefined)?.hire_id;
+    const hireId = job?.hire_id ?? runHire();
     if (hireId !== undefined) return replyToAsker(db, hub, { replyId, runJobId, hireId }, text);
   }
   if (job?.state === 'dropped' && replyId !== runJobId) {
     return replyToOwner(db, hub, { replyId, runJobId, hireId: job.hire_id }, text, runTainted(db, job.hire_id, runJobId));
   }
-  if (!job) return hub.sendReply(replyId, text);
+  if (!job) {
+    if (hub.sendReply(replyId, text)) return true;
+    log.warn(`[Crew] the reply from job ${runJobId} was meant for job ${replyId}, which this machine no longer has; it is not sent`);
+    writeAudit(db, runHire() ?? null, 'reply-dropped', { jobId: runJobId, replyTo: replyId });
+    return false;
+  }
   const ids = { replyId, runJobId, hireId: job.hire_id };
   if (job.kind !== 'routine') {
     if (hub.sendReply(replyId, text)) return true;
