@@ -18,7 +18,7 @@ import { runArgs, wslRunEnv } from './run/env';
 import type { CrewJob, Prepared } from './run/loop';
 import { crewMcpServers } from './run/mcp-config';
 import { wslSweepSteering } from './run/steering-sweep';
-import { chooseSession, hireGitconfig, HOLD_MISSING, HOLD_SETUP, HOLD_SIGNED_OUT, hireAccountRef } from './run/prepare';
+import { chooseSession, hireGitconfig, HOLD_MISSING, HOLD_SETUP, HOLD_SIGNED_OUT, hireAccountRef, SETUP_REASONS, setupHold } from './run/prepare';
 import { buildWslRunSettings, settingsForRun, WSL_BIN_DIR, WSL_CREW_DIR, WSL_HIRES_DIR, WSL_HOME_ROOT, WSL_NODE_DIR, wslHirePaths } from './run/sandbox-settings';
 import { cwdFor, type HirePaths } from './run/scope';
 import { bundlePath } from './tools/server';
@@ -173,7 +173,9 @@ export class WslRuns {
       return await this.build({ job, threadKey, runId, accountId: account.id, token, broker, open, now });
     } catch (err) {
       this.end(job.id);
-      if (err instanceof SocketRootError || err instanceof AgentVersionError || err instanceof SteeringUnavailable) return { hold: HOLD_SETUP };
+      if (err instanceof AgentVersionError) return { hold: HOLD_SETUP, reason: SETUP_REASONS.repair, detail: err.message };
+      const held = setupHold(err);
+      if (held) return held;
       throw err;
     }
   }

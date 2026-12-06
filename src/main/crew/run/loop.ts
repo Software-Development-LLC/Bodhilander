@@ -50,7 +50,13 @@ export interface PreparedRun {
   token: string | null;
 }
 
-export type Prepared = PreparedRun | { hold: string };
+/** `reason` is shown to the owner; `detail` is the error behind it, kept to the local audit. */
+export type Prepared = PreparedRun | { hold: string; reason?: string; detail?: string };
+
+/** `not-applicable` is final for that job and reason; `retry` tries it again on the next hold. */
+export type HoldNoticeResult = 'sent' | 'not-applicable' | 'retry';
+
+export const heldNotice = (reason: string): string => `I can't start yet: ${reason}. I'll pick this up as soon as it clears.`;
 
 export interface RunChild {
   readonly pid?: number;
@@ -96,6 +102,8 @@ export interface RunLoopDeps {
   onWorking?(job: CrewJob): void;
   /** Once per distinct hold of a hire, so the Hub can show it and route the hire's work elsewhere. */
   onHeld?(hireId: string, hold: string): void;
+  /** Tells the conversation the job's reply goes to why it is held, leaving that reply unsent. */
+  holdNotice?(job: CrewJob, text: string): HoldNoticeResult;
   /** A run of the hire got past every hold and is about to start. */
   onUnheld?(hireId: string): void;
   /** A run held on an undecided card parks on an interrupt instead of being re-queued. */
@@ -170,7 +178,8 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 export class RunLoop {
   private readonly active = new Map<string, Active>();
   private idle: { hireId: string; filter: RunFilter; resolve: () => void }[] = [];
-  private readonly holds = new Map<string, string>();
+  private readonly holds = new Map<string, { hold: string; reason?: string }>();
+  private readonly told = new Set<string>();
   private ticking: Promise<number> | null = null;
   private again = false;
   private stopped = false;
@@ -219,13 +228,13 @@ export class RunLoop {
     return started;
   }
 
-  private queued(): CrewJob[] {
+  private queued(hireId?: string): CrewJob[] {
     const rows = this.deps.db
       .prepare(
         `SELECT id, hire_id, kind, epoch, scope, requested_by, sender, text, attempts, from_hire_id, tainted, ask_id FROM crew_job
-         WHERE state = 'queued' ORDER BY created_at, rowid`,
+         WHERE state = 'queued' AND (? IS NULL OR hire_id = ?) ORDER BY created_at, rowid`,
       )
-      .all() as { id: string; hire_id: string; kind: CrewJob['kind']; epoch: number; scope: RunScope; requested_by: string; sender: string; text: string; attempts: number; from_hire_id: string | null; tainted: number; ask_id: string | null }[];
+      .all(hireId ?? null, hireId ?? null) as { id: string; hire_id: string; kind: CrewJob['kind']; epoch: number; scope: RunScope; requested_by: string; sender: string; text: string; attempts: number; from_hire_id: string | null; tainted: number; ask_id: string | null }[];
     return rows.map((r) => ({
       id: r.id, hireId: r.hire_id, kind: r.kind, epoch: r.epoch, scope: r.scope, requestedBy: r.requested_by, sender: r.sender, text: r.text, attempts: r.attempts,
       fromHireId: r.from_hire_id, tainted: r.tainted === 1, askId: r.ask_id,
@@ -276,11 +285,13 @@ export class RunLoop {
     }
     if ('hold' in prepared) {
       this.finishAs(run, 'held', { requeue: true });
-      if (this.holds.get(job.hireId) !== prepared.hold) {
-        writeAudit(db, job.hireId, 'run-held', { jobId: job.id, hold: prepared.hold });
-        this.deps.onHeld?.(job.hireId, prepared.hold);
+      const last = this.holds.get(job.hireId);
+      if (last?.hold !== prepared.hold || last.reason !== prepared.reason) {
+        writeAudit(db, job.hireId, 'run-held', { jobId: job.id, hold: prepared.hold, reason: prepared.reason, detail: prepared.detail });
       }
-      this.holds.set(job.hireId, prepared.hold);
+      if (last?.hold !== prepared.hold) this.deps.onHeld?.(job.hireId, prepared.hold);
+      this.holds.set(job.hireId, { hold: prepared.hold, reason: prepared.reason });
+      if (prepared.reason) this.noticeHeldHire(run.job, prepared.reason);
       return 'held';
     }
     this.holds.delete(job.hireId);
@@ -317,6 +328,41 @@ export class RunLoop {
       log.warn('[Crew] could not report a run working', err);
     }
     return 'started';
+  }
+
+  /**
+   * A held hire's other queued chat jobs are not tried while it is held, so they are told too. Its routines
+   * are told only when one is the job held, so one hold does not message the owner once per routine.
+   * A build holds only itself.
+   */
+  private noticeHeldHire(held: CrewJob, reason: string): void {
+    this.noticeHeld(held, reason);
+    if (held.kind === 'build') return;
+    for (const job of this.queued(held.hireId)) {
+      if (job.id !== held.id && (job.kind === 'message' || job.kind === 'card')) this.noticeHeld(job, reason);
+    }
+  }
+
+  /** Once per job and reason, kept in the audit so a restart does not look it up again. */
+  private noticeHeld(job: CrewJob, reason: string): void {
+    const db = this.deps.db;
+    const key = `${job.id}\n${reason}`;
+    if (!this.deps.holdNotice || this.told.has(key)) return;
+    const told = db
+      .prepare(`SELECT 1 FROM crew_audit WHERE event = 'held-notice' AND hire_id = ? AND json_extract(detail, '$.jobId') = ? AND json_extract(detail, '$.reason') = ?`)
+      .get(job.hireId, job.id, reason);
+    if (told) {
+      this.told.add(key);
+      return;
+    }
+    try {
+      const outcome = this.deps.holdNotice(job, heldNotice(reason));
+      if (outcome === 'retry') return;
+      writeAudit(db, job.hireId, 'held-notice', { jobId: job.id, reason, outcome });
+      this.told.add(key);
+    } catch (err) {
+      log.warn('[Crew] could not tell the owner a run is held', err);
+    }
   }
 
   private armDeadline(run: Active): void {

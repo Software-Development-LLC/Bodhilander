@@ -9,6 +9,7 @@ import { EpochFence } from './epoch';
 import { derivedUuid } from './hub-client';
 import { MAX_TEXT, type SendFrame } from './protocol';
 import { cutText, type Unstamped } from './protocol-parse';
+import type { HoldNoticeResult } from './run/loop';
 import { isTainted } from './taint';
 
 const HEADING_CHARS = 80;
@@ -110,4 +111,31 @@ export function deliverReply(db: Database.Database, hub: ReplyHub, replyId: stri
   if (hub.sendMessage(replyId, send)) return true;
   if (alreadyQueued(db, replyId)) return false;
   return replyToOwner(db, hub, ids, send.text, send.tainted);
+}
+
+type HeldJob = { kind: string; text: string; scope: string; from_hire_id: string | null; ask_id: string | null };
+
+/** The Hub posts a send straight into a conversation only when the owner wrote it; another hire's message or an answer to an ask is not one. */
+const ownersOwnMessage = (job: HeldJob): boolean => job.kind === 'message' && job.scope === 'owner' && !job.from_hire_id && !job.ask_id;
+
+/**
+ * `targetId` is the job the held job's reply goes to. An owner's message is told in its own conversation
+ * and a routine's owner directly, headed by the routine; nothing else is told. A frame already queued
+ * under the same id counts as sent.
+ */
+export function deliverHoldNotice(db: Database.Database, hub: ReplyHub, targetId: string, text: string): HoldNoticeResult {
+  const job = db.prepare(`SELECT kind, text, scope, from_hire_id, ask_id FROM crew_job WHERE id = ?`).get(targetId) as HeldJob | undefined;
+  const id = derivedUuid(`held-notice:${targetId}:${text}`);
+  let send: Unstamped<SendFrame>;
+  if (job && ownersOwnMessage(job)) send = { id, text, tainted: false, inboundId: targetId };
+  else if (job?.kind === 'routine') {
+    const upn = hub.owner()?.upn;
+    if (!upn) return 'retry';
+    send = { id, text: withHeading(routineHeading(job.text), text), tainted: false, recipient: upn };
+  } else return 'not-applicable';
+  if (hub.sendMessage(targetId, send)) return 'sent';
+  // The frame id is derived from the target and text, so a stampable target means this exact notice is queued.
+  if (!alreadyQueued(db, targetId)) return 'not-applicable';
+  log.info(`[Crew] the hold notice for job ${targetId} was already queued`);
+  return 'sent';
 }

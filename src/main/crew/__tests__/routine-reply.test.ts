@@ -1,7 +1,7 @@
 import { describe, expect, mock, test } from 'bun:test';
 
 mock.module('electron-log', () => ({ default: { debug: () => {}, warn: () => {}, info: () => {}, error: () => {} } }));
-const { deliverReply, isRoutineJob, routineHeading, undeliveredHeading } = await import('../routine-reply');
+const { deliverHoldNotice, deliverReply, isRoutineJob, routineHeading, undeliveredHeading } = await import('../routine-reply');
 const { MAX_TEXT } = await import('../protocol');
 const { EpochFence } = await import('../epoch');
 const { markTainted } = await import('../taint');
@@ -200,5 +200,68 @@ describe('deliverReply', () => {
       expect(t.replies).toEqual([]);
       expect(t.audits()).toEqual([{ event: 'routine-reply-dropped', hire_id: HIRE, detail: JSON.stringify({ jobId: uuid(1) }) }]);
     }
+  });
+});
+
+describe('deliverHoldNotice', () => {
+  const NOTICE = "I can't start yet: the tools host is down. I'll pick this up as soon as it clears.";
+
+  test("a message job's notice goes into its own conversation as a send, leaving the reply to the run", () => {
+    const t = setup(OWNER);
+    const hub = fencedHub(t.db, OWNER);
+    expect(deliverHoldNotice(t.db, hub, uuid(2), NOTICE)).toBe('sent');
+    expect(hub.replies).toEqual([]);
+    expect(hub.sent).toEqual([[uuid(2), expect.objectContaining({ inboundId: uuid(2), text: NOTICE, tainted: false })]]);
+    expect(deliverReply(t.db, hub, uuid(2), uuid(2), 'the real answer')).toBe(true);
+    expect(hub.replies).toEqual([uuid(2)]);
+  });
+
+  test("a routine's notice goes to the owner under the routine's heading, and waits while the owner is unknown", () => {
+    const t = setup(OWNER);
+    const hub = fencedHub(t.db, OWNER);
+    expect(deliverHoldNotice(t.db, hub, uuid(1), NOTICE)).toBe('sent');
+    expect(hub.sent).toEqual([[uuid(1), expect.objectContaining({ recipient: OWNER.upn, text: `Routine: Triage.\n\n${NOTICE}` })]]);
+    const nobody = fencedHub(t.db, null);
+    expect(deliverHoldNotice(t.db, nobody, uuid(1), NOTICE)).toBe('retry');
+    expect(nobody.sent).toEqual([]);
+  });
+
+  test('a notice for another reason on the same job is a new frame, and both are queued', () => {
+    const t = setup(OWNER);
+    const hub = fencedHub(t.db, OWNER);
+    const later = "I can't start yet: the broker is missing. I'll pick this up as soon as it clears.";
+    expect(deliverHoldNotice(t.db, hub, uuid(2), NOTICE)).toBe('sent');
+    expect(deliverHoldNotice(t.db, hub, uuid(2), later)).toBe('sent');
+    const ids = hub.sent.map(([, send]) => (send as { id?: string }).id);
+    expect(ids).toHaveLength(2);
+    expect(ids[0]).not.toBe(ids[1]);
+  });
+
+  test.each([
+    ['a hire-to-hire message', `INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, from_hire_id) VALUES (?, ?, 1, 'owner', ?, 'x', '${uuid(60)}')`],
+    ['an answer to an ask', `INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, ask_id) VALUES (?, ?, 1, 'owner', ?, 'x', '${uuid(61)}')`],
+    ['a circle message', `INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text) VALUES (?, ?, 1, 'circle', ?, 'x')`],
+    ['a card', `INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, 'card', 1, 'owner', ?, 'x')`],
+    ['a build', `INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, 'build', 1, 'owner', ?, 'x')`],
+  ])('%s is not told', (_name, insert) => {
+    const t = setup(OWNER);
+    t.db.prepare(insert).run(uuid(5), HIRE, PERSON);
+    const hub = fencedHub(t.db, OWNER);
+    expect(deliverHoldNotice(t.db, hub, uuid(5), NOTICE)).toBe('not-applicable');
+    expect(hub.sent).toEqual([]);
+  });
+
+  test('a notice already queued under its id counts as sent', () => {
+    const t = setup(OWNER);
+    const hub = fencedHub(t.db, OWNER, [uuid(2)]);
+    expect(deliverHoldNotice(t.db, hub, uuid(2), NOTICE)).toBe('sent');
+  });
+
+  test('a conversation that can no longer be sent into is not told, and is not tried again', () => {
+    const t = setup(OWNER);
+    t.db.prepare(`UPDATE crew_job SET state = 'dropped' WHERE id = ?`).run(uuid(2));
+    const hub = fencedHub(t.db, OWNER);
+    expect(deliverHoldNotice(t.db, hub, uuid(2), NOTICE)).toBe('not-applicable');
+    expect(deliverHoldNotice(t.db, hub, uuid(9), NOTICE)).toBe('not-applicable');
   });
 });

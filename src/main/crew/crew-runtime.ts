@@ -16,7 +16,7 @@ import type { UsageInput } from './hub-client';
 import { hireBody, isMoveRaisedHere, moveDecided, type HomeDeps } from './home';
 import type { CardDecisionFrame, CardRaiseFrame, EditResultFrame, SendFrame } from './protocol';
 import type { Unstamped } from './protocol-parse';
-import { deliverReply, isRoutineJob } from './routine-reply';
+import { deliverHoldNotice, deliverReply, isRoutineJob } from './routine-reply';
 import { HOLD_STATES } from './protocol';
 import { BUILD_DEADLINE_MS, ERROR_REPLY, RunLoop, spawnRun, type CrewJob, type Prepared, type RunChild, type PreparedRun, type RunFilter } from './run/loop';
 import { RunSlots } from './run/slots';
@@ -157,6 +157,10 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
     reply: (jobId, text) => {
       const asked = askAnswered(deps.db, jobId);
       return deliverReply(deps.db, deps.hub, broker.replyIdOf(asked?.jobId ?? jobId), jobId, text, asked !== null);
+    },
+    holdNotice: (job, text) => {
+      const asked = askAnswered(deps.db, job.id);
+      return deliverHoldNotice(deps.db, deps.hub, broker.replyIdOf(asked?.jobId ?? job.id), text);
     },
     onSignedOut: (_hireId, accountId) => deps.signIn.recordAuthFailure(accountId, now()),
     onRateLimited: (accountId, until) => deps.holds.recordRateLimit(accountId, until),
