@@ -159,16 +159,16 @@ export function assertSendable(frame: MachineFrame): string {
   return text;
 }
 
-const CUT_NOTICE = '\n… (cut at 28,000 characters)';
 
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
-/** Sendable text: no NUL, no lone surrogate, cut to MAX_TEXT with the notice inside the limit. */
-export function cutText(raw: string): string {
+/** Sendable text: no NUL, no lone surrogate, cut to `max` with the notice inside the limit. */
+export function cutText(raw: string, max = MAX_TEXT): string {
   const text = raw.replace(/\0/g, '').replace(LONE_SURROGATE, '\uFFFD');
-  if (text.length <= MAX_TEXT) return text;
-  let end = MAX_TEXT - CUT_NOTICE.length;
+  if (text.length <= max) return text;
+  const notice = `\n… (cut at ${max.toLocaleString('en-US')} characters)`;
+  let end = max - notice.length;
   const last = text.charCodeAt(end - 1);
   if (last >= 0xd800 && last <= 0xdbff) end -= 1;
-  return text.slice(0, end) + CUT_NOTICE;
+  return text.slice(0, end) + notice;
 }

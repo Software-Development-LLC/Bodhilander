@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from 'bun:test';
 
 mock.module('electron-log', () => ({ default: { debug: () => {}, warn: () => {}, info: () => {}, error: () => {} } }));
 const { deliverReply, isRoutineJob, routineHeading, undeliveredHeading } = await import('../routine-reply');
+const { MAX_TEXT } = await import('../protocol');
 const { EpochFence } = await import('../epoch');
 const { crewDb, HIRE, PERSON, uuid } = await import('./crew-db');
 const { derivedUuid } = await import('../hub-client');
@@ -136,6 +137,33 @@ describe('deliverReply', () => {
     expect(deliverReply(t.db, fenced, uuid(2), uuid(2), 'ok')).toBe(false);
     expect(fenced.sent.map(([id, s]) => [id, s.recipient])).toEqual([[uuid(2), 'owner@bodhi.test']]);
     expect(t.audits().map((a) => a.event)).toEqual(['reply-dropped']);
+  });
+
+  test('a conversation with no asker is named by its scope alone in the owner heading', () => {
+    const t = setup(OWNER);
+    t.db.prepare(`UPDATE crew_job SET requested_by = '' WHERE id = ?`).run(uuid(2));
+    fenceAt(t.db, 2);
+    answerJob(t.db, 2);
+    const hub = fencedHub(t.db, OWNER);
+    expect(deliverReply(t.db, hub, uuid(2), uuid(3), 'the reply', true)).toBe(true);
+    expect(hub.sent[1][1].text).toBe(`${undeliveredHeading('the owner conversation')}\n\nthe reply`);
+  });
+
+  test('a reply too long for one message is cut beneath its heading, which stays whole', () => {
+    const long = 'x'.repeat(MAX_TEXT);
+    const t = setup(OWNER);
+    const routine = fencedHub(t.db, OWNER);
+    expect(deliverReply(t.db, routine, uuid(1), uuid(1), long)).toBe(true);
+    fenceAt(t.db, 2);
+    answerJob(t.db, 2);
+    const fenced = fencedHub(t.db, OWNER);
+    expect(deliverReply(t.db, fenced, uuid(2), uuid(3), long, true)).toBe(true);
+    const heading = undeliveredHeading(`the owner conversation with ${PERSON}`);
+    for (const [prefix, text] of [['Routine: Triage.\n\n', routine.sent[0][1].text], [`${heading}\n\n`, fenced.sent[1][1].text]]) {
+      expect(text.startsWith(prefix)).toBe(true);
+      expect(text.length).toBeLessThanOrEqual(MAX_TEXT);
+      expect(text).toContain('… (cut at');
+    }
   });
 
   test("with the owner's UPN unknown or empty, a routine's text is not sent and the drop is audited", () => {

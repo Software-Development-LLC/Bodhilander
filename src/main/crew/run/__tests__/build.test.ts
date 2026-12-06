@@ -152,6 +152,35 @@ describe('builds that never reach the end of a run', () => {
     }
   });
 
+  const fencedExpiry = (o: { inbound?: string | null; owner?: string | null }) => {
+    const s = setup(o);
+    s.raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, 'message', 1, 'owner', ?, 'hi')`).run(uuid(1), HIRE, PERSON);
+    s.raw.query(`INSERT INTO crew_hire_cache (hire_id, rev, epoch, data) VALUES (?, 1, 2, '{}')`).run(HIRE);
+    s.raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, 'message', 2, 'owner', ?, 'hi')`).run(uuid(30), HIRE, PERSON);
+    undecided(s, uuid(20), '2026-06-01 11:59:59', o.inbound === undefined ? uuid(4) : o.inbound);
+    const fence = new EpochFence(s.db);
+    const tried: [string, Record<string, unknown>][] = [];
+    const hub = { ...s.hub, sendMessage: (jobId: string, send: object) => (tried.push([jobId, send as Record<string, unknown>]), fence.stampFor(jobId) !== null) };
+    expect(expireStaleBuilds(s.db, hub, NOW)).toBe(1);
+    const dropped = s.raw.query(`SELECT detail FROM crew_audit WHERE event = 'report-dropped'`).all();
+    return { tried, dropped };
+  };
+
+  test("an expired card with no asking thread is reported to the owner, and again under a live job when the first is fenced", () => {
+    const { tried, dropped } = fencedExpiry({ inbound: null });
+    expect(tried.map(([id, send]) => [id, send.recipient, send.inboundId, String(send.text).startsWith('Reply meant for')])).toEqual([
+      [uuid(1), 'owner@bodhi.test', undefined, false],
+      [uuid(30), 'owner@bodhi.test', undefined, true],
+    ]);
+    expect(dropped).toEqual([]);
+  });
+
+  test("an expired card whose asking job is fenced, with the owner's UPN unknown, is audited as dropped and not sent", () => {
+    const { tried, dropped } = fencedExpiry({ owner: null });
+    expect(tried.map(([id]) => id)).toEqual([uuid(1)]);
+    expect(dropped).toEqual([{ detail: JSON.stringify({ build: uuid(20) }) }]);
+  });
+
   test('a build parked on a card past its deadline times out, is reported, and its card can no longer resume it', () => {
     const s = setup();
     const DEADLINE = 1000;

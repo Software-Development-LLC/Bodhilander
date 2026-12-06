@@ -7,8 +7,8 @@ import log from 'electron-log';
 import { writeAudit } from './audit';
 import { EpochFence } from './epoch';
 import { derivedUuid } from './hub-client';
-import type { SendFrame } from './protocol';
-import type { Unstamped } from './protocol-parse';
+import { MAX_TEXT, type SendFrame } from './protocol';
+import { cutText, type Unstamped } from './protocol-parse';
 import { isTainted } from './taint';
 
 const HEADING_CHARS = 80;
@@ -39,6 +39,9 @@ export function isRoutineJob(db: Database.Database, jobId: string): boolean {
 
 type ReplyIds = { replyId: string; runJobId: string; hireId: string };
 
+/** The heading, then the text cut so the two together still fit in one message. */
+export const withHeading = (heading: string, text: string): string => `${heading}\n\n${cutText(text, MAX_TEXT - heading.length - 2)}`;
+
 export const undeliveredHeading = (meantFor: string): string => `Reply meant for ${meantFor}, which couldn't be delivered:`;
 
 function meantFor(db: Database.Database, replyId: string): string {
@@ -54,7 +57,7 @@ const alreadyQueued = (db: Database.Database, jobId: string): boolean => new Epo
 /** A reply whose conversation can no longer be sent into goes to the owner, stamped by the run's own job; either way it is audited. */
 function replyToOwner(db: Database.Database, hub: ReplyHub, ids: ReplyIds, text: string, tainted: boolean): boolean {
   const upn = hub.owner()?.upn;
-  const headed = `${undeliveredHeading(meantFor(db, ids.replyId))}\n\n${text}`;
+  const headed = withHeading(undeliveredHeading(meantFor(db, ids.replyId)), text);
   const sent = !!upn && hub.sendMessage(ids.runJobId, { id: derivedUuid(`reply-to-owner:${ids.runJobId}`), text: headed, tainted, recipient: upn });
   if (!sent) log.warn(`[Crew] the reply from job ${ids.runJobId} could not be sent to its conversation or the owner`);
   writeAudit(db, ids.hireId, sent ? 'reply-to-owner' : 'reply-dropped', { jobId: ids.runJobId, replyTo: ids.replyId });
@@ -94,7 +97,7 @@ export function deliverReply(db: Database.Database, hub: ReplyHub, replyId: stri
   }
   const send: Unstamped<SendFrame> = {
     id: derivedUuid(`routine-reply:${runJobId}`),
-    text: `${routineHeading(job.text)}\n\n${text}`,
+    text: withHeading(routineHeading(job.text), text),
     tainted: runTainted(db, job.hire_id, runJobId),
     recipient: upn,
   };

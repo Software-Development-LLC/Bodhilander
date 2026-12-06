@@ -10,7 +10,7 @@ import { CREW_ORG } from '../gateway/argv';
 import { derivedUuid } from '../hub-client';
 import { BUILD_TOKEN_WINDOW_MS, MAX_TEXT, type SendFrame } from '../protocol';
 import type { Unstamped } from '../protocol-parse';
-import { undeliveredHeading } from '../routine-reply';
+import { undeliveredHeading, withHeading } from '../routine-reply';
 import { isTainted } from '../taint';
 import type { BuildEnd, CrewJob } from './loop';
 
@@ -125,7 +125,7 @@ function reportToOwner(db: Database.Database, hub: BuildHub, build: BuildRow, te
   if (!live) return false;
   const report = buildReport(build.repo, build.issue, 'stopped', [], text);
   const heading = undeliveredHeading(`the conversation that asked for ${build.repo}#${build.issue}`);
-  const send = { id: derivedUuid(`build-report-owner:${build.id}`), text: `${heading}\n\n${report}` };
+  const send = { id: derivedUuid(`build-report-owner:${build.id}`), text: withHeading(heading, report) };
   return hub.sendMessage(live.id, { ...send, tainted: buildTainted(db, build), recipient: upn });
 }
 
