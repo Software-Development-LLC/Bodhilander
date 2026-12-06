@@ -112,11 +112,16 @@ export function deliverReply(db: Database.Database, hub: ReplyHub, replyId: stri
   return replyToOwner(db, hub, ids, send.text, send.tainted);
 }
 
-/** A message job is told in its own conversation; a routine's owner is told directly, headed by the routine. Other kinds are not told. */
+type HeldJob = { kind: string; text: string; scope: string; from_hire_id: string | null; ask_id: string | null };
+
+/** The Hub posts a send straight into a conversation only when the owner wrote it; another hire's message or an answer to an ask is not one. */
+const ownersOwnMessage = (job: HeldJob): boolean => job.kind === 'message' && job.scope === 'owner' && !job.from_hire_id && !job.ask_id;
+
+/** An owner's message is told in its own conversation; a routine's owner is told directly, headed by the routine. Nothing else is told. */
 export function deliverHoldNotice(db: Database.Database, hub: ReplyHub, jobId: string, text: string): boolean {
-  const job = db.prepare(`SELECT kind, text FROM crew_job WHERE id = ?`).get(jobId) as { kind: string; text: string } | undefined;
+  const job = db.prepare(`SELECT kind, text, scope, from_hire_id, ask_id FROM crew_job WHERE id = ?`).get(jobId) as HeldJob | undefined;
   const id = derivedUuid(`held-notice:${jobId}:${text}`);
-  if (job?.kind === 'message') return hub.sendMessage(jobId, { id, text, tainted: false, inboundId: jobId });
+  if (job && ownersOwnMessage(job)) return hub.sendMessage(jobId, { id, text, tainted: false, inboundId: jobId });
   const upn = hub.owner()?.upn;
   if (job?.kind !== 'routine' || !upn) return false;
   return hub.sendMessage(jobId, { id, text: withHeading(routineHeading(job.text), text), tainted: false, recipient: upn });

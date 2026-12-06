@@ -225,4 +225,29 @@ describe('deliverHoldNotice', () => {
     expect(deliverHoldNotice(t.db, nobody, uuid(1), NOTICE)).toBe(false);
     expect(nobody.sent).toEqual([]);
   });
+
+  test('a notice for another reason on the same job is a new frame, and both are queued', () => {
+    const t = setup(OWNER);
+    const hub = fencedHub(t.db, OWNER);
+    const later = "I can't start yet: the broker is missing. I'll pick this up as soon as it clears.";
+    expect(deliverHoldNotice(t.db, hub, uuid(2), NOTICE)).toBe(true);
+    expect(deliverHoldNotice(t.db, hub, uuid(2), later)).toBe(true);
+    const ids = hub.sent.map(([, send]) => (send as { id?: string }).id);
+    expect(ids).toHaveLength(2);
+    expect(ids[0]).not.toBe(ids[1]);
+  });
+
+  test.each([
+    ['a hire-to-hire message', `INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, from_hire_id) VALUES (?, ?, 1, 'owner', ?, 'x', '${uuid(60)}')`],
+    ['an answer to an ask', `INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, ask_id) VALUES (?, ?, 1, 'owner', ?, 'x', '${uuid(61)}')`],
+    ['a circle message', `INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text) VALUES (?, ?, 1, 'circle', ?, 'x')`],
+    ['a card', `INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, 'card', 1, 'owner', ?, 'x')`],
+    ['a build', `INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, 'build', 1, 'owner', ?, 'x')`],
+  ])('%s is not told', (_name, insert) => {
+    const t = setup(OWNER);
+    t.db.prepare(insert).run(uuid(5), HIRE, PERSON);
+    const hub = fencedHub(t.db, OWNER);
+    expect(deliverHoldNotice(t.db, hub, uuid(5), NOTICE)).toBe(false);
+    expect(hub.sent).toEqual([]);
+  });
 });
