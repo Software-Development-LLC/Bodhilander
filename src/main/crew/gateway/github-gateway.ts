@@ -17,12 +17,12 @@ import { tokenMatches } from '../run/sockets';
 import { clonesTainted, isTainted, markClonesTainted, markTainted, wrapUntrusted } from '../taint';
 import { argumentRepo, CREW_ORG, defaultRepo, endpointRepo, flagName, flagValues, inScope, positionals, REPO_FLAGS, scopeOf, targetsOf, type RepoScope } from './argv';
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
-import { authorCheck, checkRunsVerdict, ciRunVerdict, jobRunId, listVerdict, postedCalls, postedVerdict, pullHead, reshapes, restVerdict, runCalls, statusesVerdict, type AuthorCheck } from './read-authors';
+import { authorCheck, checkRunsVerdict, ciRunVerdict, headRunsVerdict, jobRunId, listVerdict, postedCalls, postedVerdict, pullHead, reshapes, restVerdict, runCalls, statusesVerdict, type AuthorCheck } from './read-authors';
 import { planWrite } from './write-plan';
 
 export const TOKEN_REUSE_MS = 5 * 60_000;
 export const VISIBILITY_REUSE_MS = 60_000;
-/** How many per-item REST reads one check runs at once, to stay clear of GitHub's secondary rate limits. */
+/** How many per-item REST reads the gateway runs at once, across every hire, to stay clear of GitHub's secondary rate limits. */
 export const ITEM_CHECK_CONCURRENCY = 4;
 export const FAILED_LOOKUP_REUSE_MS = 10_000;
 export const TOKEN_WAIT_MS = 20_000;
@@ -248,12 +248,31 @@ const trustMirror = (mirror: string): string[] => ['-c', `safe.directory=${mirro
 /** The Hub refuses an empty or over-long detail value, so run-controlled text is cut to fit. */
 const wireText = (v: unknown): unknown => (typeof v === 'string' ? v.slice(0, GH_WRITE_DETAIL_MAX) || '-' : v);
 
+/** At most `free` tasks run at once; the rest wait their turn in order. */
+class Slots {
+  private readonly waiting: (() => void)[] = [];
+  constructor(private free: number) {}
+
+  async run<T>(task: () => Promise<T>): Promise<T> {
+    if (this.free > 0) this.free -= 1;
+    else await new Promise<void>((resolve) => this.waiting.push(resolve));
+    try {
+      return await task();
+    } finally {
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.free += 1;
+    }
+  }
+}
+
 export class GithubGateway {
   private readonly cache = new Map<string, Cached>();
   private readonly pending = new Map<string, Pending>();
   private readonly servers = new Map<string, { server: net.Server; conns: Set<net.Socket> }>();
   private readonly mirrorTurns = new Map<string, Promise<unknown>>();
   /** Shared across hires and tokens on purpose: visibility belongs to the repo, not to whoever asked. */
+  private readonly itemSlots = new Slots(ITEM_CHECK_CONCURRENCY);
   private readonly ownRepos = new Map<string, { why: string | null; until: number }>();
   private readonly ownLookups = new Map<string, Promise<string | null>>();
   private readonly now: () => number;
@@ -387,7 +406,7 @@ export class GithubGateway {
     if (check.kind === 'list') return listVerdict(outs[0].stdout, repos, check) ?? (check.viaApp ? this.eachVerdict(postedCalls(outs[0].stdout), token, postedVerdict) : null);
     const verdict = (own: boolean) => outs.map((o) => restVerdict(o.stdout, own)).find((why) => why !== null) ?? null;
     const strict = verdict(false);
-    if (strict !== 'unnamed-author' || !check.ownCommits || !(await this.commitsAreOwn(check.ownCommits, token))) return strict;
+    if (strict !== 'unlinked-commit' || !check.ownCommits || !(await this.commitsAreOwn(check.ownCommits, token))) return strict;
     return verdict(true);
   }
 
@@ -399,18 +418,20 @@ export class GithubGateway {
     return result.code === 0 && 'sha' in pullHead(result.stdout, own.repo);
   }
 
-  /** Runs each call ITEM_CHECK_CONCURRENCY at a time and stops at the first that taints; each failed read is logged. */
+  /** Runs each call in the gateway's shared slots, and skips those not yet started once one taints; each failed read is logged. */
   private async eachVerdict(calls: string[][] | string, token: string, verdict: (stdout: string) => string | null): Promise<string | null> {
     if (typeof calls === 'string') return calls;
-    for (let i = 0; i < calls.length; i += ITEM_CHECK_CONCURRENCY) {
-      const batch = calls.slice(i, i + ITEM_CHECK_CONCURRENCY);
-      const outs = await Promise.all(batch.map((c) => this.runGh(c, token).catch(failedRun)));
-      for (const [j, o] of outs.entries()) {
-        const why = o.code === 0 ? verdict(o.stdout) : this.checkFailed(batch[j], o);
-        if (why !== null) return why;
-      }
-    }
-    return null;
+    let why: string | null = null;
+    await Promise.all(
+      calls.map((call) =>
+        this.itemSlots.run(async () => {
+          if (why !== null) return;
+          const o = await this.runGh(call, token).catch(failedRun);
+          why ??= o.code === 0 ? verdict(o.stdout) : this.checkFailed(call, o);
+        }),
+      ),
+    );
+    return why;
   }
 
   private checkFailed(call: string[], result: GhResult): string {
@@ -425,8 +446,12 @@ export class GithubGateway {
     const head = pullHead(pull.stdout, check.repo);
     if ('why' in head) return head.why;
     const { sha } = head;
-    const calls = [['api', '--paginate', `repos/${check.repo}/commits/${sha}/check-runs?per_page=100`], ['api', '--paginate', `repos/${check.repo}/commits/${sha}/statuses?per_page=100`]];
-    const verdicts = [checkRunsVerdict, statusesVerdict];
+    const calls = [
+      ['api', '--paginate', `repos/${check.repo}/commits/${sha}/check-runs?per_page=100`],
+      ['api', '--paginate', `repos/${check.repo}/commits/${sha}/statuses?per_page=100`],
+      ['api', '--paginate', `repos/${check.repo}/actions/runs?head_sha=${sha}&per_page=100`],
+    ];
+    const verdicts = [checkRunsVerdict, statusesVerdict, (out: string) => headRunsVerdict(out, check.repo)];
     const outs = await Promise.all(calls.map((c) => this.runGh(c, token).catch(failedRun)));
     return outs.map((o, i) => (o.code === 0 ? verdicts[i](o.stdout) : this.checkFailed(calls[i], o))).find((why) => why !== null) ?? null;
   }

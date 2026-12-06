@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { authorCheck, ciRunVerdict, listVerdict, postedCalls, postedVerdict, restVerdict } from '../read-authors';
+import { authorCheck, checkRunsVerdict, ciRunVerdict, headRunsVerdict, listVerdict, MAX_ITEM_CHECKS, postedCalls, postedVerdict, pullHead, restVerdict, RUN_SLACK, runCalls, statusesVerdict } from '../read-authors';
 
 const R = 'software-development-llc/app';
 const item = (author: unknown, repo = R) => ({ author, url: `https://github.com/${repo}/pull/1` });
@@ -61,7 +61,8 @@ describe('restVerdict', () => {
 
   test('an author GitHub cannot name is not a person; a git author with no login is not a GitHub author', () => {
     expect(restVerdict(JSON.stringify([{ user: null, body: 'x' }]))).toBe('unnamed-author');
-    expect(restVerdict(JSON.stringify([{ sha: 'a', author: null, commit: { author: { name: 'A', email: 'a@x' } } }]))).toBe('unnamed-author');
+    expect(restVerdict(JSON.stringify([{ sha: 'a', author: null, commit: { author: { name: 'A', email: 'a@x' } } }]))).toBe('unlinked-commit');
+    expect(restVerdict(JSON.stringify([{ sha: 'a', author: null, commit: {} }, { user: null }]))).toBe('unnamed-author');
     expect(restVerdict(JSON.stringify([{ user: null }, { user: { login: 'renovate[bot]' } }]))).toBe('bot');
     expect(restVerdict(JSON.stringify([{ sha: 'a', author: { login: 'alice', type: 'User' }, commit: { author: { name: 'A', email: 'a@x' } } }]))).toBeNull();
     expect(restVerdict(JSON.stringify({ user: { login: 'alice' }, merged_by: null, closed_by: null }))).toBeNull();
@@ -148,5 +149,72 @@ describe('postedVerdict', () => {
     expect(postedVerdict(JSON.stringify({ performed_via_github_app: { slug: 'bodhi-crew' } }))).toBeNull();
     expect(postedVerdict(JSON.stringify({ performed_via_github_app: { slug: 'jira-sync' } }))).toBe('via-app');
     for (const out of ['', 'x', '[]', '{}{}', 'null']) expect([out, postedVerdict(out)]).toEqual([out, 'unreadable']);
+  });
+});
+
+describe('pull and check reads', () => {
+  const SHA = 'a'.repeat(40);
+  const alice = { login: 'alice', type: 'User' };
+  const pull = (over: Record<string, unknown> = {}) => JSON.stringify({ user: alice, head: { sha: SHA, repo: { full_name: 'Software-Development-LLC/App' } }, ...over });
+
+  test('pullHead gives the head sha only for a 40-hex head a person pushed to this repo', () => {
+    expect(pullHead(pull(), R)).toEqual({ sha: SHA });
+    expect(pullHead(pull({ head: { sha: 'A'.repeat(40), repo: { full_name: R } } }), R)).toEqual({ why: 'unreadable' });
+    expect(pullHead(pull({ head: { sha: SHA.slice(1), repo: { full_name: R } } }), R)).toEqual({ why: 'unreadable' });
+    expect(pullHead(pull({ head: null }), R)).toEqual({ why: 'unreadable' });
+    expect(pullHead('not json', R)).toEqual({ why: 'unreadable' });
+    expect(pullHead(pull() + pull(), R)).toEqual({ why: 'unreadable' });
+    expect(pullHead(pull({ user: null }), R)).toEqual({ why: 'unnamed-author' });
+    expect(pullHead(pull({ user: { login: 'renovate[bot]', type: 'Bot' } }), R)).toEqual({ why: 'bot' });
+    expect(pullHead(pull({ user: { login: 'bodhi-crew[bot]', type: 'Bot' } }), R)).toEqual({ sha: SHA });
+    expect(pullHead(pull({ head: { sha: SHA, repo: null } }), R)).toEqual({ why: 'outside-run' });
+    expect(pullHead(pull({ head: { sha: SHA, repo: { full_name: 'someone/app' } } }), R)).toEqual({ why: 'outside-run' });
+  });
+
+  test('checkRunsVerdict trusts only Actions and the Crew App, on every page', () => {
+    const page = (...apps: unknown[]) => JSON.stringify({ check_runs: apps.map((app) => ({ app })) });
+    expect(checkRunsVerdict(page({ slug: 'github-actions' }, { slug: 'bodhi-crew' }))).toBeNull();
+    expect(checkRunsVerdict(page())).toBeNull();
+    expect(checkRunsVerdict(page({ slug: 'github-actions' }) + page())).toBeNull();
+    expect(checkRunsVerdict(page(null))).toBe('check-app');
+    expect(checkRunsVerdict(page({}))).toBe('check-app');
+    expect(checkRunsVerdict(page({ slug: 'github-actions' }) + page({ slug: 'sonarqube' }))).toBe('check-app');
+    expect(checkRunsVerdict(JSON.stringify({ total_count: 0 }))).toBe('unreadable');
+    expect(checkRunsVerdict('[]')).toBe('unreadable');
+    expect(checkRunsVerdict('')).toBe('unreadable');
+  });
+
+  test('statusesVerdict reads clean only when every page is empty', () => {
+    expect(statusesVerdict('[]')).toBeNull();
+    expect(statusesVerdict('[][]')).toBeNull();
+    expect(statusesVerdict('[]\n[{"state":"success"}]')).toBe('commit-status');
+    expect(statusesVerdict('{}')).toBe('unreadable');
+    expect(statusesVerdict('')).toBe('unreadable');
+  });
+
+  test('runCalls reads each run by its integer id, up to the cap and its slack', () => {
+    expect(runCalls(JSON.stringify([{ databaseId: 11 }, { databaseId: 12 }]), R)).toEqual([['api', `repos/${R}/actions/runs/11`], ['api', `repos/${R}/actions/runs/12`]]);
+    expect(runCalls('[]', R)).toEqual([]);
+    expect(runCalls(JSON.stringify([{ databaseId: 1.5 }]), R)).toBe('unreadable');
+    expect(runCalls(JSON.stringify([{ databaseId: '12' }]), R)).toBe('unreadable');
+    expect(runCalls(JSON.stringify([null]), R)).toBe('unreadable');
+    expect(runCalls('{}', R)).toBe('unreadable');
+    expect(runCalls('nope', R)).toBe('unreadable');
+    const ids = (n: number) => JSON.stringify(Array.from({ length: n }, (_, i) => ({ databaseId: i })));
+    expect(runCalls(ids(MAX_ITEM_CHECKS + RUN_SLACK), R)).toHaveLength(MAX_ITEM_CHECKS + RUN_SLACK);
+    expect(runCalls(ids(MAX_ITEM_CHECKS + RUN_SLACK + 1), R)).toBe('too-many-items');
+  });
+
+  test('headRunsVerdict judges every run on every page as ciRunVerdict judges one', () => {
+    const run = (actor: unknown, triggering: unknown = actor, head = R) => ({ actor, triggering_actor: triggering, head_repository: { full_name: head } });
+    const page = (...runs: unknown[]) => JSON.stringify({ workflow_runs: runs });
+    expect(headRunsVerdict(page(run(alice)) + page(), R)).toBeNull();
+    expect(headRunsVerdict(page(run(alice), run(alice, { login: 'renovate[bot]', type: 'Bot' })), R)).toBe('bot');
+    expect(headRunsVerdict(page(run(alice)) + page(run(null)), R)).toBe('unnamed-author');
+    expect(headRunsVerdict(page(run(alice, alice, 'someone/app')), R)).toBe('outside-run');
+    expect(headRunsVerdict(page(null), R)).toBe('unreadable');
+    expect(headRunsVerdict(page([run(alice)]), R)).toBe('unreadable');
+    expect(headRunsVerdict('{}', R)).toBe('unreadable');
+    for (const one of [run(alice), run(null), run(alice, alice, 'someone/app')]) expect(ciRunVerdict(JSON.stringify(one), R)).toBe(headRunsVerdict(page(one), R));
   });
 });

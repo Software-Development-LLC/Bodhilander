@@ -13,10 +13,11 @@ export type AuthorCheck =
    * `bots` says which bots' items may come back; `viaApp` that each item must be asked over REST who posted it.
    */
   | { kind: 'list'; args: string[]; authors: boolean; bots: BotsAllowed; viaApp: boolean }
-  /** The same run list again, answering each run's id; a run started between the two queries is not seen. */
+  /** The same run list again with RUN_SLACK more runs, so a run gh printed stays in the window unless more than that start between the two. */
   | { kind: 'runs'; args: string[]; repo: string }
   /**
-   * A pull request's checks, clean only when a person opened it from this repo and Actions or the Crew App made every check.
+   * A pull request's checks, clean only when a person opened it from this repo, Actions or the Crew App made every check,
+   * and every Actions run on the head passes as it would in `run list`.
    * The head is read after gh printed, so a push between the two is judged on the newer commit.
    */
   | { kind: 'checks'; repo: string; pr: string };
@@ -59,6 +60,9 @@ const RUN_FIELDS = new Set(['databaseId', 'number', 'status', 'conclusion', 'cre
 /** Check fields with no text the check's app chose; `link` is a url the app picks. */
 const CHECK_FIELDS = new Set(['bucket', 'state', 'startedAt', 'completedAt', 'event']);
 const TRUSTED_CHECK_APPS = new Set(['github-actions', CREW_APP_SLUG]);
+/** Release fields with no text a release's author chose. */
+const RELEASE_FIELDS = new Set(['tagName', 'publishedAt', 'isLatest', 'isDraft', 'isPrerelease', 'createdAt']);
+const RELEASE_FILTERS = new Set(['--exclude-drafts', '--exclude-pre-releases']);
 const LIMIT_FLAGS = new Set(['-L', '--limit']);
 const ORDER_FLAGS = new Set(['-O', '--order']);
 const JOB_FLAGS = new Set(['-j', '--job']);
@@ -67,6 +71,7 @@ const ITEM_REPO = /^https:\/\/(?:github\.com|api\.github\.com\/repos)\/([^/]+\/[
 const ITEM_NUMBER = /^https:\/\/(?:github\.com|api\.github\.com\/repos)\/([^/]+\/[^/?#]+)\/(?:issues|pulls?)\/(\d+)$/i;
 /** Each item is asked once over REST, so a longer list taints rather than fan out further. */
 export const MAX_ITEM_CHECKS = 30;
+export const RUN_SLACK = 5;
 
 const normalPath = (a: string): string => a.replace(/\/{2,}/g, '/');
 const REPO_NAME = /^[\w.-]+\/[\w.-]+$/;
@@ -142,10 +147,14 @@ function onlyFields(rest: string[], safe: Set<string>): boolean {
   return fields.length > 0 && fields.every((f) => safe.has(f));
 }
 
-/** The newest 100 releases cover any list of up to 100, as long as REST and gh both order newest first. */
+/**
+ * REST lists releases newest first by creation, as gh's GraphQL CREATED_AT order does, so the newest 100 cover an unfiltered list of up to 100.
+ * gh drops drafts and pre-releases after fetching and pages on to fill the limit, which can reach past those 100.
+ */
 function releaseListCheck(rest: string[], repo: string): AuthorCheck {
+  if (onlyFields(rest, RELEASE_FIELDS)) return { kind: 'clean' };
   const [limit = '30', ...more] = flagValues(rest, LIMIT_FLAGS);
-  if (more.length > 0 || !/^\d+$/.test(limit) || Number(limit) > 100 || flagValues(rest, ORDER_FLAGS).some((o) => o !== 'desc')) return UNCHECKED;
+  if (rest.some((a) => RELEASE_FILTERS.has(flagName(a))) || more.length > 0 || !/^\d+$/.test(limit) || Number(limit) > 100 || flagValues(rest, ORDER_FLAGS).some((o) => o !== 'desc')) return UNCHECKED;
   return { kind: 'rest', calls: [['api', `repos/${repo}/releases?per_page=100`]] };
 }
 
@@ -165,6 +174,15 @@ function botsAllowed(command: string, fields: string[], text: boolean): BotsAllo
 }
 
 /** A run's annotations are written by its own steps, as its logs are, so both are judged by the run. */
+const RERUN_DROPS = new Set([...OUTPUT_FLAGS, ...LIMIT_FLAGS]);
+
+function runListCheck(args: string[], rest: string[], repo: string): AuthorCheck {
+  if (onlyFields(rest, RUN_FIELDS)) return { kind: 'clean' };
+  const [limit = '20', ...more] = flagValues(rest, LIMIT_FLAGS);
+  if (more.length > 0 || !/^\d+$/.test(limit)) return UNCHECKED;
+  return { kind: 'runs', args: [...withoutFlags(args, RERUN_DROPS), '-L', String(Number(limit) + RUN_SLACK), '--json', 'databaseId'], repo: repo.toLowerCase() };
+}
+
 function runViewCheck(rest: string[], repo: string): AuthorCheck {
   const [job, ...moreJobs] = flagValues(rest, JOB_FLAGS);
   const [run, ...more] = positionals(rest);
@@ -185,7 +203,7 @@ export function authorCheck(args: string[], repo: string | null): AuthorCheck {
   if (command === 'release view') return releaseCheck(rest, repo);
   if (command === 'run view') return runViewCheck(rest, repo);
   if (command === 'release list') return releaseListCheck(rest, repo);
-  if (command === 'run list') return onlyFields(rest, RUN_FIELDS) ? { kind: 'clean' } : { kind: 'runs', args: [...withoutFlags(args, OUTPUT_FLAGS), '--json', 'databaseId'], repo: repo.toLowerCase() };
+  if (command === 'run list') return runListCheck(args, rest, repo);
   if (command === 'pr checks' && onlyFields(rest, CHECK_FIELDS)) return { kind: 'clean' };
   const n = itemNumber(rest);
   if (n === null) return UNCHECKED;
@@ -264,8 +282,11 @@ function viaOtherApp(o: Record<string, unknown>): boolean {
   return !!app && app.slug !== CREW_APP_SLUG;
 }
 
-/** A `user` or `author` GitHub could not name, such as a deleted account or an unlinked commit email, is not a person. */
-const unnamedAuthor = (o: Record<string, unknown>): boolean => o.user === null || o.author === null;
+const isCommit = (o: Record<string, unknown>): boolean => typeof o.sha === 'string' && typeof o.commit === 'object' && o.commit !== null;
+/** A user, or a comment's or review's author, GitHub could not name, such as a deleted account, is not a person. */
+const unnamedAuthor = (o: Record<string, unknown>): boolean => o.user === null || (o.author === null && !isCommit(o));
+/** A commit whose email links to no account; it is a writer's only when the commit was pushed to this repo. */
+const unlinkedCommit = (o: Record<string, unknown>): boolean => isCommit(o) && o.author === null;
 
 function holds(value: unknown, found: (o: Record<string, unknown>) => boolean): boolean {
   if (Array.isArray(value)) return value.some((v) => holds(v, found));
@@ -276,28 +297,37 @@ function holds(value: unknown, found: (o: Record<string, unknown>) => boolean): 
 
 const holdsBot = (value: unknown): boolean => holds(value, (o) => untrustedBot(o) || viaOtherApp(o));
 
-const isCommit = (o: Record<string, unknown>): boolean => typeof o.sha === 'string' && typeof o.commit === 'object' && o.commit !== null;
-
-/**
- * Why a REST answer may hold outside text: not JSON, a bot other than the Crew App wrote some of it, or an author has no name.
- * With `ownCommits`, a commit whose email links to no account is a writer's, since only a writer pushes to this repo.
- */
-export function restVerdict(stdout: string, ownCommits = false): 'unreadable' | 'bot' | 'unnamed-author' | null {
+/** Why a REST answer may hold outside text; with `ownCommits`, its commits were pushed to this repo, so only a writer made them. */
+export function restVerdict(stdout: string, ownCommits = false): 'unreadable' | 'bot' | 'unnamed-author' | 'unlinked-commit' | null {
   const values = jsonValues(stdout);
   if (values === null) return 'unreadable';
   if (values.some(holdsBot)) return 'bot';
-  return values.some((v) => holds(v, (o) => unnamedAuthor(o) && !(ownCommits && isCommit(o)))) ? 'unnamed-author' : null;
+  if (values.some((v) => holds(v, unnamedAuthor))) return 'unnamed-author';
+  return !ownCommits && values.some((v) => holds(v, unlinkedCommit)) ? 'unlinked-commit' : null;
 }
 
-/** A workflow run is clean only if this repo's own code ran and no outside bot started it. */
+type Run = { actor?: unknown; triggering_actor?: unknown; head_repository?: { full_name?: unknown } | null };
+
+/** A workflow run is clean only if this repo's own code ran and a named person or the Crew App started it. */
+function runVerdict(run: unknown, repo: string): string | null {
+  if (run === null || typeof run !== 'object' || Array.isArray(run)) return 'unreadable';
+  if (holdsBot(run)) return 'bot';
+  const r = run as Run;
+  if (r.actor === null || r.triggering_actor === null) return 'unnamed-author';
+  const head = r.head_repository?.full_name;
+  return typeof head === 'string' && head.toLowerCase() === repo ? null : 'outside-run';
+}
+
 export function ciRunVerdict(stdout: string, repo: string): string | null {
   const values = jsonValues(stdout);
-  if (values?.length !== 1) return 'unreadable';
-  if (holdsBot(values[0])) return 'bot';
-  const run = values[0] as { actor?: unknown; triggering_actor?: unknown } | null;
-  if (run?.actor === null || run?.triggering_actor === null) return 'unnamed-author';
-  const head = (values[0] as { head_repository?: { full_name?: unknown } | null } | null)?.head_repository?.full_name;
-  return typeof head === 'string' && head.toLowerCase() === repo ? null : 'outside-run';
+  return values?.length === 1 ? runVerdict(values[0], repo) : 'unreadable';
+}
+
+/** Every Actions run on a pull's head, judged as `run list` judges each, so both reads of one run agree. */
+export function headRunsVerdict(stdout: string, repo: string): string | null {
+  const runs = jsonValues(stdout)?.map((p) => (p as { workflow_runs?: unknown } | null)?.workflow_runs);
+  if (!runs?.every(Array.isArray)) return 'unreadable';
+  return (runs as unknown[][]).flat().map((r) => runVerdict(r, repo)).find((why) => why !== null) ?? null;
 }
 
 /** The run a job belongs to, from GitHub's answer for that job. */
@@ -366,7 +396,7 @@ export function runCalls(stdout: string, repo: string): string[][] | string {
     return 'unreadable';
   }
   if (!Array.isArray(runs)) return 'unreadable';
-  if (runs.length > MAX_ITEM_CHECKS) return 'too-many-items';
+  if (runs.length > MAX_ITEM_CHECKS + RUN_SLACK) return 'too-many-items';
   const ids = runs.map((r) => (r as { databaseId?: unknown } | null)?.databaseId);
   if (!ids.every((id) => typeof id === 'number' && Number.isInteger(id))) return 'unreadable';
   return ids.map((id) => ['api', `repos/${repo}/actions/runs/${id as number}`]);
