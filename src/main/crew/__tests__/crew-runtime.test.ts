@@ -257,6 +257,12 @@ describe('crew runtime', () => {
     await flush();
     expect(t.hub.sends).toEqual([[uuid(1), expect.objectContaining({ inboundId: uuid(1), text: expect.stringContaining('the tools host is down') })]]);
     expect(t.hub.replies).toEqual([]);
+    t.rt.stop();
+    const again = startCrewRuntime(t.deps);
+    t.hub.emit('job', {});
+    await flush();
+    expect(t.hub.sends).toHaveLength(1);
+    again.stop();
   });
 
   test("a held answer to an ask tells the asking owner conversation, never the person who answered", async () => {

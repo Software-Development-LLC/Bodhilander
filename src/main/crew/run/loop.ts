@@ -179,6 +179,7 @@ export class RunLoop {
   private readonly active = new Map<string, Active>();
   private idle: { hireId: string; filter: RunFilter; resolve: () => void }[] = [];
   private readonly holds = new Map<string, { hold: string; reason?: string }>();
+  private readonly told = new Set<string>();
   private ticking: Promise<number> | null = null;
   private again = false;
   private stopped = false;
@@ -329,7 +330,11 @@ export class RunLoop {
     return 'started';
   }
 
-  /** A held hire's other queued chat jobs are not tried while it is held, so they are told too; a build holds only itself. */
+  /**
+   * A held hire's other queued chat jobs are not tried while it is held, so they are told too. Its routines
+   * are told only when one is the job held, so one hold does not message the owner once per routine.
+   * A build holds only itself.
+   */
   private noticeHeldHire(held: CrewJob, reason: string): void {
     this.noticeHeld(held, reason);
     if (held.kind === 'build') return;
@@ -341,14 +346,17 @@ export class RunLoop {
   /** Once per job and reason, kept in the audit so a restart does not look it up again. */
   private noticeHeld(job: CrewJob, reason: string): void {
     const db = this.deps.db;
-    if (!this.deps.holdNotice) return;
+    const key = `${job.id}\n${reason}`;
+    if (!this.deps.holdNotice || this.told.has(key)) return;
     const told = db
       .prepare(`SELECT 1 FROM crew_audit WHERE event = 'held-notice' AND hire_id = ? AND json_extract(detail, '$.jobId') = ? AND json_extract(detail, '$.reason') = ?`)
       .get(job.hireId, job.id, reason);
-    if (told) return;
+    if (told) return void this.told.add(key);
     try {
       const outcome = this.deps.holdNotice(job, heldNotice(reason));
-      if (outcome !== 'retry') writeAudit(db, job.hireId, 'held-notice', { jobId: job.id, reason, outcome });
+      if (outcome === 'retry') return;
+      writeAudit(db, job.hireId, 'held-notice', { jobId: job.id, reason, outcome });
+      this.told.add(key);
     } catch (err) {
       log.warn('[Crew] could not tell the owner a run is held', err);
     }
