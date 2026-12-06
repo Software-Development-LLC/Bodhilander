@@ -374,10 +374,10 @@ describe('push content, read from real git', () => {
   };
   const repoWith = (file: string): { dir: string; sha: string } => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-relay-'));
-    const g = (...args: string[]) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-C', dir, ...args], { encoding: 'utf8', input: 'x' }).stdout.trim();
+    const g = (...args: string[]) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.protectNTFS=false', '-C', dir, ...args], { encoding: 'utf8', input: 'x' }).stdout.trim();
     g('init', '-q', '-b', 'main');
     g('commit', '-q', '--allow-empty', '-m', 'root');
-    // Straight into the index, so a name Windows cannot put on disk is still a path in the commit.
+    // Straight into the index, with Git for Windows' NTFS name check off, so a name Windows cannot put on disk is still a path in the commit.
     const blob = g('hash-object', '-w', '--stdin');
     for (const name of ['ok.txt', file]) g('update-index', '--add', '--cacheinfo', `100644,${blob},${name}`);
     const tree = g('write-tree');
