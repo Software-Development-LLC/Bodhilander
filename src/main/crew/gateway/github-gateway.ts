@@ -249,7 +249,7 @@ const trustMirror = (mirror: string): string[] => ['-c', `safe.directory=${mirro
 const wireText = (v: unknown): unknown => (typeof v === 'string' ? v.slice(0, GH_WRITE_DETAIL_MAX) || '-' : v);
 
 /** At most `free` tasks run at once; the rest wait their turn in order. */
-class Slots {
+export class Slots {
   private readonly waiting: (() => void)[] = [];
   constructor(private free: number) {}
 

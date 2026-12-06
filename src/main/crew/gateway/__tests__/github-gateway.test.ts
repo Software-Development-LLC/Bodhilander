@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 
 const warned: unknown[][] = [];
 mock.module('electron-log', () => ({ default: { warn: (...a: unknown[]) => warned.push(a), info: () => {}, error: () => {}, debug: () => {} } }));
-const { GithubGateway, ITEM_CHECK_CONCURRENCY, TAINTED_WRITE_MESSAGE, TOKEN_REUSE_MS, VISIBILITY_REUSE_MS, FAILED_LOOKUP_REUSE_MS, WINDOWS_PUSH_MESSAGE, WRITE_MESSAGE, planGh } = await import('../github-gateway');
+const { GithubGateway, ITEM_CHECK_CONCURRENCY, Slots, TAINTED_WRITE_MESSAGE, TOKEN_REUSE_MS, VISIBILITY_REUSE_MS, FAILED_LOOKUP_REUSE_MS, WINDOWS_PUSH_MESSAGE, WRITE_MESSAGE, planGh } = await import('../github-gateway');
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { clearCloneTaint, clonesTainted, isTainted, markTainted, wrapUntrusted } from '../../taint';
 
@@ -1100,6 +1100,33 @@ describe('GithubGateway', () => {
         linked.meta.set(`repos/${OWN}/pulls/3/commits`, json([{ sha: 'abc', author: { login: 'alice', type: 'User' }, commit: { author: { name: 'Alice', email: 'a@x' } } }]));
         await linked.gw.handle(writer(linked), { token: T, args: ['pr', 'diff', '3'] });
         expect(isTainted(linked.db, HIRE, 'chat:owner')).toBe(false);
+      });
+
+      test('a freed slot goes to the next waiting task, so a task that arrives later still waits', async () => {
+        const slots = new Slots(1);
+        let inFlight = 0;
+        let peak = 0;
+        const releases: (() => void)[] = [];
+        const task = () => slots.run(async () => {
+          peak = Math.max(peak, (inFlight += 1));
+          await new Promise<void>((r) => releases.push(r));
+          inFlight -= 1;
+        });
+        const first = task();
+        const second = task();
+        await Promise.resolve();
+        releases.shift()?.();
+        await first;
+        await new Promise((r) => setTimeout(r, 0));
+        const third = task();
+        await new Promise((r) => setTimeout(r, 0));
+        expect([peak, inFlight, releases.length]).toEqual([1, 1, 1]);
+        releases.shift()?.();
+        await second;
+        await new Promise((r) => setTimeout(r, 0));
+        releases.shift()?.();
+        await third;
+        expect(peak).toBe(1);
       });
 
       test('per-item reads run at most four at a time, and each failed one is logged by its call', async () => {

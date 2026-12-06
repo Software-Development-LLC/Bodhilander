@@ -215,6 +215,7 @@ describe('pull and check reads', () => {
     expect(headRunsVerdict(page(null), R)).toBe('unreadable');
     expect(headRunsVerdict(page([run(alice)]), R)).toBe('unreadable');
     expect(headRunsVerdict('{}', R)).toBe('unreadable');
+    expect(headRunsVerdict(JSON.stringify({ workflow_runs: {} }), R)).toBe('unreadable');
     for (const one of [run(alice), run(null), run(alice, alice, 'someone/app')]) expect(ciRunVerdict(JSON.stringify(one), R)).toBe(headRunsVerdict(page(one), R));
   });
 });
