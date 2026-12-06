@@ -60,8 +60,9 @@ describe('restVerdict', () => {
   });
 
   test('an author GitHub cannot name is not a person; a git author with no login is not a GitHub author', () => {
-    expect(restVerdict(JSON.stringify([{ user: null, body: 'x' }]))).toBe('bot');
-    expect(restVerdict(JSON.stringify([{ sha: 'a', author: null, commit: { author: { name: 'A', email: 'a@x' } } }]))).toBe('bot');
+    expect(restVerdict(JSON.stringify([{ user: null, body: 'x' }]))).toBe('unnamed-author');
+    expect(restVerdict(JSON.stringify([{ sha: 'a', author: null, commit: { author: { name: 'A', email: 'a@x' } } }]))).toBe('unnamed-author');
+    expect(restVerdict(JSON.stringify([{ user: null }, { user: { login: 'renovate[bot]' } }]))).toBe('bot');
     expect(restVerdict(JSON.stringify([{ sha: 'a', author: { login: 'alice', type: 'User' }, commit: { author: { name: 'A', email: 'a@x' } } }]))).toBeNull();
     expect(restVerdict(JSON.stringify({ user: { login: 'alice' }, merged_by: null, closed_by: null }))).toBeNull();
   });
@@ -87,7 +88,9 @@ describe('listVerdict', () => {
     expect(listVerdict(JSON.stringify([item({ login: 'app/renovate', is_bot: true })]), [R], { authors: true, bots: 'templated' })).toBe('bot');
     expect(listVerdict(JSON.stringify([item({ login: 'App/Dependabot', is_bot: true })]), [R], { authors: true, bots: 'templated' })).toBeNull();
     expect(listVerdict(JSON.stringify([item({ login: 'app/dependabot', is_bot: true })]), [R], check)).toBe('bot');
-    expect(listVerdict(JSON.stringify([item(null)]), [R], check)).toBe('bot');
+    expect(listVerdict(JSON.stringify([item(null)]), [R], check)).toBe('unnamed-author');
+    expect(listVerdict(JSON.stringify([item({ id: 1 })]), [R], check)).toBe('unnamed-author');
+    expect(listVerdict(JSON.stringify([item(null)]), [R], { authors: true, bots: 'any' })).toBeNull();
     expect(listVerdict(JSON.stringify([item({ login: 'app/bodhi-crew', is_bot: true })]), [R], check)).toBeNull();
   });
 

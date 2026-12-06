@@ -937,6 +937,12 @@ describe('GithubGateway', () => {
         await fields.gw.handle(writer(fields), { token: T, args: ['run', 'list', '--json', 'databaseId,status,conclusion,workflowName,headSha,url'] });
         expect(fields.ran.filter(([a]) => a[0] === 'run' || a[1]?.includes('/actions/'))).toHaveLength(1);
         expect(isTainted(fields.db, HIRE, 'chat:owner')).toBe(false);
+        for (const [args, checked] of [[['--json=status,url'], false], [['--json', 'status', '--json', 'url'], false], [['--json=status,displayTitle'], true], [['--json', 'status', '--json', 'displayTitle'], true]] as const) {
+          const t = own();
+          t.meta.set(`repos/${OWN}/actions/runs/12`, ciRun({ login: 'dependabot[bot]', type: 'Bot' }));
+          await t.gw.handle(writer(t), { token: T, args: ['run', 'list', ...args] });
+          expect([args.join(' '), isTainted(t.db, HIRE, 'chat:owner')]).toEqual([args.join(' '), checked]);
+        }
         for (const [want, answer] of [['github:too-many-items', json(Array.from({ length: 31 }, (_, i) => ({ databaseId: i })))], ['github:unreadable', json([{ databaseId: 'x' }])], ['github:unreadable', json({})]] as const) {
           const t = own();
           t.meta.set('runs', answer);
@@ -965,7 +971,7 @@ describe('GithubGateway', () => {
       test("pr checks read clean only when GitHub Actions or the Crew App made every check, or no app's text comes back", async () => {
         const SHA = 'a'.repeat(40);
         const checks = (t: ReturnType<typeof setup>, slugs: string[], statuses: unknown[] = []) => {
-          t.meta.set(`repos/${OWN}/pulls/3`, json({ head: { sha: SHA } }));
+          t.meta.set(`repos/${OWN}/pulls/3`, json({ user: { login: 'alice', type: 'User' }, head: { sha: SHA, repo: { full_name: 'Software-Development-LLC/pulse-app' } } }));
           t.meta.set(`repos/${OWN}/commits/${SHA}/check-runs?per_page=100`, json({ total_count: slugs.length, check_runs: slugs.map((slug) => ({ name: 'x', app: { slug, owner: { login: 'github', type: 'Organization' } } })) }));
           t.meta.set(`repos/${OWN}/commits/${SHA}/statuses?per_page=100`, json(statuses));
         };
@@ -983,16 +989,27 @@ describe('GithubGateway', () => {
         }
         const fields = own();
         checks(fields, ['sonarqube']);
-        await fields.gw.handle(writer(fields), { token: T, args: ['pr', 'checks', '3', '--json', 'bucket,state,workflow,link'] });
+        await fields.gw.handle(writer(fields), { token: T, args: ['pr', 'checks', '3', '--json', 'bucket,state,workflow,event,startedAt,completedAt'] });
         expect(isTainted(fields.db, HIRE, 'chat:owner')).toBe(false);
         expect(fields.ran.filter(([a]) => a[1]?.includes('/commits/'))).toEqual([]);
+        for (const asked of ['bucket,state,workflow,link', 'link']) {
+          const link = own();
+          checks(link, ['sonarqube']);
+          await link.gw.handle(writer(link), { token: T, args: ['pr', 'checks', '3', '--json', asked] });
+          expect([asked, taintWhy(link)]).toEqual([asked, 'github:check-app']);
+        }
+        const pull = (user: unknown, head = OWN) => json({ user, head: { sha: SHA, repo: head === '' ? null : { full_name: head } } });
         const cases: [string, (t: ReturnType<typeof setup>) => void, string[]][] = [
           ['github:unchecked-read', (t) => checks(t, ['github-actions']), ['pr', 'checks', 'feat/x']],
+          ['github:bot', (t) => (checks(t, ['github-actions']), t.meta.set(`repos/${OWN}/pulls/3`, pull({ login: 'renovate[bot]', type: 'Bot' }))), ['pr', 'checks', '3']],
+          ['github:unnamed-author', (t) => (checks(t, ['github-actions']), t.meta.set(`repos/${OWN}/pulls/3`, pull(null))), ['pr', 'checks', '3']],
+          ['github:outside-run', (t) => (checks(t, ['github-actions']), t.meta.set(`repos/${OWN}/pulls/3`, pull({ login: 'alice', type: 'User' }, 'alice/pulse-app'))), ['pr', 'checks', '3']],
+          ['github:outside-run', (t) => (checks(t, ['github-actions']), t.meta.set(`repos/${OWN}/pulls/3`, pull({ login: 'alice', type: 'User' }, ''))), ['pr', 'checks', '3']],
           ['github:check-failed', (t) => (checks(t, ['github-actions']), t.meta.set(`repos/${OWN}/pulls/3`, { code: 1, stdout: '', stderr: 'HTTP 502\n' })), ['pr', 'checks', '3']],
           ['github:check-failed', (t) => (checks(t, ['github-actions']), t.meta.set(`repos/${OWN}/commits/${SHA}/statuses?per_page=100`, { code: 1, stdout: '', stderr: 'HTTP 502\n' })), ['pr', 'checks', '3']],
           ['github:unreadable', (t) => {
             checks(t, ['github-actions']);
-            t.meta.set(`repos/${OWN}/pulls/3`, json({ head: { sha: 'main' } }));
+            t.meta.set(`repos/${OWN}/pulls/3`, json({ user: { login: 'alice', type: 'User' }, head: { sha: 'main', repo: { full_name: OWN } } }));
             t.meta.set(`repos/${OWN}/commits/main/check-runs?per_page=100`, json({ check_runs: [] }));
             t.meta.set(`repos/${OWN}/commits/main/statuses?per_page=100`, json([]));
           }, ['pr', 'checks', '3']],
@@ -1011,11 +1028,15 @@ describe('GithubGateway', () => {
         const t = own();
         t.meta.set(`repos/${OWN}/pulls/3/commits`, json([{ sha: 'abc', author: null, commit: { author: { name: 'Alice', email: 'a@x' } } }]));
         await t.gw.handle(writer(t), { token: T, args: ['pr', 'diff', '3'] });
-        expect(taintWhy(t)).toBe('github:bot');
+        expect(taintWhy(t)).toBe('github:unnamed-author');
         const ghost = own();
         ghost.meta.set(`repos/${OWN}/issues/3/comments`, json([{ user: null, body: 'x' }]));
         await ghost.gw.handle(writer(ghost), { token: T, args: ['issue', 'view', '3'] });
-        expect(taintWhy(ghost)).toBe('github:bot');
+        expect(taintWhy(ghost)).toBe('github:unnamed-author');
+        const unnamedItem = own();
+        unnamedItem.meta.set('authors', json([{ author: null, url: at(OWN) }]));
+        await unnamedItem.gw.handle(writer(unnamedItem), { token: T, args: ['issue', 'list'] });
+        expect(taintWhy(unnamedItem)).toBe('github:unnamed-author');
         const linked = own();
         linked.meta.set(`repos/${OWN}/pulls/3/commits`, json([{ sha: 'abc', author: { login: 'alice', type: 'User' }, commit: { author: { name: 'Alice', email: 'a@x' } } }]));
         await linked.gw.handle(writer(linked), { token: T, args: ['pr', 'diff', '3'] });

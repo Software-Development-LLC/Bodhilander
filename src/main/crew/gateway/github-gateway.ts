@@ -17,7 +17,7 @@ import { tokenMatches } from '../run/sockets';
 import { clonesTainted, isTainted, markClonesTainted, markTainted, wrapUntrusted } from '../taint';
 import { argumentRepo, CREW_ORG, defaultRepo, endpointRepo, flagName, flagValues, inScope, positionals, REPO_FLAGS, scopeOf, targetsOf, type RepoScope } from './argv';
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
-import { authorCheck, checkRunsVerdict, ciRunVerdict, headSha, jobRunId, listVerdict, postedCalls, postedVerdict, reshapes, restVerdict, runCalls, statusesVerdict, type AuthorCheck } from './read-authors';
+import { authorCheck, checkRunsVerdict, ciRunVerdict, jobRunId, listVerdict, postedCalls, postedVerdict, pullHead, reshapes, restVerdict, runCalls, statusesVerdict, type AuthorCheck } from './read-authors';
 import { planWrite } from './write-plan';
 
 export const TOKEN_REUSE_MS = 5 * 60_000;
@@ -411,8 +411,9 @@ export class GithubGateway {
     const pullCall = ['api', `repos/${check.repo}/pulls/${check.pr}`];
     const pull = await this.runGh(pullCall, token).catch(failedRun);
     if (pull.code !== 0) return this.checkFailed(pullCall, pull);
-    const sha = headSha(pull.stdout);
-    if (sha === null) return 'unreadable';
+    const head = pullHead(pull.stdout, check.repo);
+    if ('why' in head) return head.why;
+    const { sha } = head;
     const calls = [['api', '--paginate', `repos/${check.repo}/commits/${sha}/check-runs?per_page=100`], ['api', '--paginate', `repos/${check.repo}/commits/${sha}/statuses?per_page=100`]];
     const verdicts = [checkRunsVerdict, statusesVerdict];
     const outs = await Promise.all(calls.map((c) => this.runGh(c, token).catch(failedRun)));

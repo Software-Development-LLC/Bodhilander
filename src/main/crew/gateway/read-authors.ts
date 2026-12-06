@@ -13,9 +13,9 @@ export type AuthorCheck =
    * `bots` says which bots' items may come back; `viaApp` that each item must be asked over REST who posted it.
    */
   | { kind: 'list'; args: string[]; authors: boolean; bots: BotsAllowed; viaApp: boolean }
-  /** The same run list again, answering each run's id, so each run can be judged as CI output is. */
+  /** The same run list again, answering each run's id; a run started between the two queries is not seen. */
   | { kind: 'runs'; args: string[]; repo: string }
-  /** A pull request's checks, clean only when GitHub Actions or the Crew App made every one. */
+  /** A pull request's checks, clean only when a person opened it from this repo and Actions or the Crew App made every check. */
   | { kind: 'checks'; repo: string; pr: string };
 
 export type BotsAllowed = 'any' | 'templated' | 'none';
@@ -53,8 +53,8 @@ const TEMPLATED_BOTS = new Set(['app/dependabot', 'dependabot[bot]']);
 const CLEAN = new Set(['label list', 'repo view']);
 /** Run fields with no text a run's trigger chose; a workflow's name is the repo's own. */
 const RUN_FIELDS = new Set(['databaseId', 'number', 'status', 'conclusion', 'createdAt', 'startedAt', 'updatedAt', 'url', 'attempt', 'headSha', 'event', 'workflowDatabaseId', 'workflowName']);
-/** Check fields with no text the check's app chose. */
-const CHECK_FIELDS = new Set(['bucket', 'state', 'link', 'startedAt', 'completedAt', 'event', 'workflow']);
+/** Check fields with no text the check's app chose; `link` is a url the app picks. */
+const CHECK_FIELDS = new Set(['bucket', 'state', 'startedAt', 'completedAt', 'event', 'workflow']);
 const TRUSTED_CHECK_APPS = new Set(['github-actions', CREW_APP_SLUG]);
 const LIMIT_FLAGS = new Set(['-L', '--limit']);
 const ORDER_FLAGS = new Set(['-O', '--order']);
@@ -241,18 +241,21 @@ function viaOtherApp(o: Record<string, unknown>): boolean {
 /** An author GitHub could not name, such as a deleted account or an unlinked commit email, is not a person. */
 const unnamedAuthor = (o: Record<string, unknown>): boolean => o.user === null || o.author === null;
 
-function holdsBot(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(holdsBot);
+function holds(value: unknown, found: (o: Record<string, unknown>) => boolean): boolean {
+  if (Array.isArray(value)) return value.some((v) => holds(v, found));
   if (value === null || typeof value !== 'object') return false;
   const o = value as Record<string, unknown>;
-  return untrustedBot(o) || viaOtherApp(o) || unnamedAuthor(o) || Object.values(o).some(holdsBot);
+  return found(o) || Object.values(o).some((v) => holds(v, found));
 }
 
-/** Why a REST answer may hold outside text: not JSON, or a bot other than the Crew App wrote some of it. */
-export function restVerdict(stdout: string): 'unreadable' | 'bot' | null {
+const holdsBot = (value: unknown): boolean => holds(value, (o) => untrustedBot(o) || viaOtherApp(o));
+
+/** Why a REST answer may hold outside text: not JSON, a bot other than the Crew App wrote some of it, or an author has no name. */
+export function restVerdict(stdout: string): 'unreadable' | 'bot' | 'unnamed-author' | null {
   const values = jsonValues(stdout);
   if (values === null) return 'unreadable';
-  return values.some(holdsBot) ? 'bot' : null;
+  if (values.some(holdsBot)) return 'bot';
+  return values.some((v) => holds(v, unnamedAuthor)) ? 'unnamed-author' : null;
 }
 
 /** A workflow run is clean only if this repo's own code ran and no outside bot started it. */
@@ -295,6 +298,7 @@ export function listVerdict(stdout: string, repos: readonly string[], check: { a
   const fields = items as ListItem[];
   if (!fields.every((item) => repos.includes(itemRepo(item?.url) ?? ''))) return 'outside-item';
   if (!check.authors || check.bots === 'any') return null;
+  if (!fields.every((item) => typeof (item?.author as { login?: unknown } | null | undefined)?.login === 'string')) return 'unnamed-author';
   const person = (author: unknown): boolean => !!author && typeof (author as { login?: unknown }).login === 'string' && !untrustedBot(author as Record<string, unknown>);
   return fields.every((item) => person(item?.author) || (check.bots === 'templated' && templatedBot(item?.author))) ? null : 'bot';
 }
@@ -335,11 +339,19 @@ export function runCalls(stdout: string, repo: string): string[][] | string {
   return ids.map((id) => ['api', `repos/${repo}/actions/runs/${id as number}`]);
 }
 
-/** The commit a pull request's checks ran on, from GitHub's answer for that pull request. */
-export function headSha(stdout: string): string | null {
+type Pull = { user?: unknown; head?: { sha?: unknown; repo?: { full_name?: unknown } | null } | null } | null;
+
+/** The commit a pull request's checks ran on, or why its checks carry outside text: who opened it, or where its head is. */
+export function pullHead(stdout: string, repo: string): { sha: string } | { why: string } {
   const values = jsonValues(stdout);
-  const sha = (values?.length === 1 ? (values[0] as { head?: { sha?: unknown } | null } | null)?.head?.sha : null) ?? null;
-  return typeof sha === 'string' && /^[0-9a-f]{40}$/.test(sha) ? sha : null;
+  const pull = (values?.length === 1 ? values[0] : null) as Pull;
+  const sha = pull?.head?.sha;
+  if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha)) return { why: 'unreadable' };
+  const author = pull?.user;
+  if (typeof (author as { login?: unknown } | null | undefined)?.login !== 'string') return { why: 'unnamed-author' };
+  if (untrustedBot(author as Record<string, unknown>)) return { why: 'bot' };
+  const head = pull?.head?.repo?.full_name;
+  return typeof head === 'string' && head.toLowerCase() === repo ? { sha } : { why: 'outside-run' };
 }
 
 /** A check run another app made carries that app's text; GitHub Actions' runs carry the repo's own. */
@@ -351,7 +363,7 @@ export function checkRunsVerdict(stdout: string): string | null {
   return (runs as unknown[][]).flat().every((r) => TRUSTED_CHECK_APPS.has(slug(r) as string)) ? null : 'check-app';
 }
 
-/** A commit status is always posted by something outside the repo's workflows, so any taints. */
+/** A commit status may be posted by any token holder, and gh cannot say whose, so any taints. */
 export function statusesVerdict(stdout: string): string | null {
   const pages = jsonValues(stdout);
   if (!pages?.every(Array.isArray)) return 'unreadable';
