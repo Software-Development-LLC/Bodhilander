@@ -90,8 +90,11 @@ export function buildInput(repo: string, issue: number, why: string): string {
   return `Build ${repo}#${issue}, as your handbook says.\n\nWhy it was asked for:\n${wrapUntrusted('start_build', why)}`;
 }
 
-/** The turn a deploy decision resumes its thread with. Text on a denial is the Hub's reason it did not dispatch. */
+/** The turn a deploy decision resumes its thread with. Text on an approval means the Hub cannot say whether it dispatched; on a denial, why it did not. */
 export function deployDecisionText(label: string, frame: Pick<CardDecisionFrame, 'decision' | 'text'>): string {
+  if (frame.decision === 'approved' && frame.text) {
+    return `The owner approved the deploy of ${label}, but the Hub could not confirm whether it dispatched it, so it may already be queued or running: ${frame.text} Check the repo's Actions runs before raising another deploy card, and tell the owner what you find.`;
+  }
   if (frame.decision === 'approved') return `The owner approved the deploy of ${label}, and the Hub dispatched it; you did not. The crew environment reviewer still approves the run on GitHub, so say it is waiting on them until it succeeds.`;
   if (frame.text) return `The owner approved the deploy of ${label}, but the Hub did not dispatch it: ${frame.text} Nothing is running; tell the owner why.`;
   return `The owner declined the deploy of ${label}. Nothing was dispatched.`;

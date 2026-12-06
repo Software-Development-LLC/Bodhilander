@@ -12,7 +12,7 @@ import { EpochFence } from './epoch';
 import { LeaseClock, systemClocks, type Clocks } from './lease';
 import { LocalOutbox } from './local-outbox';
 import { applyNoteResult } from './notes';
-import { assertSendable, cutText, isErrorReason, parseHubFrame, trimTrailingSlashes } from './protocol-parse';
+import { assertSendable, cutText, isErrorReason, parseHubFrame, trimTrailingSlashes, type Unstamped } from './protocol-parse';
 import { CrewSync, type EditInput } from './sync';
 import {
   HEARTBEAT_MS,
@@ -53,7 +53,6 @@ import {
   type TypingFrame,
   type ArtifactRequestFrame,
   type MovePayload,
-  type Unstamped,
   type UsageRecordFrame,
   type WelcomeFrame,
 } from './protocol';

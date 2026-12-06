@@ -2,6 +2,7 @@ import net from 'node:net';
 import { afterEach, describe, expect, mock, test } from 'bun:test';
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import type { GatewayRun } from '../github-gateway';
 import type { GitDeps } from '../git-relay';
@@ -21,15 +22,21 @@ const posixOnly = test.skipIf(process.platform === 'win32');
 
 const REPOS = ['acme/app'];
 /** Waits for both pipes to drain as well as the exit: under load, Bun's child_process can emit 'close' before the last 'data'. */
+/** Output goes to files, not pipes: a pipe's end-of-file can be lost when the child exits at once, and the read never returns. */
 async function runToEnd(cmd: string[], o: { cwd?: string; env: Record<string, string>; timeoutMs?: number }) {
-  const proc = Bun.spawn(cmd, { cwd: o.cwd, env: o.env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-run-'));
+  const [outFile, errFile] = [path.join(out, 'stdout'), path.join(out, 'stderr')];
+  const proc = Bun.spawn(cmd, { cwd: o.cwd, env: o.env, stdin: 'ignore', stdout: Bun.file(outFile), stderr: Bun.file(errFile) });
   let stuck = false;
   const timer = setTimeout(() => {
     stuck = true;
     proc.kill('SIGKILL');
-  }, o.timeoutMs ?? 40_000);
-  const [stdout, stderr, status] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  }, o.timeoutMs ?? 15_000);
+  const status = await proc.exited;
   clearTimeout(timer);
+  const read = (f: string) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '');
+  const [stdout, stderr] = [read(outFile), read(errFile)];
+  fs.rmSync(out, { recursive: true, force: true });
   return { status: stuck ? null : status, stdout, stderr: stuck ? `${stderr}[stuck: ${cmd.join(' ')}]` : stderr };
 }
 
@@ -713,7 +720,7 @@ describe('GithubGateway', () => {
       } finally {
         t.gw.close(run.jobId);
       }
-    }, 130_000);
+    }, 30_000);
 
     test('run-controlled audit text is cut to what the Hub takes, and an empty command still ships', async () => {
       const t = setup('token', ['acme/app']);

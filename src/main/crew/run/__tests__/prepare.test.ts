@@ -139,7 +139,7 @@ describe('preparing a run', () => {
     expect(p.cwd).toBe(path.join(t.root, 'circle'));
   });
 
-  test("a build works in its own folder, with its own handbook, settings and clones, and writes nowhere else", async () => {
+  posixOnly("a build works in its own folder, with its own handbook, settings and clones, and writes nowhere else", async () => {
     const t = setup();
     const build = { ...job({ kind: 'build', id: uuid(9) }) };
     const asked: string[] = [];

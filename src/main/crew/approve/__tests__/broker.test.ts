@@ -389,6 +389,17 @@ describe('decisions on grant, needs_you and build cards', () => {
       expect(job(t, RUN.jobId)?.state).toBe('running');
     });
 
+    test('an approval with text is an unknown outcome: the run may be queued, so check Actions before asking again', () => {
+      const t = setup();
+      card(t, uuid(24), 'deploy', label);
+      expect(t.broker.decide({ ...t.decision(uuid(24), 'approved', uuid(214)), text: 'GitHub answered 502.' })).toBe('job');
+      const text = job(t, uuid(214))?.text ?? '';
+      expect(text).toBe(`The owner approved the deploy of ${label}, but the Hub could not confirm whether it dispatched it, so it may already be queued or running: GitHub answered 502. Check the repo's Actions runs before raising another deploy card, and tell the owner what you find.`);
+      expect(text).not.toContain('Nothing is running');
+      expect(text).not.toContain('Nothing was dispatched');
+      expect(deployDecisionText(label, { decision: 'approved', text: '' })).toBe(deployDecisionText(label, { decision: 'approved' }));
+    });
+
     test("a denial with text is the Hub's failed dispatch, and its text says why", () => {
       const t = setup();
       card(t, uuid(21), 'deploy', label);

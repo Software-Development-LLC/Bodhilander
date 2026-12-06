@@ -7,7 +7,8 @@ import { writeAudit } from '../audit';
 import { recordAsk } from '../asks';
 import { CREW_ORG } from '../gateway/argv';
 import { textResult, type McpCallResult as McpToolResult, type McpTool } from '../mcp/host';
-import { isDeployRef, isWorkflowFile, MAX_GRANT_REPOS, MAX_OPEN_NEEDS_YOU, MAX_TEXT, type CardRaiseFrame, type HubFeature, type RoleGithubAccess, type RunScope, type SendFrame, type Unstamped } from '../protocol';
+import { MAX_GRANT_REPOS, MAX_OPEN_NEEDS_YOU, MAX_TEXT, type CardRaiseFrame, type HubFeature, type RoleGithubAccess, type RunScope, type SendFrame } from '../protocol';
+import { isDeployRef, isWorkflowFile, type Unstamped } from '../protocol-parse';
 import { MAX_BUILD_RUNS } from '../run/slots';
 
 export const HUB_UPDATE = (what: string): string => `Crew Hub needs an update before ${what}.`;

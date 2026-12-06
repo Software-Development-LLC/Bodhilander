@@ -6,7 +6,8 @@ import type Database from 'better-sqlite3';
 import log from 'electron-log';
 import { writeAudit } from './audit';
 import { derivedUuid } from './hub-client';
-import type { SendFrame, Unstamped } from './protocol';
+import type { SendFrame } from './protocol';
+import type { Unstamped } from './protocol-parse';
 import { isTainted } from './taint';
 
 const HEADING_CHARS = 80;

@@ -374,13 +374,12 @@ describe('push content, read from real git', () => {
   };
   const repoWith = (file: string): { dir: string; sha: string } => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-relay-'));
-    const g = (...args: string[]) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-C', dir, ...args], { encoding: 'utf8' }).stdout.trim();
+    const g = (...args: string[]) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-C', dir, ...args], { encoding: 'utf8', input: 'x' }).stdout.trim();
     g('init', '-q', '-b', 'main');
     g('commit', '-q', '--allow-empty', '-m', 'root');
-    fs.writeFileSync(path.join(dir, 'ok.txt'), 'x');
-    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
-    fs.writeFileSync(path.join(dir, file), 'x');
-    g('add', '-A');
+    // Straight into the index, so a name Windows cannot put on disk is still a path in the commit.
+    const blob = g('hash-object', '-w', '--stdin');
+    for (const name of ['ok.txt', file]) g('update-index', '--add', '--cacheinfo', `100644,${blob},${name}`);
     const tree = g('write-tree');
     const sha = g('commit-tree', tree, '-p', 'HEAD', '-m', 'out');
     return { dir, sha };

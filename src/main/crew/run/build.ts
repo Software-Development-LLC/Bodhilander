@@ -6,7 +6,8 @@ import type Database from 'better-sqlite3';
 import log from 'electron-log';
 import { CREW_ORG } from '../gateway/argv';
 import { derivedUuid } from '../hub-client';
-import { MAX_TEXT, type SendFrame, type Unstamped } from '../protocol';
+import { MAX_TEXT, type SendFrame } from '../protocol';
+import type { Unstamped } from '../protocol-parse';
 import { isTainted } from '../taint';
 import type { BuildEnd, CrewJob } from './loop';
 

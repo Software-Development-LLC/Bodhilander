@@ -15,13 +15,12 @@ import {
   PROTOCOL_VERSION,
   ROLE_GITHUB_ACCESS,
   GITHUB_ACCESS,
-  roleLevel,
   REFUSED_REASONS,
   authMessage,
   linkMessage,
   type MachineFrame,
 } from '../protocol';
-import { assertSendable, cutText, isUuidV4, parseHubFrame } from '../protocol-parse';
+import { assertSendable, cutText, isUuidV4, parseHubFrame, roleLevel } from '../protocol-parse';
 import { HIRE, MACHINE, PERSON, uuid } from './crew-db';
 
 describe('the copied protocol', () => {

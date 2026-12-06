@@ -1,4 +1,4 @@
-// Copied verbatim from bodhi-service-crew src/protocol.ts at 84cebb416c3c5a301250dbd3171633717e30387b.
+// Copied verbatim from bodhi-service-crew src/protocol.ts at f017c0504d6bd28fc8e3f7ac3c693ded3cfc22fd.
 // The machine protocol between the Crew Hub and Bodhilander, which keeps a verbatim copy at
 // src/main/crew/protocol.ts. Frame changes are additive, new keys only, and never bump
 // PROTOCOL_VERSION: both sides compare it exactly, so a bump disconnects every older Bodhilander.
@@ -112,21 +112,22 @@ export type RunScope = (typeof RUN_SCOPES)[number];
 export const LEASE_MODES = ['drop', 'pause'] as const;
 export type LeaseMode = (typeof LEASE_MODES)[number];
 
-// The card kinds a machine may raise (design §7). `link`, `outbound` and `retry` are raised by the Hub only.
+// The card kinds a machine may raise (design §7). `link`, `outbound` and `retry` are the Hub's own.
 export const MACHINE_CARD_KINDS = ['permission', 'skill_change', 'note_patch', 'move', 'grant', 'needs_you', 'build', 'deploy'] as const;
 export type MachineCardKind = (typeof MACHINE_CARD_KINDS)[number];
 
-export const CARD_DECISIONS = ['approved', 'denied'] as const;
-export type CardDecision = (typeof CARD_DECISIONS)[number];
-
-// A needs_you card's answers, carried as card_decision.choice: done and reply decide approved, cant denied.
+// A needs_you card's answers, carried back as card_decision.choice.
 export const NEEDS_YOU_CHOICES = ['done', 'cant', 'reply'] as const;
 export type NeedsYouChoice = (typeof NEEDS_YOU_CHOICES)[number];
 export const MAX_OPEN_NEEDS_YOU = 5;
-// The repos one grant card may ask for.
 export const MAX_GRANT_REPOS = 10;
+// An ask stays answerable this long; a build card's write tokens are minted this long after its decision.
+export const ASK_OPEN_MS = 7 * 86_400_000;
+export const BUILD_TOKEN_WINDOW_MS = 86_400_000;
+// The branches a deploy may dispatch on, besides the repo's default branch.
+export const DEPLOY_REFS = ['development', 'production'] as const;
 
-// Every tool a role.md or skill may name; Bodhilander's tools server lists exactly these.
+// Every tool a role.md or skill may name. Bodhilander's tools server lists exactly these.
 export const CREW_TOOL_NAMES = [
   'send',
   'send_file',
@@ -144,6 +145,9 @@ export const CREW_TOOL_NAMES = [
   'request_deploy',
 ] as const;
 export type CrewToolName = (typeof CREW_TOOL_NAMES)[number];
+
+export const CARD_DECISIONS = ['approved', 'denied'] as const;
+export type CardDecision = (typeof CARD_DECISIONS)[number];
 
 // The automatic holds a home machine reports with an `audit` frame (event `hold`, design §6.3).
 export const HOLD_STATES = [
@@ -172,10 +176,9 @@ export type HireState = (typeof HIRE_STATES)[number];
 
 export const GITHUB_ACCESS = ['read', 'write'] as const;
 export type GithubAccess = (typeof GITHUB_ACCESS)[number];
-// A role's GitHub level, least first. An issues role asks for `write` and the Hub mints it issue writes only.
+// A role's GitHub level. `issues` is asked for as a write; the Hub mints issue writes only.
 export const ROLE_GITHUB_ACCESS = ['read', 'issues', 'write'] as const;
 export type RoleGithubAccess = (typeof ROLE_GITHUB_ACCESS)[number];
-export const roleLevel = (v: unknown): RoleGithubAccess => (ROLE_GITHUB_ACCESS as readonly unknown[]).includes(v) ? (v as RoleGithubAccess) : 'read';
 
 // What a Hub advertises on `challenge`; a machine echoes on `auth` the ones it understands.
 export const HUB_FEATURES = ['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy'] as const;
@@ -269,10 +272,10 @@ export type FileFrame = {
   recipient?: string;
   tainted?: boolean;
 };
-// A message to inboundId's conversation, to recipient (a Bodhi person's UPN, or with `people` a display
-// name), or to toHireId (the sender's lead or direct report), exactly one. To a person from a tainted run,
-// or to anyone outside the circle, the Hub raises an `outbound` card first; a hire-to-hire send carries
-// its taint instead. ask (with recipient only) marks a question; its answer is a deliver with askId = id.
+// A message to inboundId's conversation, to recipient (a Bodhi person's UPN, or with `people` a
+// display name), or to toHireId (the sender's lead or direct report), exactly one. To a person from a
+// tainted run, or outside the circle, the Hub raises an `outbound` card first. ask (recipient only)
+// marks a question: its answer comes back as a deliver whose askId is this send's id.
 export type SendFrame = { type: 'send'; id: string; hireId: string; epoch: number; text: string; tainted: boolean; inboundId?: string; recipient?: string; toHireId?: string; ask?: boolean };
 export type PermissionPayload = { tool: string; summary: string };
 export type SkillFile = { path: string; content: string };
@@ -280,13 +283,13 @@ export type SkillChangePayload = { baseBundle: string; files: SkillFile[] };
 export type NotePatchPayload = { path: string; rev: number; baseContent: string; newContent: string };
 // Raised from the target machine, which is not the hire's home: what it found for the account (§5.6).
 export type MovePayload = { account: 'signed-in' | 'missing' | 'signed-out'; accountLabel: string };
-// repos: owner/name, 1..MAX_GRANT_REPOS; the Hub checks the owner can read each and adds them to the hire.
+// request_repos: owner/name repos the hire asks to have added to its scope; why is shown to the owner.
 export type GrantPayload = { repos: string[]; why: string };
-// A task only the owner can do; never a command to run.
+// raise_needs_you: a task for the owner, never a command to run. detail may be ''.
 export type NeedsYouPayload = { title: string; detail: string };
-// An issue to build; the Hub decides it at raise when the issue is marked ready.
+// start_build: an issue in a repo of the hire's scope. The Hub reads the issue's ready label itself.
 export type BuildPayload = { repo: string; issue: number; why: string };
-// A workflow file in .github/workflows to dispatch once on ref, a bare branch; the Hub never pre-decides it.
+// request_deploy: a workflow file in .github/workflows; on approval the Hub dispatches it on ref, once.
 export type DeployPayload = { repo: string; workflow: string; ref: string; why: string };
 export type CardRaiseFrame = {
   type: 'card_raise';
@@ -332,7 +335,7 @@ export type RoutineFields = { cron?: string; timezone?: string; prompt?: string 
 export const NOTE_SCOPES = ['owner', 'shared'] as const;
 export type NoteScope = (typeof NOTE_SCOPES)[number];
 export type NoteBody = { hireId: string; scope: NoteScope; path: string; content: string };
-// approvesPrs and deploys: absent reads as false.
+// approvesPrs and deploys come from role.md frontmatter; an older Hub sends neither, which means false.
 export type RoleBody = { role: string; roleMd: string; skillBundle: string; githubAccess: RoleGithubAccess; approvesPrs?: boolean; deploys?: boolean };
 export type SkillBundleBody = { role: string; files: SkillFile[]; hash: string };
 export type EditFrame = {
@@ -378,9 +381,9 @@ export type TokenRequestFrame = {
   access?: GithubAccess;
   // A write is minted only when this is present and false: a run that read untrusted content gets none.
   tainted?: boolean;
-  // A read of one repo's Actions logs. Never with access or buildId.
+  // A read of one repo's workflow logs (read_check_log), with `check-logs`.
   logs?: boolean;
-  // On a write from a build run: the approved build card's raise id.
+  // A write from a build run: the approved build card's id, with `build`. Never with logs.
   buildId?: string;
 };
 // Local audit shipped to the Hub. Event `hold` with detail.state reports an automatic hold or its release.
@@ -421,7 +424,8 @@ export type MachineFrame =
 // ---- Hub -> machine frames -----------------------------------------------------------------------
 
 export type ChallengeFrame = { type: 'challenge'; version: number; nonce: string; hubTime: number; features?: string[] };
-// repos are bare names in the org; patterns and exclude are whole-name globs, exclude removing pattern matches only.
+// repos: bare repo names in the org; patterns and exclude: case-insensitive whole-name globs, `*` any run.
+// A name in repos is in scope even if exclude matches it. An older Hub sends id and label only.
 export type Product = { id: string; label: string; repos?: string[]; patterns?: string[]; exclude?: string[] };
 // products: the catalog a hire is scoped by, 'all' first. An older Hub sends none.
 export type WelcomeFrame = { type: 'welcome'; machineId: string; hubTime: number; ownerName: string; ownerUpn: string; products?: Product[] };
@@ -437,7 +441,7 @@ export type DeliverFrame = {
   // Set on a message from another hire; tainted is that sender's taint, false otherwise.
   fromHireId?: string;
   tainted?: boolean;
-  // Set on an answer to an ask: the id of the send that asked.
+  // Set on an answer to an ask, to a machine that declared `people`: the asking send's id.
   askId?: string;
 };
 export type Lease = { hireId: string; epoch: number };
@@ -478,9 +482,11 @@ export type CardDecisionFrame = {
   raiseId: string;
   decision: CardDecision;
   decidedBy: string;
-  // needs_you only: the answer chosen.
+  // needs_you only: the answer the owner chose.
   choice?: NeedsYouChoice;
-  // The person's words on a needs_you card, or why a Hub-executed card failed.
+  // The owner's words on a needs_you card. With denied, why a card the Hub ran failed (a deploy:
+  // why it was not dispatched). With an approved deploy, that its outcome is unknown and it may be
+  // queued. A deploy dispatched for certain carries no text.
   text?: string;
 };
 export type UsageFrame = {
@@ -532,12 +538,9 @@ const b64 = (maxChars: number): Check => v => typeof v === 'string' && v.length 
 const sha256Hex: Check = v => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
 export const isRepo: Check = v => repo(v);
 const repo: Check = v => typeof v === 'string' && /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/.test(v);
-// A deploy's workflow is a file name in .github/workflows, never a path, display name or id.
-export const isWorkflowFile: Check = v =>
-  typeof v === 'string' && v.length <= 100 && /^[\w.-]+$/.test(v) && !v.startsWith('.') && (v.endsWith('.yml') || v.endsWith('.yaml'));
-// A deploy's ref is a bare branch name: never refs/..., never a crew/ branch.
-export const isDeployRef: Check = v =>
-  typeof v === 'string' && v.length <= 255 && /^[\w./-]+$/.test(v) && !v.startsWith('refs/') && !v.startsWith('crew/') && !/^[-/.]|\/$|\.\.|\/\//.test(v);
+// A workflow file name as it sits in .github/workflows, and a bare branch name, never refs/ or crew/.
+const WORKFLOW_FILE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}\.ya?ml$/;
+const BARE_BRANCH = /^(?!refs\/|crew\/)[A-Za-z0-9_][A-Za-z0-9_.\/-]{0,199}$/;
 
 // A key spec: the check, and whether the key may be absent.
 type Spec = Record<string, [Check, boolean?]>;
@@ -560,10 +563,10 @@ const PAYLOADS: Record<MachineCardKind, Spec> = {
   skill_change: { baseBundle: [sha256Hex], files: [list(shape({ path: [nonEmpty(300)], content: [text(MAX_SKILL_BYTES)] }), 500)] },
   note_patch: { path: [nonEmpty(300)], rev: [int], baseContent: [text(100_000)], newContent: [text(100_000)] },
   move: { account: [oneOf(['signed-in', 'missing', 'signed-out'])], accountLabel: [text(200)] },
-  grant: { repos: [v => list(repo, MAX_GRANT_REPOS)(v) && (v as unknown[]).length > 0], why: [text(4000)] },
+  grant: { repos: [v => list(repo, MAX_GRANT_REPOS)(v) && (v as string[]).length > 0 && new Set((v as string[]).map(r => r.toLowerCase())).size === (v as string[]).length], why: [text(4000)] },
   needs_you: { title: [nonEmpty(200)], detail: [text(4000)] },
-  build: { repo: [repo], issue: [v => int(v) && (v as number) > 0], why: [text(4000)] },
-  deploy: { repo: [repo], workflow: [isWorkflowFile], ref: [isDeployRef], why: [text(4000)] },
+  build: { repo: [repo], issue: [v => Number.isSafeInteger(v) && (v as number) > 0], why: [text(4000)] },
+  deploy: { repo: [repo], workflow: [v => typeof v === 'string' && WORKFLOW_FILE.test(v)], ref: [v => typeof v === 'string' && BARE_BRANCH.test(v)], why: [text(4000)] },
 };
 
 const SPECS: Record<MachineFrameType, Spec> = {
@@ -673,19 +676,15 @@ export function parseMachineFrame(raw: string): Parsed {
   const malformed = { ok: false as const, bad: 'malformed' as const, frameType: o.type, id };
   if (hasNul(o)) return malformed;
   if (!fits(o, SPECS[o.type])) return malformed;
-  if (!(FRAME_RULES[o.type]?.(o) ?? true)) return malformed;
+  if (o.type === 'card_raise' && !fits(o.payload as Record<string, unknown>, PAYLOADS[o.kind as MachineCardKind])) return malformed;
+  if (o.type === 'file' && !fileChunkFits(o)) return malformed;
+  if (o.type === 'send' && [o.inboundId, o.recipient, o.toHireId].filter(t => t !== undefined).length !== 1) return malformed;
+  if (o.type === 'send' && o.ask !== undefined && o.recipient === undefined) return malformed;
+  if (o.type === 'token_request' && !tokenKindFits(o)) return malformed;
+  if (o.type === 'audit' && (GH_WRITE_EVENTS as readonly unknown[]).includes(o.event) && !ghWriteDetailFits(o.event, o.detail as Record<string, unknown>)) return malformed;
+  if (o.type === 'edit' && o.op !== 'create' && (o.objectId === undefined || o.rev === undefined)) return malformed;
   return { ok: true, frame: o as unknown as MachineFrame };
 }
-
-// What a frame's spec cannot say on its own: rules across keys, checked once the keys fit.
-const FRAME_RULES: Partial<Record<MachineFrameType, (o: Record<string, unknown>) => boolean>> = {
-  card_raise: o => fits(o.payload as Record<string, unknown>, PAYLOADS[o.kind as MachineCardKind]),
-  file: o => fileChunkFits(o),
-  send: o => [o.inboundId, o.recipient, o.toHireId].filter(t => t !== undefined).length === 1 && !(o.ask === true && o.recipient === undefined),
-  token_request: o => tokenKindFits(o),
-  audit: o => !(GH_WRITE_EVENTS as readonly unknown[]).includes(o.event) || ghWriteDetailFits(o.event, o.detail as Record<string, unknown>),
-  edit: o => o.op === 'create' || (o.objectId !== undefined && o.rev !== undefined),
-};
 
 // Postgres stores neither a NUL nor a lone UTF-16 surrogate in text or jsonb, so a frame carrying
 // one, in any key or string, could never be written: it is refused malformed, not failed on every resend.
@@ -712,9 +711,9 @@ function ghWriteDetailFits(event: unknown, d: Record<string, unknown>): boolean 
   return fits(d, event === 'gh.write-refused' ? GH_WRITE_REFUSED_DETAIL : GH_WRITE_DETAIL);
 }
 
-// A logs token is one repo, read, and never for a build; a build's token is a write.
+// A logs token reads one repo and is never a write or a build's; a buildId is only on a write.
 function tokenKindFits(o: Record<string, unknown>): boolean {
-  if (o.logs === true) return o.buildId === undefined && o.access === undefined && (o.repos as unknown[]).length === 1;
+  if (o.logs === true && (o.access === 'write' || o.buildId !== undefined || (o.repos as unknown[]).length !== 1)) return false;
   return o.buildId === undefined || o.access === 'write';
 }
 
@@ -725,6 +724,3 @@ function fileChunkFits(o: Record<string, unknown>): boolean {
   if (o.index === 0) return head.every(Boolean) && targets === 1 && (o.size as number) <= FILE_MAX_BYTES;
   return !head.some(Boolean) && targets === 0;
 }
-
-/** A machine frame before the outbox stamps it with its hire and epoch. */
-export type Unstamped<F> = Omit<F, 'type' | 'hireId' | 'epoch'>;
