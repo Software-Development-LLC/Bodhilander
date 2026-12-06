@@ -221,6 +221,11 @@ async function logTaint(gw: Pick<GithubGateway, 'isOwnRepo' | 'ciJobVerdict'>, r
   return verdicts.find((v) => v !== null) ?? null;
 }
 
+function buildRepos(db: ReturnType<typeof getDatabase>, buildId: string): string[] {
+  const row = db.prepare(`SELECT repo FROM crew_build WHERE id = ?`).get(buildId) as { repo: string } | undefined;
+  return row ? [row.repo.toLowerCase()] : [];
+}
+
 /** read_check_log in the main process: the run's scope is checked here, and the Hub checks it again at mint. */
 export async function checkLogFor(
   db: ReturnType<typeof getDatabase>,
@@ -233,9 +238,8 @@ export async function checkLogFor(
   if (!gw) return { ok: false, reason: 'GitHub is not set up on this machine yet.' };
   const row = db.prepare(`SELECT requested_by, kind FROM crew_job WHERE id = ?`).get(job.id) as { requested_by: string; kind: string } | undefined;
   const build = row?.kind === 'build';
-  const builtRepo = build ? (db.prepare(`SELECT repo FROM crew_build WHERE id = ?`).get(job.id) as { repo: string } | undefined)?.repo : undefined;
   const github = { ...hireGithub(job.hireId), ...(build ? { products: [] } : {}) };
-  const repos = build ? (builtRepo ? [builtRepo.toLowerCase()] : []) : hireRepos(job.hireId);
+  const repos = build ? buildRepos(db, job.id) : hireRepos(job.hireId);
   if (!inScope({ repos, open: github.products.length > 0 }, ask.repo)) return { ok: false, reason: `${ask.repo} is not one of your repos.` };
   const run: GatewayRun = { jobId: job.id, hireId: job.hireId, threadKey, requestedBy: row?.requested_by ?? '', repos, ...github, token: '' };
   let token: string | null = null;
