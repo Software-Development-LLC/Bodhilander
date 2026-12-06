@@ -134,6 +134,7 @@ export function deliverHoldNotice(db: Database.Database, hub: ReplyHub, targetId
     send = { id, text: withHeading(routineHeading(job.text), text), tainted: false, recipient: upn };
   } else return 'not-applicable';
   if (hub.sendMessage(targetId, send)) return 'sent';
+  // The frame id is derived from the target and text, so a stampable target means this exact notice is queued.
   if (!alreadyQueued(db, targetId)) return 'not-applicable';
   log.info(`[Crew] the hold notice for job ${targetId} was already queued`);
   return 'sent';

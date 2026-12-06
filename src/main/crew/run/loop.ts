@@ -228,13 +228,13 @@ export class RunLoop {
     return started;
   }
 
-  private queued(): CrewJob[] {
+  private queued(hireId?: string): CrewJob[] {
     const rows = this.deps.db
       .prepare(
         `SELECT id, hire_id, kind, epoch, scope, requested_by, sender, text, attempts, from_hire_id, tainted, ask_id FROM crew_job
-         WHERE state = 'queued' ORDER BY created_at, rowid`,
+         WHERE state = 'queued' AND (? IS NULL OR hire_id = ?) ORDER BY created_at, rowid`,
       )
-      .all() as { id: string; hire_id: string; kind: CrewJob['kind']; epoch: number; scope: RunScope; requested_by: string; sender: string; text: string; attempts: number; from_hire_id: string | null; tainted: number; ask_id: string | null }[];
+      .all(hireId ?? null, hireId ?? null) as { id: string; hire_id: string; kind: CrewJob['kind']; epoch: number; scope: RunScope; requested_by: string; sender: string; text: string; attempts: number; from_hire_id: string | null; tainted: number; ask_id: string | null }[];
     return rows.map((r) => ({
       id: r.id, hireId: r.hire_id, kind: r.kind, epoch: r.epoch, scope: r.scope, requestedBy: r.requested_by, sender: r.sender, text: r.text, attempts: r.attempts,
       fromHireId: r.from_hire_id, tainted: r.tainted === 1, askId: r.ask_id,
@@ -338,8 +338,8 @@ export class RunLoop {
   private noticeHeldHire(held: CrewJob, reason: string): void {
     this.noticeHeld(held, reason);
     if (held.kind === 'build') return;
-    for (const job of this.queued()) {
-      if (job.hireId === held.hireId && job.id !== held.id && (job.kind === 'message' || job.kind === 'card')) this.noticeHeld(job, reason);
+    for (const job of this.queued(held.hireId)) {
+      if (job.id !== held.id && (job.kind === 'message' || job.kind === 'card')) this.noticeHeld(job, reason);
     }
   }
 
@@ -351,7 +351,10 @@ export class RunLoop {
     const told = db
       .prepare(`SELECT 1 FROM crew_audit WHERE event = 'held-notice' AND hire_id = ? AND json_extract(detail, '$.jobId') = ? AND json_extract(detail, '$.reason') = ?`)
       .get(job.hireId, job.id, reason);
-    if (told) return void this.told.add(key);
+    if (told) {
+      this.told.add(key);
+      return;
+    }
     try {
       const outcome = this.deps.holdNotice(job, heldNotice(reason));
       if (outcome === 'retry') return;

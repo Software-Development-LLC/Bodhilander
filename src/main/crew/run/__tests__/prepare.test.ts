@@ -463,6 +463,12 @@ describe('run services in preparation', () => {
     expect(await prepareRun(t.deps, job(), 'chat:owner', 'run-1')).toMatchObject({ hold: HOLD_SETUP, reason: SETUP_REASONS.services });
   });
 
+  test('a services failure setup cannot clear is thrown, not held', async () => {
+    const t = setup();
+    const deps = { ...t.deps, services: async () => { throw new Error('spawn failed'); } };
+    await expect(prepareRun(deps, job(), 'chat:owner', 'run-1')).rejects.toThrow('spawn failed');
+  });
+
   test('a role or bundle that has not synced holds the run for setup and rewrites nothing', async () => {
     const t = setup();
     fs.mkdirSync(path.join(t.root, 'owner'), { recursive: true });
