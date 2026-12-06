@@ -451,6 +451,22 @@ describe('crew runtime', () => {
     expect(t.timers.some((x) => x.ms === TYPING_EVERY_MS)).toBe(false);
   });
 
+  test('the asking run and the run that brings its answer both reach the conversation, under different frame ids', async () => {
+    const t = setup();
+    t.job(1);
+    t.hub.emit('job', { id: uuid(1) });
+    await flush();
+    t.children[0].finish();
+    t.raw.query(`INSERT INTO crew_ask (id, hire_id, job_id, thread_key, scope, requested_by) VALUES (?, ?, ?, 'thread-1', 'owner', ?)`).run(uuid(50), HIRE, uuid(1), PERSON);
+    t.raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, ask_id) VALUES (?, ?, 1, 'owner', ?, 'the answer', ?)`).run(uuid(3), HIRE, PERSON, uuid(50));
+    t.hub.emit('job', { id: uuid(3) });
+    await flush();
+    t.children[1].finish();
+    expect(t.hub.replies).toEqual([[uuid(1), 'ok']]);
+    expect(t.hub.sends).toEqual([[uuid(1), { id: expect.any(String), text: 'ok', tainted: expect.any(Boolean), inboundId: uuid(1) }]]);
+    expect((t.hub.sends[0][1] as { id: string }).id).not.toBe(uuid(1));
+  });
+
   test("a routine run's answer is sent to the owner's UPN, headed by the routine, and never as a reply", async () => {
     const t = setup();
     t.raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, 'routine', 1, 'owner', ?, ?)`).run(uuid(2), HIRE, PERSON, 'Triage the board.\nPost what needs a decision.');

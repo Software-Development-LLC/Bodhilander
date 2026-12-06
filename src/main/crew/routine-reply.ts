@@ -37,8 +37,11 @@ export function isRoutineJob(db: Database.Database, jobId: string): boolean {
 }
 
 /** `replyId` is the job the answer belongs to; `runJobId` the job whose run produced it. */
-export function deliverReply(db: Database.Database, hub: ReplyHub, replyId: string, runJobId: string, text: string): boolean {
+export function deliverReply(db: Database.Database, hub: ReplyHub, replyId: string, runJobId: string, text: string, answersAsk = false): boolean {
   const job = db.prepare(`SELECT kind, hire_id, text FROM crew_job WHERE id = ?`).get(replyId) as { kind: string; hire_id: string; text: string } | undefined;
+  if (job && job.kind !== 'routine' && answersAsk) {
+    return hub.sendMessage(replyId, { id: derivedUuid(`answer-reply:${runJobId}`), text, tainted: runTainted(db, job.hire_id, runJobId), inboundId: replyId });
+  }
   if (job?.kind !== 'routine') return hub.sendReply(replyId, text);
   const upn = hub.owner()?.upn;
   if (!upn) {

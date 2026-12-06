@@ -153,7 +153,10 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
       return job.askId ? (askAnswered(deps.db, job.id)?.threadKey ?? null) : null;
     },
     spawn: deps.spawn ?? spawnRun,
-    reply: (jobId, text) => deliverReply(deps.db, deps.hub, broker.replyIdOf(askAnswered(deps.db, jobId)?.jobId ?? jobId), jobId, text),
+    reply: (jobId, text) => {
+      const asked = askAnswered(deps.db, jobId);
+      return deliverReply(deps.db, deps.hub, broker.replyIdOf(asked?.jobId ?? jobId), jobId, text, asked !== null);
+    },
     onSignedOut: (_hireId, accountId) => deps.signIn.recordAuthFailure(accountId, now()),
     onRateLimited: (accountId, until) => deps.holds.recordRateLimit(accountId, until),
     onUsageObserved: (accountId: string, observation: UsageObservation) => {

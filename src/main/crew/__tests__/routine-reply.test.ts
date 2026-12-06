@@ -3,6 +3,7 @@ import { describe, expect, mock, test } from 'bun:test';
 mock.module('electron-log', () => ({ default: { debug: () => {}, warn: () => {}, info: () => {}, error: () => {} } }));
 const { deliverReply, isRoutineJob, routineHeading } = await import('../routine-reply');
 const { crewDb, HIRE, PERSON, uuid } = await import('./crew-db');
+const { derivedUuid } = await import('../hub-client');
 
 function setup(owner: { name: string; upn: string } | null) {
   const { raw, db } = crewDb();
@@ -40,6 +41,17 @@ describe('deliverReply', () => {
     expect(deliverReply(t.db, t.hub, uuid(2), uuid(2), 'ok')).toBe(true);
     expect(t.replies).toEqual([uuid(2)]);
     expect(t.sends).toEqual([]);
+  });
+
+  test('an answer to an ask is a send into the asking conversation under its own id, since the asking run already replied', () => {
+    const t = setup({ name: 'Owner', upn: 'owner@bodhi.test' });
+    const sent: unknown[] = [];
+    const hub = { ...t.hub, sendMessage: (id: string, send: unknown) => (sent.push([id, send]), true) };
+    expect(deliverReply(t.db, hub, uuid(2), uuid(3), 'the answer', true)).toBe(true);
+    expect(t.replies).toEqual([]);
+    expect(sent).toEqual([[uuid(2), { id: derivedUuid(`answer-reply:${uuid(3)}`), text: 'the answer', tainted: true, inboundId: uuid(2) }]]);
+    expect(deliverReply(t.db, hub, uuid(1), uuid(3), 'x', true)).toBe(true);
+    expect((sent[1] as [string, { recipient?: string }])[1].recipient).toBe('owner@bodhi.test');
   });
 
   test("with the owner's UPN unknown or empty, a routine's text is not sent and the drop is audited", () => {
