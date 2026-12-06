@@ -1,7 +1,10 @@
 import { describe, expect, mock, test } from 'bun:test';
 
 mock.module('electron-log', () => ({ default: { debug: () => {}, warn: () => {}, info: () => {}, error: () => {} } }));
-const { deliverReply, isRoutineJob, routineHeading } = await import('../routine-reply');
+const { deliverReply, isRoutineJob, routineHeading, undeliveredHeading } = await import('../routine-reply');
+const { MAX_TEXT } = await import('../protocol');
+const { EpochFence } = await import('../epoch');
+const { markTainted } = await import('../taint');
 const { crewDb, HIRE, PERSON, uuid } = await import('./crew-db');
 const { derivedUuid } = await import('../hub-client');
 
@@ -19,6 +22,28 @@ function setup(owner: { name: string; upn: string } | null) {
   const audits = () => raw.query(`SELECT event, hire_id, detail FROM crew_audit`).all() as { event: string; hire_id: string; detail: string }[];
   return { db, hub, replies, sends, audits };
 }
+
+/** A hub that stamps the way the real one does: a dropped job, or one older than the hire's epoch, is refused; `queued` ids are duplicates. */
+function fencedHub(db: Parameters<typeof deliverReply>[0], owner: { name: string; upn: string } | null, queued: string[] = []) {
+  const fence = new EpochFence(db);
+  const sent: [string, { recipient?: string; inboundId?: string; text: string }][] = [];
+  const takes = (id: string) => fence.stampFor(id) !== null && !queued.includes(id);
+  return {
+    sent,
+    replies: [] as string[],
+    sendReply(id: string) {
+      this.replies.push(id);
+      return takes(id);
+    },
+    sendMessage: (id: string, send: { recipient?: string; inboundId?: string; text: string }) => (sent.push([id, send]), takes(id)),
+    owner: () => owner,
+  };
+}
+const OWNER = { name: 'Owner', upn: 'owner@bodhi.test' };
+const fenceAt = (db: Parameters<typeof deliverReply>[0], epoch: number) =>
+  db.prepare(`INSERT OR REPLACE INTO crew_hire_cache (hire_id, rev, epoch, data) VALUES (?, 1, ?, '{}')`).run(HIRE, epoch);
+const answerJob = (db: Parameters<typeof deliverReply>[0], epoch: number) =>
+  db.prepare(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, ask_id) VALUES (?, ?, ?, 'owner', ?, 'answer', ?)`).run(uuid(3), HIRE, epoch, PERSON, uuid(50));
 
 describe('routineHeading', () => {
   test('is the first line of the task, trimmed', () => {
@@ -54,19 +79,6 @@ describe('deliverReply', () => {
     expect((sent[1] as [string, { recipient?: string }])[1].recipient).toBe('owner@bodhi.test');
   });
 
-  test("an answer's reply whose asking job is stale, dropped or gone goes to the owner's UPN, audited", () => {
-    for (const asking of [uuid(2), uuid(9)]) {
-      const t = setup({ name: 'Owner', upn: 'owner@bodhi.test' });
-      t.db.prepare(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, ask_id) VALUES (?, ?, 1, 'owner', ?, 'answer', ?)`).run(uuid(3), HIRE, PERSON, uuid(50));
-      const sent: [string, { recipient?: string; inboundId?: string }][] = [];
-      const hub = { ...t.hub, sendMessage: (id: string, send: { recipient?: string; inboundId?: string }) => (sent.push([id, send]), id === uuid(3)) };
-      expect(deliverReply(t.db, hub, asking, uuid(3), 'the reply', true)).toBe(true);
-      expect(sent.map(([id, s]) => [id, s.inboundId, s.recipient])).toEqual([[asking, asking, undefined], [uuid(3), undefined, 'owner@bodhi.test']]);
-      expect(t.replies).toEqual([]);
-      expect(t.audits()).toEqual([expect.objectContaining({ event: 'reply-to-owner', hire_id: HIRE })]);
-    }
-  });
-
   test("a card turn's reply whose raising job was dropped goes to the owner, never silently nowhere", () => {
     const t = setup({ name: 'Owner', upn: 'owner@bodhi.test' });
     t.db.prepare(`UPDATE crew_job SET state = 'dropped' WHERE id = ?`).run(uuid(2));
@@ -79,32 +91,104 @@ describe('deliverReply', () => {
     expect(t.audits()).toEqual([expect.objectContaining({ event: 'reply-to-owner' })]);
   });
 
+  test("an answer's reply whose asking job is fenced or gone goes to the owner's UPN, headed and audited", () => {
+    for (const asking of [uuid(2), uuid(9)]) {
+      const t = setup(OWNER);
+      fenceAt(t.db, 2);
+      answerJob(t.db, 2);
+      const hub = fencedHub(t.db, OWNER);
+      expect(deliverReply(t.db, hub, asking, uuid(3), 'the reply', true)).toBe(true);
+      expect(hub.sent.map(([id, s]) => [id, s.inboundId, s.recipient])).toEqual([[asking, asking, undefined], [uuid(3), undefined, 'owner@bodhi.test']]);
+      const meant = asking === uuid(2) ? `the owner conversation with ${PERSON}` : 'a conversation this machine no longer has';
+      expect(hub.sent[1][1].text).toBe(`${undeliveredHeading(meant)}\n\nthe reply`);
+      expect(t.audits()).toEqual([expect.objectContaining({ event: 'reply-to-owner', hire_id: HIRE })]);
+    }
+  });
+
   test("an answer's reply that reaches no one is audited, never dropped silently", () => {
     const t = setup(null);
-    const hub = { ...t.hub, sendMessage: () => false };
-    expect(deliverReply(t.db, hub, uuid(2), uuid(3), 'the reply', true)).toBe(false);
+    fenceAt(t.db, 2);
+    expect(deliverReply(t.db, fencedHub(t.db, null), uuid(2), uuid(3), 'the reply', true)).toBe(false);
     expect(t.audits()).toEqual([expect.objectContaining({ event: 'reply-dropped', hire_id: HIRE })]);
   });
 
-  test("a routine's answer whose routine job went stale goes to the owner under the answering job, audited", () => {
-    const t = setup({ name: 'Owner', upn: 'owner@bodhi.test' });
-    const sent: [string, { recipient?: string; text: string }][] = [];
-    const hub = { ...t.hub, sendMessage: (id: string, send: { recipient?: string; text: string }) => (sent.push([id, send]), id === uuid(3)) };
+  test("a routine's answer whose routine job is fenced goes to the owner under the answering job, headed and audited", () => {
+    const t = setup(OWNER);
+    fenceAt(t.db, 2);
+    answerJob(t.db, 2);
+    const hub = fencedHub(t.db, OWNER);
     expect(deliverReply(t.db, hub, uuid(1), uuid(3), 'the reply', true)).toBe(true);
-    expect(sent.map(([id, s]) => [id, s.recipient, s.text])).toEqual([
+    expect(hub.sent.map(([id, s]) => [id, s.recipient, s.text])).toEqual([
       [uuid(1), 'owner@bodhi.test', 'Routine: Triage.\n\nthe reply'],
-      [uuid(3), 'owner@bodhi.test', 'Routine: Triage.\n\nthe reply'],
+      [uuid(3), 'owner@bodhi.test', `${undeliveredHeading('you, from Routine: Triage.')}\n\nRoutine: Triage.\n\nthe reply`],
     ]);
     expect(t.audits()).toEqual([expect.objectContaining({ event: 'reply-to-owner', hire_id: HIRE })]);
   });
 
-  test('a reply its conversation refuses goes to the owner, and one nobody takes is audited as dropped', () => {
-    const t = setup({ name: 'Owner', upn: 'owner@bodhi.test' });
-    const hub = { ...t.hub, sendReply: (id: string) => (t.replies.push(id), false) };
-    expect(deliverReply(t.db, hub, uuid(2), uuid(2), 'ok')).toBe(true);
-    expect([t.replies, t.sends]).toEqual([[uuid(2)], [uuid(2)]]);
-    expect(deliverReply(t.db, { ...hub, sendMessage: () => false }, uuid(1), uuid(1), 'ok')).toBe(false);
-    expect(t.audits().map((a) => a.event)).toEqual(['reply-to-owner', 'reply-dropped']);
+  test('a reply already queued is not sent again to the owner; one whose job is fenced is tried there and audited', () => {
+    const t = setup(OWNER);
+    const dup = fencedHub(t.db, OWNER, [uuid(2), uuid(1)]);
+    expect(deliverReply(t.db, dup, uuid(2), uuid(2), 'ok')).toBe(false);
+    expect(deliverReply(t.db, dup, uuid(1), uuid(1), 'ok')).toBe(false);
+    expect(deliverReply(t.db, dup, uuid(2), uuid(3), 'ok', true)).toBe(false);
+    expect(dup.sent.map(([id]) => id)).toEqual([uuid(1), uuid(2)]);
+    expect(t.audits()).toEqual([]);
+    fenceAt(t.db, 2);
+    const fenced = fencedHub(t.db, OWNER);
+    expect(deliverReply(t.db, fenced, uuid(2), uuid(2), 'ok')).toBe(false);
+    expect(fenced.sent.map(([id, s]) => [id, s.recipient])).toEqual([[uuid(2), 'owner@bodhi.test']]);
+    expect(t.audits().map((a) => a.event)).toEqual(['reply-dropped']);
+  });
+
+  test("an owner fallback carries the answering run's taint, from a refused conversation or a fenced routine", () => {
+    for (const tainted of [false, true]) {
+      const t = setup(OWNER);
+      fenceAt(t.db, 2);
+      answerJob(t.db, 2);
+      t.db.prepare(`INSERT INTO crew_run (id, job_id, hire_id, thread_key) VALUES ('r3', ?, ?, 'thread-3')`).run(uuid(3), HIRE);
+      if (tainted) markTainted(t.db, HIRE, 'thread-3', 'web');
+      const hub = fencedHub(t.db, OWNER);
+      expect(deliverReply(t.db, hub, uuid(2), uuid(3), 'from a chat')).toBe(true);
+      expect(deliverReply(t.db, hub, uuid(1), uuid(3), 'from a routine')).toBe(true);
+      const toOwner = hub.sent.filter(([id]) => id === uuid(3)) as [string, { tainted?: boolean }][];
+      expect(toOwner.map(([, s]) => s.tainted)).toEqual([tainted, tainted]);
+    }
+  });
+
+  test('a reply for a job this machine no longer has is audited as dropped', () => {
+    const t = setup(OWNER);
+    answerJob(t.db, 1);
+    const hub = fencedHub(t.db, OWNER);
+    expect(deliverReply(t.db, hub, uuid(9), uuid(3), 'the reply')).toBe(false);
+    expect(hub.replies).toEqual([uuid(9)]);
+    expect(t.audits()).toEqual([{ event: 'reply-dropped', hire_id: HIRE, detail: JSON.stringify({ jobId: uuid(3), replyTo: uuid(9) }) }]);
+  });
+
+  test('a conversation with no asker is named by its scope alone in the owner heading', () => {
+    const t = setup(OWNER);
+    t.db.prepare(`UPDATE crew_job SET requested_by = '' WHERE id = ?`).run(uuid(2));
+    fenceAt(t.db, 2);
+    answerJob(t.db, 2);
+    const hub = fencedHub(t.db, OWNER);
+    expect(deliverReply(t.db, hub, uuid(2), uuid(3), 'the reply', true)).toBe(true);
+    expect(hub.sent[1][1].text).toBe(`${undeliveredHeading('the owner conversation')}\n\nthe reply`);
+  });
+
+  test('a reply too long for one message is cut beneath its heading, which stays whole', () => {
+    const long = 'x'.repeat(MAX_TEXT);
+    const t = setup(OWNER);
+    const routine = fencedHub(t.db, OWNER);
+    expect(deliverReply(t.db, routine, uuid(1), uuid(1), long)).toBe(true);
+    fenceAt(t.db, 2);
+    answerJob(t.db, 2);
+    const fenced = fencedHub(t.db, OWNER);
+    expect(deliverReply(t.db, fenced, uuid(2), uuid(3), long, true)).toBe(true);
+    const heading = undeliveredHeading(`the owner conversation with ${PERSON}`);
+    for (const [prefix, text] of [['Routine: Triage.\n\n', routine.sent[0][1].text], [`${heading}\n\n`, fenced.sent[1][1].text]]) {
+      expect(text.startsWith(prefix)).toBe(true);
+      expect(text.length).toBeLessThanOrEqual(MAX_TEXT);
+      expect(text).toContain('… (cut at');
+    }
   });
 
   test("with the owner's UPN unknown or empty, a routine's text is not sent and the drop is audited", () => {

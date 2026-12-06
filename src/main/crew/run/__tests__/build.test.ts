@@ -4,6 +4,8 @@ mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, 
 
 const { BUILD_CARD_MAX_AGE_MS, EXPIRED_TEXT, HELD_TOO_LONG_TEXT, RESTARTED_ON_CARD_TEXT, RESTARTED_TEXT, buildEnded, buildReport, buildStarted, expireHeldBuilds, expireParkedBuilds, expireStaleBuilds, PARKED_TOO_LONG_TEXT, prUrlsIn, reportCutOffBuilds } = await import('../build');
 const { BUILD_TOKEN_WINDOW_MS } = await import('../../protocol');
+const { EpochFence } = await import('../../epoch');
+const { undeliveredHeading } = await import('../../routine-reply');
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { markTainted } from '../../taint';
 import type { CrewJob } from '../loop';
@@ -127,17 +129,56 @@ describe('builds that never reach the end of a run', () => {
     expect(expireStaleBuilds(s.db, s.hub, NOW)).toBe(0);
   });
 
-  test("an expired card's report whose asking job is fenced is retried as the build, and audited when that fails too", () => {
-    for (const takes of [[uuid(20)], []]) {
+  test("an expired card's report whose asking job is fenced goes to the owner under a live job of the hire, else is audited as dropped", () => {
+    for (const live of [true, false]) {
       const s = setup();
+      s.raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, 'message', 1, 'owner', ?, 'hi')`).run(uuid(1), HIRE, PERSON);
+      s.raw.query(`INSERT INTO crew_hire_cache (hire_id, rev, epoch, data) VALUES (?, 1, 2, '{}')`).run(HIRE);
+      s.raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text, state) VALUES (?, ?, 'message', 2, 'owner', ?, 'hi', ?)`).run(uuid(31), HIRE, PERSON, 'dropped');
+      if (live) s.raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, 'message', 2, 'owner', ?, 'hi')`).run(uuid(30), HIRE, PERSON);
       undecided(s, uuid(20), '2026-06-01 11:59:59');
-      const tried: string[] = [];
-      const hub = { ...s.hub, sendMessage: (jobId: string) => (tried.push(jobId), takes.includes(jobId)) };
+      const fence = new EpochFence(s.db);
+      const tried: [string, Record<string, unknown>][] = [];
+      const hub = { ...s.hub, sendMessage: (jobId: string, send: object) => (tried.push([jobId, send as Record<string, unknown>]), fence.stampFor(jobId) !== null) };
       expect(expireStaleBuilds(s.db, hub, NOW)).toBe(1);
-      expect(tried).toEqual([uuid(1), uuid(20)]);
+      const report = buildReport(ORG_REPO, 30, 'stopped', [], EXPIRED_TEXT);
+      expect(tried).toEqual([
+        [uuid(1), expect.objectContaining({ inboundId: uuid(4) })],
+        ...(live ? [[uuid(30), expect.objectContaining({ recipient: 'owner@bodhi.test', text: `${undeliveredHeading(`the conversation that asked for ${ORG_REPO}#30`)}\n\n${report}` })]] : []),
+      ]);
       const dropped = s.raw.query(`SELECT detail FROM crew_audit WHERE event = 'report-dropped'`).all();
-      expect(dropped).toEqual(takes.length > 0 ? [] : [{ detail: JSON.stringify({ build: uuid(20) }) }]);
+      expect(dropped).toEqual(live ? [] : [{ detail: JSON.stringify({ build: uuid(20) }) }]);
+      expect(s.audits.filter((a) => a.event === 'build.end')).toEqual([{ event: 'build.end', detail: { build: uuid(20), repo: ORG_REPO, issue: 30, prs: [], state: 'stopped', tainted: false } }]);
     }
+  });
+
+  const fencedExpiry = (o: { inbound?: string | null; owner?: string | null }) => {
+    const s = setup(o);
+    s.raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, 'message', 1, 'owner', ?, 'hi')`).run(uuid(1), HIRE, PERSON);
+    s.raw.query(`INSERT INTO crew_hire_cache (hire_id, rev, epoch, data) VALUES (?, 1, 2, '{}')`).run(HIRE);
+    s.raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES (?, ?, 'message', 2, 'owner', ?, 'hi')`).run(uuid(30), HIRE, PERSON);
+    undecided(s, uuid(20), '2026-06-01 11:59:59', o.inbound === undefined ? uuid(4) : o.inbound);
+    const fence = new EpochFence(s.db);
+    const tried: [string, Record<string, unknown>][] = [];
+    const hub = { ...s.hub, sendMessage: (jobId: string, send: object) => (tried.push([jobId, send as Record<string, unknown>]), fence.stampFor(jobId) !== null) };
+    expect(expireStaleBuilds(s.db, hub, NOW)).toBe(1);
+    const dropped = s.raw.query(`SELECT detail FROM crew_audit WHERE event = 'report-dropped'`).all();
+    return { tried, dropped };
+  };
+
+  test("an expired card with no asking thread is reported to the owner, and again under a live job when the first is fenced", () => {
+    const { tried, dropped } = fencedExpiry({ inbound: null });
+    expect(tried.map(([id, send]) => [id, send.recipient, send.inboundId, String(send.text).startsWith('Reply meant for')])).toEqual([
+      [uuid(1), 'owner@bodhi.test', undefined, false],
+      [uuid(30), 'owner@bodhi.test', undefined, true],
+    ]);
+    expect(dropped).toEqual([]);
+  });
+
+  test("an expired card whose asking job is fenced, with the owner's UPN unknown, is audited as dropped and not sent", () => {
+    const { tried, dropped } = fencedExpiry({ owner: null });
+    expect(tried.map(([id]) => id)).toEqual([uuid(1)]);
+    expect(dropped).toEqual([{ detail: JSON.stringify({ build: uuid(20) }) }]);
   });
 
   test('a build parked on a card past its deadline times out, is reported, and its card can no longer resume it', () => {
