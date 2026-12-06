@@ -9,7 +9,7 @@ mock.module('../../../account-identity', () => ({
   resolveAccountIdentity: (dir: string) => ({ loggedIn: true, ...(identities[dir] ?? { accountUuid: null, email: null }) }),
 }));
 
-const { prepareRun, HOLD_MISSING, HOLD_SIGNED_OUT, HOLD_SETUP, CLONES_REMADE } = await import('../prepare');
+const { prepareRun, HOLD_MISSING, HOLD_SIGNED_OUT, HOLD_SETUP, CLONES_REMADE, SETUP_REASONS } = await import('../prepare');
 const { CrewSignIn } = await import('../../crew-token');
 const { SocketRootError } = await import('../sockets');
 const { ServicesNotReady } = await import('../services');
@@ -161,7 +161,7 @@ describe('preparing a run', () => {
 
   test('a build with no build handbook is held for setup', async () => {
     const t = setup();
-    expect(await prepareRun(t.deps, job({ kind: 'build', id: uuid(9) }), `build:${uuid(9)}`, 'run-1')).toEqual({ hold: HOLD_SETUP });
+    expect(await prepareRun(t.deps, job({ kind: 'build', id: uuid(9) }), `build:${uuid(9)}`, 'run-1')).toMatchObject({ hold: HOLD_SETUP, reason: SETUP_REASONS.steering });
   });
 
   test('no local account for the reference holds the hire missing', async () => {
@@ -176,7 +176,7 @@ describe('preparing a run', () => {
 
   test('a hire folder under a temp dir starts nothing', async () => {
     const t = setup();
-    expect(await prepareRun({ ...t.deps, underTemp: () => true }, job(), 'chat:owner', 'run-1')).toEqual({ hold: HOLD_SETUP });
+    expect(await prepareRun({ ...t.deps, underTemp: () => true }, job(), 'chat:owner', 'run-1')).toMatchObject({ hold: HOLD_SETUP, reason: SETUP_REASONS.temp });
     expect(fs.existsSync(t.root)).toBe(false);
   });
 
@@ -235,7 +235,7 @@ describe('preparing a run', () => {
     const t = setup();
     markTainted(t.db, HIRE, 'chat:x', 'issue-body');
     const held = { ...t.deps, handbook: () => { throw new SteeringUnavailable('the role has not synced'); } };
-    expect(await prepareRun(held, job(), 'chat:owner', 'run-1')).toEqual({ hold: HOLD_SETUP });
+    expect(await prepareRun(held, job(), 'chat:owner', 'run-1')).toMatchObject({ hold: HOLD_SETUP, reason: SETUP_REASONS.steering });
     expect(clonesTainted(t.db, HIRE)).toBe(false);
     expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-2')) as PreparedRun).input).toContain(CLONES_REMADE);
     expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-3')) as PreparedRun).input).not.toContain(CLONES_REMADE);
@@ -455,12 +455,12 @@ describe('run services in preparation', () => {
 
   test('a socket root that fails its check holds the machine for setup', async () => {
     const t = setup({ services: 'root' });
-    expect(await prepareRun(t.deps, job(), 'chat:owner', 'run-1')).toEqual({ hold: HOLD_SETUP });
+    expect(await prepareRun(t.deps, job(), 'chat:owner', 'run-1')).toMatchObject({ hold: HOLD_SETUP, reason: SETUP_REASONS.repair });
   });
 
   test('services that are not ready yet hold the run for setup rather than failing it', async () => {
     const t = setup({ services: 'not-ready' });
-    expect(await prepareRun(t.deps, job(), 'chat:owner', 'run-1')).toEqual({ hold: HOLD_SETUP });
+    expect(await prepareRun(t.deps, job(), 'chat:owner', 'run-1')).toMatchObject({ hold: HOLD_SETUP, reason: SETUP_REASONS.services });
   });
 
   test('a role or bundle that has not synced holds the run for setup and rewrites nothing', async () => {
@@ -468,11 +468,11 @@ describe('run services in preparation', () => {
     fs.mkdirSync(path.join(t.root, 'owner'), { recursive: true });
     fs.writeFileSync(path.join(t.root, 'owner', 'CLAUDE.md'), 'stale');
     const deps = { ...t.deps, handbook: () => { throw new SteeringUnavailable('the role has not synced'); } };
-    expect(await prepareRun(deps, job(), 'chat:owner', 'run-1')).toEqual({ hold: HOLD_SETUP });
+    expect(await prepareRun(deps, job(), 'chat:owner', 'run-1')).toEqual({ hold: HOLD_SETUP, reason: SETUP_REASONS.steering, detail: 'the role has not synced' });
     expect(fs.readFileSync(path.join(t.root, 'owner', 'CLAUDE.md'), 'utf8')).toBe('stale');
     const restored: string[] = [];
     const skills = { ...t.deps, restoreSkills: (_p: unknown, hireId: string) => { restored.push(hireId); throw new SteeringUnavailable('the skill bundle has not been fetched'); } };
-    expect(await prepareRun(skills, job(), 'chat:owner', 'run-1')).toEqual({ hold: HOLD_SETUP });
+    expect(await prepareRun(skills, job(), 'chat:owner', 'run-1')).toMatchObject({ hold: HOLD_SETUP, reason: SETUP_REASONS.steering });
     expect(restored).toEqual([HIRE]);
   });
 

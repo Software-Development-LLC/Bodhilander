@@ -1,7 +1,7 @@
 import { describe, expect, mock, test } from 'bun:test';
 
 mock.module('electron-log', () => ({ default: { debug: () => {}, warn: () => {}, info: () => {}, error: () => {} } }));
-const { deliverReply, isRoutineJob, routineHeading, undeliveredHeading } = await import('../routine-reply');
+const { deliverHoldNotice, deliverReply, isRoutineJob, routineHeading, undeliveredHeading } = await import('../routine-reply');
 const { MAX_TEXT } = await import('../protocol');
 const { EpochFence } = await import('../epoch');
 const { markTainted } = await import('../taint');
@@ -200,5 +200,29 @@ describe('deliverReply', () => {
       expect(t.replies).toEqual([]);
       expect(t.audits()).toEqual([{ event: 'routine-reply-dropped', hire_id: HIRE, detail: JSON.stringify({ jobId: uuid(1) }) }]);
     }
+  });
+});
+
+describe('deliverHoldNotice', () => {
+  const NOTICE = "I can't start yet: the tools host is down. I'll pick this up as soon as it clears.";
+
+  test("a message job's notice goes into its own conversation as a send, leaving the reply to the run", () => {
+    const t = setup(OWNER);
+    const hub = fencedHub(t.db, OWNER);
+    expect(deliverHoldNotice(t.db, hub, uuid(2), NOTICE)).toBe(true);
+    expect(hub.replies).toEqual([]);
+    expect(hub.sent).toEqual([[uuid(2), expect.objectContaining({ inboundId: uuid(2), text: NOTICE, tainted: false })]]);
+    expect(deliverReply(t.db, hub, uuid(2), uuid(2), 'the real answer')).toBe(true);
+    expect(hub.replies).toEqual([uuid(2)]);
+  });
+
+  test("a routine's notice goes to the owner under the routine's heading, and waits while the owner is unknown", () => {
+    const t = setup(OWNER);
+    const hub = fencedHub(t.db, OWNER);
+    expect(deliverHoldNotice(t.db, hub, uuid(1), NOTICE)).toBe(true);
+    expect(hub.sent).toEqual([[uuid(1), expect.objectContaining({ recipient: OWNER.upn, text: `Routine: Triage.\n\n${NOTICE}` })]]);
+    const nobody = fencedHub(t.db, null);
+    expect(deliverHoldNotice(t.db, nobody, uuid(1), NOTICE)).toBe(false);
+    expect(nobody.sent).toEqual([]);
   });
 });

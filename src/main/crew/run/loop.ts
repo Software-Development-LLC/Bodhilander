@@ -50,7 +50,10 @@ export interface PreparedRun {
   token: string | null;
 }
 
-export type Prepared = PreparedRun | { hold: string };
+/** `reason` is shown to the owner; `detail` is the error behind it, kept to the local audit. */
+export type Prepared = PreparedRun | { hold: string; reason?: string; detail?: string };
+
+export const heldNotice = (reason: string): string => `I can't start yet: ${reason}. I'll pick this up as soon as it clears.`;
 
 export interface RunChild {
   readonly pid?: number;
@@ -96,6 +99,8 @@ export interface RunLoopDeps {
   onWorking?(job: CrewJob): void;
   /** Once per distinct hold of a hire, so the Hub can show it and route the hire's work elsewhere. */
   onHeld?(hireId: string, hold: string): void;
+  /** Tells the job's conversation why it is held, leaving its reply unsent; false when it could not be sent. */
+  holdNotice?(job: CrewJob, text: string): boolean;
   /** A run of the hire got past every hold and is about to start. */
   onUnheld?(hireId: string): void;
   /** A run held on an undecided card parks on an interrupt instead of being re-queued. */
@@ -277,10 +282,11 @@ export class RunLoop {
     if ('hold' in prepared) {
       this.finishAs(run, 'held', { requeue: true });
       if (this.holds.get(job.hireId) !== prepared.hold) {
-        writeAudit(db, job.hireId, 'run-held', { jobId: job.id, hold: prepared.hold });
+        writeAudit(db, job.hireId, 'run-held', { jobId: job.id, hold: prepared.hold, reason: prepared.reason, detail: prepared.detail });
         this.deps.onHeld?.(job.hireId, prepared.hold);
       }
       this.holds.set(job.hireId, prepared.hold);
+      if (prepared.reason) this.noticeHeld(run.job, prepared.reason);
       return 'held';
     }
     this.holds.delete(job.hireId);
@@ -317,6 +323,20 @@ export class RunLoop {
       log.warn('[Crew] could not report a run working', err);
     }
     return 'started';
+  }
+
+  /** Once per job and reason, kept in the audit so a restart does not send it again. */
+  private noticeHeld(job: CrewJob, reason: string): void {
+    const db = this.deps.db;
+    const told = db
+      .prepare(`SELECT 1 FROM crew_audit WHERE event = 'held-notice' AND hire_id = ? AND json_extract(detail, '$.jobId') = ? AND json_extract(detail, '$.reason') = ?`)
+      .get(job.hireId, job.id, reason);
+    if (told || !this.deps.holdNotice) return;
+    try {
+      if (this.deps.holdNotice(job, heldNotice(reason))) writeAudit(db, job.hireId, 'held-notice', { jobId: job.id, reason });
+    } catch (err) {
+      log.warn('[Crew] could not tell the owner a run is held', err);
+    }
   }
 
   private armDeadline(run: Active): void {

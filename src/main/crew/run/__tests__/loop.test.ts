@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from 'bun:test';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 
-const { RunLoop, ERROR_REPLY, threadKeyFor, spawnRun } = await import('../loop');
+const { RunLoop, ERROR_REPLY, heldNotice, threadKeyFor, spawnRun } = await import('../loop');
 import type { CrewJob, FinishedRun, Prepared, PreparedRun, RunChild } from '../loop';
 import { usageRecordFor } from '../../usage-report';
 import { RunSlots } from '../slots';
@@ -46,7 +46,7 @@ class FakeChild implements RunChild {
 function setup(opts: {
   maxRuns?: number; leased?: boolean; prepare?: (job: CrewJob) => Promise<Prepared>; replyThrows?: string; finishedThrows?: boolean;
   waitingOnCard?: (jobId: string) => boolean; onSettled?: (jobId: string, outcome: string) => void;
-  onHeld?: (hireId: string, hold: string) => void; writeThrows?: boolean; buildDeadlineMs?: number; buildKillGraceMs?: number;
+  onHeld?: (hireId: string, hold: string) => void; holdNotice?: (job: CrewJob, text: string) => boolean; writeThrows?: boolean; buildDeadlineMs?: number; buildKillGraceMs?: number;
 } = {}) {
   const { raw, db } = crewDb();
   const children: FakeChild[] = [];
@@ -88,6 +88,7 @@ function setup(opts: {
     waitingOnCard: opts.waitingOnCard,
     onSettled: (jobId, outcome) => opts.onSettled?.(jobId, outcome),
     onHeld: opts.onHeld,
+    holdNotice: opts.holdNotice,
     onBuildEnded: (job, state, text) => builds.push([job.id, state, text]),
     buildDeadlineMs: opts.buildDeadlineMs,
     buildKillGraceMs: opts.buildKillGraceMs,
@@ -318,6 +319,51 @@ describe('run loop', () => {
     t.job(2);
     await t.loop.tick();
     expect(reported).toEqual([[HIRE, 'held:setup'], [HIRE, 'held:signed-out'], [HIRE, 'held:signed-out']]);
+  });
+
+  test('a setup hold tells the job why once per reason, leaves it queued, and its own reply still follows', async () => {
+    const reasons = ['the tools host is down', 'the tools host is down', 'the tools host is down', 'skills have not synced', null];
+    let i = 0;
+    const notices: [string, string][] = [];
+    const t = setup({
+      prepare: async (job) => {
+        const reason = reasons[Math.min(i++, reasons.length - 1)];
+        return reason ? { hold: 'held:setup', reason, detail: 'socket missing' } : { command: 'claude', args: [], cwd: '/', env: {}, input: job.text, accountId: 'a', sessionId: null, token: null };
+      },
+      holdNotice: (job, text) => (notices.push([job.id, text]), true),
+    });
+    t.job(1);
+    for (let n = 0; n < 3; n += 1) await t.loop.tick();
+    expect(notices).toEqual([[uuid(1), heldNotice('the tools host is down')]]);
+    expect(notices[0][1]).toBe("I can't start yet: the tools host is down. I'll pick this up as soon as it clears.");
+    expect(t.state(1)).toEqual({ state: 'queued', attempts: 0 });
+    expect(t.replies).toEqual([]);
+    expect(JSON.parse((t.raw.query(`SELECT detail FROM crew_audit WHERE event = 'run-held'`).get() as { detail: string }).detail))
+      .toEqual({ jobId: uuid(1), hold: 'held:setup', reason: 'the tools host is down', detail: 'socket missing' });
+    await t.loop.tick();
+    expect(notices.map(([, text]) => text)).toEqual([heldNotice('the tools host is down'), heldNotice('skills have not synced')]);
+    await t.loop.tick();
+    t.children[0].finish('the real answer');
+    expect(t.replies).toEqual([[uuid(1), 'the real answer']]);
+    expect(t.state(1).state).toBe('done');
+    expect(notices).toHaveLength(2);
+  });
+
+  test('a hold notice that could not be sent is tried again on the next hold, and a hold with no reason sends none', async () => {
+    let sendable = false;
+    const notices: string[] = [];
+    const t = setup({
+      prepare: async (job) => (job.id === uuid(1) ? { hold: 'held:setup', reason: 'the tools host is down' } : { hold: 'held:setup' }),
+      holdNotice: (job) => (notices.push(job.id), sendable),
+    });
+    t.job(1);
+    t.job(2, HIRE_B);
+    await t.loop.tick();
+    sendable = true;
+    await t.loop.tick();
+    await t.loop.tick();
+    expect(notices).toEqual([uuid(1), uuid(1)]);
+    expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_audit WHERE event = 'held-notice'`).get()).toEqual({ n: 1 });
   });
 
   test('a prepare that throws counts as a run that died', async () => {

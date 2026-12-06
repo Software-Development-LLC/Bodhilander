@@ -248,6 +248,17 @@ describe('crew runtime', () => {
     expect(t.hub.audits).toEqual([['hold', { state: 'held:setup' }, HIRE]]);
   });
 
+  test("a setup hold with a reason tells the job's conversation once, without its reply", async () => {
+    const t = setup({ prepare: async () => ({ hold: 'held:setup', reason: 'the tools host is down' }) });
+    t.job(1);
+    t.hub.emit('job', {});
+    await flush();
+    t.hub.emit('job', {});
+    await flush();
+    expect(t.hub.sends).toEqual([[uuid(1), expect.objectContaining({ inboundId: uuid(1), text: expect.stringContaining('the tools host is down') })]]);
+    expect(t.hub.replies).toEqual([]);
+  });
+
   test('a signed-out hire that recovers tells the Hub it is active once; a repeat check sends nothing', async () => {
     let hold: string | null = 'held:signed-out';
     const run: Prepared = { command: 'claude', args: [], cwd: '/', env: {}, input: 'hi', accountId: 'a1', sessionId: null, token: null };

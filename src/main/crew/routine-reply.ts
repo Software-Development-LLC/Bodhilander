@@ -111,3 +111,13 @@ export function deliverReply(db: Database.Database, hub: ReplyHub, replyId: stri
   if (alreadyQueued(db, replyId)) return false;
   return replyToOwner(db, hub, ids, send.text, send.tainted);
 }
+
+/** A message job is told in its own conversation; a routine's owner is told directly, headed by the routine. Other kinds are not told. */
+export function deliverHoldNotice(db: Database.Database, hub: ReplyHub, jobId: string, text: string): boolean {
+  const job = db.prepare(`SELECT kind, text FROM crew_job WHERE id = ?`).get(jobId) as { kind: string; text: string } | undefined;
+  const id = derivedUuid(`held-notice:${jobId}:${text}`);
+  if (job?.kind === 'message') return hub.sendMessage(jobId, { id, text, tainted: false, inboundId: jobId });
+  const upn = hub.owner()?.upn;
+  if (job?.kind !== 'routine' || !upn) return false;
+  return hub.sendMessage(jobId, { id, text: withHeading(routineHeading(job.text), text), tainted: false, recipient: upn });
+}
