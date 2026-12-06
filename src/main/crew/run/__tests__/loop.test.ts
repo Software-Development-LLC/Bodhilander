@@ -3,7 +3,7 @@ import { describe, expect, mock, test } from 'bun:test';
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 
 const { RunLoop, ERROR_REPLY, heldNotice, threadKeyFor, spawnRun } = await import('../loop');
-import type { CrewJob, FinishedRun, Prepared, PreparedRun, RunChild } from '../loop';
+import type { CrewJob, FinishedRun, HoldNoticeResult, Prepared, PreparedRun, RunChild } from '../loop';
 import { usageRecordFor } from '../../usage-report';
 import { RunSlots } from '../slots';
 import { HIRE, HIRE_B, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
@@ -46,7 +46,7 @@ class FakeChild implements RunChild {
 function setup(opts: {
   maxRuns?: number; leased?: boolean; prepare?: (job: CrewJob) => Promise<Prepared>; replyThrows?: string; finishedThrows?: boolean;
   waitingOnCard?: (jobId: string) => boolean; onSettled?: (jobId: string, outcome: string) => void;
-  onHeld?: (hireId: string, hold: string) => void; holdNotice?: (job: CrewJob, text: string) => boolean; writeThrows?: boolean; buildDeadlineMs?: number; buildKillGraceMs?: number;
+  onHeld?: (hireId: string, hold: string) => void; holdNotice?: (job: CrewJob, text: string) => HoldNoticeResult; writeThrows?: boolean; buildDeadlineMs?: number; buildKillGraceMs?: number;
 } = {}) {
   const { raw, db } = crewDb();
   const children: FakeChild[] = [];
@@ -330,7 +330,7 @@ describe('run loop', () => {
         const reason = reasons[Math.min(i++, reasons.length - 1)];
         return reason ? { hold: 'held:setup', reason, detail: 'socket missing' } : { command: 'claude', args: [], cwd: '/', env: {}, input: job.text, accountId: 'a', sessionId: null, token: null };
       },
-      holdNotice: (job, text) => (notices.push([job.id, text]), true),
+      holdNotice: (job, text) => (notices.push([job.id, text]), 'sent'),
     });
     t.job(1);
     for (let n = 0; n < 3; n += 1) await t.loop.tick();
@@ -349,21 +349,84 @@ describe('run loop', () => {
     expect(notices).toHaveLength(2);
   });
 
-  test('a hold notice that could not be sent is tried again on the next hold, and a hold with no reason sends none', async () => {
-    let sendable = false;
+  test('a hold notice to retry is tried again on the next hold, and a hold with no reason sends none', async () => {
+    let result: HoldNoticeResult = 'retry';
     const notices: string[] = [];
     const t = setup({
       prepare: async (job) => (job.id === uuid(1) ? { hold: 'held:setup', reason: 'the tools host is down' } : { hold: 'held:setup' }),
-      holdNotice: (job) => (notices.push(job.id), sendable),
+      holdNotice: (job) => (notices.push(job.id), result),
     });
     t.job(1);
     t.job(2, HIRE_B);
     await t.loop.tick();
-    sendable = true;
+    result = 'sent';
     await t.loop.tick();
     await t.loop.tick();
     expect(notices).toEqual([uuid(1), uuid(1)]);
-    expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_audit WHERE event = 'held-notice'`).get()).toEqual({ n: 1 });
+    expect(t.raw.query(`SELECT detail FROM crew_audit WHERE event = 'held-notice'`).all())
+      .toEqual([{ detail: JSON.stringify({ jobId: uuid(1), reason: 'the tools host is down', outcome: 'sent' }) }]);
+  });
+
+  test('a hold notice that does not apply is recorded once and never looked up again', async () => {
+    const notices: string[] = [];
+    const t = setup({
+      prepare: async () => ({ hold: 'held:setup', reason: 'the tools host is down' }),
+      holdNotice: (job) => (notices.push(job.id), 'not-applicable'),
+    });
+    t.job(1);
+    for (let n = 0; n < 3; n += 1) await t.loop.tick();
+    expect(notices).toEqual([uuid(1)]);
+    expect(t.raw.query(`SELECT detail FROM crew_audit WHERE event = 'held-notice'`).all())
+      .toEqual([{ detail: JSON.stringify({ jobId: uuid(1), reason: 'the tools host is down', outcome: 'not-applicable' }) }]);
+  });
+
+  test('a new setup reason under the same hold is audited with its detail, and the Hub hears the hold once', async () => {
+    const holds: [string, string | undefined][] = [['the tools host is down', 'socket missing'], ['the tools host is down', 'socket missing'], ['skills have not synced', 'role r1 not synced']];
+    let i = 0;
+    const reported: string[] = [];
+    const t = setup({
+      prepare: async () => {
+        const [reason, detail] = holds[Math.min(i++, holds.length - 1)];
+        return { hold: 'held:setup', reason, detail };
+      },
+      onHeld: (_hireId, hold) => reported.push(hold),
+    });
+    t.job(1);
+    for (let n = 0; n < 3; n += 1) await t.loop.tick();
+    const rows = t.raw.query(`SELECT detail FROM crew_audit WHERE event = 'run-held'`).all() as { detail: string }[];
+    expect(rows.map((r) => JSON.parse(r.detail))).toEqual([
+      { jobId: uuid(1), hold: 'held:setup', reason: 'the tools host is down', detail: 'socket missing' },
+      { jobId: uuid(1), hold: 'held:setup', reason: 'skills have not synced', detail: 'role r1 not synced' },
+    ]);
+    expect(reported).toEqual(['held:setup']);
+  });
+
+  test("a held hire's other queued chat jobs are told too, once; its routines are not", async () => {
+    const notices: string[] = [];
+    const t = setup({
+      prepare: async () => ({ hold: 'held:setup', reason: 'the tools host is down' }),
+      holdNotice: (job) => (notices.push(job.id), 'sent'),
+    });
+    t.job(1);
+    t.job(2);
+    t.job(3, HIRE, 'card');
+    t.job(4, HIRE, 'routine');
+    await t.loop.tick();
+    await t.loop.tick();
+    expect(notices.sort()).toEqual([uuid(1), uuid(2), uuid(3)].sort());
+  });
+
+  test('a held build tells only itself, not the chat jobs queued behind it', async () => {
+    const notices: string[] = [];
+    const t = setup({
+      prepare: async (job) => (job.kind === 'build' ? { hold: 'held:setup', reason: 'skills have not synced' } : { hold: 'held:setup' }),
+      holdNotice: (job) => (notices.push(job.id), 'sent'),
+    });
+    t.job(1, HIRE, 'build');
+    t.job(2);
+    await t.loop.tick();
+    expect(t.state(2).state).toBe('queued');
+    expect(notices).toEqual([uuid(1)]);
   });
 
   test('a prepare that throws counts as a run that died', async () => {

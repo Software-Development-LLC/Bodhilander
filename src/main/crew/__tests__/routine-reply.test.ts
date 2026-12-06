@@ -209,7 +209,7 @@ describe('deliverHoldNotice', () => {
   test("a message job's notice goes into its own conversation as a send, leaving the reply to the run", () => {
     const t = setup(OWNER);
     const hub = fencedHub(t.db, OWNER);
-    expect(deliverHoldNotice(t.db, hub, uuid(2), NOTICE)).toBe(true);
+    expect(deliverHoldNotice(t.db, hub, uuid(2), NOTICE)).toBe('sent');
     expect(hub.replies).toEqual([]);
     expect(hub.sent).toEqual([[uuid(2), expect.objectContaining({ inboundId: uuid(2), text: NOTICE, tainted: false })]]);
     expect(deliverReply(t.db, hub, uuid(2), uuid(2), 'the real answer')).toBe(true);
@@ -219,10 +219,10 @@ describe('deliverHoldNotice', () => {
   test("a routine's notice goes to the owner under the routine's heading, and waits while the owner is unknown", () => {
     const t = setup(OWNER);
     const hub = fencedHub(t.db, OWNER);
-    expect(deliverHoldNotice(t.db, hub, uuid(1), NOTICE)).toBe(true);
+    expect(deliverHoldNotice(t.db, hub, uuid(1), NOTICE)).toBe('sent');
     expect(hub.sent).toEqual([[uuid(1), expect.objectContaining({ recipient: OWNER.upn, text: `Routine: Triage.\n\n${NOTICE}` })]]);
     const nobody = fencedHub(t.db, null);
-    expect(deliverHoldNotice(t.db, nobody, uuid(1), NOTICE)).toBe(false);
+    expect(deliverHoldNotice(t.db, nobody, uuid(1), NOTICE)).toBe('retry');
     expect(nobody.sent).toEqual([]);
   });
 
@@ -230,8 +230,8 @@ describe('deliverHoldNotice', () => {
     const t = setup(OWNER);
     const hub = fencedHub(t.db, OWNER);
     const later = "I can't start yet: the broker is missing. I'll pick this up as soon as it clears.";
-    expect(deliverHoldNotice(t.db, hub, uuid(2), NOTICE)).toBe(true);
-    expect(deliverHoldNotice(t.db, hub, uuid(2), later)).toBe(true);
+    expect(deliverHoldNotice(t.db, hub, uuid(2), NOTICE)).toBe('sent');
+    expect(deliverHoldNotice(t.db, hub, uuid(2), later)).toBe('sent');
     const ids = hub.sent.map(([, send]) => (send as { id?: string }).id);
     expect(ids).toHaveLength(2);
     expect(ids[0]).not.toBe(ids[1]);
@@ -247,7 +247,21 @@ describe('deliverHoldNotice', () => {
     const t = setup(OWNER);
     t.db.prepare(insert).run(uuid(5), HIRE, PERSON);
     const hub = fencedHub(t.db, OWNER);
-    expect(deliverHoldNotice(t.db, hub, uuid(5), NOTICE)).toBe(false);
+    expect(deliverHoldNotice(t.db, hub, uuid(5), NOTICE)).toBe('not-applicable');
     expect(hub.sent).toEqual([]);
+  });
+
+  test('a notice already queued under its id counts as sent', () => {
+    const t = setup(OWNER);
+    const hub = fencedHub(t.db, OWNER, [uuid(2)]);
+    expect(deliverHoldNotice(t.db, hub, uuid(2), NOTICE)).toBe('sent');
+  });
+
+  test('a conversation that can no longer be sent into is not told, and is not tried again', () => {
+    const t = setup(OWNER);
+    t.db.prepare(`UPDATE crew_job SET state = 'dropped' WHERE id = ?`).run(uuid(2));
+    const hub = fencedHub(t.db, OWNER);
+    expect(deliverHoldNotice(t.db, hub, uuid(2), NOTICE)).toBe('not-applicable');
+    expect(deliverHoldNotice(t.db, hub, uuid(9), NOTICE)).toBe('not-applicable');
   });
 });

@@ -158,7 +158,10 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
       const asked = askAnswered(deps.db, jobId);
       return deliverReply(deps.db, deps.hub, broker.replyIdOf(asked?.jobId ?? jobId), jobId, text, asked !== null);
     },
-    holdNotice: (job, text) => deliverHoldNotice(deps.db, deps.hub, job.id, text),
+    holdNotice: (job, text) => {
+      const asked = askAnswered(deps.db, job.id);
+      return deliverHoldNotice(deps.db, deps.hub, broker.replyIdOf(asked?.jobId ?? job.id), text);
+    },
     onSignedOut: (_hireId, accountId) => deps.signIn.recordAuthFailure(accountId, now()),
     onRateLimited: (accountId, until) => deps.holds.recordRateLimit(accountId, until),
     onUsageObserved: (accountId: string, observation: UsageObservation) => {

@@ -269,7 +269,7 @@ async function startServices(deps: PrepareDeps, job: CrewJob, threadKey: string,
   try {
     return { services: await deps.services(job, threadKey, runId) };
   } catch (err) {
-    const held = err instanceof SocketRootError || err instanceof ServicesNotReady ? setupHold(err) : null;
+    const held = setupHold(err);
     if (held) return held;
     throw err;
   }

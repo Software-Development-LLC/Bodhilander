@@ -174,7 +174,7 @@ export class WslRuns {
     } catch (err) {
       this.end(job.id);
       if (err instanceof AgentVersionError) return { hold: HOLD_SETUP, reason: SETUP_REASONS.repair, detail: err.message };
-      const held = err instanceof SocketRootError || err instanceof SteeringUnavailable ? setupHold(err) : null;
+      const held = setupHold(err);
       if (held) return held;
       throw err;
     }

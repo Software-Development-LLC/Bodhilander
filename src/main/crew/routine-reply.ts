@@ -9,6 +9,7 @@ import { EpochFence } from './epoch';
 import { derivedUuid } from './hub-client';
 import { MAX_TEXT, type SendFrame } from './protocol';
 import { cutText, type Unstamped } from './protocol-parse';
+import type { HoldNoticeResult } from './run/loop';
 import { isTainted } from './taint';
 
 const HEADING_CHARS = 80;
@@ -117,12 +118,23 @@ type HeldJob = { kind: string; text: string; scope: string; from_hire_id: string
 /** The Hub posts a send straight into a conversation only when the owner wrote it; another hire's message or an answer to an ask is not one. */
 const ownersOwnMessage = (job: HeldJob): boolean => job.kind === 'message' && job.scope === 'owner' && !job.from_hire_id && !job.ask_id;
 
-/** An owner's message is told in its own conversation; a routine's owner is told directly, headed by the routine. Nothing else is told. */
-export function deliverHoldNotice(db: Database.Database, hub: ReplyHub, jobId: string, text: string): boolean {
-  const job = db.prepare(`SELECT kind, text, scope, from_hire_id, ask_id FROM crew_job WHERE id = ?`).get(jobId) as HeldJob | undefined;
-  const id = derivedUuid(`held-notice:${jobId}:${text}`);
-  if (job && ownersOwnMessage(job)) return hub.sendMessage(jobId, { id, text, tainted: false, inboundId: jobId });
-  const upn = hub.owner()?.upn;
-  if (job?.kind !== 'routine' || !upn) return false;
-  return hub.sendMessage(jobId, { id, text: withHeading(routineHeading(job.text), text), tainted: false, recipient: upn });
+/**
+ * `targetId` is the job the held job's reply goes to. An owner's message is told in its own conversation
+ * and a routine's owner directly, headed by the routine; nothing else is told. A frame already queued
+ * under the same id counts as sent.
+ */
+export function deliverHoldNotice(db: Database.Database, hub: ReplyHub, targetId: string, text: string): HoldNoticeResult {
+  const job = db.prepare(`SELECT kind, text, scope, from_hire_id, ask_id FROM crew_job WHERE id = ?`).get(targetId) as HeldJob | undefined;
+  const id = derivedUuid(`held-notice:${targetId}:${text}`);
+  let send: Unstamped<SendFrame>;
+  if (job && ownersOwnMessage(job)) send = { id, text, tainted: false, inboundId: targetId };
+  else if (job?.kind === 'routine') {
+    const upn = hub.owner()?.upn;
+    if (!upn) return 'retry';
+    send = { id, text: withHeading(routineHeading(job.text), text), tainted: false, recipient: upn };
+  } else return 'not-applicable';
+  if (hub.sendMessage(targetId, send)) return 'sent';
+  if (!alreadyQueued(db, targetId)) return 'not-applicable';
+  log.info(`[Crew] the hold notice for job ${targetId} was already queued`);
+  return 'sent';
 }
