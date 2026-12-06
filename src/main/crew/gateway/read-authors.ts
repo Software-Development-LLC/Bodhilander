@@ -60,7 +60,7 @@ const RUN_FIELDS = new Set(['databaseId', 'number', 'status', 'conclusion', 'cre
 /** Check fields with no text the check's app chose; `link` is a url the app picks. */
 const CHECK_FIELDS = new Set(['bucket', 'state', 'startedAt', 'completedAt', 'event']);
 const TRUSTED_CHECK_APPS = new Set(['github-actions', CREW_APP_SLUG]);
-/** Release fields with no text a release's author chose. */
+/** Release fields with no prose; a tag name is a ref, held to git's ref grammar like the branch names a hire already reads. */
 const RELEASE_FIELDS = new Set(['tagName', 'publishedAt', 'isLatest', 'isDraft', 'isPrerelease', 'createdAt']);
 const RELEASE_FILTERS = new Set(['--exclude-drafts', '--exclude-pre-releases']);
 const LIMIT_FLAGS = new Set(['-L', '--limit']);
@@ -109,17 +109,17 @@ function apiCheck(args: string[]): AuthorCheck {
 
 const FIELD_FLAGS = new Set(['-f', '--raw-field', '-F', '--field']);
 const COMMIT_READ = new RegExp(String.raw`${REPO_PATH}(?:branches(?:\/[^?#]+)?|commits(?:\/([^/?#]+))?|compare\/([^?#]+)|pulls\/(\d+)\/commits)${PATH_END}`, 'i');
-/** A sha, `owner:ref` or a pull's ref can name a fork's commit through this repo, so none of them is this repo's own. */
-const ownRef = (ref: string): boolean => ref !== '' && !ref.includes(':') && !/^[0-9a-f]{7,40}$/i.test(ref) && !/^(?:refs\/)?pull\//i.test(ref);
+/** A plain branch or tag name; a sha, `owner:ref`, a pull's ref or a revision suffix can name a fork's commit through this repo. */
+const ownRef = (ref: string): boolean => /^[\w./-]+$/.test(ref) && !/^[0-9a-f]{7,40}$/i.test(ref) && !/^(?:refs\/)?pull\//i.test(ref);
 
 function ownCommitsOf(endpoint: string, args: string[]): { repo: string; pull?: string[] } | null {
   const m = COMMIT_READ.exec(endpoint);
   if (!m || flagValues(args, FIELD_FLAGS).length > 0) return null;
   const repo = m[1].toLowerCase();
-  const sha = /[?&]sha=([^&#]*)/.exec(endpoint)?.[1];
+  const shas = [...endpoint.matchAll(/[?&]sha=([^&#]*)/g)].map((q) => q[1]);
   if (m[4] !== undefined) return { repo, pull: ['api', `repos/${repo}/pulls/${m[4]}`] };
   if (m[3] !== undefined) return m[3].split(/\.{2,3}/).every(ownRef) ? { repo } : null;
-  return (m[2] === undefined || ownRef(m[2])) && (sha === undefined || ownRef(sha)) ? { repo } : null;
+  return (m[2] === undefined || ownRef(m[2])) && shas.length <= 1 && shas.every(ownRef) ? { repo } : null;
 }
 
 const JSON_FLAG = new Set(['--json']);

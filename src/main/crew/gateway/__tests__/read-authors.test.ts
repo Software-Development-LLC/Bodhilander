@@ -83,8 +83,9 @@ describe('restVerdict', () => {
     expect(own('compare/main..feat/x')).toEqual({ repo: R });
     expect(own('branches')).toEqual({ repo: R });
     expect(own('commits')).toEqual({ repo: R });
+    expect(own('commits?sha=release/v1.2_rc-1&path=src')).toEqual({ repo: R });
     expect(own('pulls/3/commits')).toEqual({ repo: R, pull: ['api', `repos/${R}/pulls/3`] });
-    for (const path of ['compare/main...someone:feat', 'compare/main...', 'commits/abcdef1', 'compare/main...refs/pull/5/head', 'commits?sha=Pull/5/head', 'commits?sha=ABCDEF1', 'issues/3', 'git/commits/abcdef1']) expect([path, own(path)]).toEqual([path, null]);
+    for (const path of ['compare/main...someone:feat', 'compare/main...', 'commits/abcdef1', 'commits/main~0', 'commits/main^0', 'compare/main...feat@{1}', 'commits?sha=main&sha=feat', 'commits?sha=main&sha=abcdef1', 'commits?sha=', 'compare/main...feat x', 'compare/main...refs/pull/5/head', 'commits?sha=Pull/5/head', 'commits?sha=ABCDEF1', 'issues/3', 'git/commits/abcdef1']) expect([path, own(path)]).toEqual([path, null]);
     expect(own('commits', '-F', 'sha=main')).toBeNull();
     expect((authorCheck(['pr', 'view', '3'], R) as { ownCommits?: unknown }).ownCommits).toBeUndefined();
     expect((authorCheck(['pr', 'diff', '3'], R) as { ownCommits?: unknown }).ownCommits).toEqual({ repo: R, pull: ['api', `repos/${R}/pulls/3`] });
