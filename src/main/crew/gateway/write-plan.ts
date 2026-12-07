@@ -229,3 +229,103 @@ export function planWrite(argv: string[], scope: RepoScope, role: RoleWrites = {
   if (group === 'api') return apiWrite(argv.slice(1), scope, role);
   return cliWrite(group, sub, rest, scope, role);
 }
+
+export const TAINTED_WRITE_MESSAGE = "This run read outside content, such as a public repo or a web page, so it can't write to GitHub. Send your owner the change instead: the issue, the files, the diff, and what you tested.";
+export const UPKEEP_ONLY =
+  'This run read outside content, such as a public repo or a web page, so on GitHub it may only label, assign, comment on, close or reopen an issue, or create a label. For anything else, send your owner the change instead.';
+export const UPKEEP_LABEL_NAME =
+  'gh api removes a label only when its name is letters, digits, ".", "_" or "-". For any other name use gh issue edit N --remove-label NAME.';
+export const UPKEEP_BODY = 'Give the comment with --body.';
+
+/** What a run that read outside content may still write: issue upkeep, never text that edits an issue or a label. */
+const UPKEEP_CLI: Record<string, readonly string[]> = {
+  'issue edit': ['--add-label', '--remove-label', '--add-assignee', '--remove-assignee'],
+  'issue comment': ['-b', '--body'],
+  'issue close': ['-c', '--comment', '-r', '--reason'],
+  'issue reopen': ['-c', '--comment'],
+  'label create': ['-c', '--color', '-d', '--description'],
+};
+
+const UPKEEP_API: readonly { method: string; path: RegExp; fields: readonly string[] }[] = [
+  { method: 'POST', path: /^issues\/\d+\/comments$/, fields: ['body'] },
+  { method: 'POST', path: /^issues\/\d+\/labels$/, fields: ['labels[]'] },
+  { method: 'DELETE', path: /^issues\/\d+\/labels\/[\w.-]+$/, fields: [] },
+  { method: 'POST', path: /^issues\/\d+\/assignees$/, fields: ['assignees[]'] },
+  { method: 'DELETE', path: /^issues\/\d+\/assignees$/, fields: ['assignees[]'] },
+  { method: 'PATCH', path: /^issues\/\d+$/, fields: ['state', 'state_reason'] },
+  { method: 'POST', path: /^labels$/, fields: ['name', 'color', 'description'] },
+];
+
+const LABEL_PATH = /\/issues\/\d+\/labels\/(.+)$/;
+
+/** The flags and positionals of an upkeep argv, or why it is refused. Every flag allowed here takes a value. */
+function upkeepArgs(rest: string[], valueFlags: Set<string>): { flags: string[]; positionals: string[] } | { why: string } {
+  const flags: string[] = [];
+  const named: string[] = [];
+  for (let i = 0; i < rest.length; i += 1) {
+    const a = rest[i];
+    if (valueFlags.has(a)) {
+      if (i + 1 >= rest.length) return { why: UPKEEP_ONLY };
+      flags.push(a);
+      i += 1;
+    } else if (a.startsWith('-')) return { why: UPKEEP_ONLY };
+    else named.push(a);
+  }
+  return { flags, positionals: named };
+}
+
+function upkeepCli(group: string, sub: string, raw: string[], scope: RepoScope): WritePlan {
+  const command = `${group} ${sub}`;
+  const allowed = UPKEEP_CLI[command];
+  if (!allowed) return refuse(UPKEEP_ONLY, command);
+  const valueFlags = new Set([...REPO_FLAGS, ...allowed]);
+  const rest = readArgv(raw, valueFlags).argv;
+  const read = upkeepArgs(rest, valueFlags);
+  if ('why' in read) return refuse(read.why, command);
+  const label = group === 'label';
+  if (read.positionals.length !== 1 || (label ? read.positionals[0] === '' : !/^\d+$/.test(read.positionals[0]))) return refuse(label ? 'Name one label.' : ONE_ISSUE, command);
+  if (command === 'issue comment' && !hasFlag(read.flags, ['-b', '--body'])) return refuse(UPKEEP_BODY, command);
+  const named = flagValues(rest, REPO_FLAGS);
+  if (named.length > 1) return refuse('Name one repo with -R.', command);
+  let repo: string;
+  let args = rest;
+  if (named.length === 1) {
+    if (!inScope(scope, named[0])) return refuse(`${named[0]} is not one of this hire's repos.`, command);
+    repo = named[0].toLowerCase();
+  } else {
+    const d = defaultRepo(scope);
+    if ('why' in d) return refuse(d.why, command);
+    repo = d.repo;
+    args = [...rest, '-R', repo];
+  }
+  const issue = label ? undefined : `issues/${read.positionals[0]}`;
+  return written([group, sub, ...args], repo, command, undefined, issue);
+}
+
+function upkeepApi(raw: string[], scope: RepoScope): WritePlan {
+  const command = 'api';
+  const rest = normalizeArgv(raw, API_VALUE_FLAGS);
+  const req = apiRequest(rest);
+  if ('why' in req) return refuse(req.why, command);
+  const { method, fields, endpoint } = req;
+  const label = LABEL_PATH.exec(endpoint)?.[1];
+  if (method === 'DELETE' && label !== undefined && !/^[\w.-]+$/.test(label)) return refuse(UPKEEP_LABEL_NAME, command);
+  const repo = endpointRepo(endpoint);
+  if (!repo) return refuse('gh api writes go under repos/<owner>/<repo>/ only.', command);
+  if (/[?#]/.test(endpoint)) return refuse(NO_QUERY, command);
+  if (!inScope(scope, repo)) return refuse(`${repo} is not one of this hire's repos.`, command);
+  const tail = endpointTail(endpoint);
+  const shape = UPKEEP_API.find((s) => s.method === method && s.path.test(tail));
+  if (!shape) return refuse(UPKEEP_ONLY, command);
+  if (fields.some((f) => !f.includes('=') || !shape.fields.includes(f.slice(0, f.indexOf('='))))) return refuse(UPKEEP_ONLY, command);
+  const issue = /^issues\/\d+/.exec(tail)?.[0];
+  return written(['api', ...rest], repo.toLowerCase(), `api ${method} ${tail.replace(/\/labels\/[\w.-]+$/, '/labels/NAME').replace(/\d+/g, 'N')}`, undefined, issue);
+}
+
+/** Plan a write on a run that read outside content: issue upkeep in the hire's repos, and nothing else. */
+export function planUpkeep(argv: string[], scope: RepoScope): WritePlan {
+  if (argv.some((a) => flagName(a) === '--hostname')) return refuse('gh reaches github.com only.', argv.slice(0, 2).join(' '));
+  const [group = '', sub = '', ...rest] = argv;
+  if (group === 'api') return upkeepApi(argv.slice(1), scope);
+  return upkeepCli(group, sub, rest, scope);
+}

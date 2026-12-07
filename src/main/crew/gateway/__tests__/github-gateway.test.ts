@@ -17,7 +17,7 @@ mock.module('electron-log', () => ({ default: { warn: (...a: unknown[]) => warne
 const { GithubGateway, GH_MISSING_MESSAGE, GH_UNSTARTABLE_MESSAGE, GhMissingError, runGh, ITEM_CHECK_CONCURRENCY, Slots, TAINTED_WRITE_MESSAGE, TOKEN_REUSE_MS, VISIBILITY_REUSE_MS, FAILED_LOOKUP_REUSE_MS, WINDOWS_PUSH_MESSAGE, WRITE_MESSAGE, planGh } = await import('../github-gateway');
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { clearCloneTaint, clonesTainted, isTainted, markTainted, wrapUntrusted } from '../../taint';
-import { ISSUES_ONLY, NO_WORKFLOWS } from '../write-plan';
+import { ISSUES_ONLY, NO_WORKFLOWS, UPKEEP_ONLY } from '../write-plan';
 
 // Runs inside WSL2 on Windows, never natively, so native Windows CI skips it.
 const posixOnly = test.skipIf(process.platform === 'win32');
@@ -165,13 +165,14 @@ function setup(answer: 'token' | 'none' = 'token', repos: string[] = REPOS, gran
   const ran: [string[], Record<string, string>][] = [];
   const shipped: [string, Record<string, unknown>, string][] = [];
   const meta = new Map<string, { code: number; stdout: string; stderr: string }>();
+  const hub = { upkeep: false };
   const gw: GithubGateway = new GithubGateway({
     db,
     requestToken: (jobId, id, requestedBy, repos, access, tainted, extra) => {
       requests.push([jobId, id, requestedBy, repos, access, tainted]);
       extras.push(extra);
       const n = requests.length;
-      if (answer === 'token' && access === 'write' && tainted) queueMicrotask(() => gw.onRefused(id, 'tainted'));
+      if (answer === 'token' && access === 'write' && tainted && !hub.upkeep) queueMicrotask(() => gw.onRefused(id, 'tainted'));
       else if (answer === 'token') queueMicrotask(() => gw.onToken({ type: 'token', id, token: `tok-${n}`, expiresAt: 0, repos: grant(repos), ...(access === 'write' ? { access } : {}) }));
       return true;
     },
@@ -182,9 +183,10 @@ function setup(answer: 'token' | 'none' = 'token', repos: string[] = REPOS, gran
     tokenWaitMs: 20,
     git,
     pushOff,
+    taintedUpkeep: () => hub.upkeep,
   });
   const run = (requestedBy = PERSON): GatewayRun => ({ jobId: uuid(1), hireId: HIRE, threadKey: 'chat:owner', requestedBy, repos, token: 'a'.repeat(64) });
-  return { raw, db, gw, requests, extras, ran, shipped, meta, run, advance: (ms: number) => (clock += ms) };
+  return { raw, db, gw, hub, requests, extras, ran, shipped, meta, run, advance: (ms: number) => (clock += ms) };
 }
 
 function fakeGit(fetchCode = 0) {
@@ -673,7 +675,7 @@ describe('GithubGateway', () => {
       await t.gw.handle(writer(t), { token: T, args: ['issue', 'list', '-R', 'acme/app'] });
       const out = await t.gw.handle(writer(t), { token: T, args: ['pr', 'comment', '7', '--body', 'hi'] });
       expect(out.stderr).toBe(`${TAINTED_WRITE_MESSAGE}\n`);
-      expect(t.requests.at(-1)?.slice(4)).toEqual(['write', true]);
+      expect(t.requests.filter(([, , , , access]) => access === 'write')).toEqual([]);
       expect(t.ran).toHaveLength(1);
       expect(t.raw.query(`SELECT detail FROM crew_audit WHERE event = 'gh.write-refused'`).get()).toEqual({ detail: expect.stringContaining('tainted') });
     });
@@ -685,7 +687,7 @@ describe('GithubGateway', () => {
       await t.gw.handle(writer(t), { token: T, args: ['issue', 'list', '-R', 'acme/app'] });
       const out = await t.gw.handle(writer(t), { token: T, args: ['pr', 'comment', '7', '--body', 'b'] });
       expect(out.stderr).toBe(`${TAINTED_WRITE_MESSAGE}\n`);
-      expect(t.requests.filter(([, , , , access]) => access === 'write').map(([, , , , , tainted]) => tainted)).toEqual([false, true]);
+      expect(t.requests.filter(([, , , , access]) => access === 'write').map(([, , , , , tainted]) => tainted)).toEqual([false]);
       expect(t.ran).toHaveLength(2);
     });
 
@@ -695,6 +697,104 @@ describe('GithubGateway', () => {
       const pending = t.gw.grantFor(run, ['acme/app'], 'write');
       t.gw.onRefused(t.requests[0][1], 'rate-limited');
       expect(await pending).toEqual({ refused: 'rate-limited' });
+    });
+
+    describe('a run that read outside content', () => {
+      const item = (n: number) => ({ code: 0, stdout: JSON.stringify({ html_url: `https://github.com/acme/app/issues/${n}` }), stderr: '' });
+      const tainted = (access: 'write' | 'issues' = 'write', upkeep = true, git?: GitDeps) => {
+        const t = setup('token', ['acme/app'], undefined, git);
+        t.hub.upkeep = upkeep;
+        t.meta.set('repos/acme/app/issues/5', item(5));
+        markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
+        return { t, run: writer(t, { access }) };
+      };
+      const audits = (t: ReturnType<typeof setup>) => (t.raw.query(`SELECT event, detail FROM crew_audit WHERE event LIKE 'gh.write%'`).all() as { event: string; detail: string }[]).map((r) => [r.event, JSON.parse(r.detail)]);
+
+      test.each(['write', 'issues'] as const)('a %s role labels an issue under the tainted token, after checking it is no PR', async (access) => {
+        const { t, run } = tainted(access);
+        const out = await t.gw.handle(run, { token: T, args: ['issue', 'edit', '5', '--add-label', 'bug'] });
+        expect(out.code).toBe(0);
+        expect(t.requests.map(([, , , repos, a, taint]) => [repos, a, taint])).toEqual([[['acme/app'], 'write', true]]);
+        expect(t.ran.map(([a]) => a)).toEqual([['api', 'repos/acme/app/issues/5'], ['issue', 'edit', '5', '--add-label', 'bug', '-R', 'acme/app']]);
+        expect(audits(t)).toEqual([['gh.write', { jobId: uuid(1), repo: 'acme/app', command: 'issue edit', tainted: true }]]);
+        expect(t.shipped).toEqual([['gh.write', { jobId: uuid(1), repo: 'acme/app', command: 'issue edit' }, HIRE]]);
+      });
+
+      test('the upkeep token is never reused', async () => {
+        const { t, run } = tainted();
+        await t.gw.handle(run, { token: T, args: ['issue', 'close', '5'] });
+        await t.gw.handle(run, { token: T, args: ['issue', 'reopen', '5'] });
+        expect(t.requests.map(([, , , , a, taint]) => [a, taint])).toEqual([['write', true], ['write', true]]);
+      });
+
+      test('upkeep on a pull request is refused after asking GitHub', async () => {
+        const { t, run } = tainted();
+        t.meta.set('repos/acme/app/issues/6', { code: 0, stdout: JSON.stringify({ html_url: 'https://github.com/acme/app/pull/6', pull_request: {} }), stderr: '' });
+        const out = await t.gw.handle(run, { token: T, args: ['issue', 'comment', '6', '-b', 'hi'] });
+        expect(out.stderr).toBe(`${UPKEEP_ONLY}\n`);
+        expect(t.ran.map(([a]) => a)).toEqual([['api', 'repos/acme/app/issues/6']]);
+        expect(audits(t)).toEqual([['gh.write-refused', expect.objectContaining({ reason: 'pull request', tainted: true })]]);
+      });
+
+      test.each([
+        [['issue', 'create', '-t', 'x', '-b', 'y']],
+        [['issue', 'edit', '5', '--title', 'x']],
+        [['pr', 'comment', '5', '--body', 'x']],
+        [['label', 'create', 'bug', '--force']],
+        [['api', '-X', 'PATCH', 'repos/acme/app/issues/comments/9', '-f', 'body=x']],
+      ])('%j is refused before any token, and audited as tainted', async (args) => {
+        const { t, run } = tainted();
+        const out = await t.gw.handle(run, { token: T, args });
+        expect(out.stderr).toBe(`${UPKEEP_ONLY}\n`);
+        expect(t.requests).toEqual([]);
+        expect(t.ran).toEqual([]);
+        expect(audits(t)).toEqual([['gh.write-refused', expect.objectContaining({ reason: 'tainted', why: UPKEEP_ONLY })]]);
+      });
+
+      test('a read role is still refused by role', async () => {
+        const { t } = tainted();
+        expect((await t.gw.handle(t.run(), { token: T, args: ['issue', 'close', '5'] })).stderr).toBe(`${WRITE_MESSAGE}\n`);
+        expect(t.requests).toEqual([]);
+      });
+
+      test('on a Hub without tainted-upkeep the write is refused here, with no token asked for', async () => {
+        const { t, run } = tainted('write', false);
+        const out = await t.gw.handle(run, { token: T, args: ['issue', 'edit', '5', '--add-label', 'bug'] });
+        expect(out.stderr).toBe(`${TAINTED_WRITE_MESSAGE}\n`);
+        expect(t.requests).toEqual([]);
+        expect(t.ran).toEqual([]);
+        expect(audits(t)).toEqual([['gh.write-refused', { jobId: uuid(1), command: 'issue edit', reason: 'tainted' }]]);
+      });
+
+      test('clones read by another thread make the write upkeep only', async () => {
+        const t = setup('token', ['acme/app']);
+        t.hub.upkeep = true;
+        markTainted(t.db, HIRE, 'chat:other', 'issue-body');
+        expect((await t.gw.handle(writer(t), { token: T, args: ['pr', 'comment', '5', '--body', 'x'] })).stderr).toBe(`${UPKEEP_ONLY}\n`);
+      });
+
+      test('a push is refused here before any token', async () => {
+        const { git, calls } = fakeGit();
+        const { t, run } = tainted('write', true, git);
+        const out = await t.gw.handle(run, { token: T, git: ['push', 'origin', 'x'], cwd: '/hire/repos/acme/app' });
+        expect(out.stderr).toBe(`${TAINTED_WRITE_MESSAGE}\n`);
+        expect(calls).toEqual([]);
+        expect(t.requests).toEqual([]);
+        expect(audits(t)).toEqual([['gh.write-refused', { jobId: uuid(1), command: 'git push', reason: 'tainted' }]]);
+      });
+
+      test('a write planned clean is refused when the run reads outside content before its token comes back', async () => {
+        const t = setup('none', ['acme/app']);
+        t.hub.upkeep = true;
+        const out = t.gw.handle(writer(t), { token: T, args: ['pr', 'comment', '5', '--body', 'x'] });
+        await Promise.resolve();
+        await Promise.resolve();
+        const [, id] = t.requests[0];
+        markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
+        t.gw.onToken({ type: 'token', id, token: 'tok-w', expiresAt: 0, repos: ['acme/app'], access: 'write' });
+        expect((await out).stderr).toBe(`${TAINTED_WRITE_MESSAGE}\n`);
+        expect(t.ran).toEqual([]);
+      });
     });
 
     test('a read role cannot push either', async () => {
@@ -782,7 +882,7 @@ describe('GithubGateway', () => {
         await t.gw.handle(writer(t), { token: T, args: ['issue', 'list'] });
         markTainted(t.db, HIRE, 'chat:owner', 'web_fetch:https://x.example/');
         expect((await t.gw.handle(writer(t), { token: T, args: ['pr', 'comment', '7', '--body', 'hi'] })).stderr).toBe(`${TAINTED_WRITE_MESSAGE}\n`);
-        expect(writeTaint(t)).toEqual([true]);
+        expect(writeTaint(t)).toEqual([]);
       });
 
       test('an internal org repo counts as the org\'s own', async () => {
@@ -798,7 +898,7 @@ describe('GithubGateway', () => {
         await t.gw.handle(writer(t), { token: T, args: ['issue', 'list'] });
         expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
         expect((await t.gw.handle(writer(t), { token: T, args: ['pr', 'comment', '7', '--body', 'hi'] })).stderr).toBe(`${TAINTED_WRITE_MESSAGE}\n`);
-        expect(writeTaint(t)).toEqual([true]);
+        expect(writeTaint(t)).toEqual([]);
       });
 
       test('a repo outside the org taints without a lookup, and one GitHub says another owner holds taints too', async () => {

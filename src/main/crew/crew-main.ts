@@ -159,6 +159,7 @@ function ensureServices(): RunServiceManager {
     run: gatewayRunGh(),
     git: process.platform === 'win32' ? wslGit(realWslExec()) : hostGit(app.getPath('userData'), runGit(process.env.PATH, [crewResourcePaths().shimDir, os.homedir()])),
     pushOff: process.platform === 'win32' ? WINDOWS_PUSH_MESSAGE : undefined,
+    taintedUpkeep: () => runtimeHub?.has('tainted-upkeep') ?? false,
     sendAudit: (event, detail, hireId) => {
       runtimeHub?.sendAudit(event, detail, hireId);
     },

@@ -19,7 +19,7 @@ import { argumentRepo, CREW_ORG, defaultRepo, endpointRepo, flagName, flagValues
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
 import { authorCheck, checkRunsVerdict, ciRunVerdict, headRunsVerdict, jobRunId, listVerdict, postedCalls, postedVerdict, pullHead, reshapes, restVerdict, runCalls, statusesVerdict, type AuthorCheck } from './read-authors';
 import { cleanNames, listPlan, renderList, type ListPlan } from './repo-list';
-import { ISSUES_ONLY, planWrite, type RoleWrites, type WritePlan } from './write-plan';
+import { ISSUES_ONLY, planUpkeep, planWrite, TAINTED_WRITE_MESSAGE, UPKEEP_ONLY, type RoleWrites, type WritePlan } from './write-plan';
 
 export const TOKEN_REUSE_MS = 5 * 60_000;
 export const VISIBILITY_REUSE_MS = 60_000;
@@ -29,7 +29,7 @@ export const FAILED_LOOKUP_REUSE_MS = 10_000;
 export const TOKEN_WAIT_MS = 20_000;
 export const MAX_OUTPUT_BYTES = 5 * 1024 * 1024;
 export const WRITE_MESSAGE = "This hire's role reads GitHub only. This command was not run.";
-export const TAINTED_WRITE_MESSAGE = "This run read outside content, such as a public repo or a web page, so it can't write to GitHub. Send your owner the change instead: the issue, the files, the diff, and what you tested.";
+export { TAINTED_WRITE_MESSAGE };
 export const WINDOWS_PUSH_MESSAGE = "Pushing from Windows isn't ready yet. Send your owner the change: the issue, the files, the diff, and what you tested.";
 export const GH_MISSING_MESSAGE = 'GitHub CLI not found on this machine; tell your owner.';
 export const GH_UNSTARTABLE_MESSAGE = 'GitHub CLI could not be started on this machine; tell your owner.';
@@ -235,6 +235,8 @@ export interface GatewayDeps {
   /** Whether the connected Hub answers repo listings. */
   listsRepos?(): boolean;
   listWaitMs?: number;
+  /** Whether the connected Hub mints issue-upkeep tokens for a run that read outside content. */
+  taintedUpkeep?(): boolean;
 }
 
 interface Cached {
@@ -375,7 +377,7 @@ export class GithubGateway {
   /** The Hub may grant fewer repos than asked; the token is kept under the ones it covers. */
   async grantFor(run: GatewayRun, repos: string[], access: GithubAccess, logs = false): Promise<GrantAnswer> {
     const key = `${logs ? 'logs\n' : ''}${this.key(run, repos, access)}`;
-    const tainted = isTainted(this.deps.db, run.hireId, run.threadKey) || (access === 'write' && clonesTainted(this.deps.db, run.hireId));
+    const tainted = access === 'write' ? this.writeTainted(run) : isTainted(this.deps.db, run.hireId, run.threadKey);
     const cached = access === 'write' && tainted ? undefined : this.cache.get(key);
     if (cached && this.now() - cached.mintedAt < TOKEN_REUSE_MS) return { token: cached.token, repos: cached.repos, access: cached.access };
     this.cache.delete(key);
@@ -387,6 +389,10 @@ export class GithubGateway {
     if (!logs) this.cache.set(this.key(run, entry.repos, access), entry);
     this.cache.set(key, entry);
     return { token: entry.token, repos: entry.repos, access };
+  }
+
+  private writeTainted(run: GatewayRun): boolean {
+    return isTainted(this.deps.db, run.hireId, run.threadKey) || clonesTainted(this.deps.db, run.hireId);
   }
 
   /** Whether an issue or issue comment is an issue's, read fresh: GitHub takes issues:write on a PR's too. */
@@ -667,16 +673,26 @@ export class GithubGateway {
       this.audit(run, 'gh.write-refused', { command, reason: 'role' });
       return refusedResult(WRITE_MESSAGE);
     }
-    const plan = planWrite(args, scope, { ...run.roleWrites, level: run.access });
+    const tainted = this.writeTainted(run);
+    if (tainted && !this.deps.taintedUpkeep?.()) {
+      this.audit(run, 'gh.write-refused', { command, reason: 'tainted' });
+      return refusedResult(TAINTED_WRITE_MESSAGE);
+    }
+    const plan = tainted ? planUpkeep(args, scope) : planWrite(args, scope, { ...run.roleWrites, level: run.access });
     if (plan.kind === 'refused') {
-      this.audit(run, 'gh.write-refused', { command: plan.command, reason: plan.why });
+      this.audit(run, 'gh.write-refused', { command: plan.command, reason: tainted ? 'tainted' : plan.why, ...(tainted ? { why: plan.why } : {}) });
       return refusedResult(plan.why);
     }
-    const detail = { repo: plan.repo, command: plan.command, ...(plan.pr === undefined ? {} : { pr: plan.pr }) };
+    const detail = { repo: plan.repo, command: plan.command, ...(plan.pr === undefined ? {} : { pr: plan.pr }), ...(tainted ? { tainted } : {}) };
     const token = await this.writeToken(run, plan.repo);
     if (typeof token !== 'string') {
       this.audit(run, 'gh.write-refused', { ...detail, reason: token.why === TAINTED_WRITE_MESSAGE ? 'tainted' : 'no write grant' });
       return refusedResult(token.why);
+    }
+    // Planned clean but read outside content while the token was asked for: the plan no longer holds.
+    if (!tainted && this.writeTainted(run)) {
+      this.audit(run, 'gh.write-refused', { ...detail, reason: 'tainted' });
+      return refusedResult(TAINTED_WRITE_MESSAGE);
     }
     try {
       return await this.runWrite(run, plan, detail, token);
@@ -689,7 +705,7 @@ export class GithubGateway {
   private async runWrite(run: GatewayRun, plan: Extract<WritePlan, { kind: 'write' }>, detail: Record<string, unknown>, token: string): Promise<GhResult> {
     if (plan.issue !== undefined && !(await this.notPullRequest(plan.repo, plan.issue, token))) {
       this.audit(run, 'gh.write-refused', { ...detail, reason: 'pull request' });
-      return refusedResult(ISSUES_ONLY);
+      return refusedResult(detail.tainted ? UPKEEP_ONLY : ISSUES_ONLY);
     }
     const result = await this.runGh(plan.args, token);
     this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });
@@ -757,6 +773,10 @@ export class GithubGateway {
     if (this.deps.pushOff) {
       this.audit(run, 'gh.write-refused', { command: 'git push', reason: 'platform' });
       return refusedResult(this.deps.pushOff);
+    }
+    if (this.writeTainted(run)) {
+      this.audit(run, 'gh.write-refused', { command: 'git push', reason: 'tainted' });
+      return refusedResult(TAINTED_WRITE_MESSAGE);
     }
     if (!git) return refusedResult('git push is not set up on this machine.');
     const out = await this.inTurn(run.hireId, () => push(git, branchOwners(this.deps.db), { hireId: run.hireId, scope: runScope(run), cwd, args: args.slice(1), bundle, token: (repo) => this.repoToken(run, repo, 'read'), writeToken: (repo) => this.writeToken(run, repo), branchPrefix: run.branchPrefix, clonesRoot: run.clonesRoot }));
