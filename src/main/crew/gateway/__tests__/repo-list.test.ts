@@ -10,7 +10,7 @@ import { isTainted } from '../../taint';
 const ORG = 'software-development-llc';
 const NAMES = Array.from({ length: 45 }, (_, i) => `Software-Development-LLC/repo-${String(i).padStart(2, '0')}`);
 
-function setup(o: { lists?: boolean; answer?: 'page' | 'refused' | 'none' | 'unsent'; repos?: string[]; waitMs?: number } = {}) {
+function setup(o: { lists?: boolean; answer?: 'page' | 'refused' | 'none' | 'unsent' | 'throws'; repos?: string[]; waitMs?: number } = {}) {
   const { db } = crewDb();
   const asked: [string, string, string][] = [];
   const ran: string[][] = [];
@@ -26,6 +26,7 @@ function setup(o: { lists?: boolean; answer?: 'page' | 'refused' | 'none' | 'uns
       asked.push([jobId, id, requestedBy]);
       const answer = o.answer ?? 'page';
       if (answer === 'unsent') return false;
+      if (answer === 'throws') throw new Error('socket closing');
       if (answer === 'page') setTimeout(() => gw.onReposPage({ type: 'repos_page', id, hireId: HIRE, repos: o.repos ?? NAMES }), 0);
       if (answer === 'refused') setTimeout(() => gw.onRefused(id, "the owner can't read GitHub right now", 'scope'), 0);
       return true;
@@ -98,6 +99,8 @@ describe('the gateway answers a listing from the Hub', () => {
     expect(await setup({ answer: 'refused' }).gh(['repo', 'list'])).toEqual({ code: 1, stdout: '', stderr: "the owner can't read GitHub right now\n" });
     expect(await setup({ answer: 'none' }).gh(['repo', 'list'])).toEqual({ code: 1, stdout: '', stderr: 'No answer from Crew Hub; try again.\n' });
     expect(await setup({ answer: 'unsent' }).gh(['repo', 'list'])).toEqual({ code: 1, stdout: '', stderr: 'No answer from Crew Hub; try again.\n' });
+    const thrown = setup({ answer: 'throws', waitMs: 60_000 });
+    expect(await thrown.gh(['repo', 'list'])).toEqual({ code: 1, stdout: '', stderr: 'No answer from Crew Hub; try again.\n' });
   });
 
   test('a Hub without repo-list is sent nothing, and the hire is told to name the repo', async () => {

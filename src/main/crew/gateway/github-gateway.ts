@@ -423,7 +423,13 @@ export class GithubGateway {
     const answer = new Promise<ListAnswer>((resolve) => {
       const timer = setTimeout(() => this.settleList(id, null), this.deps.listWaitMs ?? REPO_LIST_WAIT_MS);
       this.listPending.set(id, { resolve, timer });
-      if (!this.deps.requestRepos?.(run.jobId, id, run.requestedBy)) this.settleList(id, null);
+      let sent = false;
+      try {
+        sent = this.deps.requestRepos?.(run.jobId, id, run.requestedBy) ?? false;
+      } catch (err) {
+        log.warn('[Crew] could not ask for a repo list', err);
+      }
+      if (!sent) this.settleList(id, null);
     }).finally(() => this.listings.delete(key));
     this.listings.set(key, answer);
     return answer;
