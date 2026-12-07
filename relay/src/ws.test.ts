@@ -19,9 +19,14 @@ const REAPER_WINDOW_MS = 500;
 /** How far past the window a disarmed socket must survive to prove the point. */
 const REAPER_MARGIN_MS = 300;
 
+// Bind the address the tests dial: a wildcard port-0 bind can land on a port
+// another process holds on 127.0.0.1, and that process then takes the dial.
+const HOST = '127.0.0.1';
+
 function startServer(repos: Repositories, authTimeoutMs?: number) {
   const gateway = createGateway({ repos, logger, authTimeoutMs });
   return Bun.serve({
+    hostname: HOST,
     port: 0,
     fetch(req, srv) {
       const path = new URL(req.url).pathname;
@@ -839,6 +844,7 @@ describe('share:* messages (M5.2)', () => {
     const m = await registerMachine(repos);
     const gateway = createGateway({ repos, logger });
     const server = Bun.serve({
+      hostname: HOST,
       port: 0,
       fetch(req, srv) {
         const path = new URL(req.url).pathname;
@@ -925,6 +931,7 @@ describe('share:* messages (M5.2)', () => {
     const m = await registerMachine(repos);
     const gateway = createGateway({ repos, logger });
     const server = Bun.serve({
+      hostname: HOST,
       port: 0,
       fetch(req, srv) {
         return srv.upgrade(req, { data: newAgentSocketData() }) ? undefined : new Response('x', { status: 426 });
