@@ -18,7 +18,7 @@ import { clonesTainted, isTainted, markClonesTainted, markTainted, wrapUntrusted
 import { argumentRepo, CREW_ORG, defaultRepo, endpointRepo, flagName, flagValues, inScope, positionals, REPO_FLAGS, scopeOf, targetsOf, type RepoScope } from './argv';
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
 import { authorCheck, checkRunsVerdict, ciRunVerdict, headRunsVerdict, jobRunId, listVerdict, postedCalls, postedVerdict, pullHead, reshapes, restVerdict, runCalls, statusesVerdict, type AuthorCheck } from './read-authors';
-import { ISSUES_ONLY, planWrite, type RoleWrites } from './write-plan';
+import { ISSUES_ONLY, planWrite, type RoleWrites, type WritePlan } from './write-plan';
 
 export const TOKEN_REUSE_MS = 5 * 60_000;
 export const VISIBILITY_REUSE_MS = 60_000;
@@ -39,6 +39,7 @@ export class GhMissingError extends Error {
   }
 }
 const SPAWN_ERRORS = new Set(['ENOENT', 'EACCES', 'ENOTDIR', 'EPERM']);
+let missingLogged: string | null = null;
 export { MAX_TOKEN_REPOS };
 
 const READS: Record<string, readonly string[]> = {
@@ -609,6 +610,15 @@ export class GithubGateway {
       this.audit(run, 'gh.write-refused', { ...detail, reason: token.why === TAINTED_WRITE_MESSAGE ? 'tainted' : 'no write grant' });
       return refusedResult(token.why);
     }
+    try {
+      return await this.runWrite(run, plan, detail, token);
+    } catch (err) {
+      if (err instanceof GhMissingError) this.audit(run, 'gh.write-refused', { ...detail, reason: 'gh missing' });
+      throw err;
+    }
+  }
+
+  private async runWrite(run: GatewayRun, plan: Extract<WritePlan, { kind: 'write' }>, detail: Record<string, unknown>, token: string): Promise<GhResult> {
     if (plan.issue !== undefined && !(await this.notPullRequest(plan.repo, plan.issue, token))) {
       this.audit(run, 'gh.write-refused', { ...detail, reason: 'pull request' });
       return refusedResult(ISSUES_ONLY);
@@ -763,10 +773,12 @@ export function runGh(ghPath: string, pathEnv: string): GatewayDeps['run'] {
       execFile(ghPath, args, { env: { ...env, PATH: pathEnv }, cwd: env.GH_CONFIG_DIR || undefined, maxBuffer: MAX_OUTPUT_BYTES, timeout: 60_000 }, (err, stdout, stderr) => {
         const exit = (err as { code?: unknown } | null)?.code;
         if (typeof exit === 'string' && SPAWN_ERRORS.has(exit)) {
-          log.error(`[Crew] the GitHub gateway could not start gh at ${ghPath} (${exit}); every hire's GitHub command fails until it can`);
+          if (missingLogged !== ghPath) log.error(`[Crew] the GitHub gateway could not start gh at ${ghPath} (${exit}); hires' GitHub commands fail until gh is installed or BODHI_GH names it`);
+          missingLogged = ghPath;
           reject(new GhMissingError(ghPath));
           return;
         }
+        missingLogged = null;
         let code = 0;
         if (err) code = typeof exit === 'number' ? exit : 1;
         resolve({ code, stdout: String(stdout), stderr: String(stderr) });

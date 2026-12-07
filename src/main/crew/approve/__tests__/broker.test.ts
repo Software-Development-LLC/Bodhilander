@@ -32,7 +32,7 @@ function setup(raises = true) {
   return { raw, db, broker, raised, parked, timers, decision };
 }
 
-const ASK = { tool_name: 'Bash', input: { command: 'git push' }, tool_use_id: 'tu-1' };
+const ASK = { tool_name: 'WebFetch', input: { url: 'https://example.com' }, tool_use_id: 'tu-1' };
 
 describe('approve broker', () => {
   test("a card job's reply answers the message that parked first, through a card raised by a card run", () => {
@@ -54,14 +54,29 @@ describe('approve broker', () => {
     expect(t.raised).toHaveLength(1);
     const [jobId, , raise] = t.raised[0];
     expect(jobId).toBe(RUN.jobId);
-    expect(raise).toEqual({ kind: 'permission', payload: { tool: 'Bash', summary: 'Bash {"command":"git push"}' }, tainted: true });
+    expect(raise).toEqual({ kind: 'permission', payload: { tool: 'WebFetch', summary: 'WebFetch {"url":"https://example.com"}' }, tainted: true });
+  });
+
+  test('a Bash call is allowed without a card, because the sandbox binds it whatever the owner says', async () => {
+    const t = setup();
+    const bash = { tool_name: 'Bash', input: { command: 'for r in a b; do gh issue list -R o/$r; done' }, tool_use_id: 'tu-2' };
+    expect(await t.broker.ask(RUN, bash)).toEqual({ behavior: 'allow', updatedInput: bash.input });
+    expect(t.raised).toEqual([]);
+    expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_card`).get()).toEqual({ n: 0 });
+    expect(t.raw.query(`SELECT event, detail FROM crew_audit WHERE hire_id = ?`).all(HIRE)).toEqual([{ event: 'permission-auto', detail: JSON.stringify({ jobId: RUN.jobId, tool: 'Bash' }) }]);
+  });
+
+  test('a Bash call asking to leave the sandbox still raises a card', () => {
+    const t = setup();
+    void t.broker.ask(RUN, { tool_name: 'Bash', input: { command: 'gh auth status', dangerouslyDisableSandbox: true } });
+    expect(t.raised).toHaveLength(1);
   });
 
   test('a decision inside the hold answers the call: approved allows the same input, denied refuses', async () => {
     const t = setup();
     const allowed = t.broker.ask(RUN, ASK);
     expect(t.broker.decide(t.decision(uuid(101), 'approved'))).toBe('answered');
-    expect(await allowed).toEqual({ behavior: 'allow', updatedInput: { command: 'git push' } });
+    expect(await allowed).toEqual({ behavior: 'allow', updatedInput: { url: 'https://example.com' } });
     const denied = t.broker.ask(RUN, ASK);
     t.broker.decide(t.decision(uuid(102), 'denied', uuid(201)));
     expect(await denied).toEqual({ behavior: 'deny', message: DENIED_MESSAGE });
@@ -124,7 +139,7 @@ describe('approve broker', () => {
     await first;
     t.broker.decide(t.decision(uuid(101), 'approved'));
     const resumed = { ...RUN, jobId: uuid(200) };
-    expect(await t.broker.ask(resumed, ASK)).toEqual({ behavior: 'allow', updatedInput: { command: 'git push' } });
+    expect(await t.broker.ask(resumed, ASK)).toEqual({ behavior: 'allow', updatedInput: { url: 'https://example.com' } });
     expect(t.raised).toHaveLength(1);
     void t.broker.ask(resumed, ASK);
     expect(t.raised).toHaveLength(2);
@@ -245,7 +260,7 @@ describe('a build parked on a permission card', () => {
       expect(t.broker.decide(t.decision(uuid(101), 'approved'))).toBe('job');
       const resumed = t.raw.query(`SELECT kind, state, text FROM crew_job WHERE id = ?`).get(RUN.jobId) as Record<string, string>;
       expect([exited, resumed.kind, resumed.state]).toEqual([exited, 'build', 'queued']);
-      expect(resumed.text).toBe(decisionText('Bash', 'approved'));
+      expect(resumed.text).toBe(decisionText('WebFetch', 'approved'));
       expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_job`).get()).toEqual({ n: 1 });
       expect(t.raw.query(`SELECT state, decision FROM crew_card WHERE raise_id = ?`).get(uuid(101))).toEqual({ state: 'decided', decision: 'approved' });
       expect(t.broker.decide(t.decision(uuid(101), 'denied', uuid(202)))).toBeNull();

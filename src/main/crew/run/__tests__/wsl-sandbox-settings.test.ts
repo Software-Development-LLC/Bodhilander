@@ -24,6 +24,12 @@ const input = (over: Partial<WslSandboxInput> = {}): WslSandboxInput => ({
 });
 
 describe('WSL2 run settings', () => {
+  test('a run never starts without its sandbox, and nothing leaves it', () => {
+    const s = buildWslRunSettings(input()).sandbox;
+    expect(s.allowUnsandboxedCommands).toBe(false);
+    expect(s.failIfUnavailable).toBe(true);
+  });
+
   test('reads are denied by default: /home and /mnt whole, plus the WSL and WSLg paths and the socket root', () => {
     const fs = buildWslRunSettings(input()).sandbox.filesystem;
     for (const p of ['/home', '/mnt', '/run/WSL', '/init', '/mnt/wslg', '/tmp/.X11-unix', '/tmp/cr-1000', '/tmp/cc-socks', '/tmp/cc-socks-1000']) expect(fs.denyRead).toContain(p);

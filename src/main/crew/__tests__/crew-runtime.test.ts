@@ -692,7 +692,7 @@ describe('crew runtime cards', () => {
     t.job(1);
     t.hub.emit('job', { id: uuid(1) });
     await flush();
-    const asked = t.rt.broker.ask({ jobId: uuid(1), hireId: HIRE, threadKey: 'chat:owner', scope: 'owner', requestedBy: PERSON }, { tool_name: 'Bash', input: { command: 'x' } });
+    const asked = t.rt.broker.ask({ jobId: uuid(1), hireId: HIRE, threadKey: 'chat:owner', scope: 'owner', requestedBy: PERSON }, { tool_name: 'WebFetch', input: { url: 'https://example.com' } });
     expect(t.hub.cards).toHaveLength(1);
     const [jobId, card] = t.hub.cards[0];
     expect(jobId).toBe(uuid(1));
@@ -716,7 +716,7 @@ describe('crew runtime cards', () => {
     t.job(1);
     t.hub.emit('job', { id: uuid(1) });
     await flush();
-    const asked = t.rt.broker.ask({ jobId: uuid(1), hireId: HIRE, threadKey: 'chat:owner', scope: 'owner', requestedBy: PERSON }, { tool_name: 'Bash', input: { command: 'x' } });
+    const asked = t.rt.broker.ask({ jobId: uuid(1), hireId: HIRE, threadKey: 'chat:owner', scope: 'owner', requestedBy: PERSON }, { tool_name: 'WebFetch', input: { url: 'https://example.com' } });
     const [, card] = t.hub.cards[0];
     t.rt.loop.park(uuid(1));
     t.children[0].finish();
@@ -735,7 +735,7 @@ describe('crew runtime cards', () => {
     t.job(1);
     t.hub.emit('job', { id: uuid(1) });
     await flush();
-    const asked = t.rt.broker.ask({ jobId: uuid(1), hireId: HIRE, threadKey: 'chat:owner', scope: 'owner', requestedBy: PERSON }, { tool_name: 'Bash', input: { command: 'x' } });
+    const asked = t.rt.broker.ask({ jobId: uuid(1), hireId: HIRE, threadKey: 'chat:owner', scope: 'owner', requestedBy: PERSON }, { tool_name: 'WebFetch', input: { url: 'https://example.com' } });
     const [, card] = t.hub.cards[0];
     t.hub.emit('card-refused', card.id);
     expect(await asked).toMatchObject({ behavior: 'deny' });
@@ -747,7 +747,7 @@ describe('crew runtime cards', () => {
     t.job(1);
     t.hub.emit('job', { id: uuid(1) });
     await flush();
-    void t.rt.broker.ask({ jobId: uuid(1), hireId: HIRE, threadKey: 'chat:owner', scope: 'owner', requestedBy: PERSON }, { tool_name: 'Bash', input: { command: 'x' } });
+    void t.rt.broker.ask({ jobId: uuid(1), hireId: HIRE, threadKey: 'chat:owner', scope: 'owner', requestedBy: PERSON }, { tool_name: 'WebFetch', input: { url: 'https://example.com' } });
     const [, card] = t.hub.cards[0];
     t.rt.interrupt(HIRE);
     t.children[0].finish();

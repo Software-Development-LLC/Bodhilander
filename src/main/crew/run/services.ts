@@ -81,7 +81,7 @@ export function pathWithout(pathEnv: string | undefined, skip: string[]): string
   const skipped = skip.map((d) => path.resolve(d));
   return (pathEnv ?? '')
     .split(path.delimiter)
-    .filter((dir) => dir.length > 0 && !(path.isAbsolute(dir) && under(dir, skipped)))
+    .filter((dir) => path.isAbsolute(dir) && !under(dir, skipped))
     .join(path.delimiter);
 }
 
@@ -96,6 +96,12 @@ export function gatewayGh(configured: string, pathEnv: string | undefined, skip:
     if (isExec(gh)) return gh;
   }
   return null;
+}
+
+/** What the gateway runs for gh, looked up on every call so a gh installed later is found without a restart. */
+export function ghCommand(configured: string, pathEnv: string | undefined, shimDir: string, platform: NodeJS.Platform, isExec: (file: string) => boolean = canExec): { bin: string; path: string } {
+  if (platform === 'win32') return { bin: configured, path: pathEnv ?? '' };
+  return { bin: gatewayGh(configured, pathEnv, [shimDir], isExec) ?? configured, path: pathWithout(pathEnv, [shimDir]) };
 }
 
 interface Open {

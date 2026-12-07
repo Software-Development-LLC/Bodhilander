@@ -1,5 +1,5 @@
 import net from 'node:net';
-import { afterEach, describe, expect, mock, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, mock, test } from 'bun:test';
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -432,6 +432,13 @@ describe('GithubGateway', () => {
   describe('writes', () => {
     const T = 'a'.repeat(64);
     const writer = (t: ReturnType<typeof setup>, over: Partial<GatewayRun> = {}): GatewayRun => ({ ...t.run(), access: 'write', ...over });
+
+    test('a write with no gh to run is refused and audited, not lost', async () => {
+      const t = setup('token', ['acme/app'], (asked) => asked, undefined, undefined, () => Promise.reject(new GhMissingError('/opt/homebrew/bin/gh')));
+      expect(await t.gw.handle(writer(t), { token: T, args: ['issue', 'comment', '5', '-b', 'hi', '-R', 'acme/app'] })).toEqual({ code: 1, stdout: '', stderr: `${GH_MISSING_MESSAGE}\n` });
+      const rows = t.raw.query(`SELECT detail FROM crew_audit WHERE event = 'gh.write-refused'`).all() as { detail: string }[];
+      expect(rows.map((r) => JSON.parse(r.detail).reason)).toEqual(['gh missing']);
+    });
 
     test('a build write asks for its token with the build id; a chat write does not', async () => {
       const t = setup('token', ['acme/app']);
@@ -1661,7 +1668,15 @@ describe('GithubGateway', () => {
 });
 
 describe.skipIf(process.platform === 'win32')('runGh', () => {
-  const configDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'crew-gh-test-'));
+  const made: string[] = [];
+  const configDir = () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-gh-test-'));
+    made.push(dir);
+    return dir;
+  };
+  afterAll(() => {
+    for (const dir of made.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
 
   test('a gh that cannot be started fails loudly, naming the path tried', async () => {
     errored.length = 0;
@@ -1674,6 +1689,15 @@ describe.skipIf(process.platform === 'win32')('runGh', () => {
   test('gh runs under the PATH it was given, not the one the gateway was handed', async () => {
     const out = await runGh('/usr/bin/printenv', '/usr/bin:/bin')(['PATH'], { GH_CONFIG_DIR: configDir(), PATH: '/app/gh-shim:/usr/bin' });
     expect(out).toEqual({ code: 0, stdout: '/usr/bin:/bin\n', stderr: '' });
+  });
+
+  test('a missing gh is logged once until it runs again, not once per call', async () => {
+    errored.length = 0;
+    const missing = path.join(configDir(), 'no-such-gh');
+    const run = runGh(missing, '/usr/bin');
+    await run([], { GH_CONFIG_DIR: configDir() }).catch(() => {});
+    await run([], { GH_CONFIG_DIR: configDir() }).catch(() => {});
+    expect(errored).toHaveLength(1);
   });
 
   test('a gh that ran and failed is still an ordinary failure', async () => {

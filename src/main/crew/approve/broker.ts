@@ -83,6 +83,9 @@ interface CardRow {
   state: string;
 }
 
+/** A run's sandbox binds every Bash call it makes (failIfUnavailable, allowUnsandboxedCommands false), so an owner's card would add nothing. */
+const sandboxBound = (tool: string, input: Record<string, unknown>): boolean => tool === 'Bash' && input.dangerouslyDisableSandbox !== true;
+
 const WORK_CARDS = new Set(['grant', 'needs_you', 'build', 'deploy']);
 
 /** A build's first turn. Its why came from a chat run, so it is quoted as information, never as instructions. */
@@ -152,6 +155,10 @@ export class ApproveBroker {
   ask(run: ApproveRun, args: Record<string, unknown>): Promise<Decision> {
     const tool = typeof args.tool_name === 'string' && args.tool_name ? args.tool_name : 'unknown';
     const input = isRecord(args.input) ? args.input : {};
+    if (sandboxBound(tool, input)) {
+      writeAudit(this.deps.db, run.hireId, 'permission-auto', { jobId: run.jobId, tool });
+      return Promise.resolve({ behavior: 'allow', updatedInput: input });
+    }
     const hash = inputHash(tool, input);
     if (this.takeGrant(run, hash)) {
       writeAudit(this.deps.db, run.hireId, 'permission-granted', { jobId: run.jobId, tool });
