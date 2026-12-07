@@ -241,6 +241,19 @@ describe('the rest of the hire page', () => {
     expect(a.edits).toEqual([['job', 'h1', '']]);
   });
 
+  test('the box shows the job description the Hub stored once a save comes back', async () => {
+    let stored = 'Triage.';
+    const a = api({ getHire: async () => detail({ jobDescription: stored }) });
+    const set = a.setJobDescription;
+    a.setJobDescription = async (id, text) => ((stored = `${text.trim()}.`), set(id, text));
+    render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
+    const box = (await screen.findByLabelText('Job description')) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: ' Fix bugs ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save job description' }));
+    await screen.findByText('Job description saved. It takes effect on the next run.');
+    await waitFor(() => expect((screen.getByLabelText('Job description') as HTMLTextAreaElement).value).toBe('Fix bugs.'));
+  });
+
   test('a Hub that cannot store a job description shows no editor', async () => {
     render(<HireDetail hireId="h1" api={api({ getHire: async () => detail({ jobDescription: null }) })} now={() => NOW} />);
     await screen.findByLabelText('Name');
