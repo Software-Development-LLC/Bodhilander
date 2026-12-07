@@ -303,6 +303,14 @@ describe('GithubGateway', () => {
     expect(answer).toEqual({ status: 1, stdout: '', stderr: `${WRITE_MESSAGE}\n` });
   }, 30_000);
 
+  posixOnly("the shim names why it could not reach the gateway, so a removed socket reads apart from a refused one", async () => {
+    const dir = fs.mkdtempSync('/tmp/crg-');
+    dirs.push(dir);
+    const env = { PATH: process.env.PATH ?? '', CREW_NODE: 'node', CREW_GH_SHIM_JS: path.join(SHIM_DIR, 'gh-shim.js'), CREW_GH_SOCKET: path.join(dir, 'gone.sock'), CREW_GH_TOKEN: 'a'.repeat(64) };
+    const answer = await runToEnd([path.join(SHIM_DIR, 'gh'), 'issue', 'list'], { env });
+    expect(answer).toEqual({ status: 1, stdout: '', stderr: 'gh: the GitHub gateway is not answering (ENOENT)\n' });
+  }, 30_000);
+
   posixOnly('a connection gets one answer, however many lines it sends', async () => {
     const t = setup();
     const dir = fs.mkdtempSync('/tmp/crg-');

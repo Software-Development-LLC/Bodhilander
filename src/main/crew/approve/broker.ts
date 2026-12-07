@@ -155,13 +155,13 @@ export class ApproveBroker {
   ask(run: ApproveRun, args: Record<string, unknown>): Promise<Decision> {
     const tool = typeof args.tool_name === 'string' && args.tool_name ? args.tool_name : 'unknown';
     const input = isRecord(args.input) ? args.input : {};
-    if (sandboxBound(tool, input)) {
-      writeAudit(this.deps.db, run.hireId, 'permission-auto', { jobId: run.jobId, tool });
-      return Promise.resolve({ behavior: 'allow', updatedInput: input });
-    }
     const hash = inputHash(tool, input);
     if (this.takeGrant(run, hash)) {
       writeAudit(this.deps.db, run.hireId, 'permission-granted', { jobId: run.jobId, tool });
+      return Promise.resolve({ behavior: 'allow', updatedInput: input });
+    }
+    if (sandboxBound(tool, input)) {
+      writeAudit(this.deps.db, run.hireId, 'permission-auto', { jobId: run.jobId, tool });
       return Promise.resolve({ behavior: 'allow', updatedInput: input });
     }
     const raiseId = this.newId();

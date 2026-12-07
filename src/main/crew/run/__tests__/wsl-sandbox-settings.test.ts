@@ -28,6 +28,7 @@ describe('WSL2 run settings', () => {
     const s = buildWslRunSettings(input()).sandbox;
     expect(s.allowUnsandboxedCommands).toBe(false);
     expect(s.failIfUnavailable).toBe(true);
+    expect(s).not.toHaveProperty('excludedCommands');
   });
 
   test('reads are denied by default: /home and /mnt whole, plus the WSL and WSLg paths and the socket root', () => {

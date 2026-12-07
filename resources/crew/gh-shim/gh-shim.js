@@ -80,7 +80,7 @@ conn.on('end', () => {
     process.exitCode = typeof ran.status === 'number' ? ran.status : 1;
   }
 });
-conn.on('error', () => {
-  fs.writeSync(2, 'gh: the GitHub gateway is not answering\n');
+conn.on('error', (err) => {
+  fs.writeSync(2, `gh: the GitHub gateway is not answering${err && err.code ? ` (${err.code})` : ''}\n`);
   process.exit(1);
 });
