@@ -159,10 +159,18 @@ export function productsProblem(products: unknown, catalog: string[]): string | 
   return null;
 }
 
+/** A hire's name, trimmed, or why it cannot be one. */
+export function hireName(raw: unknown): { name: string } | { error: string } {
+  const name = typeof raw === 'string' ? raw.trim() : '';
+  if (!name || name.length > MAX_HIRE_NAME || !PRINTABLE.test(name)) return { error: `A name is 1 to ${MAX_HIRE_NAME} printable characters.` };
+  return { name };
+}
+
 /** The fields the Hub's hire create takes, or why this input cannot be one. */
 export function hireFields(deps: Pick<HireDeps, 'db' | 'accounts'> & AccountDeps, input: HireInput): { fields: Record<string, unknown> } | { error: string } {
-  const name = typeof input.name === 'string' ? input.name.trim() : '';
-  if (!name || name.length > MAX_HIRE_NAME || !PRINTABLE.test(name)) return { error: `A name is 1 to ${MAX_HIRE_NAME} printable characters.` };
+  const named = hireName(input.name);
+  if ('error' in named) return named;
+  const { name } = named;
   if (typeof input.roleId !== 'string' || !knownRole(deps.db, input.roleId)) return { error: 'Pick a role.' };
   const account = deps.accounts().find((a) => a.id === input.accountId);
   if (!account) return { error: 'Pick the Claude account this hire runs on.' };

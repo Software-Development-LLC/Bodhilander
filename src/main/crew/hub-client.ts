@@ -49,6 +49,7 @@ import {
   type SyncPullFrame,
   type SyncRef,
   type TokenRequestFrame,
+  type ReposReadFrame,
   type GithubAccess,
   type TypingFrame,
   type ArtifactRequestFrame,
@@ -540,6 +541,9 @@ export class HubClient extends EventEmitter {
       case 'token':
         this.emit('token', frame);
         return;
+      case 'repos_page':
+        this.emit('repos-page', frame);
+        return;
       case 'chat_page':
         return this.onChatPage(frame);
       case 'chat_message':
@@ -784,9 +788,9 @@ export class HubClient extends EventEmitter {
     return this.sync.cachedBody(kind, objectId);
   }
 
-  /** Queue an edit against the cached rev; a hire's edit carries its newest known epoch. Returns the edit id. */
+  /** Queue an edit against the cached rev; a hire's edit carries its newest known epoch unless it sets none. Returns the edit id. */
   sendEdit(input: EditInput): string {
-    const epoch = input.epoch ?? (input.hireId === undefined ? undefined : (this.fence.known(input.hireId) ?? undefined));
+    const epoch = input.epoch === null ? undefined : (input.epoch ?? (input.hireId === undefined ? undefined : (this.fence.known(input.hireId) ?? undefined)));
     const fields = input.kind === 'hire' && !this.hireProducts() ? withoutProducts(input.fields) : input.fields;
     const frame = this.sync.buildEdit({ ...input, fields, epoch });
     this.queue(frame, { hireId: frame.hireId, epoch: frame.epoch });
@@ -913,6 +917,15 @@ export class HubClient extends EventEmitter {
       type: 'token_request', id, hireId: stamp.hireId, epoch: stamp.epoch, requestedBy, repos,
       ...(access === 'write' && !extra.logs ? { access } : {}), ...(this.features.includes('token-taint') ? { tainted } : {}), ...kind,
     };
+    this.send(frame);
+    return true;
+  }
+
+  /** Ask which repos a job's hire may list; answered as a `repos-page` or `refused` event with this id. Live only. */
+  sendReposRead(jobId: string, id: string, requestedBy: string): boolean {
+    const stamp = this.fence.stampFor(jobId);
+    if (!stamp || this.phase !== 'open' || !this.has('repo-list')) return false;
+    const frame: ReposReadFrame = { type: 'repos_read', id, hireId: stamp.hireId, epoch: stamp.epoch, requestedBy };
     this.send(frame);
     return true;
   }

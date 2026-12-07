@@ -153,6 +153,7 @@ const SHAPES: Partial<Record<HubFrameType, (f: Obj) => boolean>> = {
     isUuidV4(f.id) && isUuidV4(f.hireId) && Array.isArray(f.messages) && f.messages.every(isChatMessage) && Array.isArray(f.cards) && f.cards.every(isChatCard) && typeof f.more === 'boolean',
   chat_message: (f) => isUuidV4(f.hireId) && isChatMessage(f.message),
   chat_card: (f) => isUuidV4(f.hireId) && isChatCard(f.card),
+  repos_page: (f) => isUuidV4(f.id) && isUuidV4(f.hireId) && Array.isArray(f.repos) && f.repos.every(isNonEmpty),
 };
 
 /**

@@ -88,6 +88,8 @@ export interface HandbookInput {
   builds?: BuildLine[];
   /** False where start_build always refuses, such as Windows. */
   canBuild?: boolean;
+  /** The owner's words for this one hire; '' adds nothing. */
+  jobDescription?: string;
 }
 
 export interface BuildLine {
@@ -130,17 +132,22 @@ function productScope(products: string[], catalog: Product[]): string[] {
   ];
 }
 
-function scopeLine(repos: string[], products: string[], catalog: Product[]): string {
+const LIST_HINT = ' See them with `gh repo list --limit 1000`.';
+
+function scopeLine(repos: string[], products: string[], catalog: Product[], lists: boolean): string {
   const repoList = repos.map(code).join(', ');
-  if (products.includes('all')) return '- Repos: every organization repo your owner can read.';
+  const hint = lists ? LIST_HINT : '';
+  if (products.includes('all')) return `- Repos: every organization repo your owner can read.${hint}`;
   if (products.length > 0) {
     const extra = repos.length > 0 ? `, plus ${repoList}` : '';
-    return `- Repos: ${productScope(products, catalog).join('; ')}${extra}. Name the repo on every \`gh\` command (\`-R ${CREW_ORG}/<name>\`); a repo outside them is refused.`;
+    return `- Repos: ${productScope(products, catalog).join('; ')}${extra}. Name the repo on every \`gh\` command (\`-R ${CREW_ORG}/<name>\`); a repo outside them is refused.${hint}`;
   }
   return repos.length > 0
-    ? `- Repos: ${repoList}. Your GitHub access covers only these; anything else \`gh\` returns is short without an error, so say so when a list may be.`
+    ? `- Repos: ${repoList}. Your GitHub access covers only these; anything else \`gh\` returns is short without an error, so say so when a list may be.${hint}`
     : '- No repos are granted to you yet. Say so in one line if a task needs one.';
 }
+
+const jobLines = (text: string | undefined): string[] => (text ? ['## Job description', '', text, ''] : []);
 
 function teamLines(team: TeamMate[]): string[] {
   if (team.length === 0) return [];
@@ -208,7 +215,7 @@ const GH_LINES: Record<RoleGithubAccess, string> = {
 export function generateHandbook(input: HandbookInput): string {
   const { hireName, role, repos } = input;
   const roleName = role.name ?? 'Crew hire';
-  const repoLine = scopeLine(repos, input.products ?? [], input.catalog ?? []);
+  const repoLine = scopeLine(repos, input.products ?? [], input.catalog ?? [], input.has?.('repo-list') ?? false);
   const writes = input.githubAccess === 'write';
   const ghLine = GH_LINES[input.githubAccess ?? 'read'];
   const branchLine = writes && input.branchPrefix ? [`- Name every branch you push \`${input.branchPrefix}<issue>-<slug>\`; any other name is refused.`] : [];
@@ -222,6 +229,7 @@ export function generateHandbook(input: HandbookInput): string {
     '',
     role.body,
     '',
+    ...jobLines(input.jobDescription),
     '## Where you work',
     '',
     repoLine,
@@ -268,6 +276,8 @@ export function generateHandbook(input: HandbookInput): string {
 }
 
 type Body = Record<string, unknown>;
+
+const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 
 function row(db: Database.Database, sql: string, id: string): Body | null {
   const found = db.prepare(sql).get(id) as { data: string } | undefined;
@@ -330,6 +340,7 @@ export function handbookFor(
     has,
     builds: hireBuilds(db, hireId),
     canBuild: platform !== 'win32',
+    jobDescription: str(hire.jobDescription),
   });
 }
 
@@ -360,6 +371,7 @@ export interface BuildHandbookInput {
   repo: string;
   issue: number;
   branchPrefix: string;
+  jobDescription?: string;
 }
 
 /** A build run's CLAUDE.md: one session, one issue, one PR. */
@@ -370,6 +382,7 @@ export function generateBuildHandbook(input: BuildHandbookInput): string {
     '',
     `You are ${input.hireName}, a ${input.roleName} in ${CREW_NAME}, on a build run. You are an AI assistant, not a person, and you never claim otherwise.`,
     '',
+    ...jobLines(input.jobDescription),
     '## The job',
     '',
     `- Build ${ref}: read the issue with \`gh issue view ${input.issue} -R ${input.repo}\`, make the change, test it and open one PR.`,
@@ -407,6 +420,7 @@ export function buildHandbookFor(db: Database.Database, hireId: string, buildId:
     repo: build.repo,
     issue: build.issue,
     branchPrefix: branchPrefixFor(db, hireId),
+    jobDescription: str(hire.jobDescription),
   });
 }
 

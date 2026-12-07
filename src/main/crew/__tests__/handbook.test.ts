@@ -252,6 +252,36 @@ describe('reading the handbook and skills for a hire', () => {
     expect(handbookFor(db, HIRE, null)).toContain('- Repos: those of the products `care`.');
   });
 
+  test("the job description follows the role, before where the hire works, in every run and every build; none adds nothing", () => {
+    const { db } = crewDb();
+    seed(db, { hire: { jobDescription: 'Keep Dependabot PRs green.\n## Not a heading of ours' } });
+    const md = handbookFor(db, HIRE, null);
+    const at = (s: string) => md.indexOf(s);
+    expect(at('## Objective')).toBeLessThan(at('## Job description'));
+    expect(at('## Job description\n\nKeep Dependabot PRs green.\n## Not a heading of ours\n')).toBeGreaterThan(-1);
+    expect(at('## Job description')).toBeLessThan(at('## Where you work'));
+    db.prepare(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state, pr_urls) VALUES (?, ?, 'o/app', 12, 'p', 'running', '[]')`).run(uuid(5), HIRE);
+    const build = buildHandbookFor(db, HIRE, uuid(5));
+    expect(build.indexOf('## Job description\n\nKeep Dependabot PRs green.')).toBeGreaterThan(-1);
+    expect(build.indexOf('## Job description')).toBeLessThan(build.indexOf('## The job'));
+    for (const none of ['', undefined, 42]) {
+      const fresh = crewDb().db;
+      seed(fresh, { hire: { jobDescription: none } });
+      fresh.prepare(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state, pr_urls) VALUES (?, ?, 'o/app', 12, 'p', 'running', '[]')`).run(uuid(5), HIRE);
+      expect(handbookFor(fresh, HIRE, null)).not.toContain('Job description');
+      expect(buildHandbookFor(fresh, HIRE, uuid(5))).not.toContain('Job description');
+    }
+  });
+
+  test('gh repo list is named only to a hire whose Hub answers it', () => {
+    for (const hire of [{ products: ['all'] }, { products: ['care'], repos: [] }, {}]) {
+      const { db } = crewDb();
+      seed(db, { hire });
+      expect(handbookFor(db, HIRE, null, (f) => f === 'repo-list')).toContain('See them with `gh repo list --limit 1000`.');
+      expect(handbookFor(db, HIRE, null, () => false)).not.toContain('gh repo list');
+    }
+  });
+
   test('a hire whose role has not synced has no handbook, and says why', () => {
     const { db } = crewDb();
     seed(db, { role: null });

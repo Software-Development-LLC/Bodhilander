@@ -130,7 +130,14 @@ function fetchedBundleHash(hub: HubClient, bundleId: string, timeoutMs: number):
 }
 
 const pinEdit = (hub: HubClient, hireId: string, bundleId: string, hash: string): Promise<EditOutcome> =>
-  editAnswer(hub, { op: 'update', kind: 'hire', objectId: hireId, hireId, fields: { skillBundleId: bundleId, skillBundleHash: hash } });
+  editAnswer(hub, { op: 'update', kind: 'hire', objectId: hireId, hireId, epoch: null, fields: { skillBundleId: bundleId, skillBundleHash: hash } });
+
+export async function renameHire(hireId: string, name: string): Promise<CrewEditResult> {
+  const hub = getCrewHub();
+  if (!hub || hub.getStatus() !== 'online') return { ok: false, error: 'Crew is offline; try again once it reconnects.' };
+  const renamed = await editAnswer(hub, { op: 'update', kind: 'hire', objectId: hireId, hireId, epoch: null, fields: { name } });
+  return renamed.ok ? { ok: true } : { ok: false, error: `The name was not changed (${renamed.why}).` };
+}
 
 export async function pinSkillBundle(hireId: string, bundleId: string): Promise<CrewEditResult> {
   const hub = getCrewHub();
@@ -241,7 +248,7 @@ export function wireCrewIpc(
       const client = hub();
       if (!client) return false;
       try {
-        client.sendEdit({ op: 'update', kind: 'hire', objectId: hireId, hireId, fields });
+        client.sendEdit({ op: 'update', kind: 'hire', objectId: hireId, hireId, epoch: null, fields });
         notify();
         return true;
       } catch (err) {
@@ -298,6 +305,8 @@ export function wireCrewIpc(
     updateRoutine: (hireId, routineId, input) => routineForPanel({ op: 'update', hireId, routineId, input }).finally(notify),
     deleteRoutine: (hireId, routineId) => routineForPanel({ op: 'delete', hireId, routineId }).finally(notify),
     products: () => hub()?.products() ?? null,
+    jobDescriptions: () => hub()?.has('job-description') ?? false,
+    renameHire: (hireId, name) => renameHire(hireId, name).finally(notify),
     defaultTimezone: (hireId) => hireTimeZone(cachedHire(getDatabase(), hireId)),
     confirmLinkOwner: (isMe) => {
       const confirmed = link?.confirmOwner(isMe) ?? false;

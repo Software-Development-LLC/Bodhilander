@@ -46,8 +46,10 @@ mock.module('../crew-main', () => ({
 const sent: EditInput[] = [];
 const chatSent: unknown[][] = [];
 let chatOn = false;
+let editAnswer: Record<string, unknown> = { result: 'applied', objectId: 'made-1' };
 const hub = Object.assign(new EventEmitter(), {
   getStatus: () => 'online',
+  has: (feature: string) => feature === 'job-description',
   chatReady: () => chatOn,
   chatSend: async (...args: unknown[]) => (chatSent.push(args), { state: 'ack' }),
   owner: () => null,
@@ -55,7 +57,7 @@ const hub = Object.assign(new EventEmitter(), {
   fence: { known: () => null },
   sendEdit(input: EditInput) {
     sent.push(input);
-    setTimeout(() => hub.emit('edit-result', { type: 'edit_result', id: input.id ?? 'e1', result: 'applied', objectId: 'made-1' }), 0);
+    setTimeout(() => hub.emit('edit-result', { type: 'edit_result', id: input.id ?? 'e1', ...editAnswer }), 0);
     return 'e1';
   },
 });
@@ -100,6 +102,34 @@ describe('the Crew IPC wiring', () => {
     raw.query(`UPDATE crew_hire_cache SET rev = 2 WHERE hire_id = ?`).run(hireId);
     expect(await call('crew:chatSend', id, hireId, 'hi')).toEqual({ ok: true });
     expect(chatSent).toEqual([[id, hireId, 'hi']]);
+  });
+
+  test("the owner's Settings edits carry no epoch, so the Hub never takes them for a run's", async () => {
+    const hireId = '55555555-5555-4555-8555-555555555555';
+    const lead = '66666666-6666-4666-8666-666666666666';
+    raw.query(`INSERT OR IGNORE INTO crew_hire_cache (hire_id, rev, epoch, data) VALUES (?, 1, 4, '{"name":"Dave","state":"active"}')`).run(hireId);
+    raw.query(`INSERT OR IGNORE INTO crew_hire_cache (hire_id, rev, epoch, data) VALUES (?, 1, 2, '{"name":"Ada","state":"active"}')`).run(lead);
+    expect(await call('crew:setLead', hireId, lead)).toEqual({ ok: true });
+    expect(await call('crew:setDailyCap', hireId, 1000)).toEqual({ ok: true });
+    expect(await call('crew:setJobDescription', hireId, 'Keep Dependabot green.')).toEqual({ ok: true });
+    expect(await call('crew:setName', hireId, ' Dave ')).toEqual({ ok: true });
+    expect(sent.map((e) => [e.epoch, e.fields])).toEqual([
+      [null, { leadHireId: lead }],
+      [null, { dailyTokenCap: 1000 }],
+      [null, { jobDescription: 'Keep Dependabot green.' }],
+      [null, { name: 'Dave' }],
+    ]);
+  });
+
+  test("a rename the Hub refuses says why", async () => {
+    const hireId = '77777777-7777-4777-8777-777777777777';
+    raw.query(`INSERT OR IGNORE INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, '{"name":"Dave"}')`).run(hireId);
+    editAnswer = { result: 'refused', why: 'name in use' };
+    try {
+      expect(await call('crew:setName', hireId, 'Ada')).toEqual({ ok: false, error: 'The name was not changed (refused: name in use).' });
+    } finally {
+      editAnswer = { result: 'applied', objectId: 'made-1' };
+    }
   });
 
   test('registers no repo picker channel', () => {
