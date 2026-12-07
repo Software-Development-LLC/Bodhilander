@@ -727,6 +727,23 @@ describe('GithubGateway', () => {
         expect(t.requests.map(([, , , , a, taint]) => [a, taint])).toEqual([['write', true], ['write', true]]);
       });
 
+      test('the upkeep token is not kept for a clean write once the clones are cleared', async () => {
+        const t = setup('token', ['acme/app']);
+        t.hub.upkeep = true;
+        t.meta.set('repos/acme/app/issues/5', item(5));
+        markTainted(t.db, HIRE, 'chat:other', 'issue-body');
+        expect((await t.gw.handle(writer(t), { token: T, args: ['issue', 'close', '5'] })).code).toBe(0);
+        clearCloneTaint(t.db, HIRE);
+        expect((await t.gw.handle(writer(t), { token: T, args: ['issue', 'reopen', '5'] })).code).toBe(0);
+        expect(t.requests.map(([, , , , a, taint]) => [a, taint])).toEqual([['write', true], ['write', false]]);
+      });
+
+      test('a label is created with no issue to check', async () => {
+        const { t, run } = tainted();
+        expect((await t.gw.handle(run, { token: T, args: ['label', 'create', 'type/bug', '-c', 'ff0000'] })).code).toBe(0);
+        expect(t.ran.map(([a]) => a)).toEqual([['label', 'create', 'type/bug', '-c', 'ff0000', '-R', 'acme/app']]);
+      });
+
       test('upkeep on a pull request is refused after asking GitHub', async () => {
         const { t, run } = tainted();
         t.meta.set('repos/acme/app/issues/6', { code: 0, stdout: JSON.stringify({ html_url: 'https://github.com/acme/app/pull/6', pull_request: {} }), stderr: '' });

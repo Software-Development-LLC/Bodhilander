@@ -386,6 +386,7 @@ export class GithubGateway {
     if (grant.access !== access) return null;
     const asked = new Set(repos.map((r) => r.toLowerCase()));
     const entry: Cached = { token: grant.token, mintedAt: this.now(), repos: grant.repos.filter((r) => asked.has(r)), access };
+    if (access === 'write' && tainted) return { token: entry.token, repos: entry.repos, access };
     if (!logs) this.cache.set(this.key(run, entry.repos, access), entry);
     this.cache.set(key, entry);
     return { token: entry.token, repos: entry.repos, access };

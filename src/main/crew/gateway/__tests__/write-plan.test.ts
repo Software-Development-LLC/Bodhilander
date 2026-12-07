@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { FILE_FLAG, HARD_LINE, ISSUES_ONLY, NEGATED, NO_HEADER, NO_PREVIEW, NO_QUERY, NO_WORKFLOWS, ONE_ISSUE, planUpkeep, planWrite, UPKEEP_BODY, UPKEEP_LABEL_NAME, UPKEEP_ONLY, type RoleWrites } from '../write-plan';
+import { FILE_FLAG, HARD_LINE, ISSUES_ONLY, NEGATED, NO_HEADER, NO_PREVIEW, NO_QUERY, NO_WORKFLOWS, ONE_ISSUE, planUpkeep, planWrite, UPKEEP_ASSIGNEE, UPKEEP_BODY, UPKEEP_LABEL_NAME, UPKEEP_ONLY, type RoleWrites } from '../write-plan';
 import { normalizeArgv, type RepoScope } from '../argv';
 
 const ONE: RepoScope = { repos: ['acme/app'], open: false };
@@ -404,6 +404,15 @@ describe('planUpkeep', () => {
       expect(upkeepWhy(argv)).toBe(ONE_ISSUE);
     }
     expect(upkeepWhy(['label', 'create'])).toBe('Name one label.');
+  });
+
+  test('Copilot or another bot is never assigned', () => {
+    for (const who of ['copilot', '@Copilot', 'ann,copilot-swe-agent', 'renovate[bot]']) {
+      expect(upkeepWhy(['issue', 'edit', '7', '--add-assignee', who])).toBe(UPKEEP_ASSIGNEE);
+      expect(upkeepWhy(['api', 'repos/acme/app/issues/7/assignees', '-f', `assignees[]=${who}`])).toBe(UPKEEP_ASSIGNEE);
+    }
+    expect(upkeepWhy(['issue', 'edit', '7', '--remove-assignee', 'copilot'])).toBeNull();
+    expect(upkeepWhy(['issue', 'edit', '7', '--add-assignee', '@me'])).toBeNull();
   });
 
   test('a comment carries its text with --body', () => {

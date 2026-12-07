@@ -15,11 +15,12 @@ const PATH_KEY: Record<string, string> = { Write: 'file_path', Edit: 'file_path'
 
 const under = (p: string, root: string): boolean => p === root || p.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`);
 
-function realOrMissing(p: string): string | null | 'missing' {
+/** The realpath; undefined when nothing is there yet, null when it cannot be read. */
+function realOrMissing(p: string): string | null | undefined {
   try {
     return fs.realpathSync.native(p);
   } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : null;
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : null;
   }
 }
 
@@ -30,10 +31,10 @@ function resolved(p: string): string | null {
   for (;;) {
     const real = realOrMissing(head);
     if (real === null) return null;
-    if (real !== 'missing') return path.join(real, ...rest.reverse());
+    if (real !== undefined) return path.join(real, ...rest);
     const up = path.dirname(head);
     if (up === head) return null;
-    rest.push(path.basename(head));
+    rest.unshift(path.basename(head));
     head = up;
   }
 }
@@ -62,6 +63,7 @@ function denied(target: string, given: string, deny: readonly string[]): boolean
 }
 
 export function insideWriteRoots(tool: string, input: Record<string, unknown>, roots: WriteRoots | null): boolean {
+  // A WSL run's roots are Linux paths that do not resolve here, so its writes always raise the card.
   const key = PATH_KEY[tool];
   const given = key ? input[key] : undefined;
   if (!roots || typeof given !== 'string' || given.includes('\0') || !path.isAbsolute(given) || path.normalize(given) !== given) return false;
@@ -69,7 +71,7 @@ export function insideWriteRoots(tool: string, input: Record<string, unknown>, r
   if (target === null || denied(target, given, roots.deny)) return false;
   return roots.allow.some((root) => {
     const real = realOrMissing(root);
-    if (real === null || real === 'missing' || !under(target, real)) return false;
+    if (real === null || real === undefined || !under(target, real)) return false;
     const lexical = [root, real].find((r) => under(given, r));
     return lexical !== undefined && plainBelow(lexical, given);
   });
