@@ -76,6 +76,15 @@ const fileSize = (file: string): number => {
   }
 };
 
+/** The child holds its own copy, so an fd already closed under us (EBADF) leaves nothing to do. */
+function closeGiven(fd: number): void {
+  try {
+    fs.closeSync(fd);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EBADF') throw err;
+  }
+}
+
 /**
  * Output goes to files, not pipes, so the result waits only on the exit and never on a pipe's end-of-file.
  * The files are watched while it runs, and a process that writes past the cap is killed then, not at exit.
@@ -88,8 +97,8 @@ export function runToFiles(cmd: string, args: string[], env: Record<string, stri
   try {
     child = spawn(cmd, args, { env, cwd, stdio: ['ignore', out, err] });
   } finally {
-    fs.closeSync(out);
-    fs.closeSync(err);
+    closeGiven(out);
+    closeGiven(err);
   }
   return new Promise<GitResult>((resolve) => {
     let settled = false;

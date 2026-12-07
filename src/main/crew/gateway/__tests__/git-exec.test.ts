@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -127,6 +127,32 @@ describe.skipIf(process.platform === 'win32')('running a command to files', () =
     const out = await runToFiles('sh', ['-c', 'exec sleep 30'], env, root, io(), 200);
     expect(out.code).toBe(1);
     expect(Date.now() - started).toBeLessThan(10_000);
+  });
+
+  test('an output fd already closed under it after the spawn still gives the full result', async () => {
+    const close = fs.closeSync;
+    const closes = spyOn(fs, 'closeSync').mockImplementation((fd: number) => {
+      close(fd);
+      if (closes.mock.calls.length <= 2) throw Object.assign(new Error('EBADF: bad file descriptor, close'), { code: 'EBADF' });
+    });
+    try {
+      expect(await runToFiles('sh', ['-c', 'echo out; echo err >&2; exit 3'], env, root, io())).toEqual({ code: 3, stdout: 'out\n', stderr: 'err\n' });
+    } finally {
+      closes.mockRestore();
+    }
+  });
+
+  test('a close that fails for any other reason is not swallowed', async () => {
+    const close = fs.closeSync;
+    const closes = spyOn(fs, 'closeSync').mockImplementationOnce((fd: number) => {
+      close(fd);
+      throw Object.assign(new Error('EIO: i/o error, close'), { code: 'EIO' });
+    });
+    try {
+      await expect((async () => runToFiles('sh', ['-c', 'true'], env, root, io()))()).rejects.toThrow('EIO');
+    } finally {
+      closes.mockRestore();
+    }
   });
 
   test('a command that cannot start reads as a failure', async () => {
