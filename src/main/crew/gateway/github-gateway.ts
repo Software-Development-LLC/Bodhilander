@@ -473,10 +473,10 @@ export class GithubGateway {
   }
 
   /** A write token for one repo, or what to tell the hire instead. */
-  private async writeToken(run: GatewayRun, repo: string): Promise<string | { why: string }> {
+  private async writeToken(run: GatewayRun, repo: string): Promise<string | { why: string; taint?: string }> {
     const grant = await this.grantFor(run, [repo], 'write');
-    if (grant && 'refused' in grant && grant.refused === 'tainted') return { why: TAINTED_WRITE_MESSAGE };
-    if (grant && 'refused' in grant && grant.refused.startsWith(TAINTED_PREFIX)) return { why: hubTaintRefusal(grant.refused) };
+    if (grant && 'refused' in grant && grant.refused === 'tainted') return { why: TAINTED_WRITE_MESSAGE, taint: 'tainted' };
+    if (grant && 'refused' in grant && grant.refused.startsWith(TAINTED_PREFIX)) return { why: hubTaintRefusal(grant.refused), taint: grant.refused };
     return grant && 'token' in grant && grant.repos.includes(repo.toLowerCase()) ? grant.token : { why: `No GitHub write access for ${repo} right now.` };
   }
 
@@ -702,7 +702,7 @@ export class GithubGateway {
     }
     const token = await this.writeToken(run, plan.repo);
     if (typeof token !== 'string') {
-      this.audit(run, 'gh.write-refused', { ...detail, reason: token.why === TAINTED_WRITE_MESSAGE || tainted ? 'tainted' : 'no write grant' });
+      this.audit(run, 'gh.write-refused', { ...detail, ...(token.taint ? { reason: 'tainted', why: token.taint } : { reason: 'no write grant' }) });
       return refusedResult(token.why);
     }
     try {

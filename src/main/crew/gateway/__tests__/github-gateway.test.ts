@@ -206,6 +206,8 @@ function fakeGit(fetchCode = 0) {
   return { git, calls };
 }
 
+const OWN_REPO = 'software-development-llc/pulse-app';
+
 describe('GithubGateway', () => {
   test("gh's stderr reaches the run wrapped as untrusted too", async () => {
     const t = setup();
@@ -637,7 +639,22 @@ describe('GithubGateway', () => {
       expect(out.stderr).toContain(`GitHub access was refused: ${shown}.`);
       expect(out.stderr).not.toContain('tainted:');
       const refused = t.raw.query(`SELECT detail FROM crew_audit WHERE event = 'gh.write-refused'`).all() as { detail: string }[];
-      expect(refused.map((r) => JSON.parse(r.detail).reason)).toEqual(['tainted']);
+      expect(refused.map((r) => [JSON.parse(r.detail).reason, JSON.parse(r.detail).why])).toEqual([['tainted', why]]);
+    });
+
+    test.each([
+      ['times out', 'none' as const, (asked: string[]) => asked],
+      ['is granted without the repo', 'token' as const, () => [] as string[]],
+    ])('a tainted run whose write token %s is audited as no write grant, not as taint', async (_, answer, grant) => {
+      const t = setup(answer, [OWN_REPO], grant);
+      t.hub.upkeep = true;
+      t.meta.set(`repos/${OWN_REPO}`, { code: 0, stdout: JSON.stringify({ owner: 'Software-Development-LLC', visibility: 'private' }), stderr: '' });
+      markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
+      const out = await t.gw.handle(writer(t), { token: T, args: ['issue', 'close', '5'] });
+      expect(out.stderr).toBe(`No GitHub write access for ${OWN_REPO} right now.\n`);
+      const refused = t.raw.query(`SELECT detail FROM crew_audit WHERE event = 'gh.write-refused'`).all() as { detail: string }[];
+      expect(refused.map((r) => JSON.parse(r.detail))).toEqual([expect.objectContaining({ reason: 'no write grant', tainted: true })]);
+      expect(JSON.parse(refused[0].detail).why).toBeUndefined();
     });
 
     test("a Hub taint refusal without a repo still reads as the run's taint", async () => {
