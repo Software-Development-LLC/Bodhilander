@@ -370,22 +370,24 @@ describe('planUpkeep', () => {
   };
 
   test.each([
-    [['issue', 'comment', '7', '--body', 'x'], true],
-    [['issue', 'comment', '7', '-b', 'x'], true],
-    [['issue', 'close', '7', '-c', 'x'], true],
-    [['issue', 'close', '7', '--comment=x'], true],
-    [['issue', 'reopen', '7', '--comment', 'x'], true],
-    [['api', '-X', 'POST', 'repos/acme/app/issues/7/comments', '-f', 'body=x'], true],
-    [['issue', 'close', '7', '-r', 'completed'], false],
-    [['issue', 'edit', '7', '--add-label', 'bug'], false],
-    [['label', 'create', 'bug', '-c', 'ff0000'], true],
-    [['api', '-X', 'POST', 'repos/acme/app/labels', '-f', 'name=bug'], true],
-    [['api', '-X', 'POST', 'repos/acme/app/issues/7/labels', '-f', 'labels[]=bug'], true],
-    [['api', '-X', 'DELETE', 'repos/acme/app/issues/7/labels/bug'], false],
-    [['api', '-X', 'PATCH', 'repos/acme/app/issues/7', '-f', 'state=closed'], false],
-  ])('%j marks its own text: %p', (argv, publicText) => {
+    [['issue', 'comment', '7', '--body', 'x']],
+    [['issue', 'comment', '7', '-b', 'x']],
+    [['issue', 'close', '7', '-c', 'x']],
+    [['issue', 'close', '7', '--comment=x']],
+    [['issue', 'reopen', '7', '--comment', 'x']],
+    [['api', '-X', 'POST', 'repos/acme/app/issues/7/comments', '-f', 'body=x']],
+    [['issue', 'close', '7', '-r', 'completed']],
+    [['issue', 'reopen', '7']],
+    [['issue', 'edit', '7', '--add-assignee', 'ann']],
+    [['issue', 'edit', '7', '--add-label', 'bug']],
+    [['label', 'create', 'bug', '-c', 'ff0000']],
+    [['api', '-X', 'POST', 'repos/acme/app/labels', '-f', 'name=bug']],
+    [['api', '-X', 'POST', 'repos/acme/app/issues/7/labels', '-f', 'labels[]=bug']],
+    [['api', '-X', 'DELETE', 'repos/acme/app/issues/7/labels/bug']],
+    [['api', '-X', 'PATCH', 'repos/acme/app/issues/7', '-f', 'state=closed']],
+  ])('%j is held to a private repo', (argv) => {
     const plan = planUpkeep(argv, ONE);
-    expect(plan.kind === 'write' && plan.publicText === true).toBe(publicText);
+    expect(plan.kind === 'write' && plan.privateOnly === true).toBe(true);
   });
 
   test.each([

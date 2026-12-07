@@ -19,7 +19,7 @@ import { argumentRepo, CREW_ORG, defaultRepo, endpointRepo, flagName, flagValues
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
 import { authorCheck, checkRunsVerdict, ciRunVerdict, headRunsVerdict, jobRunId, listVerdict, postedCalls, postedVerdict, pullHead, reshapes, restVerdict, runCalls, statusesVerdict, type AuthorCheck } from './read-authors';
 import { cleanNames, listPlan, renderList, type ListPlan } from './repo-list';
-import { ISSUES_ONLY, planUpkeep, planWrite, TAINTED_WRITE_MESSAGE, UPKEEP_ONLY, upkeepPublicText, type RoleWrites, type WritePlan } from './write-plan';
+import { ISSUES_ONLY, planUpkeep, planWrite, TAINTED_WRITE_MESSAGE, UPKEEP_ONLY, upkeepPublicRepo, type RoleWrites, type WritePlan } from './write-plan';
 
 export const TOKEN_REUSE_MS = 5 * 60_000;
 export const VISIBILITY_REUSE_MS = 60_000;
@@ -705,10 +705,10 @@ export class GithubGateway {
   }
 
   private async runWrite(run: GatewayRun, plan: Extract<WritePlan, { kind: 'write' }>, detail: Record<string, unknown>, token: string): Promise<GhResult> {
-    const exposed = plan.publicText ? await this.notOwnRepo(plan.repo, token) : null;
+    const exposed = plan.privateOnly ? await this.notOwnRepo(plan.repo, token) : null;
     if (exposed !== null) {
-      this.audit(run, 'gh.write-refused', { ...detail, reason: 'public text', why: exposed });
-      return refusedResult(upkeepPublicText(plan.repo, exposed));
+      this.audit(run, 'gh.write-refused', { ...detail, reason: 'public repo', why: exposed });
+      return refusedResult(upkeepPublicRepo(plan.repo, exposed));
     }
     if (plan.issue !== undefined && !(await this.notPullRequest(plan.repo, plan.issue, token))) {
       this.audit(run, 'gh.write-refused', { ...detail, reason: 'pull request' });

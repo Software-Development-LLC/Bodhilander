@@ -5,7 +5,7 @@
 import { argumentRepo, defaultRepo, endpointRepo, flagName, flagValues, hasFlag, inScope, normalizeArgv, positionals, readArgv, REPO_FLAGS, type RepoScope } from './argv';
 
 export type WritePlan =
-  | { kind: 'write'; args: string[]; repo: string; command: string; pr?: number; issue?: string; publicText?: true }
+  | { kind: 'write'; args: string[]; repo: string; command: string; pr?: number; issue?: string; privateOnly?: true }
   | { kind: 'refused'; why: string; command: string };
 
 export const HARD_LINE = 'Hires never merge, approve or delete, and never change repo settings. A person does that.';
@@ -255,8 +255,8 @@ export const UPKEEP_ONLY =
 export const UPKEEP_LABEL_NAME =
   'gh api removes a label only when its name is letters, digits, ".", "_" or "-", and not "." or "..". For any other name use gh issue edit N --remove-label NAME.';
 export const UPKEEP_BODY = 'Give the comment with --body.';
-export const upkeepPublicText = (repo: string, why: string): string =>
-  `This run read outside content, so it can't write its own text, a comment or a new label, on ${repo}: ${why === 'lookup-failed' ? "GitHub didn't confirm it is a private org repo" : 'anything written there is public'}. Apply existing labels with gh issue edit, assign, close or reopen without a comment, or send your owner the text instead.`;
+export const upkeepPublicRepo = (repo: string, why: string): string =>
+  `This run read outside content, so it can't change issues on ${repo}: ${why === 'lookup-failed' ? "GitHub didn't confirm it is a private org repo, so it counts as public" : 'the repo is public'}. Send your owner the change instead: the issue, the labels, assignees or state it needs, and why.`;
 
 /** What a run that read outside content may still write: issue upkeep, never text that edits an issue or a label. */
 const UPKEEP_CLI: Record<string, readonly string[]> = {
@@ -324,7 +324,7 @@ function upkeepCli(group: string, sub: string, raw: string[], scope: RepoScope):
   }
   const issue = label ? undefined : `issues/${read.positionals[0]}`;
   const plan = written([group, sub, ...args], repo, command, undefined, issue);
-  return label || hasFlag(read.flags, ['-b', '--body', '-c', '--comment']) ? { ...plan, publicText: true } : plan;
+  return { ...plan, privateOnly: true };
 }
 
 function upkeepApi(raw: string[], scope: RepoScope): WritePlan {
@@ -346,7 +346,7 @@ function upkeepApi(raw: string[], scope: RepoScope): WritePlan {
   if (botAssigned(assigneeFields(fields))) return refuse(BOT_REFUSED, command);
   const issue = /^issues\/\d+/.exec(tail)?.[0];
   const plan = written(['api', ...rest], repo.toLowerCase(), `api ${method} ${tail.replace(/\/labels\/[\w.-]+$/, '/labels/NAME').replace(/\d+/g, 'N')}`, undefined, issue);
-  return method === 'POST' ? { ...plan, publicText: true } : plan;
+  return { ...plan, privateOnly: true };
 }
 
 /** Plan a write on a run that read outside content: issue upkeep in the hire's repos, and nothing else. */

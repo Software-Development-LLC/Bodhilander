@@ -17,7 +17,7 @@ mock.module('electron-log', () => ({ default: { warn: (...a: unknown[]) => warne
 const { GithubGateway, GH_MISSING_MESSAGE, GH_UNSTARTABLE_MESSAGE, GhMissingError, runGh, ITEM_CHECK_CONCURRENCY, Slots, TAINTED_WRITE_MESSAGE, TOKEN_REUSE_MS, VISIBILITY_REUSE_MS, FAILED_LOOKUP_REUSE_MS, WINDOWS_PUSH_MESSAGE, WRITE_MESSAGE, planGh } = await import('../github-gateway');
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { clearCloneTaint, clonesTainted, isTainted, markTainted, wrapUntrusted } from '../../taint';
-import { ISSUES_ONLY, NO_WORKFLOWS, UPKEEP_ONLY, upkeepPublicText } from '../write-plan';
+import { ISSUES_ONLY, NO_WORKFLOWS, UPKEEP_ONLY, upkeepPublicRepo } from '../write-plan';
 
 // Runs inside WSL2 on Windows, never natively, so native Windows CI skips it.
 const posixOnly = test.skipIf(process.platform === 'win32');
@@ -708,24 +708,27 @@ describe('GithubGateway', () => {
     });
 
     describe('a run that read outside content', () => {
-      const item = (n: number) => ({ code: 0, stdout: JSON.stringify({ html_url: `https://github.com/acme/app/issues/${n}` }), stderr: '' });
-      const tainted = (access: 'write' | 'issues' = 'write', upkeep = true, git?: GitDeps) => {
-        const t = setup('token', ['acme/app'], undefined, git);
+      const OWN = 'software-development-llc/pulse-app';
+      const item = (n: number, repo = 'acme/app') => ({ code: 0, stdout: JSON.stringify({ html_url: `https://github.com/${repo}/issues/${n}` }), stderr: '' });
+      const visible = (visibility: string) => ({ code: 0, stdout: JSON.stringify({ owner: 'Software-Development-LLC', visibility }), stderr: '' });
+      const tainted = (access: 'write' | 'issues' = 'write', upkeep = true, git?: GitDeps, repo = 'acme/app') => {
+        const t = setup('token', [repo], undefined, git);
         t.hub.upkeep = upkeep;
-        t.meta.set('repos/acme/app/issues/5', item(5));
+        t.meta.set(`repos/${repo}/issues/5`, item(5, repo));
+        if (repo === OWN) t.meta.set(`repos/${OWN}`, visible('private'));
         markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
         return { t, run: writer(t, { access }) };
       };
       const audits = (t: ReturnType<typeof setup>) => (t.raw.query(`SELECT event, detail FROM crew_audit WHERE event LIKE 'gh.write%'`).all() as { event: string; detail: string }[]).map((r) => [r.event, JSON.parse(r.detail)]);
 
       test.each(['write', 'issues'] as const)('a %s role labels an issue under the tainted token, after checking it is no PR', async (access) => {
-        const { t, run } = tainted(access);
+        const { t, run } = tainted(access, true, undefined, OWN);
         const out = await t.gw.handle(run, { token: T, args: ['issue', 'edit', '5', '--add-label', 'bug'] });
         expect(out.code).toBe(0);
-        expect(t.requests.map(([, , , repos, a, taint]) => [repos, a, taint])).toEqual([[['acme/app'], 'write', true]]);
-        expect(t.ran.map(([a]) => a)).toEqual([['api', 'repos/acme/app/issues/5'], ['issue', 'edit', '5', '--add-label', 'bug', '-R', 'acme/app']]);
-        expect(audits(t)).toEqual([['gh.write', { jobId: uuid(1), repo: 'acme/app', command: 'issue edit', tainted: true }]]);
-        expect(t.shipped).toEqual([['gh.write', { jobId: uuid(1), repo: 'acme/app', command: 'issue edit' }, HIRE]]);
+        expect(t.requests.map(([, , , repos, a, taint]) => [repos, a, taint])).toEqual([[[OWN], 'write', true]]);
+        expect(t.ran.map(([a]) => a)).toEqual([['api', `repos/${OWN}`, '--jq', expect.any(String)], ['api', `repos/${OWN}/issues/5`], ['issue', 'edit', '5', '--add-label', 'bug', '-R', OWN]]);
+        expect(audits(t)).toEqual([['gh.write', { jobId: uuid(1), repo: OWN, command: 'issue edit', tainted: true }]]);
+        expect(t.shipped).toEqual([['gh.write', { jobId: uuid(1), repo: OWN, command: 'issue edit' }, HIRE]]);
       });
 
       test('the upkeep token is never reused', async () => {
@@ -736,9 +739,10 @@ describe('GithubGateway', () => {
       });
 
       test('the upkeep token is not kept for a clean write once the clones are cleared', async () => {
-        const t = setup('token', ['acme/app']);
+        const t = setup('token', [OWN]);
         t.hub.upkeep = true;
-        t.meta.set('repos/acme/app/issues/5', item(5));
+        t.meta.set(`repos/${OWN}/issues/5`, item(5, OWN));
+        t.meta.set(`repos/${OWN}`, visible('private'));
         markTainted(t.db, HIRE, 'chat:other', 'issue-body');
         expect((await t.gw.handle(writer(t), { token: T, args: ['issue', 'close', '5'] })).code).toBe(0);
         clearCloneTaint(t.db, HIRE);
@@ -746,7 +750,7 @@ describe('GithubGateway', () => {
         expect(t.requests.map(([, , , , a, taint]) => [a, taint])).toEqual([['write', true], ['write', false]]);
       });
 
-      describe('comments and new labels, which a public repo shows to everyone', () => {
+      describe('upkeep, which only a private or internal org repo takes', () => {
         const ORG = 'software-development-llc/pulse-app';
         const orgRepo = (visibility: string | null) => {
           const t = setup('token', [ORG]);
@@ -759,8 +763,9 @@ describe('GithubGateway', () => {
         const lookups = (t: ReturnType<typeof setup>) => t.ran.filter(([a]) => a[1] === `repos/${ORG}`).length;
         const ran = (t: ReturnType<typeof setup>, sub: string) => t.ran.some(([a]) => a[0] === 'issue' && a[1] === sub);
 
-        test.each(['private', 'internal'])('a %s org repo takes the comment, looking its visibility up once', async (visibility) => {
+        test.each(['private', 'internal'])('a %s org repo takes labels and comments, looking its visibility up once', async (visibility) => {
           const t = orgRepo(visibility);
+          expect((await t.gw.handle(writer(t), { token: T, args: ['issue', 'edit', '5', '--add-label', 'bug'] })).code).toBe(0);
           expect((await t.gw.handle(writer(t), { token: T, args: ['issue', 'comment', '5', '--body', 'seen'] })).code).toBe(0);
           expect((await t.gw.handle(writer(t), { token: T, args: ['api', '-X', 'POST', `repos/${ORG}/issues/5/comments`, '-f', 'body=again'] })).code).toBe(0);
           expect(lookups(t)).toBe(1);
@@ -774,35 +779,43 @@ describe('GithubGateway', () => {
           ['label create', ['label', 'create', 'seen', '-d', 'text']],
           ['api label create', ['api', '-X', 'POST', `repos/${ORG}/labels`, '-f', 'name=seen']],
           ['api label add, which creates a missing label', ['api', '-X', 'POST', `repos/${ORG}/issues/5/labels`, '-f', 'labels[]=seen']],
-        ])('a public org repo refuses %s and says why', async (_, args) => {
+          ['label add', ['issue', 'edit', '5', '--add-label', 'bug']],
+          ['label removal', ['issue', 'edit', '5', '--remove-label', 'bug']],
+          ['assignee', ['issue', 'edit', '5', '--add-assignee', 'ann']],
+          ['close without a comment', ['issue', 'close', '5', '-r', 'completed']],
+          ['reopen without a comment', ['issue', 'reopen', '5']],
+          ['api label removal', ['api', '-X', 'DELETE', `repos/${ORG}/issues/5/labels/bug`]],
+          ['api close', ['api', '-X', 'PATCH', `repos/${ORG}/issues/5`, '-f', 'state=closed']],
+        ])('a public org repo refuses %s and says the repo is public', async (_, args) => {
           const t = orgRepo('public');
           const out = await t.gw.handle(writer(t), { token: T, args });
-          expect(out.stderr).toBe(`${upkeepPublicText(ORG, 'public')}\n`);
-          expect(out.stderr).toContain('anything written there is public');
+          expect(out.stderr).toBe(`${upkeepPublicRepo(ORG, 'public')}\n`);
+          expect(out.stderr).toContain('the repo is public');
           expect(t.ran.filter(([a]) => a[0] !== 'api' || a.length > 4)).toEqual([]);
-          expect(audits(t)).toEqual([['gh.write-refused', expect.objectContaining({ reason: 'public text', why: 'public', tainted: true })]]);
+          expect(audits(t)).toEqual([['gh.write-refused', expect.objectContaining({ reason: 'public repo', why: 'public', tainted: true })]]);
         });
 
-        test('a public org repo still takes labels and a close without a comment', async () => {
-          const t = orgRepo('public');
-          expect((await t.gw.handle(writer(t), { token: T, args: ['issue', 'edit', '5', '--add-label', 'bug'] })).code).toBe(0);
-          expect((await t.gw.handle(writer(t), { token: T, args: ['issue', 'close', '5', '-r', 'completed'] })).code).toBe(0);
-          expect(ran(t, 'close')).toBe(true);
-          expect(lookups(t)).toBe(0);
-        });
-
-        test('a visibility GitHub would not give refuses the comment, saying it could not confirm', async () => {
+        test.each([
+          ['a comment', ['issue', 'comment', '5', '--body', 'seen']],
+          ['a label', ['issue', 'edit', '5', '--add-label', 'bug']],
+          ['a close', ['issue', 'close', '5']],
+        ])('a visibility GitHub would not give refuses %s, counting the repo as public', async (_, args) => {
           const t = orgRepo(null);
-          const out = await t.gw.handle(writer(t), { token: T, args: ['issue', 'comment', '5', '--body', 'seen'] });
-          expect(out.stderr).toContain("GitHub didn't confirm it is a private org repo");
-          expect(ran(t, 'comment')).toBe(false);
+          const out = await t.gw.handle(writer(t), { token: T, args });
+          expect(out.stderr).toContain("GitHub didn't confirm it is a private org repo, so it counts as public");
+          expect(t.ran.filter(([a]) => a[0] !== 'api' || a.length > 4)).toEqual([]);
         });
 
-        test('a repo outside the org refuses the comment without a lookup', async () => {
+        test.each([
+          ['a comment', ['issue', 'comment', '5', '--body', 'seen']],
+          ['a label', ['issue', 'edit', '5', '--add-label', 'bug']],
+          ['a close', ['issue', 'close', '5']],
+        ])('a repo outside the org refuses %s without a lookup', async (_, args) => {
           const { t, run } = tainted();
-          const out = await t.gw.handle(run, { token: T, args: ['issue', 'comment', '5', '--body', 'seen'] });
-          expect(out.stderr).toBe(`${upkeepPublicText('acme/app', 'outside-org')}\n`);
-          expect(t.ran.filter(([a]) => a[1] === 'repos/acme/app')).toEqual([]);
+          const out = await t.gw.handle(run, { token: T, args });
+          expect(out.stderr).toBe(`${upkeepPublicRepo('acme/app', 'outside-org')}\n`);
+          expect(out.stderr).toContain('the repo is public');
+          expect(t.ran).toEqual([]);
         });
       });
 
@@ -817,14 +830,15 @@ describe('GithubGateway', () => {
       });
 
       test('upkeep on a pull request is refused after asking GitHub', async () => {
-        const { t, run } = tainted();
-        t.meta.set('repos/acme/app/issues/6', { code: 0, stdout: JSON.stringify({ html_url: 'https://github.com/acme/app/pull/6', pull_request: {} }), stderr: '' });
+        const { t, run } = tainted('write', true, undefined, OWN);
+        t.meta.set(`repos/${OWN}/issues/6`, { code: 0, stdout: JSON.stringify({ html_url: `https://github.com/${OWN}/pull/6`, pull_request: {} }), stderr: '' });
         const out = await t.gw.handle(run, { token: T, args: ['issue', 'edit', '6', '--add-label', 'bug'] });
         expect(out.stderr).toBe(`${UPKEEP_ONLY}\n`);
-        expect(t.ran.map(([a]) => a)).toEqual([['api', 'repos/acme/app/issues/6']]);
-        const api = await t.gw.handle(run, { token: T, args: ['api', '-X', 'DELETE', 'repos/acme/app/issues/6/labels/bug'] });
+        const lookup = ['api', `repos/${OWN}`, '--jq', expect.any(String)];
+        expect(t.ran.map(([a]) => a)).toEqual([lookup, ['api', `repos/${OWN}/issues/6`]]);
+        const api = await t.gw.handle(run, { token: T, args: ['api', '-X', 'DELETE', `repos/${OWN}/issues/6/labels/bug`] });
         expect(api.stderr).toBe(`${UPKEEP_ONLY}\n`);
-        expect(t.ran.map(([a]) => a)).toEqual([['api', 'repos/acme/app/issues/6'], ['api', 'repos/acme/app/issues/6']]);
+        expect(t.ran.map(([a]) => a)).toEqual([lookup, ['api', `repos/${OWN}/issues/6`], ['api', `repos/${OWN}/issues/6`]]);
         const refusal = ['gh.write-refused', expect.objectContaining({ reason: 'pull request', tainted: true })];
         expect(audits(t)).toEqual([refusal, refusal]);
       });
