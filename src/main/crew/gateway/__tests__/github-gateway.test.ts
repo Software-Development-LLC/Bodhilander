@@ -733,7 +733,11 @@ describe('GithubGateway', () => {
         const out = await t.gw.handle(run, { token: T, args: ['issue', 'comment', '6', '-b', 'hi'] });
         expect(out.stderr).toBe(`${UPKEEP_ONLY}\n`);
         expect(t.ran.map(([a]) => a)).toEqual([['api', 'repos/acme/app/issues/6']]);
-        expect(audits(t)).toEqual([['gh.write-refused', expect.objectContaining({ reason: 'pull request', tainted: true })]]);
+        const api = await t.gw.handle(run, { token: T, args: ['api', '-X', 'DELETE', 'repos/acme/app/issues/6/labels/bug'] });
+        expect(api.stderr).toBe(`${UPKEEP_ONLY}\n`);
+        expect(t.ran.map(([a]) => a)).toEqual([['api', 'repos/acme/app/issues/6'], ['api', 'repos/acme/app/issues/6']]);
+        const refusal = ['gh.write-refused', expect.objectContaining({ reason: 'pull request', tainted: true })];
+        expect(audits(t)).toEqual([refusal, refusal]);
       });
 
       test.each([

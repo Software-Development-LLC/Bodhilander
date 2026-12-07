@@ -74,6 +74,9 @@ describe('insideWriteRoots', () => {
     fs.writeFileSync(path.join(h.outside, 'f'), 'x');
     fs.symlinkSync(path.join(h.outside, 'f'), path.join(h.owner, 'triage', 'f'));
     expect(write(path.join(h.owner, 'triage', 'f'), h.roots)).toBe(false);
+    fs.writeFileSync(path.join(h.owner, 'triage', 'g'), 'x');
+    fs.symlinkSync(path.join(h.owner, 'triage', 'g'), path.join(h.owner, 'triage', 'h'));
+    expect(write(path.join(h.owner, 'triage', 'h'), h.roots)).toBe(false);
   });
 
   posixOnly('a file hard-linked from elsewhere is not', () => {
