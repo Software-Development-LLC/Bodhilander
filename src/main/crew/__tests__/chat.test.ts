@@ -73,6 +73,7 @@ describe('chat IPC', () => {
     expect(await say({ state: 'refused', reason: 'closed' })).toBe('This card was already answered.');
     expect(await say({ state: 'refused', reason: 'unknown' })).toBe('This card is gone, or is not yours to answer.');
     expect(await say({ state: 'refused', reason: 'malformed', why: 'reply needs words' })).toBe('reply needs words');
+    expect(await say({ state: 'refused', reason: 'malformed' })).toBe("Crew Hub couldn't read this answer.");
   });
 
   test('read refusals and silences map to page errors', () => {
@@ -94,6 +95,7 @@ describe('a card answer from the renderer', () => {
     for (const bad of [null, [], { ...base, id: 'x' }, { ...base, cardId: undefined }, { ...base, decision: 'maybe' }, { ...base, choice: 'later' }, { ...base, choice: 'reply' }, { ...base, choice: 'reply', text: '   ' }, { ...base, choice: 'reply', text: 'x'.repeat(4001) }, { ...base, choice: 'reply', text: 'a\0b' }, { ...base, text: 5 }]) {
       expect(typeof cardAnswerOf(bad)).toBe('string');
     }
+    expect(cardAnswerOf({ ...base, choice: 'reply', text: '   ' })).toBe('Reply needs words.');
   });
 });
 

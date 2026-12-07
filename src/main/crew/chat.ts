@@ -27,13 +27,17 @@ const CHAT_REFUSALS: Record<string, string> = {
   unknown: "Crew Hub doesn't know this hire as yours.",
   closed: 'This hire has been let go.',
   'rate-limited': 'Too many at once. Try again shortly.',
+  'id-in-use': 'That id is already in use here. Send it again as a new message.',
 };
 
 const CARD_REFUSALS: Record<string, string> = {
   closed: 'This card was already answered.',
   unknown: 'This card is gone, or is not yours to answer.',
-  malformed: 'Reply needs words.',
+  malformed: "Crew Hub couldn't read this answer.",
+  'id-in-use': 'That answer id is already in use here. Answer the card again.',
 };
+
+const REPLY_NEEDS_WORDS = 'Reply needs words.';
 
 const refusedText = (texts: Record<string, string>, reason: string, why?: string): string => {
   if (why) return why;
@@ -82,7 +86,7 @@ export function cardAnswerOf(input: unknown): Omit<CardAnswerFrame, 'type'> | st
   if (choice !== undefined && !isIn(NEEDS_YOU_CHOICES, choice)) return 'Choose one of the card’s answers.';
   if (text !== undefined && (typeof text !== 'string' || text.length > MAX_ANSWER_TEXT || !isWellFormed(text))) return `A reply is up to ${MAX_ANSWER_TEXT} characters.`;
   const words = text?.trim() ?? '';
-  if (choice === 'reply' && words === '') return CARD_REFUSALS.malformed;
+  if (choice === 'reply' && words === '') return REPLY_NEEDS_WORDS;
   return {
     id,
     cardId,

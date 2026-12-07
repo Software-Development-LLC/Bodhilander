@@ -46,6 +46,15 @@ function fakeChat(pages: CrewChatPage[] = [{ ok: true, messages: [msg(1), msg(2)
   return { api, reads, sends, answers, state, emit, listeners };
 }
 
+/** Reads that wait until the test answers them, in any order. */
+function heldReads() {
+  const f = fakeChat();
+  const held: ((page: CrewChatPage) => void)[] = [];
+  const reads: (string | undefined)[] = [];
+  f.api.read = (_hire, before) => new Promise((resolve) => (reads.push(before), held.push(resolve)));
+  return { ...f, reads, answer: (n: number, page: CrewChatPage) => held[n](page) };
+}
+
 const composer = () => screen.getByRole('textbox', { name: 'Message Fresh PO' }) as HTMLTextAreaElement;
 const type = (text: string) => fireEvent.change(composer(), { target: { value: text } });
 
@@ -189,6 +198,44 @@ describe('the chat with a hire', () => {
     render(<HireChat hireId={HIRE} hireName="Fresh PO" api={fakeChat([{ ok: false, unavailable: false, error: "Crew Hub doesn't know this hire as yours." }]).api} />);
     expect((await screen.findByRole('alert')).textContent).toContain("doesn't know this hire");
     expect(composer().disabled).toBe(false);
+  });
+
+  test('a newest read that lands after a later one is dropped', async () => {
+    const f = heldReads();
+    render(<HireChat hireId={HIRE} hireName="Fresh PO" api={f.api} />);
+    f.emit({ type: 'resync', available: true });
+    expect(f.reads.length).toBe(2);
+    await act(async () => f.answer(1, { ok: true, messages: [msg(7), msg(8)], cards: [], more: true }));
+    expect(screen.getByText('hire says 8')).toBeTruthy();
+    await act(async () => f.answer(0, { ok: true, messages: [msg(1)], cards: [], more: true }));
+    expect(screen.getByText('hire says 8')).toBeTruthy();
+    expect(screen.queryByText('hire says 1')).toBeNull();
+  });
+
+  test('a read started for the previous hire never lands in the next one', async () => {
+    const f = heldReads();
+    const { rerender } = render(<HireChat hireId={HIRE} hireName="Fresh PO" api={f.api} />);
+    await act(async () => f.answer(0, { ok: true, messages: [msg(5)], cards: [], more: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Load earlier' }));
+    rerender(<HireChat hireId="h2" hireName="Fresh PO" api={f.api} />);
+    await act(async () => f.answer(2, { ok: true, messages: [msg(9)], cards: [], more: false }));
+    await act(async () => f.answer(1, { ok: true, messages: [msg(4)], cards: [], more: false }));
+    expect(screen.getByText('hire says 9')).toBeTruthy();
+    expect(screen.queryByText('hire says 4')).toBeNull();
+    expect(screen.queryByText('hire says 5')).toBeNull();
+  });
+
+  test('Load earlier is dropped when a newer read replaced what it extended', async () => {
+    const f = heldReads();
+    render(<HireChat hireId={HIRE} hireName="Fresh PO" api={f.api} />);
+    await act(async () => f.answer(0, { ok: true, messages: [msg(5)], cards: [], more: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Load earlier' }));
+    f.emit({ type: 'resync', available: true });
+    await act(async () => f.answer(2, { ok: true, messages: [msg(20)], cards: [], more: true }));
+    await act(async () => f.answer(1, { ok: true, messages: [msg(4)], cards: [], more: false }));
+    expect(screen.getByText('hire says 20')).toBeTruthy();
+    expect(screen.queryByText('hire says 4')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Load earlier' })).toBeTruthy();
   });
 
   test('stops listening when closed', async () => {

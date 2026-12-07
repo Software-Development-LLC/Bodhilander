@@ -76,12 +76,18 @@ export const HireChat: React.FC<HireChatProps> = ({ hireId, hireName, api, now =
   const [draft, setDraft] = useState('');
   const [answering, setAnswering] = useState<Record<string, Answering>>({});
   const listRef = useRef<HTMLDivElement | null>(null);
-  const live = useRef(true);
+  /** Bumped when the chat opens and closes, so an answer for an earlier hire or mount is dropped. */
+  const generation = useRef(0);
+  /** Bumped by every newest read, so only the latest one started may land. */
+  const newestRead = useRef(0);
 
   const readNewest = useCallback(async () => {
+    const gen = generation.current;
+    const seq = ++newestRead.current;
+    const current = () => generation.current === gen && newestRead.current === seq;
     try {
       const page = await api.read(hireId);
-      if (!live.current) return;
+      if (!current()) return;
       if (page.ok) {
         setHistory((h) => withNewest(h, page));
         setReadError(null);
@@ -92,14 +98,14 @@ export const HireChat: React.FC<HireChatProps> = ({ hireId, hireName, api, now =
         setReadError(page.error);
       }
     } catch (err) {
-      if (live.current) setReadError(errorText(err));
+      if (current()) setReadError(errorText(err));
     } finally {
-      if (live.current) setLoaded(true);
+      if (current()) setLoaded(true);
     }
   }, [api, hireId]);
 
   useEffect(() => {
-    live.current = true;
+    generation.current += 1;
     setHistory(EMPTY_HISTORY);
     setLoaded(false);
     setAnswering({});
@@ -115,7 +121,7 @@ export const HireChat: React.FC<HireChatProps> = ({ hireId, hireName, api, now =
       else setHistory((h) => ({ ...h, cards: upsertCard(h.cards, event.card) }));
     });
     return () => {
-      live.current = false;
+      generation.current += 1;
       off();
     };
   }, [api, hireId, readNewest]);
@@ -127,15 +133,18 @@ export const HireChat: React.FC<HireChatProps> = ({ hireId, hireName, api, now =
   }, [newest]);
 
   const loadEarlier = async () => {
+    const gen = generation.current;
+    const basis = newestRead.current;
     setLoadingEarlier(true);
     try {
       const page = await api.read(hireId, oldestId(history.entries));
+      if (generation.current !== gen || newestRead.current !== basis) return;
       if (page.ok) setHistory((h) => withEarlier(h, page));
       else setReadError(page.error);
     } catch (err) {
-      setReadError(errorText(err));
+      if (generation.current === gen) setReadError(errorText(err));
     } finally {
-      setLoadingEarlier(false);
+      if (generation.current === gen) setLoadingEarlier(false);
     }
   };
 
@@ -146,6 +155,7 @@ export const HireChat: React.FC<HireChatProps> = ({ hireId, hireName, api, now =
     }));
 
   const deliver = async (id: string, text: string) => {
+    const gen = generation.current;
     setLocal(id, { state: 'sending' });
     let result: CrewChatResult;
     try {
@@ -153,7 +163,7 @@ export const HireChat: React.FC<HireChatProps> = ({ hireId, hireName, api, now =
     } catch (err) {
       result = { ok: false, retry: true, error: errorText(err) };
     }
-    if (!live.current) return;
+    if (generation.current !== gen) return;
     setLocal(id, result.ok ? null : { state: 'failed', error: result.error, retry: result.retry });
   };
 
@@ -169,6 +179,7 @@ export const HireChat: React.FC<HireChatProps> = ({ hireId, hireName, api, now =
   const remove = (id: string) => setHistory((h) => ({ ...h, entries: h.entries.filter((e) => e.id !== id || !e.local) }));
 
   const answer = async (card: CrewChatCard, button: CrewChatCardButton, text?: string) => {
+    const gen = generation.current;
     const id = answering[card.cardId]?.id ?? api.newId();
     const set = (next: Omit<Answering, 'id'>) => setAnswering((a) => ({ ...a, [card.cardId]: { id, ...next } }));
     set({ busy: true, answered: false, error: null });
@@ -178,7 +189,7 @@ export const HireChat: React.FC<HireChatProps> = ({ hireId, hireName, api, now =
     } catch (err) {
       result = { ok: false, retry: true, error: errorText(err) };
     }
-    if (!live.current) return;
+    if (generation.current !== gen) return;
     if (result.ok) set({ busy: false, answered: true, error: null });
     else set({ busy: false, answered: !result.retry, error: result.error });
   };

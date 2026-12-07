@@ -1,6 +1,8 @@
 import { describe, expect, mock, test } from 'bun:test';
 
-mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
+const logged: string[] = [];
+const record = (...args: unknown[]) => void logged.push(args.map(String).join(' '));
+mock.module('electron-log', () => ({ default: { warn: record, info: record, error: record } }));
 
 const { HubClient, resolveHubUrl, HUB_URL_DEVELOPMENT, HUB_URL_PRODUCTION } = await import('../hub-client');
 import type { HubSocket } from '../hub-client';
@@ -37,7 +39,7 @@ class FakeSocket {
   }
 }
 
-function setup(opts: { machineId?: string | null; signThrows?: boolean } = {}) {
+function setup(opts: { machineId?: string | null; signThrows?: boolean; newId?: () => string } = {}) {
   const { raw, db } = crewDb();
   const c = { m: 0, w: 1_700_000_000_000 };
   const timeouts: { fn: () => void; ms: number }[] = [];
@@ -80,6 +82,7 @@ function setup(opts: { machineId?: string | null; signThrows?: boolean } = {}) {
       },
     },
     random: () => 0,
+    ...(opts.newId ? { newId: opts.newId } : {}),
   });
   const statuses: string[] = [];
   client.on('status', (s) => statuses.push(s));
@@ -1657,6 +1660,59 @@ describe('HubClient chat', () => {
     const late = t.client.cardAnswer({ id: uuid(8), cardId: uuid(7), decision: 'denied' });
     t.sock().hub({ type: 'refused', id: uuid(8), reason: 'closed' });
     expect(await late).toEqual({ state: 'refused', reason: 'closed' });
+  });
+
+  test('a chat id another frame holds is refused before it goes out', async () => {
+    const t = setup();
+    connect(t, ['chat']);
+    const audit = t.client.sendAudit('hold', { state: 'held:setup' }, HIRE);
+    expect(await t.client.chatSend(audit, HIRE, 'hi')).toEqual({ state: 'refused', reason: 'id-in-use' });
+    expect(await t.client.cardAnswer({ id: audit, cardId: uuid(7), decision: 'approved' })).toEqual({ state: 'refused', reason: 'id-in-use' });
+    expect(chatFrames(t)).toEqual([]);
+  });
+
+  test('an ack for an id both a chat send and the outbox hold goes to the outbox', async () => {
+    const t = setup({ newId: () => uuid(50) });
+    connect(t, ['chat']);
+    let settled = false;
+    const sent = t.client.chatSend(uuid(50), HIRE, 'hi').then((a) => ((settled = true), a));
+    t.client.sendAudit('hold', { state: 'held:setup' }, HIRE);
+    t.sock().hub({ type: 'ack', id: uuid(50) });
+    await Promise.resolve();
+    expect(t.raw.query('SELECT COUNT(*) AS n FROM crew_outbox_local').get()).toEqual({ n: 0 });
+    expect(settled).toBe(false);
+    t.timeouts.findLast((x) => x.ms === 10_000)?.fn();
+    expect(await sent).toEqual({ state: 'no-answer' });
+  });
+
+  test('a refusal for an id both a chat send and the outbox hold goes to the outbox', async () => {
+    const t = setup({ newId: () => uuid(51) });
+    connect(t, ['chat']);
+    let settled = false;
+    const sent = t.client.chatSend(uuid(51), HIRE, 'hi').then((a) => ((settled = true), a));
+    t.client.sendAudit('hold', { state: 'held:setup' }, HIRE);
+    t.sock().hub({ type: 'refused', id: uuid(51), reason: 'malformed' });
+    await Promise.resolve();
+    expect(t.raw.query('SELECT COUNT(*) AS n FROM crew_outbox_local').get()).toEqual({ n: 0 });
+    expect(settled).toBe(false);
+    t.timeouts.findLast((x) => x.ms === 10_000)?.fn();
+    expect(await sent).toEqual({ state: 'no-answer' });
+  });
+
+  test('a send that is not acked is logged by id and outcome, never by its words', async () => {
+    const t = setup();
+    connect(t, ['chat']);
+    logged.length = 0;
+    const timedOut = t.client.chatSend(uuid(5), HIRE, 'the secret plan');
+    t.timeouts.at(-1)?.fn();
+    await timedOut;
+    const refused = t.client.cardAnswer({ id: uuid(6), cardId: uuid(7), decision: 'approved', choice: 'reply', text: 'private words' });
+    t.sock().hub({ type: 'refused', id: uuid(6), reason: 'closed' });
+    await refused;
+    const acked = t.client.chatSend(uuid(8), HIRE, 'fine');
+    t.sock().hub({ type: 'ack', id: uuid(8) });
+    await acked;
+    expect(logged).toEqual([`[Crew] chat_send ${uuid(5)} ended no-answer`, `[Crew] card_answer ${uuid(6)} ended refused: closed`]);
   });
 
   test('live messages and cards are passed on as they come', () => {

@@ -74,6 +74,8 @@ export type ChatReadAnswer = { state: 'page'; frame: ChatPageFrame } | Exclude<L
 type ChatWaiter = { read: boolean; settle: (answer: LiveAnswer | { state: 'page'; frame: ChatPageFrame }) => void };
 
 export const CHAT_ANSWER_WAIT_MS = 10_000;
+
+const chatOutcome = (answer: LiveAnswer): string => (answer.state === 'refused' ? `refused: ${answer.reason}` : answer.state);
 export const FILE_ANSWER_WAIT_MS = 120_000;
 export const SEND_ANSWER_WAIT_MS = 10_000;
 /** How often a paced file send looks again while the socket still holds the last chunk. */
@@ -671,14 +673,17 @@ export class HubClient extends EventEmitter {
     else log.info(`[Crew] chat_page ${frame.id} matched no read`);
   }
 
+  /** The outbox and its waiters claim an id first; a chat waiter takes only an id nothing else holds. */
   private onAck(id: string): void {
     const chat = this.chatWaiters.get(id);
-    if (chat) {
+    const waiter = this.answerWaiters.get(id);
+    const queued = this.outbox.onAck(id);
+    if (chat && !waiter && !queued) {
       if (!chat.read) chat.settle({ state: 'ack' });
       return;
     }
-    this.answerWaiters.get(id)?.({ state: 'ack' });
-    if (!this.outbox.onAck(id)) log.info(`[Crew] ack for ${id} matched no outbox item`);
+    waiter?.({ state: 'ack' });
+    if (!queued) log.info(`[Crew] ack for ${id} matched no outbox item`);
     markCardAcked(this.deps.db, id);
   }
 
@@ -697,8 +702,10 @@ export class HubClient extends EventEmitter {
 
   private onRefused(frame: RefusedFrame): void {
     const chat = this.chatWaiters.get(frame.id);
-    if (chat) return chat.settle({ state: 'refused', reason: frame.reason, ...(frame.why ? { why: frame.why } : {}) });
     const result = this.outbox.onRefused(frame.id, frame.reason);
+    if (chat && !result && !this.answerWaiters.has(frame.id) && !this.usageWaiters.has(frame.id)) {
+      return chat.settle({ state: 'refused', reason: frame.reason, ...(frame.why ? { why: frame.why } : {}) });
+    }
     this.answerWaiters.get(frame.id)?.({ state: 'refused', reason: frame.reason, ...(frame.why ? { why: frame.why } : {}) });
     const usageWaiter = this.usageWaiters.get(frame.id);
     if (usageWaiter) return usageWaiter(null);
@@ -952,10 +959,15 @@ export class HubClient extends EventEmitter {
   /** Live only, never through the outbox: the caller holds the id and resends it, and the Hub dedups on it. */
   private sendLive(frame: ChatReadFrame | ChatSendFrame | CardAnswerFrame, waitMs: number): Promise<LiveAnswer | { state: 'page'; frame: ChatPageFrame }> {
     if (!this.chatReady() || this.chatWaiters.has(frame.id)) return Promise.resolve({ state: 'unavailable' });
+    if (this.idHeld(frame.id)) {
+      log.info(`[Crew] ${frame.type} ${frame.id} not sent: the id is held by another frame`);
+      return Promise.resolve({ state: 'refused', reason: 'id-in-use' });
+    }
     return new Promise((resolve) => {
       const settle: ChatWaiter['settle'] = (answer) => {
         this.timers.clearTimeout(timer);
         this.chatWaiters.delete(frame.id);
+        if (answer.state !== 'ack' && answer.state !== 'page') log.info(`[Crew] ${frame.type} ${frame.id} ended ${chatOutcome(answer)}`);
         resolve(answer);
       };
       const timer = this.timers.setTimeout(() => settle({ state: 'no-answer' }), waitMs);
@@ -967,6 +979,10 @@ export class HubClient extends EventEmitter {
         settle({ state: 'refused', reason: 'malformed' });
       }
     });
+  }
+
+  private idHeld(id: string): boolean {
+    return this.answerWaiters.has(id) || this.usageWaiters.has(id) || this.outbox.frameOf(id) !== null;
   }
 
   /** One page of the owner's conversation with a hire, the newest unless `before` names the oldest message held. */
