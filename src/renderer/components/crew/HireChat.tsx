@@ -22,7 +22,15 @@ export const windowChatApi = (): CrewChatApi => ({
   newId: () => crypto.randomUUID(),
 });
 
-type Answering = { id: string; busy: boolean; answered: boolean; error: string | null };
+/** `sent` is the answer the id was sent with; the id is reused only to resend that same answer. */
+type Answering = { id: string; sent: string; busy: boolean; answered: boolean; error: string | null };
+
+/** A card the newest page shows is unlocked again, unless an answer to it is still in flight. */
+const settledBy = (answering: Record<string, Answering>, cards: CrewChatCard[]): Record<string, Answering> => {
+  const next = { ...answering };
+  for (const card of cards) if (!card.open || !next[card.cardId]?.busy) delete next[card.cardId];
+  return next;
+};
 
 type Row = { key: string; at: number } & ({ entry: ChatEntry } | { card: CrewChatCard });
 
@@ -90,6 +98,7 @@ export const HireChat: React.FC<HireChatProps> = ({ hireId, hireName, api, now =
       if (!current()) return;
       if (page.ok) {
         setHistory((h) => withNewest(h, page));
+        setAnswering((a) => settledBy(a, page.cards));
         setReadError(null);
         setAvailable(true);
       } else if (page.unavailable) {
@@ -182,8 +191,10 @@ export const HireChat: React.FC<HireChatProps> = ({ hireId, hireName, api, now =
 
   const answer = async (card: CrewChatCard, button: CrewChatCardButton, text?: string) => {
     const gen = generation.current;
-    const id = answering[card.cardId]?.id ?? api.newId();
-    const set = (next: Omit<Answering, 'id'>) => setAnswering((a) => ({ ...a, [card.cardId]: { id, ...next } }));
+    const sent = JSON.stringify([button.decision, button.choice ?? null, text ?? null]);
+    const held = answering[card.cardId];
+    const id = held?.sent === sent ? held.id : api.newId();
+    const set = (next: Omit<Answering, 'id' | 'sent'>) => setAnswering((a) => ({ ...a, [card.cardId]: { id, sent, ...next } }));
     set({ busy: true, answered: false, error: null });
     let result: CrewChatResult;
     try {

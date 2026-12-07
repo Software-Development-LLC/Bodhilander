@@ -158,6 +158,54 @@ describe('the chat with a hire', () => {
     ]);
   });
 
+  test('a lost Approve followed by Deny goes out under a new id', async () => {
+    const f = fakeChat([{ ok: true, messages: [], cards: [needsYou({ buttons: [{ title: 'Approve', decision: 'approved' }, { title: 'Deny', decision: 'denied' }] })], more: false }]);
+    f.state.answerResult = [{ ok: false, retry: true, error: "Crew Hub didn't answer." }, { ok: true }];
+    render(<HireChat hireId={HIRE} hireName="Fresh PO" api={f.api} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+    expect(await screen.findByText("Crew Hub didn't answer.")).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Deny' }));
+    await screen.findByText('Answered. Waiting for Crew Hub…');
+    expect(f.answers).toEqual([
+      { id: 'id-1', cardId: 'c1', decision: 'approved' },
+      { id: 'id-2', cardId: 'c1', decision: 'denied' },
+    ]);
+  });
+
+  test('a resync unlocks an answered card the page still shows open, and lets a closed one show its status', async () => {
+    const two = [needsYou(), needsYou({ cardId: 'c2', lines: ['Second ask'] })];
+    const f = fakeChat([
+      { ok: true, messages: [], cards: two, more: false },
+      { ok: true, messages: [], cards: [needsYou(), needsYou({ cardId: 'c2', open: false, status: 'Done, by Ann', buttons: [] })], more: false },
+    ]);
+    render(<HireChat hireId={HIRE} hireName="Fresh PO" api={f.api} />);
+    const [first, second] = await screen.findAllByRole('button', { name: 'Done' });
+    fireEvent.click(first);
+    fireEvent.click(second);
+    await waitFor(() => expect(screen.getAllByText('Answered. Waiting for Crew Hub…').length).toBe(2));
+    f.emit({ type: 'resync', available: true });
+    expect(await screen.findByText('Done, by Ann')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText('Answered. Waiting for Crew Hub…')).toBeNull());
+    expect((screen.getByRole('button', { name: 'Done' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  test('a resync leaves a card locked while its answer is still in flight', async () => {
+    const f = fakeChat([
+      { ok: true, messages: [], cards: [needsYou()], more: false },
+      { ok: true, messages: [], cards: [needsYou()], more: false },
+    ]);
+    let land: (r: CrewChatResult) => void = () => {};
+    f.api.answer = (input) => (f.answers.push(input), new Promise((resolve) => (land = resolve)));
+    render(<HireChat hireId={HIRE} hireName="Fresh PO" api={f.api} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Done' }));
+    f.emit({ type: 'resync', available: true });
+    await waitFor(() => expect(f.reads.length).toBe(2));
+    await act(async () => {});
+    expect((screen.getByRole('button', { name: 'Done' }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => land({ ok: true }));
+    expect(screen.getByText('Answered. Waiting for Crew Hub…')).toBeTruthy();
+  });
+
   test('Load earlier reads before the oldest message and disappears when there is no more', async () => {
     const f = fakeChat([
       { ok: true, messages: [msg(5), msg(6)], cards: [], more: true },
