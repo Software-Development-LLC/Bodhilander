@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test';
 import { EventEmitter } from 'events';
 import type { ClaudeAccount } from '../../../shared/types';
+import { EDIT_REFUSALS } from '../protocol';
 import type { EditInput } from '../sync';
 
 mock.module('electron-log', () => ({ default: { debug: () => {}, warn: () => {}, info: () => {}, error: () => {} } }));
@@ -121,12 +122,14 @@ describe('the Crew IPC wiring', () => {
     ]);
   });
 
-  test("a rename the Hub refuses says why", async () => {
+  test('a rename the Hub refuses says why, in plain words when it is a name already taken', async () => {
     const hireId = '77777777-7777-4777-8777-777777777777';
     raw.query(`INSERT OR IGNORE INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, '{"name":"Dave"}')`).run(hireId);
-    editAnswer = { result: 'refused', why: 'name in use' };
+    editAnswer = { result: 'refused', why: EDIT_REFUSALS.nameTaken };
     try {
-      expect(await call('crew:setName', hireId, 'Ada')).toEqual({ ok: false, error: 'The name was not changed (refused: name in use).' });
+      expect(await call('crew:setName', hireId, 'Ada')).toEqual({ ok: false, error: 'You already have a hire with that name. Pick another.' });
+      editAnswer = { result: 'refused', why: 'not the owner' };
+      expect(await call('crew:setName', hireId, 'Ada')).toEqual({ ok: false, error: 'not the owner' });
     } finally {
       editAnswer = { result: 'applied', objectId: 'made-1' };
     }

@@ -209,7 +209,7 @@ describe('the rest of the hire page', () => {
   });
 
   test('the name is edited at the top of Settings, trimmed, never empty, and a refusal is shown', async () => {
-    const a = api({ setName: async (...args) => (a.edits.push(['name', ...args]), { ok: false, error: 'The name was not changed (refused: name in use).' }) });
+    const a = api({ setName: async (...args) => (a.edits.push(['name', ...args]), { ok: false, error: 'You already have a hire with that name. Pick another.' }) });
     render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
     const input = (await screen.findByLabelText('Name')) as HTMLInputElement;
     expect(input.value).toBe('Fresh PO');
@@ -220,7 +220,7 @@ describe('the rest of the hire page', () => {
     expect(save.disabled).toBe(true);
     fireEvent.change(input, { target: { value: '  Dependabot Dave ' } });
     fireEvent.click(save);
-    await screen.findByText('The name was not changed (refused: name in use).');
+    await screen.findByText('You already have a hire with that name. Pick another.');
     expect(a.edits).toEqual([['name', 'h1', 'Dependabot Dave']]);
   });
 

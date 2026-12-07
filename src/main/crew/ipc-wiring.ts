@@ -1,4 +1,5 @@
 /** The Crew IPC channels joined to the running Hub client and runtime. */
+import { randomUUID } from 'crypto';
 import { app, safeStorage, shell } from 'electron';
 import log from 'electron-log';
 import type { CrewCardList, CrewChatEvent, CrewEditResult, CrewHireAccount, CrewHireInput, CrewHireResult, CrewLinkView, CrewOfficeImportResult } from '../../shared/types';
@@ -22,6 +23,7 @@ import { LET_GO_ANSWER_MS, letGoHire as letGo, moveHireAside } from './let-go';
 import type { EditResultFrame, UsageFrame } from './protocol';
 import { findOfficeData, importFromOffice, officeEmployees, type EditOutcome } from './import-office';
 import { cachedNote, parseNotePath } from './notes';
+import { editRefusalText } from './edit-refusal';
 import { hirePaths } from './run/scope';
 import { hireTimeZone } from './holds';
 import { editAnswer, editResultFrom, routineHere } from './hub-edit';
@@ -135,8 +137,17 @@ const pinEdit = (hub: HubClient, hireId: string, bundleId: string, hash: string)
 export async function renameHire(hireId: string, name: string): Promise<CrewEditResult> {
   const hub = getCrewHub();
   if (!hub || hub.getStatus() !== 'online') return { ok: false, error: 'Crew is offline; try again once it reconnects.' };
-  const renamed = await editAnswer(hub, { op: 'update', kind: 'hire', objectId: hireId, hireId, epoch: null, fields: { name } });
-  return renamed.ok ? { ok: true } : { ok: false, error: `The name was not changed (${renamed.why}).` };
+  const id = randomUUID();
+  const answer = editResultFrom(hub, id, HIRE_ANSWER_MS);
+  try {
+    hub.sendEdit({ id, op: 'update', kind: 'hire', objectId: hireId, hireId, epoch: null, fields: { name } });
+  } catch (err) {
+    log.warn('[Crew] could not queue a rename', err);
+    return { ok: false, error: "The name couldn't be queued." };
+  }
+  const frame = await answer;
+  if (!frame) return { ok: false, error: "Crew Hub hasn't answered yet; the name may still change." };
+  return frame.result === 'applied' ? { ok: true } : { ok: false, error: editRefusalText(frame, 'Crew Hub refused the name.') };
 }
 
 export async function pinSkillBundle(hireId: string, bundleId: string): Promise<CrewEditResult> {

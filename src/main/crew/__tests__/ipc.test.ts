@@ -373,7 +373,7 @@ describe('the channels', () => {
     for (const bad of ['', '   ', 42, 'x'.repeat(65)]) expect(((await call('crew:setName', HIRE, bad)) as { ok: boolean }).ok).toBe(false);
     expect(((await call('crew:setName', 'unknown', 'Dave')) as { ok: boolean }).ok).toBe(false);
     expect(renamed).toHaveLength(1);
-    renameAnswer = { ok: false, error: 'The name was not changed (refused: name in use).' };
+    renameAnswer = { ok: false, error: 'You already have a hire with that name. Pick another.' };
     expect(await call('crew:setName', HIRE, 'Ada')).toEqual(renameAnswer);
   });
 
