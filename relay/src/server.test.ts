@@ -40,6 +40,7 @@ function start(env: Record<string, string> = {}) {
   // The same two values index.ts hands Bun. Only the body ceiling is under
   // test here; the WebSocket upgrade paths are exercised elsewhere.
   const server = Bun.serve({
+    hostname: '127.0.0.1',
     port: 0,
     maxRequestBodySize: requestBodyCeiling(config),
     fetch: (req, srv) => route(req, srv.requestIP(req)?.address ?? null),
