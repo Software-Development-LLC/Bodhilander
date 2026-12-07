@@ -10,7 +10,7 @@ import { isTainted } from '../../taint';
 const ORG = 'software-development-llc';
 const NAMES = Array.from({ length: 45 }, (_, i) => `Software-Development-LLC/repo-${String(i).padStart(2, '0')}`);
 
-function setup(o: { lists?: boolean; answer?: 'page' | 'refused' | 'none' | 'unsent'; repos?: string[] } = {}) {
+function setup(o: { lists?: boolean; answer?: 'page' | 'refused' | 'none' | 'unsent'; repos?: string[]; waitMs?: number } = {}) {
   const { db } = crewDb();
   const asked: [string, string, string][] = [];
   const ran: string[][] = [];
@@ -20,7 +20,7 @@ function setup(o: { lists?: boolean; answer?: 'page' | 'refused' | 'none' | 'uns
     requestToken: () => false,
     run: async (args) => (ran.push(args), { code: 0, stdout: '', stderr: '' }),
     newId: () => uuid(100 + n++),
-    listWaitMs: 20,
+    listWaitMs: 'waitMs' in o ? o.waitMs : 20,
     listsRepos: () => o.lists ?? true,
     requestRepos: (jobId, id, requestedBy) => {
       asked.push([jobId, id, requestedBy]);
@@ -124,7 +124,16 @@ describe('the gateway answers a listing from the Hub', () => {
     expect(t.asked).toHaveLength(2);
   });
 
-  test('the listing wait outlasts a token wait', () => {
+  test('the listing wait outlasts a token wait, and is what a listing waits by default', async () => {
     expect(REPO_LIST_WAIT_MS).toBeGreaterThan(TOKEN_WAIT_MS);
+    const real = globalThis.setTimeout;
+    const delays: number[] = [];
+    globalThis.setTimeout = ((fn: () => void, ms?: number) => (delays.push(ms ?? 0), real(fn, 0))) as typeof setTimeout;
+    try {
+      await setup({ waitMs: undefined, answer: 'none' }).gh(['repo', 'list']);
+    } finally {
+      globalThis.setTimeout = real;
+    }
+    expect(delays).toContain(REPO_LIST_WAIT_MS);
   });
 });
