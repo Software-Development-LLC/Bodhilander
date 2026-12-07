@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { CrewCardAnswerInput, CrewChatCard, CrewChatCardButton, CrewChatEvent, CrewChatPage, CrewChatResult } from '../../../shared/types';
 import { EMPTY_HISTORY, oldestId, upsertCard, upsertMessage, withEarlier, withNewest, type ChatEntry, type ChatHistory } from '../../store/crewChat';
-import { CrewCardView, type CardAnswering } from './CrewCardView';
+import { cardKindText, CrewCardView, type CardAnswering } from './CrewCardView';
 import './Crew.css';
 
 export interface CrewChatApi {
@@ -244,7 +244,14 @@ export const HireChat: React.FC<HireChatProps> = ({ hireId, hireName, api, now =
         {!loaded && <p className="crew-detail__hint">Loading…</p>}
         {loaded && rows.length === 0 && !readError && <p className="crew-detail__hint">No messages yet. Say hello to {hireName}.</p>}
         {rows.map((row) => {
-          if ('card' in row) return <CrewCardView key={row.key} card={row.card} openHint="Waiting on you, above." />;
+          if ('card' in row && row.card.open) {
+            return (
+              <p key={row.key} className="crew-chat__pointer">
+                {cardKindText(row.card.kind)} card: waiting on you, above.
+              </p>
+            );
+          }
+          if ('card' in row) return <CrewCardView key={row.key} card={row.card} />;
           const { entry } = row;
           return <MessageView key={row.key} entry={entry} hireName={hireName} onRetry={() => void deliver(entry.id, entry.text)} onRemove={() => remove(entry.id)} />;
         })}

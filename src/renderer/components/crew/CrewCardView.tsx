@@ -31,12 +31,10 @@ export interface CrewCardViewProps {
   card: CrewChatCard;
   /** Absent: the card is shown as a record, without its buttons. */
   answering?: CardAnswering;
-  /** A record of a card that is still open says where to answer it. */
-  openHint?: string;
 }
 
 /** One card in the Hub's own words: its lines, its state, and while open the answers Teams offers. */
-export const CrewCardView: React.FC<CrewCardViewProps> = ({ card, answering, openHint }) => {
+export const CrewCardView: React.FC<CrewCardViewProps> = ({ card, answering }) => {
   const [replying, setReplying] = useState<CrewChatCardButton | null>(null);
   const [words, setWords] = useState('');
   const locked = !answering || answering.busy || answering.answered || !!answering.disabled;
@@ -58,7 +56,6 @@ export const CrewCardView: React.FC<CrewCardViewProps> = ({ card, answering, ope
       </div>
       <p className="crew-card__summary">{card.lines.join('\n')}</p>
       {card.status && <div className="crew-card__meta">{card.status}</div>}
-      {card.open && !answering && openHint && <div className="crew-card__meta">{openHint}</div>}
       {card.open && answering && (
         <>
           <div className="crew-card__buttons">
