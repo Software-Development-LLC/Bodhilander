@@ -334,11 +334,14 @@ describe('planUpkeep', () => {
     [['api', '-X', 'POST', 'repos/acme/app/issues/7/comments', '-f', 'body=x'], true],
     [['issue', 'close', '7', '-r', 'completed'], false],
     [['issue', 'edit', '7', '--add-label', 'bug'], false],
-    [['label', 'create', 'bug', '-c', 'ff0000'], false],
-    [['api', '-X', 'POST', 'repos/acme/app/issues/7/labels', '-f', 'labels[]=bug'], false],
-  ])('%j marks a comment: %p', (argv, comments) => {
+    [['label', 'create', 'bug', '-c', 'ff0000'], true],
+    [['api', '-X', 'POST', 'repos/acme/app/labels', '-f', 'name=bug'], true],
+    [['api', '-X', 'POST', 'repos/acme/app/issues/7/labels', '-f', 'labels[]=bug'], true],
+    [['api', '-X', 'DELETE', 'repos/acme/app/issues/7/labels/bug'], false],
+    [['api', '-X', 'PATCH', 'repos/acme/app/issues/7', '-f', 'state=closed'], false],
+  ])('%j marks its own text: %p', (argv, publicText) => {
     const plan = planUpkeep(argv, ONE);
-    expect(plan.kind === 'write' && plan.comments === true).toBe(comments);
+    expect(plan.kind === 'write' && plan.publicText === true).toBe(publicText);
   });
 
   test.each([
@@ -428,6 +431,7 @@ describe('planUpkeep', () => {
       expect(upkeepWhy(['api', 'repos/acme/app/issues/7/assignees', '-f', `assignees[]=${who}`])).toBe(UPKEEP_ASSIGNEE);
     }
     expect(upkeepWhy(['issue', 'edit', '7', '--remove-assignee', 'copilot'])).toBeNull();
+    expect(upkeepWhy(['issue', 'edit', '7', '--add-assignee', 'copilotfan'])).toBeNull();
     expect(upkeepWhy(['issue', 'edit', '7', '--add-assignee', '@me'])).toBeNull();
   });
 

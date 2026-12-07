@@ -19,7 +19,7 @@ import { argumentRepo, CREW_ORG, defaultRepo, endpointRepo, flagName, flagValues
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
 import { authorCheck, checkRunsVerdict, ciRunVerdict, headRunsVerdict, jobRunId, listVerdict, postedCalls, postedVerdict, pullHead, reshapes, restVerdict, runCalls, statusesVerdict, type AuthorCheck } from './read-authors';
 import { cleanNames, listPlan, renderList, type ListPlan } from './repo-list';
-import { ISSUES_ONLY, planUpkeep, planWrite, TAINTED_WRITE_MESSAGE, UPKEEP_ONLY, upkeepPublicComment, type RoleWrites, type WritePlan } from './write-plan';
+import { ISSUES_ONLY, planUpkeep, planWrite, TAINTED_WRITE_MESSAGE, UPKEEP_ONLY, upkeepPublicText, type RoleWrites, type WritePlan } from './write-plan';
 
 export const TOKEN_REUSE_MS = 5 * 60_000;
 export const VISIBILITY_REUSE_MS = 60_000;
@@ -696,11 +696,6 @@ export class GithubGateway {
       this.audit(run, 'gh.write-refused', { ...detail, reason: token.why === TAINTED_WRITE_MESSAGE ? 'tainted' : 'no write grant' });
       return refusedResult(token.why);
     }
-    // Planned clean but read outside content while the token was asked for: the plan no longer holds.
-    if (!tainted && this.writeTainted(run)) {
-      this.audit(run, 'gh.write-refused', { ...detail, reason: 'tainted' });
-      return refusedResult(TAINTED_WRITE_MESSAGE);
-    }
     try {
       return await this.runWrite(run, plan, detail, token);
     } catch (err) {
@@ -710,14 +705,19 @@ export class GithubGateway {
   }
 
   private async runWrite(run: GatewayRun, plan: Extract<WritePlan, { kind: 'write' }>, detail: Record<string, unknown>, token: string): Promise<GhResult> {
-    const exposed = plan.comments ? await this.notOwnRepo(plan.repo, token) : null;
+    const exposed = plan.publicText ? await this.notOwnRepo(plan.repo, token) : null;
     if (exposed !== null) {
-      this.audit(run, 'gh.write-refused', { ...detail, reason: 'public comment', why: exposed });
-      return refusedResult(upkeepPublicComment(plan.repo, exposed));
+      this.audit(run, 'gh.write-refused', { ...detail, reason: 'public text', why: exposed });
+      return refusedResult(upkeepPublicText(plan.repo, exposed));
     }
     if (plan.issue !== undefined && !(await this.notPullRequest(plan.repo, plan.issue, token))) {
       this.audit(run, 'gh.write-refused', { ...detail, reason: 'pull request' });
       return refusedResult(detail.tainted ? UPKEEP_ONLY : ISSUES_ONLY);
+    }
+    // Planned clean but read outside content while the token or the checks were awaited: the plan no longer holds.
+    if (!detail.tainted && this.writeTainted(run)) {
+      this.audit(run, 'gh.write-refused', { ...detail, reason: 'tainted' });
+      return refusedResult(TAINTED_WRITE_MESSAGE);
     }
     const result = await this.runGh(plan.args, token);
     this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });

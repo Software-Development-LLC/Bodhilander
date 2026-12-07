@@ -5,7 +5,7 @@
 import { argumentRepo, defaultRepo, endpointRepo, flagName, flagValues, hasFlag, inScope, normalizeArgv, positionals, readArgv, REPO_FLAGS, type RepoScope } from './argv';
 
 export type WritePlan =
-  | { kind: 'write'; args: string[]; repo: string; command: string; pr?: number; issue?: string; comments?: true }
+  | { kind: 'write'; args: string[]; repo: string; command: string; pr?: number; issue?: string; publicText?: true }
   | { kind: 'refused'; why: string; command: string };
 
 export const HARD_LINE = 'Hires never merge, approve or delete, and never change repo settings. A person does that.';
@@ -236,10 +236,10 @@ export const UPKEEP_ONLY =
 export const UPKEEP_LABEL_NAME =
   'gh api removes a label only when its name is letters, digits, ".", "_" or "-". For any other name use gh issue edit N --remove-label NAME.';
 export const UPKEEP_BODY = 'Give the comment with --body.';
-export const upkeepPublicComment = (repo: string, why: string): string =>
-  `This run read outside content, so it can't comment on ${repo}: ${why === 'lookup-failed' ? "GitHub didn't confirm it is a private org repo" : 'its comments are public'}. Label, assign, close or reopen it without a comment, or send your owner the comment instead.`;
+export const upkeepPublicText = (repo: string, why: string): string =>
+  `This run read outside content, so it can't write its own text, a comment or a new label, on ${repo}: ${why === 'lookup-failed' ? "GitHub didn't confirm it is a private org repo" : 'anything written there is public'}. Apply existing labels with gh issue edit, assign, close or reopen without a comment, or send your owner the text instead.`;
 export const UPKEEP_ASSIGNEE = 'A run that read outside content assigns people only, never Copilot or another bot.';
-const BOT_ASSIGNEE = /(?:copilot)|(?:\[bot\]$)/i;
+const BOT_ASSIGNEE = /(?:^@?copilot(?:-swe-agent)?$)|(?:\[bot\]$)/i;
 
 /** What a run that read outside content may still write: issue upkeep, never text that edits an issue or a label. */
 const UPKEEP_CLI: Record<string, readonly string[]> = {
@@ -309,7 +309,7 @@ function upkeepCli(group: string, sub: string, raw: string[], scope: RepoScope):
   }
   const issue = label ? undefined : `issues/${read.positionals[0]}`;
   const plan = written([group, sub, ...args], repo, command, undefined, issue);
-  return group === 'issue' && hasFlag(read.flags, ['-b', '--body', '-c', '--comment']) ? { ...plan, comments: true } : plan;
+  return label || hasFlag(read.flags, ['-b', '--body', '-c', '--comment']) ? { ...plan, publicText: true } : plan;
 }
 
 function upkeepApi(raw: string[], scope: RepoScope): WritePlan {
@@ -328,10 +328,10 @@ function upkeepApi(raw: string[], scope: RepoScope): WritePlan {
   const shape = UPKEEP_API.find((s) => s.method === method && s.path.test(tail));
   if (!shape) return refuse(UPKEEP_ONLY, command);
   if (fields.some((f) => !f.includes('=') || !shape.fields.includes(f.slice(0, f.indexOf('='))))) return refuse(UPKEEP_ONLY, command);
-  if (fields.some((f) => f.startsWith('assignees[]=') && BOT_ASSIGNEE.test(f.slice(12).trim()))) return refuse(UPKEEP_ASSIGNEE, command);
+  if (fields.some((f) => f.startsWith('assignees[]=') && f.slice(12).split(',').some((a) => BOT_ASSIGNEE.test(a.trim())))) return refuse(UPKEEP_ASSIGNEE, command);
   const issue = /^issues\/\d+/.exec(tail)?.[0];
   const plan = written(['api', ...rest], repo.toLowerCase(), `api ${method} ${tail.replace(/\/labels\/[\w.-]+$/, '/labels/NAME').replace(/\d+/g, 'N')}`, undefined, issue);
-  return tail.endsWith('/comments') ? { ...plan, comments: true } : plan;
+  return method === 'POST' ? { ...plan, publicText: true } : plan;
 }
 
 /** Plan a write on a run that read outside content: issue upkeep in the hire's repos, and nothing else. */
