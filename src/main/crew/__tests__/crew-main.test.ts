@@ -5,8 +5,9 @@ import * as path from 'path';
 import { EventEmitter } from 'events';
 
 mock.module('electron-log', () => ({ default: { debug: () => {}, warn: () => {}, info: () => {}, error: () => {} } }));
+let userData = '/nonexistent/userData';
 mock.module('electron', () => ({
-  app: { getPath: () => '/nonexistent/userData', getAppPath: () => process.cwd(), isPackaged: false },
+  app: { getPath: () => userData, getAppPath: () => process.cwd(), isPackaged: false },
   Notification: class {
     show() {}
   },
@@ -57,6 +58,7 @@ mock.module('../wsl-reap', () => ({
 const realGateway = { ...(await import('../gateway/github-gateway')) };
 type GatewayOpts = ConstructorParameters<typeof realGateway.GithubGateway>[0];
 const gateways: GatewayOpts[] = [];
+const gatewayInstances: InstanceType<typeof realGateway.GithubGateway>[] = [];
 const ghStarted: [string, string][] = [];
 mock.module('../gateway/github-gateway', () => ({
   ...realGateway,
@@ -64,6 +66,7 @@ mock.module('../gateway/github-gateway', () => ({
     constructor(opts: GatewayOpts) {
       gateways.push(opts);
       super(opts);
+      gatewayInstances.push(this);
     }
   },
   runGh: (bin: string, pathEnv: string) => (ghStarted.push([bin, pathEnv]), async () => ({ code: 0, stdout: '', stderr: '' })),
@@ -209,6 +212,38 @@ describe("the gateway's gh", () => {
     } finally {
       process.env.PATH = realPath;
       fs.rmSync(bin, { recursive: true, force: true });
+    }
+  }));
+});
+
+describe('gh repo list through the running Crew', () => {
+  test.skipIf(process.platform === 'win32')('asks a Hub that lists repos, and its page reaches the hire', () => onPlatform('darwin', async () => {
+    const org = 'software-development-llc';
+    const asked: unknown[][] = [];
+    stopCrew();
+    userData = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-ud-'));
+    hub = Object.assign(fakeHub(), {
+      has: (feature: string) => feature === 'repo-list',
+      sendReposRead(jobId: string, id: string, requestedBy: string) {
+        asked.push([jobId, id, requestedBy]);
+        setTimeout(() => hub.emit('repos-page', { type: 'repos_page', id, hireId: HIRE, repos: [`${org}/app`, `${org}/api`] }), 0);
+        return true;
+      },
+    });
+    const before = gatewayInstances.length;
+    startCrew();
+    try {
+      await crewPrepareDeps({} as never).services({ id: uuid(9), hireId: HIRE } as never, 't', 'r').catch(() => null);
+      expect(gatewayInstances.length).toBe(before + 1);
+      const token = 'a'.repeat(64);
+      const run = { jobId: uuid(9), hireId: HIRE, threadKey: 'chat:owner', requestedBy: PERSON, repos: [], products: ['all'], token };
+      const got = await gatewayInstances.at(-1)!.handle(run, { token, args: ['repo', 'list', org] });
+      expect(got).toEqual({ code: 0, stdout: `${org}/app\n${org}/api\n`, stderr: '' });
+      expect(asked).toEqual([[uuid(9), expect.any(String), PERSON]]);
+    } finally {
+      stopCrew();
+      fs.rmSync(userData, { recursive: true, force: true });
+      userData = '/nonexistent/userData';
     }
   }));
 });
