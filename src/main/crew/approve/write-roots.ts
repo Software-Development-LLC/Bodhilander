@@ -1,0 +1,76 @@
+/**
+ * Whether a file tool's write lands inside the run's own writable roots, so the owner's card
+ * would add nothing. Anything not provably inside is false, and the caller raises the card.
+ */
+import * as fs from 'fs';
+import * as path from 'path';
+
+/** The run's sandbox filesystem.allowWrite and denyWrite, exactly as written to its settings. */
+export interface WriteRoots {
+  allow: readonly string[];
+  deny: readonly string[];
+}
+
+const PATH_KEY: Record<string, string> = { Write: 'file_path', Edit: 'file_path', MultiEdit: 'file_path', NotebookEdit: 'notebook_path' };
+
+const under = (p: string, root: string): boolean => p === root || p.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`);
+
+function realOrMissing(p: string): string | null | 'missing' {
+  try {
+    return fs.realpathSync.native(p);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : null;
+  }
+}
+
+/** The realpath of the deepest existing ancestor with the rest joined on, or null. */
+function resolved(p: string): string | null {
+  const rest: string[] = [];
+  let head = p;
+  for (;;) {
+    const real = realOrMissing(head);
+    if (real === null) return null;
+    if (real !== 'missing') return path.join(real, ...rest.reverse());
+    const up = path.dirname(head);
+    if (up === head) return null;
+    rest.push(path.basename(head));
+    head = up;
+  }
+}
+
+/** Every existing component below `root` down to `p` is a plain directory, or the target a single-linked file. */
+function plainBelow(root: string, p: string): boolean {
+  let at = root;
+  for (const part of path.relative(root, p).split(path.sep).filter(Boolean)) {
+    at = path.join(at, part);
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(at);
+    } catch (err) {
+      return (err as NodeJS.ErrnoException).code === 'ENOENT';
+    }
+    if (st.isSymbolicLink()) return false;
+    if (at === p) return st.isDirectory() || st.nlink === 1;
+    if (!st.isDirectory()) return false;
+  }
+  return true;
+}
+
+function denied(target: string, given: string, deny: readonly string[]): boolean {
+  const fold = (s: string) => s.toLowerCase();
+  return deny.some((d) => [resolved(d), d].some((r) => r !== null && (under(fold(target), fold(r)) || under(fold(given), fold(r)))));
+}
+
+export function insideWriteRoots(tool: string, input: Record<string, unknown>, roots: WriteRoots | null): boolean {
+  const key = PATH_KEY[tool];
+  const given = key ? input[key] : undefined;
+  if (!roots || typeof given !== 'string' || given.includes('\0') || !path.isAbsolute(given) || path.normalize(given) !== given) return false;
+  const target = resolved(given);
+  if (target === null || denied(target, given, roots.deny)) return false;
+  return roots.allow.some((root) => {
+    const real = realOrMissing(root);
+    if (real === null || real === 'missing' || !under(target, real)) return false;
+    const lexical = [root, real].find((r) => under(given, r));
+    return lexical !== undefined && plainBelow(lexical, given);
+  });
+}

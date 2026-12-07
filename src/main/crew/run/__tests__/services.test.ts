@@ -108,6 +108,19 @@ describe('run services', () => {
     expect(fs.existsSync(t.base)).toBe(true);
   });
 
+  posixOnly("the approve broker sees the run's writable roots only once they are handed over", async () => {
+    const t = setup();
+    const seen: { writable?: () => unknown }[] = [];
+    const broker = (t.manager as unknown as { deps: { broker: () => { handler: (run: unknown) => unknown } } }).deps.broker();
+    const handler = broker.handler.bind(broker);
+    broker.handler = (run) => (seen.push(run as { writable?: () => unknown }), handler(run));
+    const s = await t.manager.start(job, 'chat:owner', 'run-1');
+    expect(seen[0].writable?.()).toBeNull();
+    s.setWritable?.({ allow: ['/hire/owner'], deny: ['/hire/owner/.claude'] });
+    expect(seen[0].writable?.()).toEqual({ allow: ['/hire/owner'], deny: ['/hire/owner/.claude'] });
+    t.manager.endAll();
+  });
+
   posixOnly('two runs of one job in a row get different directories', async () => {
     const t = setup();
     const a = await t.manager.start(job, 'chat:owner', 'run-1');

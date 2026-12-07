@@ -1,4 +1,7 @@
 import { describe, expect, mock, test } from 'bun:test';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 
@@ -64,6 +67,24 @@ describe('approve broker', () => {
     expect(t.raised).toEqual([]);
     expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_card`).get()).toEqual({ n: 0 });
     expect(t.raw.query(`SELECT event, detail FROM crew_audit WHERE hire_id = ?`).all(HIRE)).toEqual([{ event: 'permission-auto', detail: JSON.stringify({ jobId: RUN.jobId, tool: 'Bash' }) }]);
+  });
+
+  test("a file write inside the run's writable roots is allowed without a card, tainted or not; outside raises one", async () => {
+    const t = setup();
+    markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'brk-'));
+    try {
+      const run = { ...RUN, writable: () => ({ allow: [root], deny: [] }) };
+      const inside = { tool_name: 'Write', input: { file_path: path.join(root, 'triage', 'a.md'), content: 'x' } };
+      expect(await t.broker.ask(run, inside)).toEqual({ behavior: 'allow', updatedInput: inside.input });
+      expect(t.raised).toEqual([]);
+      expect(t.raw.query(`SELECT event, detail FROM crew_audit WHERE hire_id = ? AND event LIKE 'permission%'`).all(HIRE)).toEqual([{ event: 'permission-auto', detail: JSON.stringify({ jobId: RUN.jobId, tool: 'Write' }) }]);
+      void t.broker.ask(run, { tool_name: 'Write', input: { file_path: path.join(os.tmpdir(), 'elsewhere.md'), content: 'x' } });
+      void t.broker.ask(RUN, inside);
+      expect(t.raised).toHaveLength(2);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test('a Bash call asking to leave the sandbox still raises a card', () => {
