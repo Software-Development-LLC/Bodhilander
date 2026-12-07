@@ -511,7 +511,7 @@ export function armInitiativeDir(initiativeDir: string): Promise<IgnitionResult>
     (request) => armRun(request, { run: (exe, argv) => runCommand(exe, argv, { timeoutMs: 60_000 }) }),
     // The same gh the loop is threaded with in startRunLoopService, so arming
     // checks the gh the loop will later drive with, not a different one.
-    { pythonPath: machine.pythonPath(), ghPath: machine.ghPath() },
+    { pythonPath: machine.pythonPath(), ghPath: machine.ghBin() },
   );
 }
 
@@ -781,7 +781,7 @@ export async function answerRunPermission(
   const owner = runsRepo.listOwners(runId).find((o) => o.repo === repo);
   // The OWNER's state, not the run's rollup: this repo is the one that stopped.
   if (run && owner && runsRepo.ownerState(runId, repo) === 'waitingPermission') {
-    const { target, deps } = await executorFor(spawnConfig(userData), machine.ghPath(), run, owner);
+    const { target, deps } = await executorFor(spawnConfig(userData), machine.ghBin(), run, owner);
     await advance(runId, repo, { kind: 'permissionAnswered' }, target, deps);
   }
   return true;
@@ -796,7 +796,7 @@ export function startRunLoopService(): RunLoop {
   const config = spawnConfig(userData);
   fs.mkdirSync(config.promptFileDir, { recursive: true });
   fs.mkdirSync(config.permissionsRoot, { recursive: true });
-  const loop = createRunLoop(loopDeps(config, machine.ghPath()));
+  const loop = createRunLoop(loopDeps(config, machine.ghBin()));
   loop.start(TICK_MS);
   log.info(`[RunLoop] started; ticking every ${TICK_MS / 1000}s`);
   started = loop;

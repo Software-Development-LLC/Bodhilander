@@ -18,7 +18,7 @@ import { clonesTainted, isTainted, markClonesTainted, markTainted, wrapUntrusted
 import { argumentRepo, CREW_ORG, defaultRepo, endpointRepo, flagName, flagValues, inScope, positionals, REPO_FLAGS, scopeOf, targetsOf, type RepoScope } from './argv';
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
 import { authorCheck, checkRunsVerdict, ciRunVerdict, headRunsVerdict, jobRunId, listVerdict, postedCalls, postedVerdict, pullHead, reshapes, restVerdict, runCalls, statusesVerdict, type AuthorCheck } from './read-authors';
-import { ISSUES_ONLY, planWrite, type RoleWrites } from './write-plan';
+import { ISSUES_ONLY, planWrite, type RoleWrites, type WritePlan } from './write-plan';
 
 export const TOKEN_REUSE_MS = 5 * 60_000;
 export const VISIBILITY_REUSE_MS = 60_000;
@@ -30,6 +30,24 @@ export const MAX_OUTPUT_BYTES = 5 * 1024 * 1024;
 export const WRITE_MESSAGE = "This hire's role reads GitHub only. This command was not run.";
 export const TAINTED_WRITE_MESSAGE = "This run read outside content, such as a public repo or a web page, so it can't write to GitHub. Send your owner the change instead: the issue, the files, the diff, and what you tested.";
 export const WINDOWS_PUSH_MESSAGE = "Pushing from Windows isn't ready yet. Send your owner the change: the issue, the files, the diff, and what you tested.";
+export const GH_MISSING_MESSAGE = 'GitHub CLI not found on this machine; tell your owner.';
+export const GH_UNSTARTABLE_MESSAGE = 'GitHub CLI could not be started on this machine; tell your owner.';
+
+/** gh itself could not be started, as opposed to gh running and failing. */
+export class GhMissingError extends Error {
+  constructor(
+    readonly ghPath: string,
+    readonly code = 'ENOENT',
+  ) {
+    super(`GitHub CLI could not be started at ${ghPath} (${code})`);
+  }
+
+  get hireMessage(): string {
+    return this.code === 'EACCES' || this.code === 'EPERM' ? GH_UNSTARTABLE_MESSAGE : GH_MISSING_MESSAGE;
+  }
+}
+const SPAWN_ERRORS = new Set(['ENOENT', 'EACCES', 'ENOTDIR', 'EPERM']);
+let missingLogged: string | null = null;
 export { MAX_TOKEN_REPOS };
 
 const READS: Record<string, readonly string[]> = {
@@ -544,13 +562,22 @@ export class GithubGateway {
   private async runGh(args: string[], token: string): Promise<GhResult> {
     const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-gh-'));
     try {
-      return await this.deps.run(args, { GH_TOKEN: token, GH_CONFIG_DIR: configDir, GH_PROMPT_DISABLED: '1', NO_COLOR: '1', PATH: process.env.PATH ?? '' });
+      return await this.deps.run(args, { GH_TOKEN: token, GH_CONFIG_DIR: configDir, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' });
     } finally {
       fs.rmSync(configDir, { recursive: true, force: true });
     }
   }
 
   async handle(run: GatewayRun, request: { token?: unknown; args?: unknown; git?: unknown; cwd?: unknown; bundle?: unknown }): Promise<GhResult> {
+    try {
+      return await this.answer(run, request);
+    } catch (err) {
+      if (err instanceof GhMissingError) return refusedResult(err.hireMessage);
+      throw err;
+    }
+  }
+
+  private async answer(run: GatewayRun, request: { token?: unknown; args?: unknown; git?: unknown; cwd?: unknown; bundle?: unknown }): Promise<GhResult> {
     if (typeof request.token !== 'string' || !tokenMatches(request.token, run.token)) {
       writeAudit(this.deps.db, run.hireId, 'gateway-refused', { jobId: run.jobId, reason: 'token' });
       return { code: 1, stdout: '', stderr: 'refused\n' };
@@ -591,6 +618,15 @@ export class GithubGateway {
       this.audit(run, 'gh.write-refused', { ...detail, reason: token.why === TAINTED_WRITE_MESSAGE ? 'tainted' : 'no write grant' });
       return refusedResult(token.why);
     }
+    try {
+      return await this.runWrite(run, plan, detail, token);
+    } catch (err) {
+      if (err instanceof GhMissingError) this.audit(run, 'gh.write-refused', { ...detail, reason: 'gh missing' });
+      throw err;
+    }
+  }
+
+  private async runWrite(run: GatewayRun, plan: Extract<WritePlan, { kind: 'write' }>, detail: Record<string, unknown>, token: string): Promise<GhResult> {
     if (plan.issue !== undefined && !(await this.notPullRequest(plan.repo, plan.issue, token))) {
       this.audit(run, 'gh.write-refused', { ...detail, reason: 'pull request' });
       return refusedResult(ISSUES_ONLY);
@@ -739,11 +775,18 @@ export class GithubGateway {
   }
 }
 
-export function runGh(ghPath: string): GatewayDeps['run'] {
+export function runGh(ghPath: string, pathEnv: string): GatewayDeps['run'] {
   return (args, env) =>
-    new Promise((resolve) => {
-      execFile(ghPath, args, { env, cwd: env.GH_CONFIG_DIR || undefined, maxBuffer: MAX_OUTPUT_BYTES, timeout: 60_000 }, (err, stdout, stderr) => {
+    new Promise((resolve, reject) => {
+      execFile(ghPath, args, { env: { ...env, PATH: pathEnv }, cwd: env.GH_CONFIG_DIR || undefined, maxBuffer: MAX_OUTPUT_BYTES, timeout: 60_000 }, (err, stdout, stderr) => {
         const exit = (err as { code?: unknown } | null)?.code;
+        if (typeof exit === 'string' && SPAWN_ERRORS.has(exit)) {
+          if (missingLogged !== ghPath) log.error(`[Crew] the GitHub gateway could not start gh at ${ghPath} (${exit}); hires' GitHub commands fail until gh is installed or BODHI_GH names it`);
+          missingLogged = ghPath;
+          reject(new GhMissingError(ghPath, exit));
+          return;
+        }
+        missingLogged = null;
         let code = 0;
         if (err) code = typeof exit === 'number' ? exit : 1;
         resolve({ code, stdout: String(stdout), stderr: String(stderr) });

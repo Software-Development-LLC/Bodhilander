@@ -114,7 +114,7 @@ export async function fetchProjectBoard(projectNumber?: number): Promise<BoardRe
   const gate = await resolveGate(number);
   return readProjectBoard(
     {
-      gh: (argv) => processDeps({ ghPath: machine.ghPath(), pythonPath: 'python' }).gh(argv),
+      gh: (argv) => processDeps({ ghPath: machine.ghBin(), pythonPath: 'python' }).gh(argv),
       org: machine.githubOrg(),
       defaultProject: machine.projectNumber(),
       gate,

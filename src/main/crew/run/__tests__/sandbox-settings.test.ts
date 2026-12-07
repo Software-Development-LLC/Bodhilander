@@ -42,6 +42,8 @@ describe('run settings', () => {
     const s = buildRunSettings(input('owner'));
     expect(s.autoMemoryEnabled).toBe(false);
     expect(s.sandbox.allowUnsandboxedCommands).toBe(false);
+    expect(s.sandbox.failIfUnavailable).toBe(true);
+    expect(s.sandbox).not.toHaveProperty('excludedCommands');
     expect(s.sandbox.filesystem.allowWrite).toEqual(['/ud/crew/h1/owner', '/ud/crew/h1/circle', '/ud/crew/h1/git-drop']);
     expect(s.sandbox.filesystem.allowRead).not.toContain('/ud/crew/h1/git-drop');
     expect(s.permissions.deny).toContain('Read(//ud/crew/h1/git-drop/**)');

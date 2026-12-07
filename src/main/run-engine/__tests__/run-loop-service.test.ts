@@ -10,15 +10,17 @@
  * with the disk channel and the driver faked -- the wiring under test is which
  * repo those are called with, not the fs or the state machine.
  */
-import { describe, expect, test, beforeEach, mock } from 'bun:test';
+import { afterAll, describe, expect, test, beforeEach, mock } from 'bun:test';
 import { Database } from 'bun:sqlite';
+import { ghBehindShim } from './gh-behind-shim';
 
 let db: Database;
 const advanceCalls: { runId: string; repo: string; kind: string }[] = [];
 let pending: (gate: unknown) => { toolUseId: string; toolName: string; input: unknown; askedAt: string }[];
 let wrote = true;
 
-mock.module('electron', () => ({ app: { getPath: () => '/nonexistent-userdata', isPackaged: false, getAppPath: () => '/app' } }));
+const shimmed = ghBehindShim();
+mock.module('electron', () => ({ app: { getPath: () => shimmed.appRoot, isPackaged: false, getAppPath: () => shimmed.appRoot } }));
 mock.module('electron-log', () => ({ default: { info() {}, warn() {}, error() {} } }));
 mock.module('../../database', () => ({ getDatabase: () => db }));
 mock.module('../driver', () => ({
@@ -41,8 +43,10 @@ mock.module('../gate-spawner', () => ({
 }));
 const probes: { argv: readonly string[]; env?: Record<string, string> }[] = [];
 const realCommandRunner = { ...(await import('../command-runner')) };
+const ghLaunched: string[] = [];
 mock.module('../command-runner', () => ({
   ...realCommandRunner,
+  processDeps: (config: Parameters<typeof realCommandRunner.processDeps>[0]) => (ghLaunched.push(config.ghPath), realCommandRunner.processDeps(config)),
   runCommand: async (_exe: string, argv: readonly string[], opts: { env?: Record<string, string> }) => {
     probes.push({ argv, env: opts.env });
     return { code: 0, stdout: '[]', stderr: '' };
@@ -61,6 +65,19 @@ mock.module('../gate-launcher', () => ({
 mock.module('../permission-inbox', () => ({
   pendingRequests: (_root: string, _runId: string, gate: unknown) => (gate ? pending(gate) : []),
   writeDecision: () => wrote,
+}));
+
+const armedWith: { ghPath: string }[] = [];
+const realArmRun = { ...(await import('../arm-run')) };
+mock.module('../arm-run', () => ({
+  ...realArmRun,
+  armInitiative: async (_dir: string, _io: unknown, _arm: unknown, tools: { ghPath: string }) => (armedWith.push(tools), { status: 'refused', problems: [] }),
+}));
+let loopWith: { discoverPr: (run: unknown, owner: unknown) => Promise<unknown> } | null = null;
+const realRunLoop = { ...(await import('../run-loop')) };
+mock.module('../run-loop', () => ({
+  ...realRunLoop,
+  createRunLoop: (deps: typeof loopWith) => ((loopWith = deps), { start() {}, stop() {} }),
 }));
 
 const runs = await import('../../repositories/runs');
@@ -254,3 +271,37 @@ test('a gate launch waits for a token refresh in flight on its account', async (
   expect(await outcome).toMatchObject({ status: 'launched' });
   expect(launchedWhileRefreshing).toEqual([false]);
 });
+
+describe('the gh the run engine launches', () => {
+  async function underShimmedPath(fn: () => Promise<unknown>): Promise<void> {
+    const realPath = process.env.PATH;
+    process.env.PATH = shimmed.pathEnv;
+    ghLaunched.length = 0;
+    try {
+      await fn();
+    } finally {
+      process.env.PATH = realPath;
+    }
+  }
+
+  test.skipIf(process.platform === 'win32')('answering a permission drives the owner with the gh off PATH, not the Crew shim', async () => {
+    await underShimmedPath(() => service.answerRunPermission('C:/ud', 'run-1', 'repo-a', 't1', 'allow', ''));
+    expect(ghLaunched).toEqual([shimmed.gh]);
+  });
+
+  test.skipIf(process.platform === 'win32')('arming an initiative checks the gh off PATH, not the Crew shim', async () => {
+    await underShimmedPath(() => service.armInitiativeDir('C:/i'));
+    expect(armedWith.at(-1)?.ghPath).toBe(shimmed.gh);
+  });
+
+  test.skipIf(process.platform === 'win32')('the loop it starts reads PRs with the gh off PATH, not the Crew shim', async () => {
+    await underShimmedPath(async () => {
+      service.startRunLoopService();
+      await loopWith!.discoverPr(runs.getRun('run-1'), runs.listOwners('run-1')[0]).catch(() => null);
+    });
+    service.stopRunLoopService();
+    expect(ghLaunched).toEqual([shimmed.gh]);
+  });
+});
+
+afterAll(() => shimmed.cleanup());

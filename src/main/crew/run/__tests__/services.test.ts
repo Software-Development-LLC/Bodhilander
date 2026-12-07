@@ -4,7 +4,7 @@ import * as path from 'node:path';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 
-const { RunServiceManager, runGit } = await import('../services');
+const { RunServiceManager, runGit, gatewayGh, ghCommand, pathWithout } = await import('../services');
 const { McpHost, textResult } = await import('../../mcp/host');
 const { GithubGateway } = await import('../../gateway/github-gateway');
 const { ApproveBroker } = await import('../../approve/broker');
@@ -131,5 +131,51 @@ describe.skipIf(process.platform === 'win32')('runGit', () => {
   test('with no git on PATH the system one is used', () => {
     expect(runGit(undefined, [], found())).toBe('/usr/bin/git');
     expect(runGit('/nowhere', [], found())).toBe('/usr/bin/git');
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('gatewayGh', () => {
+  const found = (...files: string[]) => (f: string) => files.includes(f);
+  const SHIM = '/Applications/Bodhilander.app/Contents/Resources/crew/gh-shim';
+
+  test('the gateway never runs the shim it serves, even first on PATH', () => {
+    expect(gatewayGh('gh', `${SHIM}:/usr/local/bin:/usr/bin`, [SHIM], found(`${SHIM}/gh`, '/usr/local/bin/gh'))).toBe('/usr/local/bin/gh');
+  });
+
+  test('with only the shim and system folders on PATH, the Homebrew gh is found', () => {
+    expect(gatewayGh('gh', `${SHIM}:/usr/bin:/bin:/usr/sbin:/sbin`, [SHIM], found(`${SHIM}/gh`, '/opt/homebrew/bin/gh', '/usr/local/bin/gh'))).toBe('/opt/homebrew/bin/gh');
+    expect(gatewayGh('gh', `${SHIM}:/usr/bin`, [SHIM], found(`${SHIM}/gh`, '/usr/local/bin/gh'))).toBe('/usr/local/bin/gh');
+  });
+
+  test('a configured path is used as given, unless it is the shim', () => {
+    expect(gatewayGh('/custom/gh', SHIM, [SHIM], found())).toBe('/custom/gh');
+    expect(gatewayGh(`${SHIM}/gh`, SHIM, [SHIM], found(`${SHIM}/gh`, '/opt/homebrew/bin/gh'))).toBe('/opt/homebrew/bin/gh');
+  });
+
+  test('with no gh anywhere there is no answer', () => {
+    expect(gatewayGh('gh', `${SHIM}:/usr/bin`, [SHIM], found(`${SHIM}/gh`))).toBeNull();
+  });
+
+  test("the PATH gh runs under leaves out the shim's folder", () => {
+    expect(pathWithout(`${SHIM}:/usr/bin:${SHIM}/:/bin`, [SHIM])).toBe('/usr/bin:/bin');
+    expect(pathWithout(undefined, [SHIM])).toBe('');
+    expect(pathWithout(`.:bin:${SHIM}:/usr/bin`, [SHIM])).toBe('/usr/bin');
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('ghCommand', () => {
+  const SHIM = '/app/gh-shim';
+  const found = (...files: string[]) => (f: string) => files.includes(f);
+
+  test('on a Mac the gateway runs the gh outside the shim, under a PATH without it', () => {
+    expect(ghCommand('gh', `${SHIM}:/usr/bin`, SHIM, 'darwin', found(`${SHIM}/gh`, '/opt/homebrew/bin/gh'))).toEqual({ bin: '/opt/homebrew/bin/gh', path: '/usr/bin' });
+  });
+
+  test('with no gh found it runs the configured name, which fails loudly rather than finding the shim', () => {
+    expect(ghCommand('gh', `${SHIM}:/usr/bin`, SHIM, 'darwin', found(`${SHIM}/gh`))).toEqual({ bin: 'gh', path: '/usr/bin' });
+  });
+
+  test('on Windows the shim is never on PATH, so gh and PATH are as configured', () => {
+    expect(ghCommand('gh', 'C:\\bin', SHIM, 'win32', found())).toEqual({ bin: 'gh', path: 'C:\\bin' });
   });
 });

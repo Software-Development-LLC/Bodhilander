@@ -41,7 +41,8 @@ import { absoluteBin } from './run/claude-bin';
 import { buildPaths, hirePaths, sweepBuildDirs } from './run/scope';
 import { listDir } from './list-dir';
 import { httpsTransport } from './tools/web-fetch';
-import { RunServiceManager, runGit, ServicesNotReady } from './run/services';
+import { ghCommand, RunServiceManager, runGit, ServicesNotReady } from './run/services';
+import { crewShimDir } from '../gh-bin';
 import { reapLeftoverRuns, systemReap } from './run/reap';
 import { socketRoot, sweepRunDirs } from './run/sockets';
 import { RunSlots } from './run/slots';
@@ -91,13 +92,8 @@ function reminderText(reminder: Reminder, label: string): string {
 
 /** In dev the sources under the app; packaged, the unpacked build and the extra resources. */
 export function crewResourcePaths(): { relayScript: string; shimDir: string } {
-  if (!app.isPackaged) {
-    return { relayScript: path.join(app.getAppPath(), 'scripts', 'crew-mcp.js'), shimDir: path.join(app.getAppPath(), 'resources', 'crew', 'gh-shim') };
-  }
-  return {
-    relayScript: path.join(process.resourcesPath, 'app.asar.unpacked', 'dist', 'scripts', 'crew-mcp.js'),
-    shimDir: path.join(process.resourcesPath, 'crew', 'gh-shim'),
-  };
+  const relayScript = app.isPackaged ? path.join(process.resourcesPath, 'app.asar.unpacked', 'dist', 'scripts', 'crew-mcp.js') : path.join(app.getAppPath(), 'scripts', 'crew-mcp.js');
+  return { relayScript, shimDir: crewShimDir() };
 }
 
 /** A Hub refusal reaches the gateway with its reason, which decides whether it is the taint refusal. */
@@ -144,6 +140,13 @@ export function hireGithub(hireId: string): HireGithub {
   };
 }
 
+function gatewayRunGh(): ReturnType<typeof runGh> {
+  return (args, env) => {
+    const gh = ghCommand(ghPath(), process.env.PATH, crewResourcePaths().shimDir, process.platform);
+    return runGh(gh.bin, gh.path)(args, env);
+  };
+}
+
 function ensureServices(): RunServiceManager {
   const db = getDatabase();
   const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
@@ -151,7 +154,7 @@ function ensureServices(): RunServiceManager {
   gateway ??= new GithubGateway({
     db,
     requestToken: tokenRequester(() => runtimeHub),
-    run: runGh(ghPath()),
+    run: gatewayRunGh(),
     git: process.platform === 'win32' ? wslGit(realWslExec()) : hostGit(app.getPath('userData'), runGit(process.env.PATH, [crewResourcePaths().shimDir, os.homedir()])),
     pushOff: process.platform === 'win32' ? WINDOWS_PUSH_MESSAGE : undefined,
     sendAudit: (event, detail, hireId) => {

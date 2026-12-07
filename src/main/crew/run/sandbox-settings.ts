@@ -47,6 +47,7 @@ export interface RunSettings {
   sandbox: {
     enabled: true;
     allowUnsandboxedCommands: false;
+    failIfUnavailable: true;
     autoAllowBashIfSandboxed: true;
     enableWeakerNetworkIsolation: true;
     filesystem: { allowWrite: string[]; allowRead: string[]; denyRead: string[]; denyWrite: string[] };
@@ -229,6 +230,7 @@ export function buildRunSettings(input: SandboxInput): RunSettings {
     sandbox: {
       enabled: true,
       allowUnsandboxedCommands: false,
+      failIfUnavailable: true,
       autoAllowBashIfSandboxed: true,
       enableWeakerNetworkIsolation: true,
       filesystem: { allowWrite: scope === 'circle' && !build ? [paths.circle] : [...scopeRoots(input), paths.drop], allowRead, denyRead, denyWrite },
@@ -307,6 +309,7 @@ export interface WslRunSettings {
   sandbox: {
     enabled: true;
     allowUnsandboxedCommands: false;
+    failIfUnavailable: true;
     autoAllowBashIfSandboxed: true;
     enableWeakerNetworkIsolation: true;
     filesystem: { allowRead: string[]; allowWrite: string[]; denyRead: string[]; denyWrite: string[] };
@@ -365,6 +368,7 @@ export function buildWslRunSettings(input: WslSandboxInput): WslRunSettings {
     sandbox: {
       enabled: true,
       allowUnsandboxedCommands: false,
+      failIfUnavailable: true,
       autoAllowBashIfSandboxed: true,
       enableWeakerNetworkIsolation: true,
       filesystem: { allowRead, allowWrite: [...scoped, ...drop, input.tmpDir], denyRead, denyWrite },

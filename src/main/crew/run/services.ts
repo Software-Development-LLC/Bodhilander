@@ -13,6 +13,8 @@ import { crewMcpServers } from './mcp-config';
 import type { CrewJob } from './loop';
 import { ensureSocketRoot, makeRunDir, newRunToken, removeRunDir, socketPath, socketRoot, type SocketFs } from './sockets';
 
+export { gatewayGh, ghCommand, pathWithout } from '../../gh-bin';
+
 /** Setup that may come right later: the run is held, not failed. */
 export class ServicesNotReady extends Error {}
 

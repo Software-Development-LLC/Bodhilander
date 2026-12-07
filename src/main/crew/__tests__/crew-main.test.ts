@@ -1,4 +1,7 @@
 import { describe, expect, mock, test } from 'bun:test';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { EventEmitter } from 'events';
 
 mock.module('electron-log', () => ({ default: { debug: () => {}, warn: () => {}, info: () => {}, error: () => {} } }));
@@ -51,7 +54,22 @@ mock.module('../wsl-reap', () => ({
   takeLeftoverRuns: (...a: Parameters<typeof realWslReap.takeLeftoverRuns>) => (cleanup.push('take'), realWslReap.takeLeftoverRuns(...a)),
 }));
 
-const { startCrew, stopCrew, tokenRequester, forwardRefused, hireGithub } = await import('../crew-main');
+const realGateway = { ...(await import('../gateway/github-gateway')) };
+type GatewayOpts = ConstructorParameters<typeof realGateway.GithubGateway>[0];
+const gateways: GatewayOpts[] = [];
+const ghStarted: [string, string][] = [];
+mock.module('../gateway/github-gateway', () => ({
+  ...realGateway,
+  GithubGateway: class extends realGateway.GithubGateway {
+    constructor(opts: GatewayOpts) {
+      gateways.push(opts);
+      super(opts);
+    }
+  },
+  runGh: (bin: string, pathEnv: string) => (ghStarted.push([bin, pathEnv]), async () => ({ code: 0, stdout: '', stderr: '' })),
+}));
+
+const { startCrew, stopCrew, tokenRequester, forwardRefused, hireGithub, crewPrepareDeps } = await import('../crew-main');
 
 async function onPlatform(platform: NodeJS.Platform, fn: () => Promise<void>): Promise<void> {
   const real = Object.getOwnPropertyDescriptor(process, 'platform');
@@ -175,4 +193,22 @@ describe("a hire's GitHub reach, from the cached hire and role", () => {
       expect(got.branchPrefix).toBe('crew/ann-lee-11111111/');
     }
   });
+});
+
+describe("the gateway's gh", () => {
+  test.skipIf(process.platform === 'win32')('is the absolute gh off PATH, never the shim that comes first', () => onPlatform('darwin', async () => {
+    const shim = path.join(process.cwd(), 'resources', 'crew', 'gh-shim');
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-gh-'));
+    fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\n', { mode: 0o755 });
+    const realPath = process.env.PATH;
+    process.env.PATH = `${shim}${path.delimiter}${bin}`;
+    try {
+      await crewPrepareDeps({} as never).services({ id: uuid(9), hireId: HIRE } as never, 't', 'r').catch(() => null);
+      await gateways.at(-1)!.run(['api', 'user'], {});
+      expect(ghStarted.at(-1)).toEqual([path.join(bin, 'gh'), bin]);
+    } finally {
+      process.env.PATH = realPath;
+      fs.rmSync(bin, { recursive: true, force: true });
+    }
+  }));
 });

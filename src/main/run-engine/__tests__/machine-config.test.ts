@@ -1,4 +1,7 @@
-import { describe, expect, test, mock } from 'bun:test';
+import { afterAll, describe, expect, test, mock } from 'bun:test';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 
 /**
  * The resolution order is the whole contract: preference beats env beats
@@ -6,6 +9,8 @@ import { describe, expect, test, mock } from 'bun:test';
  * all three rungs deterministically, with no real database in the room.
  */
 const store: Record<string, string | null> = {};
+const appRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'machine-config-'));
+mock.module('electron', () => ({ app: { isPackaged: false, getAppPath: () => appRoot } }));
 mock.module('../../repositories/preferences', () => ({
   getPreference: (key: string) => store[key] ?? null,
 }));
@@ -45,6 +50,25 @@ describe('machine config resolution', () => {
     clearEnv();
   });
 
+  test.skipIf(process.platform === 'win32')('the gh the engine runs is absolute, found off PATH when launchd left Homebrew out', () => {
+    clearEnv();
+    const found = (...files: string[]) => (f: string) => files.includes(f);
+    expect(machine.ghBin('/usr/bin:/bin', 'darwin', found('/opt/homebrew/bin/gh'))).toBe('/opt/homebrew/bin/gh');
+    expect(machine.ghBin('/custom/bin:/usr/bin', 'darwin', found('/custom/bin/gh', '/opt/homebrew/bin/gh'))).toBe('/custom/bin/gh');
+    expect(machine.ghBin('/usr/bin', 'darwin', found())).toBe('gh');
+    process.env.BODHI_GH = '/env/gh';
+    expect(machine.ghBin('/usr/bin', 'darwin', found('/opt/homebrew/bin/gh'))).toBe('/env/gh');
+    clearEnv();
+    expect(machine.ghBin('C:\\bin', 'win32', found('/opt/homebrew/bin/gh'))).toBe('gh');
+  });
+
+  test.skipIf(process.platform === 'win32')('the gh the engine runs is never the Crew shim, even first on PATH', () => {
+    clearEnv();
+    const shim = path.join(appRoot, 'resources', 'crew', 'gh-shim');
+    const found = (f: string) => f === path.join(shim, 'gh') || f === '/opt/homebrew/bin/gh';
+    expect(machine.ghBin(`${shim}:/usr/bin`, 'darwin', found)).toBe('/opt/homebrew/bin/gh');
+  });
+
   test('approvers split, trim, and drop empties from either source', () => {
     clearEnv();
     expect(machine.approvers()).toEqual([]);
@@ -82,3 +106,5 @@ describe('machine config resolution', () => {
     delete process.env.BODHI_PERMISSION_POSTURE;
   });
 });
+
+afterAll(() => fs.rmSync(appRoot, { recursive: true, force: true }));
