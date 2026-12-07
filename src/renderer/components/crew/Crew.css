@@ -161,6 +161,13 @@
   padding: 3px 6px;
 }
 
+.crew-detail__job {
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+  font-family: inherit;
+}
+
 .crew-detail__tokens {
   font-size: var(--font-size-sm);
 }
@@ -514,6 +521,15 @@
   max-height: 60vh;
   overflow-y: auto;
   padding: 4px 2px;
+}
+
+.crew-chat__pointer {
+  align-self: center;
+  margin: 0;
+  padding: 2px 8px;
+  border-left: 3px solid var(--color-waiting);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
 }
 
 .crew-chat__earlier {

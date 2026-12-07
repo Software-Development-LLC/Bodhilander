@@ -118,14 +118,26 @@ describe('the chat with a hire', () => {
     expect(screen.queryByText('not ours')).toBeNull();
   });
 
-  test('an open card waits on you with its buttons, and is a record in the timeline', async () => {
+  test('an open card waits on you with its buttons, and the timeline only points at it', async () => {
     const f = fakeChat([{ ok: true, messages: [msg(1), msg(3)], cards: [needsYou()], more: false }]);
     render(<HireChat hireId={HIRE} hireName="Fresh PO" api={f.api} />);
     const strip = await screen.findByRole('region', { name: 'Waiting on you' });
     expect(within(strip).getByRole('button', { name: 'Done' })).toBeTruthy();
-    expect(screen.getAllByText('Pick the release window')).toHaveLength(2);
-    expect(screen.getByText('Waiting on you, above.')).toBeTruthy();
+    expect(screen.getAllByText('Pick the release window')).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: 'Done' })).toHaveLength(1);
+    const list = screen.getByLabelText('Chat with Fresh PO');
+    expect(within(list).queryByLabelText('Needs you card')).toBeNull();
+    const texts = [...list.children].map((c) => c.textContent);
+    expect(texts).toEqual(['hire says 1', 'Needs you card: waiting on you, above.', 'hire says 3'].map((t) => expect.stringContaining(t)));
+  });
+
+  test('once the card closes, the timeline shows it in full', async () => {
+    const f = fakeChat([{ ok: true, messages: [msg(1)], cards: [needsYou({ open: false, status: 'Done, by Ann', buttons: [] })], more: false }]);
+    render(<HireChat hireId={HIRE} hireName="Fresh PO" api={f.api} />);
+    const list = await screen.findByLabelText('Chat with Fresh PO');
+    await within(list).findByLabelText('Needs you card');
+    expect(within(list).getByText('Pick the release window')).toBeTruthy();
+    expect(screen.queryByText(/waiting on you, above/)).toBeNull();
   });
 
   test('an answer locks the card until the Hub renders it closed; the strip then empties', async () => {
@@ -308,9 +320,8 @@ describe('the chat with a hire', () => {
 
 describe('a card as a record', () => {
   test('shows no buttons without an answerer, even while open', () => {
-    render(<CrewCardView card={needsYou()} openHint="Answer it in Teams." />);
+    render(<CrewCardView card={needsYou()} />);
     expect(screen.queryByRole('button')).toBeNull();
-    expect(screen.getByText('Answer it in Teams.')).toBeTruthy();
   });
 
   test('a closed card shows its status and never its buttons', () => {

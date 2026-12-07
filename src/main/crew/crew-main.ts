@@ -26,7 +26,7 @@ import type { CheckLogAnswer, CheckLogAsk, WorkJob } from './tools/work-tools';
 import { Holds, hireTimeZone } from './holds';
 import { MACHINE_ID_PREF, type HubClient } from './hub-client';
 import { getCrewHub, setCrewHubReplaced, setCrewInterrupt, startCrewHub, stopCrewHub } from './hub-service';
-import type { RefusedFrame, TokenFrame } from './protocol';
+import type { RefusedFrame, ReposPageFrame, TokenFrame } from './protocol';
 import { roleLevel } from './protocol-parse';
 import type { CrewJob, Prepared } from './run/loop';
 import { sweepLetGo } from './let-go';
@@ -154,6 +154,8 @@ function ensureServices(): RunServiceManager {
   gateway ??= new GithubGateway({
     db,
     requestToken: tokenRequester(() => runtimeHub),
+    requestRepos: (jobId, id, requestedBy) => runtimeHub?.sendReposRead(jobId, id, requestedBy) ?? false,
+    listsRepos: () => runtimeHub?.has('repo-list') ?? false,
     run: gatewayRunGh(),
     git: process.platform === 'win32' ? wslGit(realWslExec()) : hostGit(app.getPath('userData'), runGit(process.env.PATH, [crewResourcePaths().shimDir, os.homedir()])),
     pushOff: process.platform === 'win32' ? WINDOWS_PUSH_MESSAGE : undefined,
@@ -409,11 +411,14 @@ function attach(hub: HubClient): CrewRuntime {
     },
   });
   const onToken = (frame: TokenFrame) => gateway?.onToken(frame);
+  const onReposPage = (frame: ReposPageFrame) => gateway?.onReposPage(frame);
   const onRefused = (frame: RefusedFrame) => gateway && forwardRefused(gateway, frame);
   hub.on('token', onToken);
+  hub.on('repos-page', onReposPage);
   hub.on('refused', onRefused);
   detachHub = () => {
     hub.off('token', onToken);
+    hub.off('repos-page', onReposPage);
     hub.off('refused', onRefused);
   };
   return runtime;

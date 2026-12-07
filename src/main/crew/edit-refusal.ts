@@ -1,4 +1,4 @@
-import { MAX_HIRE_REPOS, MAX_LEAD_CHAIN, type EditRefusalCode, type EditResultFrame } from './protocol';
+import { EDIT_REFUSALS, MAX_HIRE_REPOS, MAX_LEAD_CHAIN, type EditRefusalCode, type EditResultFrame } from './protocol';
 
 const PLAIN: Record<EditRefusalCode, string> = {
   'repos-invalid': `Pick up to ${MAX_HIRE_REPOS} repos, each once, as owner/name.`,
@@ -14,7 +14,11 @@ const PLAIN: Record<EditRefusalCode, string> = {
   'lead-too-deep': `A chain of leads can be at most ${MAX_LEAD_CHAIN} hires long.`,
 };
 
+/** Refusals the Hub sends without a code, known by their words. */
+const PLAIN_WHY = new Map<string, string>([[EDIT_REFUSALS.nameTaken, 'You already have a hire with that name. Pick another.']]);
+
 /** What to tell the owner about a refused edit: the code's sentence, else the Hub's why, else the fallback. */
 export function editRefusalText(answer: Pick<EditResultFrame, 'code' | 'why'>, fallback: string): string {
-  return (answer.code !== undefined && Object.hasOwn(PLAIN, answer.code) ? PLAIN[answer.code] : undefined) ?? answer.why ?? fallback;
+  const coded = answer.code !== undefined && Object.hasOwn(PLAIN, answer.code) ? PLAIN[answer.code] : undefined;
+  return coded ?? (answer.why === undefined ? undefined : (PLAIN_WHY.get(answer.why) ?? answer.why)) ?? fallback;
 }

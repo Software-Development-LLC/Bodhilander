@@ -53,7 +53,7 @@ export function wireAccountRef(ref: ClaudeAccountRef): AccountRef | null {
 }
 
 export function accountChangeEdit(hireId: string, ref: AccountRef): EditInput {
-  return { op: 'update', kind: 'hire', objectId: hireId, hireId, fields: { accountRef: ref } };
+  return { op: 'update', kind: 'hire', objectId: hireId, hireId, epoch: null, fields: { accountRef: ref } };
 }
 
 export interface AccountChangeDeps {

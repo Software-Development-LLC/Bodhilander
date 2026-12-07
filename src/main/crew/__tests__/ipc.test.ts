@@ -4,7 +4,7 @@ mock.module('electron-log', () => ({ default: { info() {}, warn() {}, error() {}
 
 const { activityFor, crewStatusFrom, readHire, readHires, readHireUsage, registerCrewIpc, USAGE_WINDOW_MS } = await import('../ipc');
 import type { ClaudeAccount } from '../../../shared/types';
-import type { UsageFrame } from '../protocol';
+import { MAX_JOB_DESCRIPTION, type UsageFrame } from '../protocol';
 import { crewDb, HIRE, HIRE_B, MACHINE, type Db } from './crew-db';
 
 const OTHER_MACHINE = '55555555-5555-4555-8555-555555555555';
@@ -96,6 +96,13 @@ describe('reading hires from the local store', () => {
     db.prepare(`INSERT INTO crew_hire_cache (hire_id, rev, epoch) VALUES ('fence-only', 0, 2)`).run();
     const hires = readHires(db, MACHINE, resolve);
     expect(hires.map((h) => h.name)).toEqual(['Ada', 'Zed']);
+  });
+
+  test('a let-go hire is left out of the list but stays in the cache', () => {
+    putHire(db, HIRE, hireBody({ name: 'Zed', state: 'let_go' }));
+    putHire(db, HIRE_B, hireBody({ name: 'Ada' }));
+    expect(readHires(db, MACHINE, resolve).map((h) => h.name)).toEqual(['Ada']);
+    expect(readHire(db, HIRE, MACHINE, resolve)?.activity).toBe('let-go');
   });
 
   test('marks a hire running when one of its jobs is', () => {
@@ -217,8 +224,15 @@ describe('the channels', () => {
   let hired: unknown[];
   let imported: [string, string][];
   let catalog: { id: string; label: string }[] | null;
+  let jobDescriptions: boolean;
+  let renamed: { hireId: string; name: string }[];
+  let describeAnswer: { ok: true } | { ok: false; error: string } = { ok: true };
+  let renameAnswer: { ok: true } | { ok: false; error: string };
 
   beforeEach(() => {
+    jobDescriptions = true;
+    renamed = [];
+    renameAnswer = { ok: true };
     catalog = [{ id: 'all', label: 'Everything' }, { id: 'care', label: 'Care' }, { id: 'fresh', label: 'Fresh' }];
     db = crewDb().db;
     putHire(db, HIRE, hireBody());
@@ -262,6 +276,15 @@ describe('the channels', () => {
       deleteRoutine: async (hireId, routineId) => (imported.push([hireId, `routine-delete:${routineId}`]), { ok: true }),
       defaultTimezone: () => 'Europe/London',
       products: () => catalog,
+      jobDescriptions: () => jobDescriptions,
+      describeHire: async (hireId: string, text: string) => {
+        edits.push({ hireId, fields: { jobDescription: text } });
+        return describeAnswer;
+      },
+      renameHire: async (hireId: string, name: string) => {
+        renamed.push({ hireId, name });
+        return renameAnswer;
+      },
       now: () => NOW,
     });
   });
@@ -291,7 +314,9 @@ describe('the channels', () => {
       'crew:openCard',
       'crew:pinSkillBundle',
       'crew:setDailyCap',
+      'crew:setJobDescription',
       'crew:setLead',
+      'crew:setName',
       'crew:setProducts',
       'crew:setRepos',
       'crew:unlink',
@@ -322,6 +347,45 @@ describe('the channels', () => {
       expect((call('crew:setDailyCap', HIRE, bad) as { ok: boolean }).ok).toBe(false);
     }
     expect(edits).toHaveLength(2);
+  });
+
+  test('a job description is any text up to the cap, sent as one edit; empty clears it, and the text is not trimmed', async () => {
+    expect(await call('crew:setJobDescription', HIRE, '  Keep Dependabot green.\n')).toEqual({ ok: true });
+    expect(await call('crew:setJobDescription', HIRE, '')).toEqual({ ok: true });
+    expect(await call('crew:setJobDescription', HIRE, 'x'.repeat(MAX_JOB_DESCRIPTION))).toEqual({ ok: true });
+    expect(edits.map((e) => e.fields)).toEqual([{ jobDescription: '  Keep Dependabot green.\n' }, { jobDescription: '' }, { jobDescription: 'x'.repeat(MAX_JOB_DESCRIPTION) }]);
+    for (const bad of ['x'.repeat(MAX_JOB_DESCRIPTION + 1), 'a\0b', 42, null]) {
+      expect((call('crew:setJobDescription', HIRE, bad) as { ok: boolean }).ok).toBe(false);
+    }
+    expect((call('crew:setJobDescription', 'unknown', 'x') as { ok: boolean }).ok).toBe(false);
+    expect(edits).toHaveLength(3);
+    describeAnswer = { ok: false, error: "A hire's run can't edit its job description." };
+    try {
+      expect(await call('crew:setJobDescription', HIRE, 'x')).toEqual(describeAnswer);
+    } finally {
+      describeAnswer = { ok: true };
+    }
+  });
+
+  test("a Hub without job descriptions refuses the edit and the hire carries none, so the editor hides", () => {
+    putHire(db, HIRE, hireBody({ jobDescription: 'Triage.' }));
+    expect((call('crew:getHire', HIRE) as { jobDescription: string | null }).jobDescription).toBe('Triage.');
+    putHire(db, HIRE_B, hireBody({ name: 'Ada' }));
+    expect((call('crew:getHire', HIRE_B) as { jobDescription: string | null }).jobDescription).toBe('');
+    jobDescriptions = false;
+    expect((call('crew:getHire', HIRE) as { jobDescription: string | null }).jobDescription).toBeNull();
+    expect(call('crew:setJobDescription', HIRE, 'x')).toEqual({ ok: false, error: 'Crew Hub needs an update before job descriptions can change.' });
+    expect(edits).toHaveLength(0);
+  });
+
+  test("a name is trimmed and can't be empty, and the Hub's refusal comes back as it was given", async () => {
+    expect(await call('crew:setName', HIRE, '  Dependabot Dave ')).toEqual({ ok: true });
+    expect(renamed).toEqual([{ hireId: HIRE, name: 'Dependabot Dave' }]);
+    for (const bad of ['', '   ', 42, 'x'.repeat(65)]) expect(((await call('crew:setName', HIRE, bad)) as { ok: boolean }).ok).toBe(false);
+    expect(((await call('crew:setName', 'unknown', 'Dave')) as { ok: boolean }).ok).toBe(false);
+    expect(renamed).toHaveLength(1);
+    renameAnswer = { ok: false, error: 'You already have a hire with that name. Pick another.' };
+    expect(await call('crew:setName', HIRE, 'Ada')).toEqual(renameAnswer);
   });
 
   test('repos can only be removed: trimmed, deduplicated, and any addition is refused here', () => {

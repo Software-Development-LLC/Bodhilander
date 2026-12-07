@@ -28,8 +28,8 @@ import type {
 import type { ClaudeAccountRef } from './account-ref';
 import type { HubStatus } from './hub-client';
 import type { LinkResult, LinkView } from './hub-link';
-import type { UsageFrame } from './protocol';
-import { MAX_HIRE_REPOS, productsProblem } from './hire';
+import { MAX_JOB_DESCRIPTION, type UsageFrame } from './protocol';
+import { hireName, MAX_HIRE_REPOS, productsProblem } from './hire';
 import { leadChoices, onTeam, teamHires, teamOf, type TeamHire } from './team';
 
 export const USAGE_WINDOW_MS = 7 * 24 * 3_600_000;
@@ -159,7 +159,8 @@ export function readHires(db: Database.Database, machineId: string | null, resol
   for (const row of hireRows(db)) {
     const body = parse(row.data);
     if (!body) continue;
-    hires.push(summaryOf(row, body, machineId, running, resolveAccount, team).summary);
+    const { summary } = summaryOf(row, body, machineId, running, resolveAccount, team);
+    if (summary.activity !== 'let-go') hires.push(summary);
   }
   return hires.sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -213,6 +214,7 @@ export function readHire(db: Database.Database, hireId: string, machineId: strin
     bundles: pinnableBundles(db, str(body.roleId)),
     accountId: account?.id ?? null,
     accountEmail: ref?.email ?? null,
+    jobDescription: str(body.jobDescription),
   };
 }
 
@@ -289,6 +291,12 @@ export interface CrewIpcDeps extends UsageReadPort {
   products(): CrewProduct[] | null;
   /** The zone a new routine of this hire starts in. */
   defaultTimezone?(hireId: string): string | null;
+  /** Renames the hire and waits for the Hub's answer, its refusal included. */
+  renameHire(hireId: string, name: string): Promise<CrewEditResult>;
+  /** Sets the hire's job description and waits for the Hub's answer. */
+  describeHire(hireId: string, text: string): Promise<CrewEditResult>;
+  /** Whether the connected Hub stores a hire's job description. */
+  jobDescriptions(): boolean;
   now(): number;
 }
 
@@ -303,7 +311,8 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
   deps.handle('crew:listHires', () => readHires(deps.db(), deps.machineId(), deps.resolveAccount));
   deps.handle('crew:getHire', (hireId) => {
     if (typeof hireId !== 'string') return null;
-    const hire = readHire(deps.db(), hireId, deps.machineId(), deps.resolveAccount);
+    const read = readHire(deps.db(), hireId, deps.machineId(), deps.resolveAccount);
+    const hire = read && !deps.jobDescriptions() ? { ...read, jobDescription: null } : read;
     const zone = hire ? deps.defaultTimezone?.(hireId) : null;
     return hire && zone ? { ...hire, defaultTimezone: zone } : hire;
   });
@@ -315,6 +324,20 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
     if (!known(hireId)) return refuse('This hire has not synced to this machine yet.');
     if (cap !== null && !(typeof cap === 'number' && Number.isInteger(cap) && cap > 0)) return refuse('A daily cap is a whole number of tokens above 0.');
     return edit(hireId, { dailyTokenCap: cap });
+  });
+
+  deps.handle('crew:setName', (hireId, raw) => {
+    if (!known(hireId)) return refuse('This hire has not synced to this machine yet.');
+    const named = hireName(raw);
+    return 'error' in named ? refuse(named.error) : deps.renameHire(hireId, named.name);
+  });
+
+  deps.handle('crew:setJobDescription', (hireId, text) => {
+    if (!known(hireId)) return refuse('This hire has not synced to this machine yet.');
+    if (!deps.jobDescriptions()) return refuse('Crew Hub needs an update before job descriptions can change.');
+    if (typeof text !== 'string' || text.includes('\0')) return refuse('A job description is plain text.');
+    if (text.length > MAX_JOB_DESCRIPTION) return refuse(`A job description holds at most ${MAX_JOB_DESCRIPTION} characters.`);
+    return deps.describeHire(hireId, text);
   });
 
   deps.handle('crew:setRepos', (hireId, repos) => {

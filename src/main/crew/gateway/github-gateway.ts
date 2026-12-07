@@ -12,12 +12,13 @@ import type { Duplex } from 'stream';
 import type Database from 'better-sqlite3';
 import log from 'electron-log';
 import { writeAudit } from '../audit';
-import { GH_WRITE_DETAIL_KEYS, GH_WRITE_DETAIL_MAX, MAX_TOKEN_REPOS, type GithubAccess, type RoleGithubAccess, type TokenFrame } from '../protocol';
+import { GH_WRITE_DETAIL_KEYS, GH_WRITE_DETAIL_MAX, MAX_TOKEN_REPOS, REPO_LIST_WAIT_MS, type GithubAccess, type ReposPageFrame, type RoleGithubAccess, type TokenFrame } from '../protocol';
 import { tokenMatches } from '../run/sockets';
 import { clonesTainted, isTainted, markClonesTainted, markTainted, wrapUntrusted } from '../taint';
 import { argumentRepo, CREW_ORG, defaultRepo, endpointRepo, flagName, flagValues, inScope, positionals, REPO_FLAGS, scopeOf, targetsOf, type RepoScope } from './argv';
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
 import { authorCheck, checkRunsVerdict, ciRunVerdict, headRunsVerdict, jobRunId, listVerdict, postedCalls, postedVerdict, pullHead, reshapes, restVerdict, runCalls, statusesVerdict, type AuthorCheck } from './read-authors';
+import { cleanNames, listPlan, renderList, type ListPlan } from './repo-list';
 import { ISSUES_ONLY, planWrite, type RoleWrites, type WritePlan } from './write-plan';
 
 export const TOKEN_REUSE_MS = 5 * 60_000;
@@ -48,7 +49,7 @@ export class GhMissingError extends Error {
 }
 const SPAWN_ERRORS = new Set(['ENOENT', 'EACCES', 'ENOTDIR', 'EPERM']);
 let missingLogged: string | null = null;
-export { MAX_TOKEN_REPOS };
+export { MAX_TOKEN_REPOS, REPO_LIST_WAIT_MS };
 
 const READS: Record<string, readonly string[]> = {
   issue: ['list', 'view', 'status'],
@@ -229,6 +230,11 @@ export interface GatewayDeps {
   now?(): number;
   newId?(): string;
   tokenWaitMs?: number;
+  /** Asks the Hub which repos the job's hire may list; false when it was not sent. */
+  requestRepos?(jobId: string, id: string, requestedBy: string): boolean;
+  /** Whether the connected Hub answers repo listings. */
+  listsRepos?(): boolean;
+  listWaitMs?: number;
 }
 
 interface Cached {
@@ -252,6 +258,8 @@ interface Pending {
   timer: NodeJS.Timeout;
   tainted: boolean;
 }
+
+type ListAnswer = string[] | Refusal | null;
 
 const runScope = (run: GatewayRun): RepoScope => ({ repos: run.repos.map((r) => r.toLowerCase()), open: (run.products?.length ?? 0) > 0 });
 const refusedResult = (why: string): GhResult => ({ code: 1, stdout: '', stderr: `${why}\n` });
@@ -305,6 +313,8 @@ export class Slots {
 export class GithubGateway {
   private readonly cache = new Map<string, Cached>();
   private readonly pending = new Map<string, Pending>();
+  private readonly listPending = new Map<string, { resolve(answer: ListAnswer): void; timer: NodeJS.Timeout }>();
+  private readonly listings = new Map<string, Promise<ListAnswer>>();
   private readonly servers = new Map<string, { server: net.Server; conns: Set<net.Socket> }>();
   private readonly mirrorTurns = new Map<string, Promise<unknown>>();
   /** Shared across hires and tokens on purpose: visibility belongs to the repo, not to whoever asked. */
@@ -333,8 +343,22 @@ export class GithubGateway {
     pending.resolve({ token: frame.token, repos: frame.repos.map((r) => r.toLowerCase()), access: frame.access ?? 'read' });
   }
 
+  onReposPage(frame: ReposPageFrame): void {
+    this.settleList(frame.id, frame.repos);
+  }
+
+  private settleList(id: string, answer: ListAnswer): boolean {
+    const waiting = this.listPending.get(id);
+    if (!waiting) return false;
+    this.listPending.delete(id);
+    clearTimeout(waiting.timer);
+    waiting.resolve(answer);
+    return true;
+  }
+
   /** A 'denied' answer to a request sent as tainted is the taint refusal, whatever its wording; any other keeps its why. */
   onRefused(id: string, why?: string, reason?: string): void {
+    if (this.settleList(id, { refused: why ?? '' })) return;
     const pending = this.pending.get(id);
     if (!pending) return;
     this.pending.delete(id);
@@ -388,6 +412,40 @@ export class GithubGateway {
       this.pending.set(id, { resolve, timer, tainted });
       if (!this.deps.requestToken(run.jobId, id, run.requestedBy, repos, access, tainted, extra)) this.onRefused(id);
     });
+  }
+
+  /** The repos the hire may list, shared by every listing of the same hire and requester while one is waiting. */
+  private reposFor(run: GatewayRun): Promise<ListAnswer> {
+    const key = `${run.hireId}\n${run.requestedBy}`;
+    const waiting = this.listings.get(key);
+    if (waiting) return waiting;
+    const id = this.newId();
+    const answer = new Promise<ListAnswer>((resolve) => {
+      const timer = setTimeout(() => this.settleList(id, null), this.deps.listWaitMs ?? REPO_LIST_WAIT_MS);
+      this.listPending.set(id, { resolve, timer });
+      let sent = false;
+      try {
+        sent = this.deps.requestRepos?.(run.jobId, id, run.requestedBy) ?? false;
+      } catch (err) {
+        log.warn('[Crew] could not ask for a repo list', err);
+      }
+      if (!sent) this.settleList(id, null);
+    }).finally(() => this.listings.delete(key));
+    this.listings.set(key, answer);
+    return answer;
+  }
+
+  /** Synthesised from the Hub's names: no token, no GitHub call, and nothing here taints the run. */
+  private async handleList(run: GatewayRun, plan: ListPlan): Promise<GhResult> {
+    if (plan.kind === 'refused') return refusedResult(plan.why);
+    if (!this.deps.listsRepos?.()) {
+      const scope = runScope(run);
+      return refusedResult(scope.open || scope.repos.length === 0 ? 'Name the repo.' : `Name the repo: one of ${scope.repos.join(', ')}.`);
+    }
+    const answer = await this.reposFor(run);
+    if (answer === null) return refusedResult('No answer from Crew Hub; try again.');
+    if ('refused' in answer) return refusedResult(answer.refused || "Repos can't be listed for this request right now.");
+    return { code: 0, stdout: renderList(plan, cleanNames(answer)), stderr: '' };
   }
 
   /** A token that reads one repo's Actions logs, the Hub's reason for none, or null. */
@@ -587,6 +645,8 @@ export class GithubGateway {
     if (git !== null) return this.handleGit(run, git, typeof request.cwd === 'string' ? request.cwd : '', typeof request.bundle === 'string' ? request.bundle : undefined);
     const args = strings(request.args) ?? [];
     if (args[0] === 'repo' && args[1] === 'clone') return this.handleClone(run, args.slice(2));
+    const listing = listPlan(args);
+    if (listing) return this.handleList(run, listing);
     const scope = runScope(run);
     const plan = planGh(args, scope);
     if (plan.kind === 'write') return this.handleWrite(run, args, scope);

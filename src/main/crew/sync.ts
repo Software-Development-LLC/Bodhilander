@@ -36,7 +36,8 @@ export interface EditInput {
   objectId?: string;
   rev?: number;
   hireId?: string;
-  epoch?: number;
+  /** Null sends none: an owner's edit, never fenced as a run's. */
+  epoch?: number | null;
   fields: Record<string, unknown>;
 }
 
@@ -250,7 +251,7 @@ export class CrewSync {
       frame.rev = rev;
     }
     if (input.hireId !== undefined) frame.hireId = input.hireId;
-    if (input.epoch !== undefined) frame.epoch = input.epoch;
+    if (typeof input.epoch === 'number') frame.epoch = input.epoch;
     return frame;
   }
 

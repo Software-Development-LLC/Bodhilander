@@ -1101,6 +1101,8 @@ export interface CrewHireDetail extends CrewHireSummary {
   /** The local claude_accounts row the hire's account reference resolves to, or null when it resolves to none. */
   accountId: string | null;
   accountEmail: string | null;
+  /** The owner's words for this hire, added to every run's instructions; null when the Hub can't store them yet. */
+  jobDescription: string | null;
 }
 
 /** The hire's tokens over the last 7 days, summed by the Hub. A failed read is a reason, never a zero. */

@@ -27,6 +27,8 @@ export interface HireDetailApi {
   listAccounts(): Promise<ClaudeAccount[]>;
   getAccountUsage(): Promise<AccountUsageMap>;
   setDailyCap(hireId: string, cap: number | null): Promise<CrewEditResult>;
+  setName(hireId: string, name: string): Promise<CrewEditResult>;
+  setJobDescription(hireId: string, text: string): Promise<CrewEditResult>;
   pinSkillBundle(hireId: string, bundleId: string): Promise<CrewEditResult>;
   setRepos(hireId: string, repos: string[]): Promise<CrewEditResult>;
   setProducts(hireId: string, products: string[]): Promise<CrewEditResult>;
@@ -53,6 +55,8 @@ const windowApi = (): HireDetailApi => ({
   listAccounts: () => window.electronAPI.listAccounts(),
   getAccountUsage: () => window.electronAPI.getAccountUsage(),
   setDailyCap: (id, cap) => window.electronAPI.crewSetDailyCap(id, cap),
+  setName: (id, name) => window.electronAPI.crewSetName(id, name),
+  setJobDescription: (id, text) => window.electronAPI.crewSetJobDescription(id, text),
   pinSkillBundle: (id, bundleId) => window.electronAPI.crewPinSkillBundle(id, bundleId),
   setRepos: (id, repos) => window.electronAPI.crewSetRepos(id, repos),
   setProducts: (id, products) => window.electronAPI.crewSetProducts(id, products),
@@ -71,6 +75,45 @@ const windowApi = (): HireDetailApi => ({
   deleteRoutine: (id, routineId) => window.electronAPI.crewDeleteRoutine(id, routineId),
   chat: windowChatApi(),
 });
+
+const JOB_DESCRIPTION_MAX = 8000;
+
+const NameField: React.FC<{ hire: CrewHireDetail; apply(result: Promise<CrewEditResult>, done: string): void; api: HireDetailApi }> = ({ hire, apply, api }) => {
+  const [draft, setDraft] = useState(hire.name);
+  useEffect(() => setDraft(hire.name), [hire.name]);
+  const name = draft.trim();
+  return (
+    <section>
+      <div className="crew-detail__row">
+        <label htmlFor="crew-name">Name</label>
+        <input id="crew-name" value={draft} onChange={(e) => setDraft(e.target.value)} />
+        <button type="button" disabled={!name || name === hire.name} onClick={() => apply(api.setName(hire.hireId, name), 'Name saved.')}>
+          Save name
+        </button>
+      </div>
+    </section>
+  );
+};
+
+const JobDescription: React.FC<{ hire: CrewHireDetail & { jobDescription: string }; apply(result: Promise<CrewEditResult>, done: string): void; api: HireDetailApi }> = ({ hire, apply, api }) => {
+  const [draft, setDraft] = useState(hire.jobDescription);
+  useEffect(() => setDraft(hire.jobDescription), [hire.jobDescription]);
+  return (
+    <section>
+      <h3>Job description</h3>
+      <textarea className="crew-detail__job" aria-label="Job description" value={draft} onChange={(e) => setDraft(e.target.value)} rows={6} maxLength={JOB_DESCRIPTION_MAX} />
+      <div className="crew-detail__row">
+        <span className="crew-detail__hint">
+          {draft.length} / {JOB_DESCRIPTION_MAX}
+        </span>
+        <button type="button" disabled={draft === hire.jobDescription} onClick={() => apply(api.setJobDescription(hire.hireId, draft), 'Job description saved. It takes effect on the next run.')}>
+          Save job description
+        </button>
+      </div>
+      <span className="crew-detail__hint">Added to this hire's instructions after its role. Takes effect on the next run. Leave empty for none.</span>
+    </section>
+  );
+};
 
 const localZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
@@ -475,6 +518,8 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
   const shownTab: Tab = tab ?? (chatShown ? 'chat' : 'settings');
   const settings = (
     <>
+      <NameField hire={hire} api={api} apply={(r, done) => void apply(r, done)} />
+
       <section>
         <h3>Usage</h3>
         <HireTokens usage={usage} />
@@ -506,6 +551,8 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
       </section>
 
       <HireTeam hire={hire} catalog={catalog} apply={(r, done) => void apply(r, done)} api={api} />
+
+      {typeof hire.jobDescription === 'string' && <JobDescription hire={{ ...hire, jobDescription: hire.jobDescription }} api={api} apply={(r, done) => void apply(r, done)} />}
 
       <section>
         <h3>Repos</h3>
@@ -575,6 +622,7 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
       )}
 
       <section>
+        <p className="crew-detail__hint">Removes this hire for good.</p>
         {confirmingLetGo ? (
           <div className="crew-detail__row">
             <button type="button" className="crew-detail__danger" onClick={() => void letGo()}>

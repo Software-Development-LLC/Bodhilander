@@ -565,6 +565,15 @@ describe('HubClient queued frames', () => {
     expect(results).toEqual([{ type: 'edit_result', id, result: 'applied', objectId: HIRE, rev: 4 }]);
   });
 
+  test("an owner's edit with epoch null carries none, so the Hub never reads it as a run's", () => {
+    const t = setup();
+    t.online();
+    t.sock().hub(deliver(1, 5));
+    t.client.sync.apply({ kind: 'hire', objectId: HIRE, rev: 3, seq: 1, hash: 'h', deleted: false, body: {} });
+    const id = t.client.sendEdit({ op: 'update', kind: 'hire', objectId: HIRE, hireId: HIRE, epoch: null, fields: { jobDescription: 'Triage.' } });
+    expect(sentOf(t, 'edit')).toEqual([{ type: 'edit', id, op: 'update', kind: 'hire', objectId: HIRE, rev: 3, hireId: HIRE, fields: { jobDescription: 'Triage.' } }]);
+  });
+
   test('an edit_result the sync cannot apply is still announced, so a pending account change hears it', () => {
     const t = setup();
     const results: unknown[] = [];
@@ -1197,6 +1206,25 @@ describe('HubClient features and products', () => {
     expect(t.sock().sent.find((f) => f.id === uuid(45))).toMatchObject({ access: 'write', buildId: uuid(46) });
   });
 
+  test('repos_read goes only to a Hub that advertised repo-list, addressed like a token request; repos_page is handed on', () => {
+    const old = setup();
+    connect(old, { features: ['chat'] });
+    old.sock().hub(deliver(1, 1));
+    expect(old.client.sendReposRead(uuid(1), uuid(50), PERSON)).toBe(false);
+    expect(old.sock().sent.filter((f) => f.type === 'repos_read')).toEqual([]);
+
+    const t = setup();
+    const pages: unknown[] = [];
+    t.client.on('repos-page', (p) => pages.push(p));
+    connect(t, { features: ['repo-list'] });
+    t.sock().hub(deliver(1, 1));
+    expect(t.client.sendReposRead(uuid(9), uuid(50), PERSON)).toBe(false);
+    expect(t.client.sendReposRead(uuid(1), uuid(50), PERSON)).toBe(true);
+    expect(t.sock().sent.find((f) => f.id === uuid(50))).toEqual({ type: 'repos_read', id: uuid(50), hireId: HIRE, epoch: 1, requestedBy: PERSON });
+    t.sock().hub({ type: 'repos_page', id: uuid(50), hireId: HIRE, repos: ['o/a', 'o/b'] });
+    expect(pages).toEqual([{ type: 'repos_page', id: uuid(50), hireId: HIRE, repos: ['o/a', 'o/b'] }]);
+  });
+
   test('a deploy card goes only to a Hub that advertised deploy', () => {
     const raise = { id: uuid(40), kind: 'deploy' as const, tainted: true, payload: { repo: 'o/r', workflow: 'deploy.yml', ref: 'development', why: 'w' } };
     const old = setup();
@@ -1529,7 +1557,7 @@ describe('no token reaches the Hub', () => {
     try {
       const t = setup();
       t.client.start();
-      t.sock().hub({ type: 'challenge', version: 2, nonce: 'n1', hubTime: t.c.w, features: ['chat'] });
+      t.sock().hub({ type: 'challenge', version: 2, nonce: 'n1', hubTime: t.c.w, features: ['chat', 'repo-list'] });
       t.sock().hub({ type: 'welcome', machineId: MACHINE, hubTime: t.c.w, ownerName: 'Ann', ownerUpn: 'ann@x' });
       t.sock().hub(renewFor(1));
       t.sock().hub(deliver(1));
@@ -1551,6 +1579,7 @@ describe('no token reaches the Hub', () => {
       t.client.sendOwnerNote(HIRE, 'owner/notes.md', 0, 'mine');
       t.client.sendRoutineFired(uuid(1), uuid(24), 1, 2);
       t.client.sendTokenRequest(uuid(1), uuid(22), PERSON, ['o/r']);
+      t.client.sendReposRead(uuid(1), uuid(25), PERSON);
       t.client.sendAudit('hold', { state: 'held:setup' }, HIRE);
       t.client.sendArtifactRequest(uuid(23), 'crew-agent.tar');
       t.client.sendUnlink(MACHINE);

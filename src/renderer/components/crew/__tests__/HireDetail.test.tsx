@@ -30,6 +30,7 @@ const detail = (over: Partial<CrewHireDetail> = {}): CrewHireDetail => ({
   products: ['care'],
   leadChoices: [{ hireId: 'lead-1', name: 'Care Lead' }],
   reports: [],
+  jobDescription: '',
   ...over,
 });
 
@@ -66,6 +67,8 @@ function api(over: Partial<HireDetailApi> = {}): HireDetailApi & { edits: unknow
     listAccounts: async () => accounts,
     getAccountUsage: async () => ({ 'acc-1': accountUsage }),
     setDailyCap: async (...args) => (edits.push(['cap', ...args]), ok()),
+    setName: async (...args) => (edits.push(['name', ...args]), ok()),
+    setJobDescription: async (...args) => (edits.push(['job', ...args]), ok()),
     pinSkillBundle: async (...args) => (edits.push(['pin', ...args]), ok()),
     setRepos: async (...args) => (edits.push(['repos', ...args]), ok()),
     setProducts: async (...args) => (edits.push(['products', ...args]), ok()),
@@ -203,6 +206,53 @@ describe('the rest of the hire page', () => {
   test('an account that resolves to nothing here is shown as missing', async () => {
     render(<HireDetail hireId="h1" api={api({ getHire: async () => detail({ accountId: null, accountLabel: 'Gone' }) })} now={() => NOW} />);
     await screen.findByText(/Gone is not on this machine/);
+  });
+
+  test('the name is edited at the top of Settings, trimmed, never empty, and a refusal is shown', async () => {
+    const a = api({ setName: async (...args) => (a.edits.push(['name', ...args]), { ok: false, error: 'You already have a hire with that name. Pick another.' }) });
+    render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
+    const input = (await screen.findByLabelText('Name')) as HTMLInputElement;
+    expect(input.value).toBe('Fresh PO');
+    expect(input.compareDocumentPosition(screen.getByText('Usage')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const save = screen.getByRole('button', { name: 'Save name' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.change(input, { target: { value: '   ' } });
+    expect(save.disabled).toBe(true);
+    fireEvent.change(input, { target: { value: '  Dependabot Dave ' } });
+    fireEvent.click(save);
+    await screen.findByText('You already have a hire with that name. Pick another.');
+    expect(a.edits).toEqual([['name', 'h1', 'Dependabot Dave']]);
+  });
+
+  test('the job description is edited in Settings after the team and saved as typed, with its count', async () => {
+    const a = api({ getHire: async () => detail({ jobDescription: 'Triage.' }) });
+    render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
+    const box = (await screen.findByLabelText('Job description')) as HTMLTextAreaElement;
+    expect(box.value).toBe('Triage.');
+    expect(box.maxLength).toBe(8000);
+    expect(screen.getByText('7 / 8000')).toBeTruthy();
+    expect(screen.getByText('Reports to').compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(box.compareDocumentPosition(screen.getByText('Repos')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const save = screen.getByRole('button', { name: 'Save job description' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.change(box, { target: { value: '' } });
+    fireEvent.click(save);
+    await screen.findByText('Job description saved. It takes effect on the next run.');
+    expect(a.edits).toEqual([['job', 'h1', '']]);
+  });
+
+  test('a Hub that cannot store a job description shows no editor', async () => {
+    render(<HireDetail hireId="h1" api={api({ getHire: async () => detail({ jobDescription: null }) })} now={() => NOW} />);
+    await screen.findByLabelText('Name');
+    expect(screen.queryByLabelText('Job description')).toBeNull();
+  });
+
+  test('let go sits last, under a line saying it is for good', async () => {
+    render(<HireDetail hireId="h1" api={api()} now={() => NOW} />);
+    const button = await screen.findByRole('button', { name: 'Let go…' });
+    const hint = screen.getByText('Removes this hire for good.');
+    expect(hint.nextElementSibling).toBe(button);
+    expect(button.closest('section')?.nextElementSibling).toBeNull();
   });
 
   test('let go asks first, and a refusal is shown', async () => {
