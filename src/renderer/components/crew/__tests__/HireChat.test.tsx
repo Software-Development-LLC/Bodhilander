@@ -225,6 +225,17 @@ describe('the chat with a hire', () => {
     expect(screen.queryByText('hire says 5')).toBeNull();
   });
 
+  test('changing hire mid Load earlier leaves the next hire able to load earlier', async () => {
+    const f = heldReads();
+    const { rerender } = render(<HireChat hireId={HIRE} hireName="Fresh PO" api={f.api} />);
+    await act(async () => f.answer(0, { ok: true, messages: [msg(5)], cards: [], more: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Load earlier' }));
+    rerender(<HireChat hireId="h2" hireName="Fresh PO" api={f.api} />);
+    await act(async () => f.answer(2, { ok: true, messages: [msg(9)], cards: [], more: true }));
+    await act(async () => f.answer(1, { ok: true, messages: [msg(4)], cards: [], more: false }));
+    expect((screen.getByRole('button', { name: 'Load earlier' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   test('Load earlier is dropped when a newer read replaced what it extended', async () => {
     const f = heldReads();
     render(<HireChat hireId={HIRE} hireName="Fresh PO" api={f.api} />);

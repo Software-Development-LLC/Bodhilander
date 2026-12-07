@@ -108,6 +108,8 @@ export const HireChat: React.FC<HireChatProps> = ({ hireId, hireName, api, now =
     generation.current += 1;
     setHistory(EMPTY_HISTORY);
     setLoaded(false);
+    setLoadingEarlier(false);
+    setReadError(null);
     setAnswering({});
     void readNewest();
     const off = api.onEvent((event) => {
