@@ -16,13 +16,13 @@ export interface RoleWrites {
   /** An issues role writes issues, their labels and comments only. Absent means write. */
   level?: 'issues' | 'write';
 }
-export const ISSUES_ONLY = "This hire's role writes issues, labels on them and comments only. This command was not run.";
+export const ISSUES_ONLY = "This hire's role writes issues only: opening, editing, commenting on, labelling and assigning them, and creating labels. This command was not run.";
 export const NO_WORKFLOWS = 'A hire never starts, re-runs or cancels a workflow. Ask for a deploy with request_deploy; the Hub dispatches it once the owner approves.';
 export const FILE_FLAG = "Give the text with --body or -f; the gateway can't read your files.";
 export const LABEL_FORCE = 'A hire creates a new label; it never overwrites one with --force.';
 export const BOT_REFUSED = 'A hire assigns people by login only, never @me, Copilot or another bot.';
 const BOT_ASSIGNEE = /(?:^@me$)|(?:^@?copilot(?:-swe-agent)?$)|(?:\[bot\]$)/i;
-const ASSIGNEE_FLAGS = new Set(['--add-assignee', '-a', '--assignee']);
+const ASSIGNEE_FLAGS = new Set(['--add-assignee', '--remove-assignee', '-a', '--assignee']);
 const botAssigned = (values: readonly string[]): boolean => values.some((v) => v.split(',').some((a) => BOT_ASSIGNEE.test(a.trim())));
 const LABEL_PATH = /\/issues\/\d+\/labels\/(.+)$/;
 const labelNameRefusal = (method: string, endpoint: string): string | null => {
@@ -256,7 +256,15 @@ export const UPKEEP_LABEL_NAME =
   'gh api removes a label only when its name is letters, digits, ".", "_" or "-", and not "." or "..". For any other name use gh issue edit N --remove-label NAME.';
 export const UPKEEP_BODY = 'Give the comment with --body.';
 export const upkeepPublicRepo = (repo: string, why: string): string =>
-  `This run read outside content, so it can't change issues on ${repo}: ${why === 'lookup-failed' ? "GitHub didn't confirm it is a private org repo, so it counts as public" : 'the repo is public'}. Send your owner the change instead: the issue, the labels, assignees or state it needs, and why.`;
+  `This run read outside content, so it can't change issues on ${repo}: ${UPKEEP_REPO_WHY[why] ?? 'the repo is public'}. Send your owner the change instead: the issue, the labels, assignees or state it needs, and why.`;
+const UPKEEP_REPO_WHY: Record<string, string> = {
+  'lookup-failed': "GitHub didn't confirm it is a private org repo, so it counts as public",
+  'outside-org': "it isn't one of the org's own repos",
+};
+export const UPKEEP_LINK =
+  "This run read outside content, so text it writes to GitHub can't carry a link, an image or HTML: no ://, ![, <tag> or [ref]: line. Write it as plain text, or send your owner the text instead.";
+/** Text a reader's browser would fetch or follow: a URL, an image, any HTML tag, or a reference-style link definition. */
+const LINK_TEXT = /:\/\/|!\[|<[a-z!/?]|^\s*\[[^\]]*\]:/im;
 
 /** What a run that read outside content may still write: issue upkeep, never text that edits an issue or a label. */
 const UPKEEP_CLI: Record<string, readonly string[]> = {
@@ -308,7 +316,8 @@ function upkeepCli(group: string, sub: string, raw: string[], scope: RepoScope):
   const label = group === 'label';
   if (read.positionals.length !== 1 || (label ? read.positionals[0] === '' : !/^\d+$/.test(read.positionals[0]))) return refuse(label ? 'Name one label.' : ONE_ISSUE, command);
   if (command === 'issue comment' && !hasFlag(read.flags, ['-b', '--body'])) return refuse(UPKEEP_BODY, command);
-  if (botAssigned(flagValues(read.flags, new Set(['--add-assignee'])))) return refuse(BOT_REFUSED, command);
+  if (botAssigned(flagValues(read.flags, ASSIGNEE_FLAGS))) return refuse(BOT_REFUSED, command);
+  if ([...read.positionals, ...read.flags].some((a) => LINK_TEXT.test(a))) return refuse(UPKEEP_LINK, command);
   const named = flagValues(rest, REPO_FLAGS);
   if (named.length > 1) return refuse('Name one repo with -R.', command);
   let repo: string;
@@ -344,6 +353,7 @@ function upkeepApi(raw: string[], scope: RepoScope): WritePlan {
   if (!shape) return refuse(UPKEEP_ONLY, command);
   if (fields.some((f) => !f.includes('=') || !shape.fields.includes(f.slice(0, f.indexOf('='))))) return refuse(UPKEEP_ONLY, command);
   if (botAssigned(assigneeFields(fields))) return refuse(BOT_REFUSED, command);
+  if (fields.some((f) => LINK_TEXT.test(f.slice(f.indexOf('=') + 1)))) return refuse(UPKEEP_LINK, command);
   const issue = /^issues\/\d+/.exec(tail)?.[0];
   const plan = written(['api', ...rest], repo.toLowerCase(), `api ${method} ${tail.replace(/\/labels\/[\w.-]+$/, '/labels/NAME').replace(/\d+/g, 'N')}`, undefined, issue);
   return { ...plan, privateOnly: true };

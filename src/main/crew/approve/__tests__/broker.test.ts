@@ -70,9 +70,8 @@ describe('approve broker', () => {
     expect(t.raw.query(`SELECT event, detail FROM crew_audit WHERE hire_id = ?`).all(HIRE)).toEqual([{ event: 'permission-auto', detail: JSON.stringify({ jobId: RUN.jobId, tool: 'Bash' }) }]);
   });
 
-  test("a file write inside the run's writable roots is allowed without a card, tainted or not; outside raises one", async () => {
+  test("a file write inside a clean run's writable roots is allowed without a card; outside raises one", async () => {
     const t = setup();
-    markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'brk-'));
     try {
       const run = { ...RUN, writable: () => resolveWriteRoots({ allow: [root], deny: [] }) };
@@ -85,6 +84,37 @@ describe('approve broker', () => {
       expect(t.raised).toHaveLength(2);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('a tainted run keeps the card for a file write inside its writable roots', () => {
+    const t = setup();
+    markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'brk-'));
+    try {
+      const run = { ...RUN, writable: () => resolveWriteRoots({ allow: [root], deny: [] }) };
+      for (const tool_name of ['Write', 'Edit']) void t.broker.ask(run, { tool_name, input: { file_path: path.join(root, 'a.md'), content: 'x', old_string: 'a', new_string: 'b' } });
+      expect(t.raised.map(([, , r]) => [r.payload.tool, r.tainted])).toEqual([['Write', true], ['Edit', true]]);
+      expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_audit WHERE event = 'permission-auto'`).get()).toEqual({ n: 0 });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(process.platform === 'win32')('the roots are checked when asked: a path made a symlink out after the answer was allowed then, and only the next ask sees it', async () => {
+    const t = setup();
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'brk-'));
+    const away = fs.mkdtempSync(path.join(os.tmpdir(), 'brk-away-'));
+    try {
+      const run = { ...RUN, writable: () => resolveWriteRoots({ allow: [root], deny: [] }) };
+      const ask = { tool_name: 'Write', input: { file_path: path.join(root, 'x', 'evil.plist'), content: 'x' } };
+      expect(await t.broker.ask(run, ask)).toEqual({ behavior: 'allow', updatedInput: ask.input });
+      fs.symlinkSync(away, path.join(root, 'x'));
+      void t.broker.ask(run, ask);
+      expect(t.raised).toHaveLength(1);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(away, { recursive: true, force: true });
     }
   });
 

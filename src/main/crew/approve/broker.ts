@@ -163,7 +163,8 @@ export class ApproveBroker {
       writeAudit(this.deps.db, run.hireId, 'permission-granted', { jobId: run.jobId, tool });
       return Promise.resolve({ behavior: 'allow', updatedInput: input });
     }
-    if (sandboxBound(tool, input) || insideWriteRoots(tool, input, run.writable?.() ?? null)) {
+    // A tainted run keeps the card: the roots are checked now, and the file is written later.
+    if (sandboxBound(tool, input) || (insideWriteRoots(tool, input, run.writable?.() ?? null) && !isTainted(this.deps.db, run.hireId, run.threadKey))) {
       writeAudit(this.deps.db, run.hireId, 'permission-auto', { jobId: run.jobId, tool });
       return Promise.resolve({ behavior: 'allow', updatedInput: input });
     }

@@ -272,6 +272,9 @@ const OWN_VISIBILITY = new Set(['private', 'internal']);
 const REPO_INFO_JQ = '{owner: .owner.login, visibility: .visibility}';
 
 const LOOKUP_FAILED = 'lookup-failed';
+const TAINTED_PREFIX = 'tainted:';
+const hubTaintRefusal = (why: string): string =>
+  `This run read outside content, and GitHub access was refused: ${why.slice(TAINTED_PREFIX.length).trim()}. Send your owner the change instead: the issue, the labels, assignees or state it needs, and why.`;
 
 /** Null only for GitHub's own answer that the org owns the repo and it is not public; otherwise why not. */
 function ownRepoAnswer(result: GhResult): string | null {
@@ -358,14 +361,14 @@ export class GithubGateway {
     return true;
   }
 
-  /** A 'denied' answer to a request sent as tainted is the taint refusal, whatever its wording; any other keeps its why. */
+  /** A 'denied' answer to a request sent as tainted is the taint refusal, keeping a why the Hub gave as `tainted: ...`. */
   onRefused(id: string, why?: string, reason?: string): void {
     if (this.settleList(id, { refused: why ?? '' })) return;
     const pending = this.pending.get(id);
     if (!pending) return;
     this.pending.delete(id);
     clearTimeout(pending.timer);
-    const refused = reason === 'denied' && pending.tainted ? 'tainted' : why;
+    const refused = reason === 'denied' && pending.tainted ? (why?.startsWith(TAINTED_PREFIX) ? why : 'tainted') : why;
     pending.resolve(refused ? { refused } : null);
   }
 
@@ -472,6 +475,7 @@ export class GithubGateway {
   private async writeToken(run: GatewayRun, repo: string): Promise<string | { why: string }> {
     const grant = await this.grantFor(run, [repo], 'write');
     if (grant && 'refused' in grant && grant.refused === 'tainted') return { why: TAINTED_WRITE_MESSAGE };
+    if (grant && 'refused' in grant && grant.refused.startsWith(TAINTED_PREFIX)) return { why: hubTaintRefusal(grant.refused) };
     return grant && 'token' in grant && grant.repos.includes(repo.toLowerCase()) ? grant.token : { why: `No GitHub write access for ${repo} right now.` };
   }
 
@@ -693,7 +697,7 @@ export class GithubGateway {
     const detail = { repo: plan.repo, command: plan.command, ...(plan.pr === undefined ? {} : { pr: plan.pr }), ...(tainted ? { tainted } : {}) };
     const token = await this.writeToken(run, plan.repo);
     if (typeof token !== 'string') {
-      this.audit(run, 'gh.write-refused', { ...detail, reason: token.why === TAINTED_WRITE_MESSAGE ? 'tainted' : 'no write grant' });
+      this.audit(run, 'gh.write-refused', { ...detail, reason: token.why === TAINTED_WRITE_MESSAGE || tainted ? 'tainted' : 'no write grant' });
       return refusedResult(token.why);
     }
     try {

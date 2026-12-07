@@ -165,14 +165,15 @@ function setup(answer: 'token' | 'none' = 'token', repos: string[] = REPOS, gran
   const ran: [string[], Record<string, string>][] = [];
   const shipped: [string, Record<string, unknown>, string][] = [];
   const meta = new Map<string, { code: number; stdout: string; stderr: string }>();
-  const hub = { upkeep: false };
+  const hub: { upkeep: boolean; refuse?: string } = { upkeep: false };
   const gw: GithubGateway = new GithubGateway({
     db,
     requestToken: (jobId, id, requestedBy, repos, access, tainted, extra) => {
       requests.push([jobId, id, requestedBy, repos, access, tainted]);
       extras.push(extra);
       const n = requests.length;
-      if (answer === 'token' && access === 'write' && tainted && !hub.upkeep) queueMicrotask(() => gw.onRefused(id, 'tainted'));
+      if (answer === 'token' && access === 'write' && tainted && hub.refuse) queueMicrotask(() => gw.onRefused(id, hub.refuse, 'denied'));
+      else if (answer === 'token' && access === 'write' && tainted && !hub.upkeep) queueMicrotask(() => gw.onRefused(id, 'tainted'));
       else if (answer === 'token') queueMicrotask(() => gw.onToken({ type: 'token', id, token: `tok-${n}`, expiresAt: 0, repos: grant(repos), ...(access === 'write' ? { access } : {}) }));
       return true;
     },
@@ -622,6 +623,31 @@ describe('GithubGateway', () => {
       expect(await clean).toEqual({ refused: 'write grant revoked' });
     });
 
+    test.each([
+      ['tainted: software-development-llc/pulse-app is public', 'software-development-llc/pulse-app is public'],
+      ['tainted: software-development-llc/pulse-app is not known to be private', 'software-development-llc/pulse-app is not known to be private'],
+    ])('a Hub taint refusal naming the repo reaches the hire as %p', async (why, shown) => {
+      const t = setup('token', ['software-development-llc/pulse-app']);
+      t.hub.upkeep = true;
+      t.hub.refuse = why;
+      t.meta.set('repos/software-development-llc/pulse-app', { code: 0, stdout: JSON.stringify({ owner: 'Software-Development-LLC', visibility: 'private' }), stderr: '' });
+      markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
+      const out = await t.gw.handle(writer(t), { token: T, args: ['issue', 'close', '5'] });
+      expect(out.code).toBe(1);
+      expect(out.stderr).toContain(`GitHub access was refused: ${shown}.`);
+      expect(out.stderr).not.toContain('tainted:');
+      const refused = t.raw.query(`SELECT detail FROM crew_audit WHERE event = 'gh.write-refused'`).all() as { detail: string }[];
+      expect(refused.map((r) => JSON.parse(r.detail).reason)).toEqual(['tainted']);
+    });
+
+    test("a Hub taint refusal without a repo still reads as the run's taint", async () => {
+      const t = setup('token', ['acme/app']);
+      markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
+      const grant = t.gw.grantFor(writer(t), ['acme/app'], 'write');
+      t.gw.onRefused(t.requests[0][1], 'tainted', 'denied');
+      expect(await grant).toEqual({ refused: 'tainted' });
+    });
+
     test('a token answered at the wrong access is refused', async () => {
       const t = setup('token', ['acme/app']);
       const run = writer(t);
@@ -814,7 +840,7 @@ describe('GithubGateway', () => {
           const { t, run } = tainted();
           const out = await t.gw.handle(run, { token: T, args });
           expect(out.stderr).toBe(`${upkeepPublicRepo('acme/app', 'outside-org')}\n`);
-          expect(out.stderr).toContain('the repo is public');
+          expect(out.stderr).toContain("it isn't one of the org's own repos");
           expect(t.ran).toEqual([]);
         });
       });
