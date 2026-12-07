@@ -259,6 +259,8 @@ describe('role writes', () => {
       ['api', 'repos/acme/app/issues/7/assignees', '-f', 'assignees[]= copilot'],
       ['api', 'repos/acme/app/issues', '-f', 'title=t', '-f', 'assignees[]=dependabot[bot]'],
       ['api', '-X', 'PATCH', 'repos/acme/app/issues/7', '-f', 'assignee=Copilot'],
+      ['issue', 'edit', '7', '--add-assignee', '@me'],
+      ['issue', 'create', '-t', 't', '-b', 'b', '--assignee', 'ann,@me'],
     ]) expect([argv.join(' '), roleWhy(argv, {})]).toEqual([argv.join(' '), BOT_REFUSED]);
     expect(planWrite(['issue', 'edit', '7', '--add-assignee', 'copilotfan'], ONE, {})).toMatchObject({ kind: 'write' });
     expect(planWrite(['issue', 'edit', '7', '--remove-assignee', 'copilot'], ONE, {})).toMatchObject({ kind: 'write' });
@@ -266,6 +268,8 @@ describe('role writes', () => {
 
   test('a clean role removes a label by api only when its name is plain, and never forces a label', () => {
     expect(roleWhy(['api', '-X', 'DELETE', 'repos/acme/app/issues/7/labels/area:ui'], {})).toBe(UPKEEP_LABEL_NAME);
+    for (const name of ['.', '..']) expect(roleWhy(['api', '-X', 'DELETE', `repos/acme/app/issues/7/labels/${name}`], {})).toBe(UPKEEP_LABEL_NAME);
+    expect(planWrite(['api', '-X', 'DELETE', 'repos/acme/app/issues/7/labels/v1.2'], ONE, {})).toMatchObject({ kind: 'write' });
     expect(roleWhy(['label', 'create', 'bug', '--force'], {})).toBe(LABEL_FORCE);
     expect(roleWhy(['label', 'create', 'bug', '-f'], {})).toBe(LABEL_FORCE);
     expect(roleWhy(['label', 'edit', 'bug', '-n', 'x'], {})).toContain('is not one of the GitHub writes');
@@ -472,7 +476,11 @@ describe('planUpkeep', () => {
     }
     expect(upkeepWhy(['issue', 'edit', '7', '--remove-assignee', 'copilot'])).toBeNull();
     expect(upkeepWhy(['issue', 'edit', '7', '--add-assignee', 'copilotfan'])).toBeNull();
-    expect(upkeepWhy(['issue', 'edit', '7', '--add-assignee', '@me'])).toBeNull();
+    expect(upkeepWhy(['issue', 'edit', '7', '--add-assignee', '@me'])).toBe(BOT_REFUSED);
+    expect(upkeepWhy(['api', 'repos/acme/app/issues/7/assignees', '-f', 'assignees[]=@ME'])).toBe(BOT_REFUSED);
+    expect(upkeepWhy(['issue', 'edit', '7', '--add-assignee', 'me'])).toBeNull();
+    for (const name of ['.', '..']) expect(upkeepWhy(['api', '-X', 'DELETE', `repos/acme/app/issues/7/labels/${name}`])).toBe(UPKEEP_LABEL_NAME);
+    expect(upkeepWhy(['api', '-X', 'DELETE', 'repos/acme/app/issues/7/labels/v1.2'])).toBeNull();
   });
 
   test('a comment carries its text with --body', () => {

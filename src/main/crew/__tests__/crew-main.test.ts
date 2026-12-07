@@ -216,6 +216,30 @@ describe("the gateway's gh", () => {
   }));
 });
 
+describe("the gateway's tainted upkeep", () => {
+  test.skipIf(process.platform === 'win32')('is on only while a running Hub advertises it', () => onPlatform('darwin', async () => {
+    stopCrew();
+    userData = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-ud-'));
+    let advertised = true;
+    hub = Object.assign(fakeHub(), { has: (feature: string) => advertised && feature === 'tainted-upkeep' });
+    startCrew();
+    try {
+      await crewPrepareDeps({} as never).services({ id: uuid(9), hireId: HIRE } as never, 't', 'r').catch(() => null);
+      const upkeep = gateways.at(-1)!.taintedUpkeep!;
+      expect(upkeep()).toBe(true);
+      advertised = false;
+      expect(upkeep()).toBe(false);
+      advertised = true;
+      stopCrew();
+      expect(upkeep()).toBe(false);
+    } finally {
+      stopCrew();
+      fs.rmSync(userData, { recursive: true, force: true });
+      userData = '/nonexistent/userData';
+    }
+  }));
+});
+
 describe('gh repo list through the running Crew', () => {
   test.skipIf(process.platform === 'win32')('asks a Hub that lists repos, and its page reaches the hire', () => onPlatform('darwin', async () => {
     const org = 'software-development-llc';

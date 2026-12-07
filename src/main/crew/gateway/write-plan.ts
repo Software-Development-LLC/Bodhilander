@@ -20,10 +20,15 @@ export const ISSUES_ONLY = "This hire's role writes issues, labels on them and c
 export const NO_WORKFLOWS = 'A hire never starts, re-runs or cancels a workflow. Ask for a deploy with request_deploy; the Hub dispatches it once the owner approves.';
 export const FILE_FLAG = "Give the text with --body or -f; the gateway can't read your files.";
 export const LABEL_FORCE = 'A hire creates a new label; it never overwrites one with --force.';
-export const BOT_REFUSED = 'A hire assigns people only, never Copilot or another bot.';
-const BOT_ASSIGNEE = /(?:^@?copilot(?:-swe-agent)?$)|(?:\[bot\]$)/i;
+export const BOT_REFUSED = 'A hire assigns people by login only, never @me, Copilot or another bot.';
+const BOT_ASSIGNEE = /(?:^@me$)|(?:^@?copilot(?:-swe-agent)?$)|(?:\[bot\]$)/i;
 const ASSIGNEE_FLAGS = new Set(['--add-assignee', '-a', '--assignee']);
 const botAssigned = (values: readonly string[]): boolean => values.some((v) => v.split(',').some((a) => BOT_ASSIGNEE.test(a.trim())));
+const LABEL_PATH = /\/issues\/\d+\/labels\/(.+)$/;
+const labelNameRefusal = (method: string, endpoint: string): string | null => {
+  const name = method === 'DELETE' ? LABEL_PATH.exec(endpoint)?.[1] : undefined;
+  return name !== undefined && (!/^[\w.-]+$/.test(name) || /^\.{1,2}$/.test(name)) ? UPKEEP_LABEL_NAME : null;
+};
 const assigneeFields = (fields: readonly string[]): string[] => fields.filter((f) => /^assignees?(?:\[\])?=/.test(f)).map((f) => f.slice(f.indexOf('=') + 1));
 
 const WRITES: Record<string, readonly string[]> = {
@@ -220,13 +225,14 @@ function apiWrite(raw: string[], scope: RepoScope, role: RoleWrites): WritePlan 
   const req = apiRequest(rest);
   if ('why' in req) return refuse(req.why, command);
   const { method, fields, endpoint } = req;
+  const label = labelNameRefusal(method, endpoint);
+  if (label !== null) return refuse(label, command);
   const repo = endpointRepo(endpoint);
   if (!repo) return refuse('gh api writes go under repos/<owner>/<repo>/ only.', command);
   if (/[?#]/.test(endpoint)) return refuse(NO_QUERY, command);
   if (!inScope(scope, repo)) return refuse(`${repo} is not one of this hire's repos.`, command);
   const tail = endpointTail(endpoint);
   if (WORKFLOW_API.test(tail)) return refuse(NO_WORKFLOWS, command);
-  if (method === 'DELETE' && /^issues\/\d+\/labels\/[^/]+$/.test(tail) && !/\/labels\/[\w.-]+$/.test(tail)) return refuse(UPKEEP_LABEL_NAME, command);
   const why = apiShapeRefusal(method, tail, role) ?? reviewEventRefusal(tail, fields);
   if (why !== null) return refuse(why, command);
   if (botAssigned(assigneeFields(fields))) return refuse(BOT_REFUSED, command);
@@ -247,7 +253,7 @@ export const TAINTED_WRITE_MESSAGE = "This run read outside content, such as a p
 export const UPKEEP_ONLY =
   'This run read outside content, such as a public repo or a web page, so on GitHub it may only label, assign, comment on, close or reopen an issue, or create a label. For anything else, send your owner the change instead.';
 export const UPKEEP_LABEL_NAME =
-  'gh api removes a label only when its name is letters, digits, ".", "_" or "-". For any other name use gh issue edit N --remove-label NAME.';
+  'gh api removes a label only when its name is letters, digits, ".", "_" or "-", and not "." or "..". For any other name use gh issue edit N --remove-label NAME.';
 export const UPKEEP_BODY = 'Give the comment with --body.';
 export const upkeepPublicText = (repo: string, why: string): string =>
   `This run read outside content, so it can't write its own text, a comment or a new label, on ${repo}: ${why === 'lookup-failed' ? "GitHub didn't confirm it is a private org repo" : 'anything written there is public'}. Apply existing labels with gh issue edit, assign, close or reopen without a comment, or send your owner the text instead.`;
@@ -270,8 +276,6 @@ const UPKEEP_API: readonly { method: string; path: RegExp; fields: readonly stri
   { method: 'PATCH', path: /^issues\/\d+$/, fields: ['state', 'state_reason'] },
   { method: 'POST', path: /^labels$/, fields: ['name', 'color', 'description'] },
 ];
-
-const LABEL_PATH = /\/issues\/\d+\/labels\/(.+)$/;
 
 /** The flags and positionals of an upkeep argv, or why it is refused. Every flag allowed here takes a value. */
 function upkeepArgs(rest: string[], valueFlags: Set<string>): { flags: string[]; positionals: string[] } | { why: string } {
@@ -329,8 +333,8 @@ function upkeepApi(raw: string[], scope: RepoScope): WritePlan {
   const req = apiRequest(rest);
   if ('why' in req) return refuse(req.why, command);
   const { method, fields, endpoint } = req;
-  const label = LABEL_PATH.exec(endpoint)?.[1];
-  if (method === 'DELETE' && label !== undefined && !/^[\w.-]+$/.test(label)) return refuse(UPKEEP_LABEL_NAME, command);
+  const label = labelNameRefusal(method, endpoint);
+  if (label !== null) return refuse(label, command);
   const repo = endpointRepo(endpoint);
   if (!repo) return refuse('gh api writes go under repos/<owner>/<repo>/ only.', command);
   if (/[?#]/.test(endpoint)) return refuse(NO_QUERY, command);

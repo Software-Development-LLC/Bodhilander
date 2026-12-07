@@ -73,7 +73,6 @@ export function resolveWriteRoots(roots: WriteRoots): ResolvedRoots {
 const denied = (target: string, given: string, deny: readonly string[]): boolean => deny.some((r) => under(fold(target), r) || under(fold(given), r));
 
 export function insideWriteRoots(tool: string, input: Record<string, unknown>, roots: ResolvedRoots | null): boolean {
-  // A WSL run's roots are Linux paths that do not resolve here, so its writes always raise the card.
   const key = PATH_KEY[tool];
   const given = key ? input[key] : undefined;
   if (!roots || typeof given !== 'string' || given.includes('\0') || !path.isAbsolute(given) || path.normalize(given) !== given) return false;
