@@ -790,7 +790,7 @@ export class HubClient extends EventEmitter {
 
   /** Queue an edit against the cached rev; a hire's edit carries its newest known epoch unless it sets none. Returns the edit id. */
   sendEdit(input: EditInput): string {
-    const epoch = input.epoch === null ? undefined : (input.epoch ?? (input.hireId === undefined ? undefined : (this.fence.known(input.hireId) ?? undefined)));
+    const epoch = input.epoch === null ? undefined : (input.epoch ?? this.editEpoch(input.hireId));
     const fields = input.kind === 'hire' && !this.hireProducts() ? withoutProducts(input.fields) : input.fields;
     const frame = this.sync.buildEdit({ ...input, fields, epoch });
     this.queue(frame, { hireId: frame.hireId, epoch: frame.epoch });
@@ -849,6 +849,11 @@ export class HubClient extends EventEmitter {
     if (!stamp) return false;
     const frame: RoutineFiredFrame = { type: 'routine_fired', id: derivedUuid(`routine-fired:${jobId}`), hireId: stamp.hireId, epoch: stamp.epoch, routineId, dueAt, startedAt };
     return this.queue(frame, { hireId: stamp.hireId, epoch: stamp.epoch, jobId });
+  }
+
+  private editEpoch(hireId: string | undefined): number | undefined {
+    if (hireId === undefined) return undefined;
+    return this.fence.known(hireId) ?? undefined;
   }
 
   knownEpoch(hireId: string): number | null {

@@ -19,17 +19,18 @@ const count = (raw: string | undefined): number | null => (raw !== undefined && 
 const split = (a: string): [string, string | undefined] => (a.startsWith('--') && a.includes('=') ? [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)] : [a, undefined]);
 
 function cliPlan(rest: string[]): ListPlan {
+  const queue = [...rest];
   let limit = LIST_DEFAULT;
   let json: string[] | null = null;
   let owner: string | null = null;
-  for (let i = 0; i < rest.length; i += 1) {
-    const [flag, inline] = split(rest[i]);
+  while (queue.length > 0) {
+    const [flag, inline] = split(queue.shift() ?? '');
     if (flag === '-L' || flag === '--limit') {
-      const n = count(inline ?? rest[++i]);
+      const n = count(inline ?? queue.shift());
       if (n === null || n < 1) return { kind: 'refused', why: 'Give --limit a whole number above 0.' };
       limit = n;
     } else if (flag === '--json') {
-      json = (inline ?? rest[++i] ?? '').split(',').filter(Boolean);
+      json = (inline ?? queue.shift() ?? '').split(',').filter(Boolean);
       if (json.length === 0 || json.some((f) => !JSON_FIELDS.has(f))) return { kind: 'refused', why: `--json takes ${[...JSON_FIELDS].join(', ')}.` };
     } else if (flag.startsWith('-')) {
       return { kind: 'refused', why: NAMES_ONLY };
@@ -45,30 +46,38 @@ function cliPlan(rest: string[]): ListPlan {
 
 /** The endpoint a `gh api` argv names, or null when it names none. */
 function apiEndpoint(rest: string[]): string | null {
-  for (let i = 0; i < rest.length; i += 1) {
-    const [flag, inline] = split(rest[i]);
+  const queue = [...rest];
+  while (queue.length > 0) {
+    const [flag, inline] = split(queue.shift() ?? '');
     if (!flag.startsWith('-')) return flag;
-    if (API_VALUE_FLAGS.has(flag) && inline === undefined) i += 1;
+    if (API_VALUE_FLAGS.has(flag) && inline === undefined) queue.shift();
   }
   return null;
 }
 
 const LIST_ENDPOINT = /^\/?(?:orgs\/([^/?]+)|user)\/repos(?:\?(.*))?$/i;
 
+/** Whether `--paginate` was given, or why a flag is refused. */
+function apiFlags(rest: string[], endpoint: string): boolean | { why: string } {
+  const queue = [...rest];
+  let paginate = false;
+  while (queue.length > 0) {
+    const [flag, inline] = split(queue.shift() ?? '');
+    if (flag === endpoint) continue;
+    if (flag === '--paginate') paginate = true;
+    else if (flag !== '-X' && flag !== '--method') return { why: NAMES_ONLY };
+    else if ((inline ?? queue.shift() ?? '').toUpperCase() !== 'GET') return { why: 'Repo listings are read only.' };
+  }
+  return paginate;
+}
+
 function apiPlan(rest: string[]): ListPlan | null {
   const endpoint = apiEndpoint(rest);
   const m = endpoint === null ? null : LIST_ENDPOINT.exec(endpoint);
-  if (!m) return null;
+  if (!m || endpoint === null) return null;
   if (m[1] !== undefined && m[1].toLowerCase() !== CREW_ORG) return { kind: 'refused', why: OTHER_OWNER };
-  let paginate = false;
-  for (let i = 0; i < rest.length; i += 1) {
-    const [flag, inline] = split(rest[i]);
-    if (flag === endpoint) continue;
-    if (flag === '--paginate') paginate = true;
-    else if (flag === '-X' || flag === '--method') {
-      if ((inline ?? rest[++i] ?? '').toUpperCase() !== 'GET') return { kind: 'refused', why: 'Repo listings are read only.' };
-    } else return { kind: 'refused', why: NAMES_ONLY };
-  }
+  const paginate = apiFlags(rest, endpoint);
+  if (typeof paginate !== 'boolean') return { kind: 'refused', why: paginate.why };
   let perPage = LIST_DEFAULT;
   let page = 1;
   for (const pair of (m[2] ?? '').split('&').filter(Boolean)) {
