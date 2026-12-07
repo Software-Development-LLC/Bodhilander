@@ -1017,6 +1017,8 @@ export type CrewAvailability =
 export interface CrewStatus {
   availability: CrewAvailability;
   owner: { name: string; upn: string } | null;
+  /** Whether chat frames may be sent: online to a Hub that advertised `chat`. */
+  chat?: boolean;
 }
 
 /** A Repair export of Crew's Windows setup, under Crew → Windows setup → Saved copies. */
@@ -1123,6 +1125,54 @@ export interface CrewCard {
 
 /** null when this machine cannot read its cards, so the inbox never claims to be empty when it does not know. */
 export type CrewCardList = CrewCard[] | null;
+
+/** One message of the owner's chat with a hire. via is on the owner's messages only. */
+export interface CrewChatMessage {
+  id: string;
+  from: 'owner' | 'hire';
+  text: string;
+  at: number;
+  via?: 'teams' | 'bodhilander';
+}
+
+export interface CrewChatCardButton {
+  title: string;
+  decision: 'approved' | 'denied';
+  choice?: 'done' | 'cant' | 'reply';
+}
+
+/** A card as the Hub renders it for Teams: lines and status are its words, buttons its answers while open. */
+export interface CrewChatCard {
+  cardId: string;
+  kind: string;
+  open: boolean;
+  lines: string[];
+  status: string;
+  tainted: boolean;
+  buttons: CrewChatCardButton[];
+  raisedAt: number;
+}
+
+export type CrewChatPage =
+  | { ok: true; messages: CrewChatMessage[]; cards: CrewChatCard[]; more: boolean }
+  | { ok: false; unavailable: boolean; error: string };
+
+/** retry: the same id may be sent again; the Hub keeps one copy. */
+export type CrewChatResult = { ok: true } | { ok: false; retry: boolean; error: string };
+
+export interface CrewCardAnswerInput {
+  id: string;
+  cardId: string;
+  decision: 'approved' | 'denied';
+  choice?: 'done' | 'cant' | 'reply';
+  text?: string;
+}
+
+/** Live chat pushes. resync: the connection changed; re-read any open chat, and chat is usable only when available. */
+export type CrewChatEvent =
+  | { type: 'message'; hireId: string; message: CrewChatMessage }
+  | { type: 'card'; hireId: string; card: CrewChatCard }
+  | { type: 'resync'; available: boolean };
 
 export type CrewLinkView =
   | { step: 'show-codes'; name: string; confirmCode: string }

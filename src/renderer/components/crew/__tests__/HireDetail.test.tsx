@@ -2,7 +2,8 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { HireDetail, type HireDetailApi } from '../HireDetail';
-import type { AccountUsage, ClaudeAccount, CrewEditResult, CrewHireDetail, CrewHireUsage } from '../../../../shared/types';
+import type { AccountUsage, ClaudeAccount, CrewChatEvent, CrewEditResult, CrewHireDetail, CrewHireUsage } from '../../../../shared/types';
+import type { CrewChatApi } from '../HireChat';
 
 afterEach(cleanup);
 
@@ -479,5 +480,58 @@ describe("the hire's products and lead", () => {
   test('a product the catalog does not list is shown as its id', async () => {
     render(<HireDetail hireId="h1" api={api({ getHire: async () => detail({ products: ['care', 'retired-product'] }) })} now={() => NOW} />);
     expect(await screen.findByText("Not in Crew Hub's list: retired-product")).toBeTruthy();
+  });
+});
+
+describe('the Chat and Settings tabs', () => {
+  function chat(available: boolean) {
+    const listeners = new Set<(e: CrewChatEvent) => void>();
+    const reads: string[] = [];
+    const api: CrewChatApi = {
+      available: async () => available,
+      read: async (hireId) => (reads.push(hireId), { ok: true, messages: [{ id: 'm1', from: 'hire', text: 'Morning, Ann', at: NOW }], cards: [], more: false }),
+      send: async () => ({ ok: true }),
+      answer: async () => ({ ok: true }),
+      onEvent: (fn) => (listeners.add(fn), () => listeners.delete(fn)),
+      newId: () => 'id-1',
+    };
+    return { api, reads, emit: (e: CrewChatEvent) => act(() => listeners.forEach((fn) => fn(e))) };
+  }
+
+  test('a Hub with chat opens on Chat, with the hire still named above the tabs', async () => {
+    const c = chat(true);
+    render(<HireDetail hireId="h1" api={api({ chat: c.api })} now={() => NOW} />);
+    expect(await screen.findByText('Morning, Ann')).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Chat' }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByText('Fresh PO')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Usage' })).toBeNull();
+    expect(c.reads).toEqual(['h1']);
+  });
+
+  test('Settings holds what the page showed before', async () => {
+    render(<HireDetail hireId="h1" api={api({ chat: chat(true).api })} now={() => NOW} />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Settings' }));
+    expect(screen.getByRole('heading', { name: 'Usage' })).toBeTruthy();
+    expect(screen.queryByText('Morning, Ann')).toBeNull();
+  });
+
+  test('a Hub without chat shows no tabs and reads no chat', async () => {
+    const c = chat(false);
+    render(<HireDetail hireId="h1" api={api({ chat: c.api })} now={() => NOW} />);
+    expect(await screen.findByRole('heading', { name: 'Usage' })).toBeTruthy();
+    expect(screen.queryByRole('tab')).toBeNull();
+    expect(c.reads).toEqual([]);
+  });
+
+  test('chat arriving with a reconnect brings the tabs; a tab the owner chose stays chosen through a drop', async () => {
+    const c = chat(false);
+    render(<HireDetail hireId="h1" api={api({ chat: c.api })} now={() => NOW} />);
+    await screen.findByRole('heading', { name: 'Usage' });
+    c.emit({ type: 'resync', available: true });
+    expect((await screen.findByRole('tab', { name: 'Chat' })).getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(screen.getByRole('tab', { name: 'Settings' }));
+    c.emit({ type: 'resync', available: false });
+    c.emit({ type: 'resync', available: true });
+    expect(screen.getByRole('tab', { name: 'Settings' }).getAttribute('aria-selected')).toBe('true');
   });
 });

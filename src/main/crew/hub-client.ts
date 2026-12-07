@@ -52,6 +52,10 @@ import {
   type GithubAccess,
   type TypingFrame,
   type ArtifactRequestFrame,
+  type CardAnswerFrame,
+  type ChatPageFrame,
+  type ChatReadFrame,
+  type ChatSendFrame,
   type MovePayload,
   type UsageRecordFrame,
   type WelcomeFrame,
@@ -64,6 +68,14 @@ export type FileInput = { id: string; name: string; size: number; sha256: string
 /** The Hub's one answer per file, or `pending` while it is still being sent or re-sent. */
 export type HubAnswer = { state: 'ack' } | { state: 'refused'; reason: string; why?: string } | { state: 'pending' } | { state: 'not-queued' };
 
+/** A live chat frame's answer: `unavailable` when it was never sent, `no-answer` when sent and not answered. */
+export type LiveAnswer = { state: 'ack' } | { state: 'refused'; reason: string; why?: string } | { state: 'no-answer' } | { state: 'unavailable' };
+export type ChatReadAnswer = { state: 'page'; frame: ChatPageFrame } | Exclude<LiveAnswer, { state: 'ack' }>;
+type ChatWaiter = { read: boolean; settle: (answer: LiveAnswer | { state: 'page'; frame: ChatPageFrame }) => void };
+
+export const CHAT_ANSWER_WAIT_MS = 10_000;
+
+const chatOutcome = (answer: LiveAnswer): string => (answer.state === 'refused' ? `refused: ${answer.reason}` : answer.state);
 export const FILE_ANSWER_WAIT_MS = 120_000;
 export const SEND_ANSWER_WAIT_MS = 10_000;
 /** How often a paced file send looks again while the socket still holds the last chunk. */
@@ -260,6 +272,7 @@ export class HubClient extends EventEmitter {
   private files: { id: string; chunks: Iterator<string>; last: number; sent: (sentAt: number, ms: number) => void }[] = [];
   private filePump: unknown = null;
   private readonly answerWaiters = new Map<string, (answer: HubAnswer) => void>();
+  private readonly chatWaiters = new Map<string, ChatWaiter>();
 
   constructor(private readonly deps: HubClientDeps) {
     super();
@@ -343,6 +356,7 @@ export class HubClient extends EventEmitter {
     this.phase = 'challenge';
     this.features = [];
     for (const settle of [...this.usageWaiters.values()]) settle(null);
+    for (const waiter of [...this.chatWaiters.values()]) waiter.settle({ state: 'no-answer' });
     this.lease.onConnectionClosed();
     this.outbox.onConnectionClosed();
     this.sync.onClosed();
@@ -526,6 +540,14 @@ export class HubClient extends EventEmitter {
       case 'token':
         this.emit('token', frame);
         return;
+      case 'chat_page':
+        return this.onChatPage(frame);
+      case 'chat_message':
+        this.emit('chat-message', frame);
+        return;
+      case 'chat_card':
+        this.emit('chat-card', frame);
+        return;
       default:
         log.warn(`[Crew] ignored a ${frame.type} frame after welcome`);
     }
@@ -645,9 +667,23 @@ export class HubClient extends EventEmitter {
     this.emit('epoch', { hireId, epoch });
   }
 
+  private onChatPage(frame: ChatPageFrame): void {
+    const waiter = this.chatWaiters.get(frame.id);
+    if (waiter?.read) waiter.settle({ state: 'page', frame });
+    else log.info(`[Crew] chat_page ${frame.id} matched no read`);
+  }
+
+  /** The outbox and its waiters claim an id first; a chat waiter takes only an id nothing else holds. */
   private onAck(id: string): void {
-    this.answerWaiters.get(id)?.({ state: 'ack' });
-    if (!this.outbox.onAck(id)) log.info(`[Crew] ack for ${id} matched no outbox item`);
+    const chat = this.chatWaiters.get(id);
+    const waiter = this.answerWaiters.get(id);
+    const queued = this.outbox.onAck(id);
+    if (chat && !waiter && !queued) {
+      if (!chat.read) chat.settle({ state: 'ack' });
+      return;
+    }
+    waiter?.({ state: 'ack' });
+    if (!queued) log.info(`[Crew] ack for ${id} matched no outbox item`);
     markCardAcked(this.deps.db, id);
   }
 
@@ -665,7 +701,11 @@ export class HubClient extends EventEmitter {
   }
 
   private onRefused(frame: RefusedFrame): void {
+    const chat = this.chatWaiters.get(frame.id);
     const result = this.outbox.onRefused(frame.id, frame.reason);
+    if (chat && !result && !this.answerWaiters.has(frame.id) && !this.usageWaiters.has(frame.id)) {
+      return chat.settle({ state: 'refused', reason: frame.reason, ...(frame.why ? { why: frame.why } : {}) });
+    }
     this.answerWaiters.get(frame.id)?.({ state: 'refused', reason: frame.reason, ...(frame.why ? { why: frame.why } : {}) });
     const usageWaiter = this.usageWaiters.get(frame.id);
     if (usageWaiter) return usageWaiter(null);
@@ -909,6 +949,57 @@ export class HubClient extends EventEmitter {
       const frame: UsageReadFrame = { type: 'usage_read', id, hireId, epoch, since };
       this.send(frame);
     });
+  }
+
+  /** Chat frames go only to a Hub whose challenge advertised `chat`: an older one counts them as bad frames and closes. */
+  chatReady(): boolean {
+    return this.phase === 'open' && this.has('chat');
+  }
+
+  /** Live only, never through the outbox: the caller holds the id and resends it, and the Hub dedups on it. */
+  private sendLive(frame: ChatReadFrame | ChatSendFrame | CardAnswerFrame, waitMs: number): Promise<LiveAnswer | { state: 'page'; frame: ChatPageFrame }> {
+    if (!this.chatReady() || this.chatWaiters.has(frame.id)) return Promise.resolve({ state: 'unavailable' });
+    if (this.idHeld(frame.id)) {
+      log.info(`[Crew] ${frame.type} ${frame.id} not sent: the id is held by another frame`);
+      return Promise.resolve({ state: 'refused', reason: 'id-in-use' });
+    }
+    return new Promise((resolve) => {
+      const settle: ChatWaiter['settle'] = (answer) => {
+        this.timers.clearTimeout(timer);
+        this.chatWaiters.delete(frame.id);
+        if (answer.state !== 'ack' && answer.state !== 'page') log.info(`[Crew] ${frame.type} ${frame.id} ended ${chatOutcome(answer)}`);
+        resolve(answer);
+      };
+      const timer = this.timers.setTimeout(() => settle({ state: 'no-answer' }), waitMs);
+      this.chatWaiters.set(frame.id, { read: frame.type === 'chat_read', settle });
+      try {
+        this.send(frame);
+      } catch (err) {
+        log.warn(`[Crew] refused to send a ${frame.type} frame`, err);
+        settle({ state: 'refused', reason: 'malformed' });
+      }
+    });
+  }
+
+  private idHeld(id: string): boolean {
+    return this.answerWaiters.has(id) || this.usageWaiters.has(id) || this.outbox.frameOf(id) !== null;
+  }
+
+  /** One page of the owner's conversation with a hire, the newest unless `before` names the oldest message held. */
+  async chatRead(hireId: string, before?: string, waitMs = CHAT_ANSWER_WAIT_MS): Promise<ChatReadAnswer> {
+    const frame: ChatReadFrame = { type: 'chat_read', id: this.newId(), hireId, ...(before === undefined ? {} : { before }) };
+    const answer = await this.sendLive(frame, waitMs);
+    return answer.state === 'ack' ? { state: 'no-answer' } : answer;
+  }
+
+  async chatSend(id: string, hireId: string, text: string, waitMs = CHAT_ANSWER_WAIT_MS): Promise<LiveAnswer> {
+    const answer = await this.sendLive({ type: 'chat_send', id, hireId, text: cutText(text) }, waitMs);
+    return answer.state === 'page' ? { state: 'no-answer' } : answer;
+  }
+
+  async cardAnswer(answer: Omit<CardAnswerFrame, 'type'>, waitMs = CHAT_ANSWER_WAIT_MS): Promise<LiveAnswer> {
+    const result = await this.sendLive({ type: 'card_answer', ...answer }, waitMs);
+    return result.state === 'page' ? { state: 'no-answer' } : result;
   }
 
   /** Ship a local audit entry; one about a hire carries its newest known epoch. */

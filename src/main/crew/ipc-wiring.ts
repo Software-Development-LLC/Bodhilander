@@ -1,7 +1,7 @@
 /** The Crew IPC channels joined to the running Hub client and runtime. */
 import { app, safeStorage, shell } from 'electron';
 import log from 'electron-log';
-import type { CrewCardList, CrewEditResult, CrewHireAccount, CrewHireInput, CrewHireResult, CrewLinkView, CrewOfficeImportResult } from '../../shared/types';
+import type { CrewCardList, CrewChatEvent, CrewEditResult, CrewHireAccount, CrewHireInput, CrewHireResult, CrewLinkView, CrewOfficeImportResult } from '../../shared/types';
 import { getDatabase } from '../database';
 import { getAllAccounts } from '../repositories/accounts';
 import { getPreference } from '../repositories/preferences';
@@ -16,6 +16,8 @@ import { resolveAccountIdentity } from '../account-identity';
 import { CrewSignIn } from './crew-token';
 import { accountsToCheck, createHire, HIRE_ANSWER_MS, hireAccounts, loginEvidence, refsWithWsl, type HireDeps } from './hire';
 import { crewStatusFrom, KEYCHAIN_NEEDED, linkViewFrom, registerCrewIpc } from './ipc';
+import { registerCrewChatIpc, watchChat } from './chat';
+import { isUuidV4 } from './protocol-parse';
 import { LET_GO_ANSWER_MS, letGoHire as letGo, moveHireAside } from './let-go';
 import type { EditResultFrame, UsageFrame } from './protocol';
 import { findOfficeData, importFromOffice, officeEmployees, type EditOutcome } from './import-office';
@@ -197,14 +199,21 @@ const ACCOUNT_REFUSALS: Record<string, string> = {
   'send-failed': "The change couldn't be queued.",
 };
 
-export function wireCrewIpc(handle: (channel: string, handler: (...args: unknown[]) => unknown) => void, notify: () => void): void {
+export function wireCrewIpc(
+  handle: (channel: string, handler: (...args: unknown[]) => unknown) => void,
+  notify: () => void,
+  emitChat: (event: CrewChatEvent) => void = () => {},
+): void {
   let watched: HubClient | null = null;
+  let unwatchChat = () => {};
   const onChange = () => notify();
   const hub = (): HubClient | null => {
     const current = getCrewHub();
     if (current !== watched) {
       for (const event of CHANGE_EVENTS) watched?.off(event, onChange);
       for (const event of CHANGE_EVENTS) current?.on(event, onChange);
+      unwatchChat();
+      unwatchChat = current ? watchChat(current, emitChat) : () => {};
       watched = current;
     }
     return current;
@@ -219,7 +228,8 @@ export function wireCrewIpc(handle: (channel: string, handler: (...args: unknown
     accounts: getAllAccounts,
     status: () => {
       const client = hub();
-      return crewStatusFrom(client?.getStatus() ?? null, client?.owner() ?? null, !!getPreference(MACHINE_ID_PREF));
+      const status = crewStatusFrom(client?.getStatus() ?? null, client?.owner() ?? null, !!getPreference(MACHINE_ID_PREF));
+      return { ...status, chat: client?.chatReady() ?? false };
     },
     online: () => hub()?.getStatus() === 'online',
     epochOf: (hireId) => hub()?.fence.known(hireId) ?? null,
@@ -297,5 +307,8 @@ export function wireCrewIpc(handle: (channel: string, handler: (...args: unknown
     },
     now: Date.now,
   });
+  const synced = (hireId: unknown): hireId is string =>
+    isUuidV4(hireId) && !!getDatabase().prepare(`SELECT 1 FROM crew_hire_cache WHERE hire_id = ? AND rev > 0`).get(hireId);
+  registerCrewChatIpc(handle, hub, synced);
   hub();
 }

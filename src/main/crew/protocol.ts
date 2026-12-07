@@ -48,6 +48,9 @@ export const MACHINE_FRAME_TYPES = [
   'audit',
   'unlink',
   'artifact_request',
+  'chat_read',
+  'chat_send',
+  'card_answer',
 ] as const;
 export type MachineFrameType = (typeof MACHINE_FRAME_TYPES)[number];
 
@@ -67,6 +70,9 @@ export const HUB_FRAME_TYPES = [
   'usage',
   'token',
   'artifact',
+  'chat_page',
+  'chat_message',
+  'chat_card',
 ] as const;
 export type HubFrameType = (typeof HUB_FRAME_TYPES)[number];
 
@@ -181,9 +187,15 @@ export const ROLE_GITHUB_ACCESS = ['read', 'issues', 'write'] as const;
 export type RoleGithubAccess = (typeof ROLE_GITHUB_ACCESS)[number];
 
 // What a Hub advertises on `challenge`; a machine echoes on `auth` the ones it understands.
-export const HUB_FEATURES = ['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy'] as const;
+export const HUB_FEATURES = ['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy', 'chat'] as const;
 export type HubFeature = (typeof HUB_FEATURES)[number];
 export const MAX_FEATURES = 16;
+
+// Who wrote a chat message, and on an owner's message which window it was written in.
+export const CHAT_FROM = ['owner', 'hire'] as const;
+export type ChatFrom = (typeof CHAT_FROM)[number];
+export const CHAT_VIA = ['teams', 'bodhilander'] as const;
+export type ChatVia = (typeof CHAT_VIA)[number];
 
 // The audit events a gateway sends per GitHub write, and the only detail keys they may carry.
 export const GH_WRITE_EVENTS = ['gh.write', 'gh.write-refused'] as const;
@@ -399,6 +411,12 @@ export type AuditFrame = {
 // Unlink this machine or another of the owner's.
 export type UnlinkFrame = { type: 'unlink'; id: string; machineId: string };
 export type ArtifactRequestFrame = { type: 'artifact_request'; id: string; name: string };
+// With `chat`. One page of the owner's conversation with a hire, newest first; before is the oldest message id held.
+export type ChatReadFrame = { type: 'chat_read'; id: string; hireId: string; before?: string };
+// With `chat`. The owner's message from Bodhilander; its id becomes the message's id.
+export type ChatSendFrame = { type: 'chat_send'; id: string; hireId: string; text: string };
+// With `chat`. The owner answers a card from the chat; choice and text are needs_you only.
+export type CardAnswerFrame = { type: 'card_answer'; id: string; cardId: string; decision: CardDecision; choice?: NeedsYouChoice; text?: string };
 
 export type MachineFrame =
   | AuthFrame
@@ -419,7 +437,10 @@ export type MachineFrame =
   | TokenRequestFrame
   | AuditFrame
   | UnlinkFrame
-  | ArtifactRequestFrame;
+  | ArtifactRequestFrame
+  | ChatReadFrame
+  | ChatSendFrame
+  | CardAnswerFrame;
 
 // ---- Hub -> machine frames -----------------------------------------------------------------------
 
@@ -502,6 +523,16 @@ export type UsageFrame = {
 // access: what was minted. An older Hub sends none, which means read.
 export type TokenFrame = { type: 'token'; id: string; token: string; expiresAt: number; repos: string[]; access?: GithubAccess };
 export type ArtifactFrame = { type: 'artifact'; id: string; name: string; url: string; expiresAt: number };
+// at is epoch ms; via is on owner messages only.
+export type ChatMessage = { id: string; from: ChatFrom; text: string; at: number; via?: ChatVia };
+export type ChatCardButton = { title: string; decision: CardDecision; choice?: NeedsYouChoice };
+// Rendered by the Hub as Teams shows it. status is '' while open; buttons are empty unless open.
+export type ChatCard = { cardId: string; kind: string; open: boolean; lines: string[]; status: string; tainted: boolean; buttons: ChatCardButton[]; raisedAt: number };
+// messages oldest first; cards are the page's span plus every open one; more: older messages exist.
+export type ChatPageFrame = { type: 'chat_page'; id: string; hireId: string; messages: ChatMessage[]; cards: ChatCard[]; more: boolean };
+// Live and unacked, to connections that declared `chat`.
+export type ChatMessageFrame = { type: 'chat_message'; hireId: string; message: ChatMessage };
+export type ChatCardFrame = { type: 'chat_card'; hireId: string; card: ChatCard };
 
 export type HubFrame =
   | ChallengeFrame
@@ -518,7 +549,10 @@ export type HubFrame =
   | CardDecisionFrame
   | UsageFrame
   | TokenFrame
-  | ArtifactFrame;
+  | ArtifactFrame
+  | ChatPageFrame
+  | ChatMessageFrame
+  | ChatCardFrame;
 
 // ---- parsing -------------------------------------------------------------------------------------
 
@@ -646,6 +680,16 @@ const SPECS: Record<MachineFrameType, Spec> = {
   audit: { type: [bool], id: [uuid], hireId: [uuid, OPT], epoch: [int, OPT], event: [nonEmpty(64)], at: [int], detail: [record] },
   unlink: { type: [bool], id: [uuid], machineId: [uuid] },
   artifact_request: { type: [bool], id: [uuid], name: [nonEmpty(200)] },
+  chat_read: { type: [bool], id: [uuid], hireId: [uuid], before: [uuid, OPT] },
+  chat_send: { type: [bool], id: [uuid], hireId: [uuid], text: [nonEmpty(MAX_TEXT)] },
+  card_answer: {
+    type: [bool],
+    id: [uuid],
+    cardId: [uuid],
+    decision: [oneOf(CARD_DECISIONS)],
+    choice: [oneOf(NEEDS_YOU_CHOICES), OPT],
+    text: [text(4000), OPT],
+  },
 };
 // `type` is checked by the switch, not by the spec.
 for (const spec of Object.values(SPECS)) spec.type = [v => typeof v === 'string'];
