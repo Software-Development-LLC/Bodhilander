@@ -165,7 +165,7 @@ function readCache(): CachedConfig | null {
 export function loadOrchestrationConfig(opts: { force?: boolean } = {}): Promise<ConfigResult> {
   return loadConfig(
     {
-      gh: (argv) => processDeps({ ghPath: machine.ghPath(), pythonPath: 'python' }).gh(argv),
+      gh: (argv) => processDeps({ ghPath: machine.ghBin(), pythonPath: 'python' }).gh(argv),
       repoSlug: machine.configRepo(),
       path: machine.configPath(),
       readCache,

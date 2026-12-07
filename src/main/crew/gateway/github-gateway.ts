@@ -31,11 +31,19 @@ export const WRITE_MESSAGE = "This hire's role reads GitHub only. This command w
 export const TAINTED_WRITE_MESSAGE = "This run read outside content, such as a public repo or a web page, so it can't write to GitHub. Send your owner the change instead: the issue, the files, the diff, and what you tested.";
 export const WINDOWS_PUSH_MESSAGE = "Pushing from Windows isn't ready yet. Send your owner the change: the issue, the files, the diff, and what you tested.";
 export const GH_MISSING_MESSAGE = 'GitHub CLI not found on this machine; tell your owner.';
+export const GH_UNSTARTABLE_MESSAGE = 'GitHub CLI could not be started on this machine; tell your owner.';
 
 /** gh itself could not be started, as opposed to gh running and failing. */
 export class GhMissingError extends Error {
-  constructor(readonly ghPath: string) {
-    super(`GitHub CLI not found at ${ghPath}`);
+  constructor(
+    readonly ghPath: string,
+    readonly code = 'ENOENT',
+  ) {
+    super(`GitHub CLI could not be started at ${ghPath} (${code})`);
+  }
+
+  get hireMessage(): string {
+    return this.code === 'EACCES' || this.code === 'EPERM' ? GH_UNSTARTABLE_MESSAGE : GH_MISSING_MESSAGE;
   }
 }
 const SPAWN_ERRORS = new Set(['ENOENT', 'EACCES', 'ENOTDIR', 'EPERM']);
@@ -564,7 +572,7 @@ export class GithubGateway {
     try {
       return await this.answer(run, request);
     } catch (err) {
-      if (err instanceof GhMissingError) return refusedResult(GH_MISSING_MESSAGE);
+      if (err instanceof GhMissingError) return refusedResult(err.hireMessage);
       throw err;
     }
   }
@@ -775,7 +783,7 @@ export function runGh(ghPath: string, pathEnv: string): GatewayDeps['run'] {
         if (typeof exit === 'string' && SPAWN_ERRORS.has(exit)) {
           if (missingLogged !== ghPath) log.error(`[Crew] the GitHub gateway could not start gh at ${ghPath} (${exit}); hires' GitHub commands fail until gh is installed or BODHI_GH names it`);
           missingLogged = ghPath;
-          reject(new GhMissingError(ghPath));
+          reject(new GhMissingError(ghPath, exit));
           return;
         }
         missingLogged = null;

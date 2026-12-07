@@ -45,6 +45,18 @@ describe('machine config resolution', () => {
     clearEnv();
   });
 
+  test.skipIf(process.platform === 'win32')('the gh the engine runs is absolute, found off PATH when launchd left Homebrew out', () => {
+    clearEnv();
+    const found = (...files: string[]) => (f: string) => files.includes(f);
+    expect(machine.ghBin('/usr/bin:/bin', 'darwin', found('/opt/homebrew/bin/gh'))).toBe('/opt/homebrew/bin/gh');
+    expect(machine.ghBin('/custom/bin:/usr/bin', 'darwin', found('/custom/bin/gh', '/opt/homebrew/bin/gh'))).toBe('/custom/bin/gh');
+    expect(machine.ghBin('/usr/bin', 'darwin', found())).toBe('gh');
+    process.env.BODHI_GH = '/env/gh';
+    expect(machine.ghBin('/usr/bin', 'darwin', found('/opt/homebrew/bin/gh'))).toBe('/env/gh');
+    clearEnv();
+    expect(machine.ghBin('C:\\bin', 'win32', found('/opt/homebrew/bin/gh'))).toBe('gh');
+  });
+
   test('approvers split, trim, and drop empties from either source', () => {
     clearEnv();
     expect(machine.approvers()).toEqual([]);

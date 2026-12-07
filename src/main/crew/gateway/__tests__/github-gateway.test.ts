@@ -14,7 +14,7 @@ import { spawnSync } from 'node:child_process';
 const warned: unknown[][] = [];
 const errored: unknown[][] = [];
 mock.module('electron-log', () => ({ default: { warn: (...a: unknown[]) => warned.push(a), info: () => {}, error: (...a: unknown[]) => errored.push(a), debug: () => {} } }));
-const { GithubGateway, GH_MISSING_MESSAGE, GhMissingError, runGh, ITEM_CHECK_CONCURRENCY, Slots, TAINTED_WRITE_MESSAGE, TOKEN_REUSE_MS, VISIBILITY_REUSE_MS, FAILED_LOOKUP_REUSE_MS, WINDOWS_PUSH_MESSAGE, WRITE_MESSAGE, planGh } = await import('../github-gateway');
+const { GithubGateway, GH_MISSING_MESSAGE, GH_UNSTARTABLE_MESSAGE, GhMissingError, runGh, ITEM_CHECK_CONCURRENCY, Slots, TAINTED_WRITE_MESSAGE, TOKEN_REUSE_MS, VISIBILITY_REUSE_MS, FAILED_LOOKUP_REUSE_MS, WINDOWS_PUSH_MESSAGE, WRITE_MESSAGE, planGh } = await import('../github-gateway');
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { clearCloneTaint, clonesTainted, isTainted, markTainted, wrapUntrusted } from '../../taint';
 import { ISSUES_ONLY, NO_WORKFLOWS } from '../write-plan';
@@ -225,6 +225,11 @@ describe('GithubGateway', () => {
     const t = setup('token', REPOS, (asked) => asked, undefined, undefined, () => Promise.reject(new GhMissingError('/opt/homebrew/bin/gh')));
     expect(await t.gw.handle(t.run(), { token: 'a'.repeat(64), args: ['issue', 'list'] })).toEqual({ code: 1, stdout: '', stderr: `${GH_MISSING_MESSAGE}\n` });
     expect(await t.gw.handle(t.run(), { token: 'a'.repeat(64), args: ['api', 'repos/acme/app/issues'] })).toEqual({ code: 1, stdout: '', stderr: `${GH_MISSING_MESSAGE}\n` });
+  });
+
+  test('a gh that is there but cannot be started is told apart from a missing one', async () => {
+    const t = setup('token', REPOS, (asked) => asked, undefined, undefined, () => Promise.reject(new GhMissingError('/opt/homebrew/bin/gh', 'EACCES')));
+    expect(await t.gw.handle(t.run(), { token: 'a'.repeat(64), args: ['issue', 'list'] })).toEqual({ code: 1, stdout: '', stderr: `${GH_UNSTARTABLE_MESSAGE}\n` });
   });
 
   test('a read role\'s write is refused, audited, and nothing runs', async () => {
@@ -1706,6 +1711,14 @@ describe.skipIf(process.platform === 'win32')('runGh', () => {
     await run([], { GH_CONFIG_DIR: configDir() }).catch(() => {});
     await run([], { GH_CONFIG_DIR: configDir() }).catch(() => {});
     expect(errored).toHaveLength(1);
+  });
+
+  test('a gh without execute permission fails as EACCES, not as missing', async () => {
+    const gh = path.join(configDir(), 'gh');
+    fs.writeFileSync(gh, '#!/bin/sh\n', { mode: 0o644 });
+    const failure = await runGh(gh, '/usr/bin')([], { GH_CONFIG_DIR: configDir() }).then(() => null, (err: unknown) => err);
+    expect(failure).toBeInstanceOf(GhMissingError);
+    expect((failure as InstanceType<typeof GhMissingError>).code).toBe('EACCES');
   });
 
   test('a gh that ran and failed is still an ordinary failure', async () => {
