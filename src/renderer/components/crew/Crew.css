@@ -229,10 +229,23 @@
   opacity: 0.75;
 }
 
+.crew-card--tainted {
+  border-color: var(--warning-color, #d79c40);
+}
+
 .crew-card__head {
   display: flex;
   justify-content: space-between;
   gap: 12px;
+}
+
+.crew-card__taint {
+  margin-right: auto;
+  border: 1px solid var(--warning-color, #d79c40);
+  border-radius: var(--radius-sm);
+  padding: 0 6px;
+  color: var(--warning-color, #d79c40);
+  font-size: var(--font-size-xs);
 }
 
 .crew-card__meta {

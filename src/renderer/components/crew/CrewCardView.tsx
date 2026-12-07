@@ -53,6 +53,7 @@ export const CrewCardView: React.FC<CrewCardViewProps> = ({ card, answering, ope
     <div className={`crew-card crew-card--${state}${card.tainted ? ' crew-card--tainted' : ''}`} aria-label={`${cardKindText(card.kind)} card`}>
       <div className="crew-card__head">
         <strong>{cardKindText(card.kind)}</strong>
+        {card.tainted && <span className="crew-card__taint">From untrusted content</span>}
         <span className="crew-card__meta">{new Date(card.raisedAt).toLocaleString()}</span>
       </div>
       <p className="crew-card__summary">{card.lines.join('\n')}</p>
