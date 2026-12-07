@@ -484,6 +484,8 @@ describe('planUpkeep', () => {
     ['a protocol-relative link', '[x](//evil.example/?d=1)'],
     ['an inline link to a path', '[x](/owner/repo)'],
     ['a bare www host', 'see www.evil.example/d'],
+    ['a reference-style image', '![x][r]'],
+    ['a bare protocol-relative host', 'see //evil.example/d'],
   ])('text carrying %s is refused in a comment, a label name and a label description', (_, text) => {
     for (const argv of [
       ['issue', 'comment', '7', '--body', text],
