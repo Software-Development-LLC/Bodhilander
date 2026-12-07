@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { insideWriteRoots, type WriteRoots } from '../write-roots';
+import { insideWriteRoots, resolveWriteRoots, type WriteRoots } from '../write-roots';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -24,9 +24,22 @@ function hire() {
   return { base, owner, outside, roots };
 }
 
-const write = (file: string, roots: WriteRoots | null, tool = 'Write') => insideWriteRoots(tool, tool === 'NotebookEdit' ? { notebook_path: file } : { file_path: file, content: 'x' }, roots);
+const write = (file: string, roots: WriteRoots | null, tool = 'Write') => insideWriteRoots(tool, tool === 'NotebookEdit' ? { notebook_path: file } : { file_path: file, content: 'x' }, roots && resolveWriteRoots(roots));
 
 describe('insideWriteRoots', () => {
+  posixOnly('a deny entry is resolved when the roots are, so retargeting its link later does not lift it', () => {
+    const h = hire();
+    const secret = path.join(h.owner, 'secret');
+    fs.mkdirSync(secret);
+    const link = path.join(h.base, 'deny-link');
+    fs.symlinkSync(secret, link);
+    const roots = resolveWriteRoots({ allow: [h.owner], deny: [link] });
+    fs.unlinkSync(link);
+    fs.symlinkSync(h.outside, link);
+    expect(insideWriteRoots('Write', { file_path: path.join(secret, 'a.md') }, roots)).toBe(false);
+    expect(insideWriteRoots('Write', { file_path: path.join(h.owner, 'triage', 'a.md') }, roots)).toBe(true);
+  });
+
   test.each(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])('%s inside a root, new or existing, is inside', (tool) => {
     const h = hire();
     expect(write(path.join(h.owner, 'triage', 'notes.md'), h.roots, tool)).toBe(true);
@@ -39,9 +52,9 @@ describe('insideWriteRoots', () => {
   test('another tool, no roots, or a path that is missing, relative, unnormalised or climbs is not', () => {
     const h = hire();
     const file = path.join(h.owner, 'triage', 'notes.md');
-    expect(insideWriteRoots('Bash', { file_path: file }, h.roots)).toBe(false);
-    expect(insideWriteRoots('Write', { notebook_path: file }, h.roots)).toBe(false);
-    expect(insideWriteRoots('Write', {}, h.roots)).toBe(false);
+    expect(insideWriteRoots('Bash', { file_path: file }, resolveWriteRoots(h.roots))).toBe(false);
+    expect(insideWriteRoots('Write', { notebook_path: file }, resolveWriteRoots(h.roots))).toBe(false);
+    expect(insideWriteRoots('Write', {}, resolveWriteRoots(h.roots))).toBe(false);
     expect(write(file, null)).toBe(false);
     expect(write('owner/triage/notes.md', h.roots)).toBe(false);
     expect(write(`${h.owner}/triage/../../outside/x`, h.roots)).toBe(false);

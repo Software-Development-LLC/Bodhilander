@@ -57,18 +57,28 @@ function plainBelow(root: string, p: string): boolean {
   return true;
 }
 
-function denied(target: string, given: string, deny: readonly string[]): boolean {
-  const fold = (s: string) => s.toLowerCase();
-  return deny.some((d) => [resolved(d), d].some((r) => r !== null && (under(fold(target), fold(r)) || under(fold(given), fold(r)))));
+/** The roots as checked: each deny entry resolved once, kept with its given spelling, case-folded. */
+export interface ResolvedRoots {
+  allow: readonly string[];
+  denyFolded: readonly string[];
 }
 
-export function insideWriteRoots(tool: string, input: Record<string, unknown>, roots: WriteRoots | null): boolean {
+const fold = (s: string) => s.toLowerCase();
+
+export function resolveWriteRoots(roots: WriteRoots): ResolvedRoots {
+  const denyFolded = roots.deny.flatMap((d) => [resolved(d), d].filter((r): r is string => r !== null).map(fold));
+  return { allow: roots.allow, denyFolded: [...new Set(denyFolded)] };
+}
+
+const denied = (target: string, given: string, deny: readonly string[]): boolean => deny.some((r) => under(fold(target), r) || under(fold(given), r));
+
+export function insideWriteRoots(tool: string, input: Record<string, unknown>, roots: ResolvedRoots | null): boolean {
   // A WSL run's roots are Linux paths that do not resolve here, so its writes always raise the card.
   const key = PATH_KEY[tool];
   const given = key ? input[key] : undefined;
   if (!roots || typeof given !== 'string' || given.includes('\0') || !path.isAbsolute(given) || path.normalize(given) !== given) return false;
   const target = resolved(given);
-  if (target === null || denied(target, given, roots.deny)) return false;
+  if (target === null || denied(target, given, roots.denyFolded)) return false;
   return roots.allow.some((root) => {
     const real = realOrMissing(root);
     if (real === null || real === undefined || !under(target, real)) return false;

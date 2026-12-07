@@ -5,7 +5,7 @@
 import { argumentRepo, defaultRepo, endpointRepo, flagName, flagValues, hasFlag, inScope, normalizeArgv, positionals, readArgv, REPO_FLAGS, type RepoScope } from './argv';
 
 export type WritePlan =
-  | { kind: 'write'; args: string[]; repo: string; command: string; pr?: number; issue?: string }
+  | { kind: 'write'; args: string[]; repo: string; command: string; pr?: number; issue?: string; comments?: true }
   | { kind: 'refused'; why: string; command: string };
 
 export const HARD_LINE = 'Hires never merge, approve or delete, and never change repo settings. A person does that.';
@@ -72,7 +72,7 @@ export const NO_QUERY = 'A gh api write takes its values as -f or -F fields, nev
 
 const refuse = (why: string, command: string): WritePlan => ({ kind: 'refused', why, command });
 
-function written(args: string[], repo: string, command: string, pr: number | undefined, issue?: string): WritePlan {
+function written(args: string[], repo: string, command: string, pr: number | undefined, issue?: string): Extract<WritePlan, { kind: 'write' }> {
   return { kind: 'write', args, repo, command, ...(pr === undefined ? {} : { pr }), ...(issue === undefined ? {} : { issue }) };
 }
 
@@ -236,6 +236,8 @@ export const UPKEEP_ONLY =
 export const UPKEEP_LABEL_NAME =
   'gh api removes a label only when its name is letters, digits, ".", "_" or "-". For any other name use gh issue edit N --remove-label NAME.';
 export const UPKEEP_BODY = 'Give the comment with --body.';
+export const upkeepPublicComment = (repo: string, why: string): string =>
+  `This run read outside content, so it can't comment on ${repo}: ${why === 'lookup-failed' ? "GitHub didn't confirm it is a private org repo" : 'its comments are public'}. Label, assign, close or reopen it without a comment, or send your owner the comment instead.`;
 export const UPKEEP_ASSIGNEE = 'A run that read outside content assigns people only, never Copilot or another bot.';
 const BOT_ASSIGNEE = /(?:copilot)|(?:\[bot\]$)/i;
 
@@ -306,7 +308,8 @@ function upkeepCli(group: string, sub: string, raw: string[], scope: RepoScope):
     args = [...rest, '-R', repo];
   }
   const issue = label ? undefined : `issues/${read.positionals[0]}`;
-  return written([group, sub, ...args], repo, command, undefined, issue);
+  const plan = written([group, sub, ...args], repo, command, undefined, issue);
+  return group === 'issue' && hasFlag(read.flags, ['-b', '--body', '-c', '--comment']) ? { ...plan, comments: true } : plan;
 }
 
 function upkeepApi(raw: string[], scope: RepoScope): WritePlan {
@@ -327,7 +330,8 @@ function upkeepApi(raw: string[], scope: RepoScope): WritePlan {
   if (fields.some((f) => !f.includes('=') || !shape.fields.includes(f.slice(0, f.indexOf('='))))) return refuse(UPKEEP_ONLY, command);
   if (fields.some((f) => f.startsWith('assignees[]=') && BOT_ASSIGNEE.test(f.slice(12).trim()))) return refuse(UPKEEP_ASSIGNEE, command);
   const issue = /^issues\/\d+/.exec(tail)?.[0];
-  return written(['api', ...rest], repo.toLowerCase(), `api ${method} ${tail.replace(/\/labels\/[\w.-]+$/, '/labels/NAME').replace(/\d+/g, 'N')}`, undefined, issue);
+  const plan = written(['api', ...rest], repo.toLowerCase(), `api ${method} ${tail.replace(/\/labels\/[\w.-]+$/, '/labels/NAME').replace(/\d+/g, 'N')}`, undefined, issue);
+  return tail.endsWith('/comments') ? { ...plan, comments: true } : plan;
 }
 
 /** Plan a write on a run that read outside content: issue upkeep in the hire's repos, and nothing else. */

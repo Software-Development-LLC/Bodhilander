@@ -117,7 +117,7 @@ describe('run services', () => {
     const s = await t.manager.start(job, 'chat:owner', 'run-1');
     expect(seen[0].writable?.()).toBeNull();
     s.setWritable?.({ allow: ['/hire/owner'], deny: ['/hire/owner/.claude'] });
-    expect(seen[0].writable?.()).toEqual({ allow: ['/hire/owner'], deny: ['/hire/owner/.claude'] });
+    expect(seen[0].writable?.()).toEqual({ allow: ['/hire/owner'], denyFolded: ['/hire/owner/.claude'] });
     t.manager.endAll();
   });
 

@@ -9,7 +9,7 @@ import { writeAudit } from '../audit';
 import { textResult, type McpServerHandler } from '../mcp/host';
 import type { CardDecisionFrame, PermissionPayload, RunScope } from '../protocol';
 import { isTainted, wrapUntrusted } from '../taint';
-import { insideWriteRoots, type WriteRoots } from './write-roots';
+import { insideWriteRoots, type ResolvedRoots } from './write-roots';
 
 export const CARD_HOLD_MS = 120_000;
 export const APPROVE_TOOL = 'approve';
@@ -26,7 +26,7 @@ export interface ApproveRun {
   scope: RunScope;
   requestedBy: string;
   /** The run's writable roots once its settings are written; until then every file write raises a card. */
-  writable?(): WriteRoots | null;
+  writable?(): ResolvedRoots | null;
 }
 
 export interface CardRaise {

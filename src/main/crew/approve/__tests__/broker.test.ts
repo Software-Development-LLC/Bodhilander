@@ -11,6 +11,7 @@ import type { CardDecisionFrame } from '../../protocol';
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { markTainted } from '../../taint';
 import { initializeCrewTables } from '../../crew-tables-sql';
+import { resolveWriteRoots } from '../write-roots';
 
 const RUN = { jobId: uuid(1), hireId: HIRE, threadKey: 'chat:owner', scope: 'owner' as const, requestedBy: PERSON };
 
@@ -74,7 +75,7 @@ describe('approve broker', () => {
     markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'brk-'));
     try {
-      const run = { ...RUN, writable: () => ({ allow: [root], deny: [] }) };
+      const run = { ...RUN, writable: () => resolveWriteRoots({ allow: [root], deny: [] }) };
       const inside = { tool_name: 'Write', input: { file_path: path.join(root, 'triage', 'a.md'), content: 'x' } };
       expect(await t.broker.ask(run, inside)).toEqual({ behavior: 'allow', updatedInput: inside.input });
       expect(t.raised).toEqual([]);

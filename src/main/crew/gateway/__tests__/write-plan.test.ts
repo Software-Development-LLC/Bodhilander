@@ -326,6 +326,22 @@ describe('planUpkeep', () => {
   };
 
   test.each([
+    [['issue', 'comment', '7', '--body', 'x'], true],
+    [['issue', 'comment', '7', '-b', 'x'], true],
+    [['issue', 'close', '7', '-c', 'x'], true],
+    [['issue', 'close', '7', '--comment=x'], true],
+    [['issue', 'reopen', '7', '--comment', 'x'], true],
+    [['api', '-X', 'POST', 'repos/acme/app/issues/7/comments', '-f', 'body=x'], true],
+    [['issue', 'close', '7', '-r', 'completed'], false],
+    [['issue', 'edit', '7', '--add-label', 'bug'], false],
+    [['label', 'create', 'bug', '-c', 'ff0000'], false],
+    [['api', '-X', 'POST', 'repos/acme/app/issues/7/labels', '-f', 'labels[]=bug'], false],
+  ])('%j marks a comment: %p', (argv, comments) => {
+    const plan = planUpkeep(argv, ONE);
+    expect(plan.kind === 'write' && plan.comments === true).toBe(comments);
+  });
+
+  test.each([
     [['issue', 'edit', '7', '--add-label', 'bug'], 'issue edit', 'issues/7'],
     [['issue', 'edit', '7', '--remove-label', 'bug', '--add-assignee', 'ann', '--remove-assignee', 'bob'], 'issue edit', 'issues/7'],
     [['issue', 'comment', '7', '-b', 'seen'], 'issue comment', 'issues/7'],

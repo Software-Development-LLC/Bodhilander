@@ -6,7 +6,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { ApproveBroker } from '../approve/broker';
-import type { WriteRoots } from '../approve/write-roots';
+import { resolveWriteRoots, type ResolvedRoots, type WriteRoots } from '../approve/write-roots';
 import { RUN_GIT } from '../gateway/git-relay';
 import type { GatewayRun, GithubGateway } from '../gateway/github-gateway';
 import type { McpHost, McpServerHandler } from '../mcp/host';
@@ -94,7 +94,7 @@ export class RunServiceManager {
     try {
       const ghSocket = socketPath(dir, 'gh');
       const gatewayToken = newRunToken();
-      let writable: WriteRoots | null = null;
+      let writable: ResolvedRoots | null = null;
       await this.deps.gateway.listen(ghSocket, { jobId: job.id, hireId: job.hireId, threadKey, requestedBy: job.requestedBy, ...this.gatewayScope(job), token: gatewayToken });
       const mcpToken = this.deps.host.register({
         jobId: job.id,
@@ -106,7 +106,7 @@ export class RunServiceManager {
       });
       return {
         setWritable: (roots) => {
-          writable = roots;
+          writable = resolveWriteRoots(roots);
         },
         mcpToken,
         mcpServers: (tokenFile) => crewMcpServers({ execPath: this.deps.execPath, script: this.deps.relayScript, socket: this.deps.host.socketPath, tokenFile }),
