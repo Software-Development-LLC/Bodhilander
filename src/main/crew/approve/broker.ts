@@ -84,7 +84,7 @@ interface CardRow {
 }
 
 /** A run's sandbox binds every Bash call it makes (failIfUnavailable, allowUnsandboxedCommands false), so an owner's card would add nothing. */
-const sandboxBound = (tool: string, input: Record<string, unknown>): boolean => tool === 'Bash' && input.dangerouslyDisableSandbox !== true;
+const sandboxBound = (tool: string, input: Record<string, unknown>): boolean => tool === 'Bash' && (input.dangerouslyDisableSandbox === undefined || input.dangerouslyDisableSandbox === false);
 
 const WORK_CARDS = new Set(['grant', 'needs_you', 'build', 'deploy']);
 

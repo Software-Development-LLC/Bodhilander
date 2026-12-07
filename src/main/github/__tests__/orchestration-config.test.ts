@@ -9,10 +9,19 @@
  *
  * Run with: bun test src/main/github/__tests__/orchestration-config.test.ts
  */
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, mock, test } from 'bun:test';
+import { ghBehindShim } from '../../run-engine/__tests__/gh-behind-shim';
 import { parseConfig, loadConfig, configFetchArgv, type ConfigDeps } from '../orchestration-config';
 import type { CommandResult } from '../../run-engine/reconcile';
 import type { OrchestrationConfig } from '../../../shared/types';
+
+const shimmed = ghBehindShim();
+const ghLaunched: string[] = [];
+mock.module('electron', () => ({ app: { isPackaged: false, getAppPath: () => shimmed.appRoot } }));
+mock.module('../../repositories/preferences', () => ({ getPreference: () => null, setPreference: () => {} }));
+mock.module('../../run-engine/command-runner', () => ({
+  processDeps: (config: { ghPath: string }) => ({ gh: async () => (ghLaunched.push(config.ghPath), { code: 1, stdout: '', stderr: 'offline' }) }),
+}));
 
 const validRaw = JSON.stringify({
   version: 1,
@@ -217,3 +226,22 @@ describe('loadConfig', () => {
     expect(r.problem).toContain('invalid');
   });
 });
+
+describe('the gh loadOrchestrationConfig runs', () => {
+  test.skipIf(process.platform === 'win32')('is the absolute gh off PATH, never the Crew shim that comes first', async () => {
+    const { loadOrchestrationConfig } = await import('../orchestration-config');
+    const realPath = process.env.PATH;
+    process.env.PATH = shimmed.pathEnv;
+    process.env.BODHI_CONFIG_REPO = 'Software-Development-LLC/bodhi-code';
+    try {
+      await loadOrchestrationConfig({ force: true });
+      expect(ghLaunched.length).toBeGreaterThan(0);
+      expect(new Set(ghLaunched)).toEqual(new Set([shimmed.gh]));
+    } finally {
+      process.env.PATH = realPath;
+      delete process.env.BODHI_CONFIG_REPO;
+    }
+  });
+});
+
+afterAll(() => shimmed.cleanup());

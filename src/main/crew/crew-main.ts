@@ -42,6 +42,7 @@ import { buildPaths, hirePaths, sweepBuildDirs } from './run/scope';
 import { listDir } from './list-dir';
 import { httpsTransport } from './tools/web-fetch';
 import { ghCommand, RunServiceManager, runGit, ServicesNotReady } from './run/services';
+import { crewShimDir } from '../gh-bin';
 import { reapLeftoverRuns, systemReap } from './run/reap';
 import { socketRoot, sweepRunDirs } from './run/sockets';
 import { RunSlots } from './run/slots';
@@ -91,13 +92,8 @@ function reminderText(reminder: Reminder, label: string): string {
 
 /** In dev the sources under the app; packaged, the unpacked build and the extra resources. */
 export function crewResourcePaths(): { relayScript: string; shimDir: string } {
-  if (!app.isPackaged) {
-    return { relayScript: path.join(app.getAppPath(), 'scripts', 'crew-mcp.js'), shimDir: path.join(app.getAppPath(), 'resources', 'crew', 'gh-shim') };
-  }
-  return {
-    relayScript: path.join(process.resourcesPath, 'app.asar.unpacked', 'dist', 'scripts', 'crew-mcp.js'),
-    shimDir: path.join(process.resourcesPath, 'crew', 'gh-shim'),
-  };
+  const relayScript = app.isPackaged ? path.join(process.resourcesPath, 'app.asar.unpacked', 'dist', 'scripts', 'crew-mcp.js') : path.join(app.getAppPath(), 'scripts', 'crew-mcp.js');
+  return { relayScript, shimDir: crewShimDir() };
 }
 
 /** A Hub refusal reaches the gateway with its reason, which decides whether it is the taint refusal. */

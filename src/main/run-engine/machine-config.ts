@@ -15,7 +15,7 @@
 import { getPreference } from '../repositories/preferences';
 import { RUN_ENGINE_PREF_KEYS as K } from '../../shared/types';
 import type { PermissionPosture } from '../repositories/runs';
-import { gatewayGh } from '../gh-bin';
+import { crewShimDir, gatewayGh } from '../gh-bin';
 
 /**
  * A preference's trimmed value, or null when it is unset, blank, or the store
@@ -62,11 +62,11 @@ export function ghPath(): string {
   return resolved(K.ghPath, 'BODHI_GH', 'gh');
 }
 
-/** The gh to launch: `ghPath()` made absolute, so an app started without Homebrew on PATH still finds it. */
+/** The gh to launch: `ghPath()` made absolute and never the Crew shim, so an app started without Homebrew on PATH still finds it. */
 export function ghBin(pathEnv = process.env.PATH, platform: NodeJS.Platform = process.platform, isExec?: (file: string) => boolean): string {
   const configured = ghPath();
   if (platform === 'win32') return configured;
-  return gatewayGh(configured, pathEnv, [], isExec) ?? configured;
+  return gatewayGh(configured, pathEnv, [crewShimDir()], isExec) ?? configured;
 }
 
 /**

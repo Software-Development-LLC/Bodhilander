@@ -72,6 +72,17 @@ describe('approve broker', () => {
     expect(t.raised).toHaveLength(1);
   });
 
+  test('any sandbox flag but absent or false raises a card', () => {
+    for (const flag of ['true', 1, {}, null]) {
+      const t = setup();
+      void t.broker.ask(RUN, { tool_name: 'Bash', input: { command: 'gh auth status', dangerouslyDisableSandbox: flag } });
+      expect(t.raised).toHaveLength(1);
+    }
+    const t = setup();
+    void t.broker.ask(RUN, { tool_name: 'Bash', input: { command: 'gh auth status', dangerouslyDisableSandbox: false } });
+    expect(t.raised).toHaveLength(0);
+  });
+
   test('a decision inside the hold answers the call: approved allows the same input, denied refuses', async () => {
     const t = setup();
     const allowed = t.broker.ask(RUN, ASK);

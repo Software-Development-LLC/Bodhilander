@@ -16,6 +16,13 @@ function canExec(file: string): boolean {
 
 const GH_FALLBACK_DIRS = ['/opt/homebrew/bin', '/usr/local/bin'];
 
+/** The folder holding Crew's gh shim: the sources in dev, the extra resources when packaged. */
+export function crewShimDir(): string {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires, global-require
+  const { app } = require('electron') as typeof import('electron');
+  return app.isPackaged ? path.join(process.resourcesPath, 'crew', 'gh-shim') : path.join(app.getAppPath(), 'resources', 'crew', 'gh-shim');
+}
+
 const under = (dir: string, skipped: string[]): boolean => {
   const here = path.resolve(dir);
   return skipped.some((d) => here === d || here.startsWith(d + path.sep));
