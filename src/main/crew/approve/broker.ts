@@ -25,7 +25,7 @@ export interface ApproveRun {
   threadKey: string;
   scope: RunScope;
   requestedBy: string;
-  /** The run's writable roots once its settings are written; until then every file write raises a card. */
+  /** The run's writable roots once its settings are written; until then every file write raises a card. Checked when asked, not when the file is written, so only a clean run is allowed by them. */
   writable?(): ResolvedRoots | null;
 }
 

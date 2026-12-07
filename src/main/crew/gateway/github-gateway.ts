@@ -273,6 +273,7 @@ const REPO_INFO_JQ = '{owner: .owner.login, visibility: .visibility}';
 
 const LOOKUP_FAILED = 'lookup-failed';
 const TAINTED_PREFIX = 'tainted:';
+const taintRefusal = (why: string | undefined): string => (why?.startsWith(TAINTED_PREFIX) ? why : 'tainted');
 const hubTaintRefusal = (why: string): string =>
   `This run read outside content, and GitHub access was refused: ${why.slice(TAINTED_PREFIX.length).trim()}. Send your owner the change instead: the issue, the labels, assignees or state it needs, and why.`;
 
@@ -368,7 +369,7 @@ export class GithubGateway {
     if (!pending) return;
     this.pending.delete(id);
     clearTimeout(pending.timer);
-    const refused = reason === 'denied' && pending.tainted ? (why?.startsWith(TAINTED_PREFIX) ? why : 'tainted') : why;
+    const refused = reason === 'denied' && pending.tainted ? taintRefusal(why) : why;
     pending.resolve(refused ? { refused } : null);
   }
 
@@ -695,6 +696,10 @@ export class GithubGateway {
       return refusedResult(plan.why);
     }
     const detail = { repo: plan.repo, command: plan.command, ...(plan.pr === undefined ? {} : { pr: plan.pr }), ...(tainted ? { tainted } : {}) };
+    if (plan.privateOnly && !plan.repo.startsWith(`${CREW_ORG}/`)) {
+      this.audit(run, 'gh.write-refused', { ...detail, reason: 'public repo', why: 'outside-org' });
+      return refusedResult(upkeepPublicRepo(plan.repo, 'outside-org'));
+    }
     const token = await this.writeToken(run, plan.repo);
     if (typeof token !== 'string') {
       this.audit(run, 'gh.write-refused', { ...detail, reason: token.why === TAINTED_WRITE_MESSAGE || tainted ? 'tainted' : 'no write grant' });

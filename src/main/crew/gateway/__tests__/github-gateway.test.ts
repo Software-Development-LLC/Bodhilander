@@ -758,7 +758,7 @@ describe('GithubGateway', () => {
       });
 
       test('the upkeep token is never reused', async () => {
-        const { t, run } = tainted();
+        const { t, run } = tainted('write', true, undefined, OWN);
         await t.gw.handle(run, { token: T, args: ['issue', 'close', '5'] });
         await t.gw.handle(run, { token: T, args: ['issue', 'reopen', '5'] });
         expect(t.requests.map(([, , , , a, taint]) => [a, taint])).toEqual([['write', true], ['write', true]]);
@@ -836,12 +836,13 @@ describe('GithubGateway', () => {
           ['a comment', ['issue', 'comment', '5', '--body', 'seen']],
           ['a label', ['issue', 'edit', '5', '--add-label', 'bug']],
           ['a close', ['issue', 'close', '5']],
-        ])('a repo outside the org refuses %s without a lookup', async (_, args) => {
+        ])('a repo outside the org refuses %s without a lookup or a token', async (_, args) => {
           const { t, run } = tainted();
           const out = await t.gw.handle(run, { token: T, args });
           expect(out.stderr).toBe(`${upkeepPublicRepo('acme/app', 'outside-org')}\n`);
           expect(out.stderr).toContain("it isn't one of the org's own repos");
           expect(t.ran).toEqual([]);
+          expect(t.requests).toEqual([]);
         });
       });
 
