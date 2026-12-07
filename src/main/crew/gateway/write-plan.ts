@@ -237,7 +237,7 @@ export const UPKEEP_LABEL_NAME =
   'gh api removes a label only when its name is letters, digits, ".", "_" or "-". For any other name use gh issue edit N --remove-label NAME.';
 export const UPKEEP_BODY = 'Give the comment with --body.';
 export const UPKEEP_ASSIGNEE = 'A run that read outside content assigns people only, never Copilot or another bot.';
-const BOT_ASSIGNEE = /copilot|\[bot\]$/i;
+const BOT_ASSIGNEE = /(?:copilot)|(?:\[bot\]$)/i;
 
 /** What a run that read outside content may still write: issue upkeep, never text that edits an issue or a label. */
 const UPKEEP_CLI: Record<string, readonly string[]> = {
@@ -325,7 +325,7 @@ function upkeepApi(raw: string[], scope: RepoScope): WritePlan {
   const shape = UPKEEP_API.find((s) => s.method === method && s.path.test(tail));
   if (!shape) return refuse(UPKEEP_ONLY, command);
   if (fields.some((f) => !f.includes('=') || !shape.fields.includes(f.slice(0, f.indexOf('='))))) return refuse(UPKEEP_ONLY, command);
-  if (fields.some((f) => f.startsWith('assignees[]=') && BOT_ASSIGNEE.test(f.slice(12)))) return refuse(UPKEEP_ASSIGNEE, command);
+  if (fields.some((f) => f.startsWith('assignees[]=') && BOT_ASSIGNEE.test(f.slice(12).trim()))) return refuse(UPKEEP_ASSIGNEE, command);
   const issue = /^issues\/\d+/.exec(tail)?.[0];
   return written(['api', ...rest], repo.toLowerCase(), `api ${method} ${tail.replace(/\/labels\/[\w.-]+$/, '/labels/NAME').replace(/\d+/g, 'N')}`, undefined, issue);
 }

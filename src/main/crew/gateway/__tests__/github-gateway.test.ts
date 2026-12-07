@@ -804,6 +804,16 @@ describe('GithubGateway', () => {
         expect(audits(t)).toEqual([['gh.write-refused', { jobId: uuid(1), command: 'git push', reason: 'tainted' }]]);
       });
 
+      test('a push token is refused when the run reads outside content while it is asked for', async () => {
+        const t = setup('none', ['acme/app']);
+        t.hub.upkeep = true;
+        const asked = (t.gw as unknown as { pushToken(run: GatewayRun, repo: string): Promise<unknown> }).pushToken(writer(t), 'acme/app');
+        const [, id] = t.requests[0];
+        markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
+        t.gw.onToken({ type: 'token', id, token: 'tok-w', expiresAt: 0, repos: ['acme/app'], access: 'write' });
+        expect(await asked).toEqual({ why: TAINTED_WRITE_MESSAGE });
+      });
+
       test('a write planned clean is refused when the run reads outside content before its token comes back', async () => {
         const t = setup('none', ['acme/app']);
         t.hub.upkeep = true;

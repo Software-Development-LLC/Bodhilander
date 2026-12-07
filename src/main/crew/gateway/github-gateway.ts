@@ -475,6 +475,12 @@ export class GithubGateway {
     return grant && 'token' in grant && grant.repos.includes(repo.toLowerCase()) ? grant.token : { why: `No GitHub write access for ${repo} right now.` };
   }
 
+  /** A push token, refused if the run read outside content while it was asked for. */
+  private async pushToken(run: GatewayRun, repo: string): Promise<string | { why: string }> {
+    const token = await this.writeToken(run, repo);
+    return this.writeTainted(run) ? { why: TAINTED_WRITE_MESSAGE } : token;
+  }
+
   private audit(run: GatewayRun, event: 'gh.write' | 'gh.write-refused', detail: Record<string, unknown>): void {
     const full: Record<string, unknown> = { jobId: run.jobId, ...detail };
     writeAudit(this.deps.db, run.hireId, event, full);
@@ -780,7 +786,7 @@ export class GithubGateway {
       return refusedResult(TAINTED_WRITE_MESSAGE);
     }
     if (!git) return refusedResult('git push is not set up on this machine.');
-    const out = await this.inTurn(run.hireId, () => push(git, branchOwners(this.deps.db), { hireId: run.hireId, scope: runScope(run), cwd, args: args.slice(1), bundle, token: (repo) => this.repoToken(run, repo, 'read'), writeToken: (repo) => this.writeToken(run, repo), branchPrefix: run.branchPrefix, clonesRoot: run.clonesRoot }));
+    const out = await this.inTurn(run.hireId, () => push(git, branchOwners(this.deps.db), { hireId: run.hireId, scope: runScope(run), cwd, args: args.slice(1), bundle, token: (repo) => this.repoToken(run, repo, 'read'), writeToken: (repo) => this.pushToken(run, repo), branchPrefix: run.branchPrefix, clonesRoot: run.clonesRoot }));
     const detail = { command: 'git push', ...(out.repo ? { repo: out.repo } : {}), ...(out.branch ? { branch: out.branch } : {}) };
     this.audit(run, out.code === 0 ? 'gh.write' : 'gh.write-refused', out.code === 0 ? detail : { ...detail, reason: out.refusedWhy ?? `git exit ${out.code}` });
     if (out.refusedWhy) return refusedResult(out.refusedWhy);

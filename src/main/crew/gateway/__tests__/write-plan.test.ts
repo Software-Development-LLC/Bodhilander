@@ -407,7 +407,7 @@ describe('planUpkeep', () => {
   });
 
   test('Copilot or another bot is never assigned', () => {
-    for (const who of ['copilot', '@Copilot', 'ann,copilot-swe-agent', 'renovate[bot]']) {
+    for (const who of ['copilot', '@Copilot', 'ann,copilot-swe-agent', 'renovate[bot]', 'renovate[bot] ']) {
       expect(upkeepWhy(['issue', 'edit', '7', '--add-assignee', who])).toBe(UPKEEP_ASSIGNEE);
       expect(upkeepWhy(['api', 'repos/acme/app/issues/7/assignees', '-f', `assignees[]=${who}`])).toBe(UPKEEP_ASSIGNEE);
     }
