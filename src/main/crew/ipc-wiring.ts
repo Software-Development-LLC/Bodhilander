@@ -193,7 +193,7 @@ export async function letGoHire(hireId: string): Promise<CrewEditResult> {
   return letGo(
     {
       online: () => hub.getStatus() === 'online',
-      sendDelete: (id) => hub.sendEdit({ op: 'delete', kind: 'hire', objectId: id, hireId: id, fields: {} }),
+      sendDelete: (id) => hub.sendEdit({ op: 'delete', kind: 'hire', objectId: id, hireId: id, epoch: null, fields: {} }),
       editResult: (id) => editResultFrom(hub, id, LET_GO_ANSWER_MS),
       onLateResult: (id, handle) => onLateEditResult(hub, id, handle),
       forget: (id) => hub.forgetHire(id),

@@ -56,6 +56,7 @@ const hub = Object.assign(new EventEmitter(), {
   owner: () => null,
   products: () => [{ id: 'all', label: 'Everything' }, { id: 'care', label: 'Care' }],
   fence: { known: () => null },
+  forgetHire: () => {},
   sendEdit(input: EditInput) {
     sent.push(input);
     setTimeout(() => hub.emit('edit-result', { type: 'edit_result', id: input.id ?? 'e1', ...editAnswer }), 0);
@@ -120,6 +121,9 @@ describe('the Crew IPC wiring', () => {
       [null, { jobDescription: 'Keep Dependabot green.' }],
       [null, { name: 'Dave' }],
     ]);
+    sent.length = 0;
+    await call('crew:letGo', hireId);
+    expect(sent.map((e) => [e.op, e.epoch])).toEqual([['delete', null]]);
   });
 
   test('a rename the Hub refuses says why, in plain words when it is a name already taken', async () => {

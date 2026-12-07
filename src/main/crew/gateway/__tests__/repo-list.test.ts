@@ -88,9 +88,9 @@ describe('the gateway answers a listing from the Hub', () => {
     expect(JSON.parse((await t.gh(['repo', 'list', '--json', 'nameWithOwner,url'])).stdout)).toEqual([{ nameWithOwner: `${ORG}/app`, url: `https://github.com/${ORG}/app` }]);
   });
 
-  test('an empty list is an answer, and a malformed or repeated name is dropped', async () => {
+  test('an empty list is an answer, and a malformed, repeated or other-owner name is dropped', async () => {
     expect(await setup({ repos: [] }).gh(['repo', 'list'])).toEqual({ code: 0, stdout: '', stderr: '' });
-    const t = setup({ repos: [`${ORG}/app`, `${ORG}/APP`, 'not a repo', `${ORG}/..`, 'evil\n/x'] });
+    const t = setup({ repos: [`${ORG}/app`, `${ORG}/APP`, 'not a repo', `${ORG}/..`, 'evil\n/x', 'torvalds/linux'] });
     expect((await t.gh(['repo', 'list'])).stdout).toBe(`${ORG}/app\n`);
   });
 

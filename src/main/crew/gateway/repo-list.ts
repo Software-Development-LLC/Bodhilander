@@ -97,12 +97,12 @@ export function listPlan(args: readonly string[]): ListPlan | null {
   return null;
 }
 
-/** The Hub's names, distinct and well formed, in the order it sent them. */
+/** The Hub's names in the org, distinct and well formed, in the order it sent them. */
 export function cleanNames(repos: readonly string[]): string[] {
   const seen = new Set<string>();
   return repos.filter((r) => {
     const lower = r.toLowerCase();
-    if (!ORG_REPO.test(lower) || seen.has(lower)) return false;
+    if (!ORG_REPO.test(lower) || !lower.startsWith(`${CREW_ORG}/`) || seen.has(lower)) return false;
     seen.add(lower);
     return true;
   });
