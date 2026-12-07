@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { FILE_FLAG, HARD_LINE, ISSUES_ONLY, NEGATED, NO_HEADER, NO_PREVIEW, NO_QUERY, NO_WORKFLOWS, ONE_ISSUE, planUpkeep, planWrite, UPKEEP_ASSIGNEE, UPKEEP_BODY, UPKEEP_LABEL_NAME, UPKEEP_ONLY, type RoleWrites } from '../write-plan';
+import { FILE_FLAG, HARD_LINE, ISSUES_ONLY, LABEL_FORCE, NEGATED, NO_HEADER, NO_PREVIEW, NO_QUERY, NO_WORKFLOWS, ONE_ISSUE, planUpkeep, planWrite, BOT_REFUSED, UPKEEP_BODY, UPKEEP_LABEL_NAME, UPKEEP_ONLY, type RoleWrites } from '../write-plan';
 import { normalizeArgv, type RepoScope } from '../argv';
 
 const ONE: RepoScope = { repos: ['acme/app'], open: false };
@@ -213,7 +213,7 @@ describe('role writes', () => {
     expect(planWrite(['api', '-X', 'POST', 'repos/acme/app/issues/7/comments', '-f', 'body=b'], ONE, {})).not.toHaveProperty('issue');
   });
 
-  test('an issues role never writes a PR, a label of the repo, a workflow or a deletion', () => {
+  test('an issues role never writes a PR, a workflow or a deletion', () => {
     const issues = { level: 'issues' as const, deploys: true };
     for (const argv of [
       ['pr', 'create', '--head', 'feat/x', '--title', 't', '--body', 'b'],
@@ -225,10 +225,50 @@ describe('role writes', () => {
       ['api', '-X', 'POST', 'repos/acme/app/pulls/7/reviews', '-f', 'event=COMMENT'],
       ['api', '-X', 'POST', 'repos/acme/app/pulls/7/comments', '-f', 'body=b'],
     ]) expect(roleWhy(argv, issues)).toBe(ISSUES_ONLY);
-    expect(roleWhy(['label', 'create', 'bug'], issues)).toBe('gh label create is not one of the GitHub writes a hire makes.');
     expect(roleWhy(['issue', 'delete', '7'], issues)).toBe(HARD_LINE);
-    expect(roleWhy(['api', '-X', 'DELETE', 'repos/acme/app/issues/7/labels/bug'], issues)).toBe(HARD_LINE);
-    expect(roleWhy(['api', '-X', 'POST', 'repos/acme/app/labels', '-f', 'name=bug'], issues)).toContain('is not one of the GitHub writes');
+    expect(roleWhy(['label', 'delete', 'bug'], issues)).toBe(HARD_LINE);
+    expect(roleWhy(['api', '-X', 'DELETE', 'repos/acme/app/labels/bug'], issues)).toBe(HARD_LINE);
+    expect(roleWhy(['api', '-X', 'DELETE', 'repos/acme/app/issues/7'], issues)).toBe(HARD_LINE);
+    expect(roleWhy(['api', '-X', 'PATCH', 'repos/acme/app/labels/bug', '-f', 'name=x'], issues)).toContain('is not one of the GitHub writes');
+  });
+
+  test.each(['issues', 'write'] as const)('a clean %s role does all a tainted run may', (level) => {
+    for (const argv of [
+      ['issue', 'edit', '7', '--add-label', 'bug', '--add-assignee', 'ann', '--remove-assignee', 'bob'],
+      ['issue', 'close', '7', '-c', 'done', '-r', 'not planned'],
+      ['label', 'create', 'type/bug', '-c', 'ff0000', '-d', 'See https://example.com'],
+      ['api', 'repos/acme/app/issues/7/labels', '-f', 'labels[]=bug'],
+      ['api', '-X', 'DELETE', 'repos/acme/app/issues/7/labels/needs-info'],
+      ['api', 'repos/acme/app/issues/7/assignees', '-f', 'assignees[]=ann'],
+      ['api', '-X', 'DELETE', 'repos/acme/app/issues/7/assignees', '-f', 'assignees[]=ann'],
+      ['api', 'repos/acme/app/labels', '-f', 'name=p1', '-f', 'color=ff0000', '-f', 'description=Urgent'],
+    ]) {
+      expect(planUpkeep(argv, ONE)).toMatchObject({ kind: 'write' });
+      expect([argv.join(' '), planWrite(argv, ONE, { level }).kind]).toEqual([argv.join(' '), 'write']);
+    }
+    expect(planWrite(['label', 'create', 'type/bug'], ONE, { level })).toMatchObject({ args: ['label', 'create', 'type/bug', '-R', 'acme/app'] });
+    expect(planWrite(['api', '-X', 'DELETE', 'repos/acme/app/issues/7/labels/needs-info'], ONE, { level })).toMatchObject({ command: 'api DELETE issues/N/labels/NAME' });
+  });
+
+  test('a clean role assigns no bot either, by any flag or field', () => {
+    for (const argv of [
+      ['issue', 'edit', '7', '--add-assignee', 'ann,Copilot'],
+      ['issue', 'create', '-t', 't', '-b', 'b', '-a', 'copilot-swe-agent'],
+      ['pr', 'create', '--head', 'feat/x', '-t', 't', '-b', 'b', '--assignee', 'renovate[bot]'],
+      ['pr', 'edit', '7', '--add-assignee', '@copilot'],
+      ['api', 'repos/acme/app/issues/7/assignees', '-f', 'assignees[]= copilot'],
+      ['api', 'repos/acme/app/issues', '-f', 'title=t', '-f', 'assignees[]=dependabot[bot]'],
+      ['api', '-X', 'PATCH', 'repos/acme/app/issues/7', '-f', 'assignee=Copilot'],
+    ]) expect([argv.join(' '), roleWhy(argv, {})]).toEqual([argv.join(' '), BOT_REFUSED]);
+    expect(planWrite(['issue', 'edit', '7', '--add-assignee', 'copilotfan'], ONE, {})).toMatchObject({ kind: 'write' });
+    expect(planWrite(['issue', 'edit', '7', '--remove-assignee', 'copilot'], ONE, {})).toMatchObject({ kind: 'write' });
+  });
+
+  test('a clean role removes a label by api only when its name is plain, and never forces a label', () => {
+    expect(roleWhy(['api', '-X', 'DELETE', 'repos/acme/app/issues/7/labels/area:ui'], {})).toBe(UPKEEP_LABEL_NAME);
+    expect(roleWhy(['label', 'create', 'bug', '--force'], {})).toBe(LABEL_FORCE);
+    expect(roleWhy(['label', 'create', 'bug', '-f'], {})).toBe(LABEL_FORCE);
+    expect(roleWhy(['label', 'edit', 'bug', '-n', 'x'], {})).toContain('is not one of the GitHub writes');
   });
 
   test('a write role keeps its PR writes', () => {
@@ -427,8 +467,8 @@ describe('planUpkeep', () => {
 
   test('Copilot or another bot is never assigned', () => {
     for (const who of ['copilot', '@Copilot', 'ann,copilot-swe-agent', 'renovate[bot]', 'renovate[bot] ']) {
-      expect(upkeepWhy(['issue', 'edit', '7', '--add-assignee', who])).toBe(UPKEEP_ASSIGNEE);
-      expect(upkeepWhy(['api', 'repos/acme/app/issues/7/assignees', '-f', `assignees[]=${who}`])).toBe(UPKEEP_ASSIGNEE);
+      expect(upkeepWhy(['issue', 'edit', '7', '--add-assignee', who])).toBe(BOT_REFUSED);
+      expect(upkeepWhy(['api', 'repos/acme/app/issues/7/assignees', '-f', `assignees[]=${who}`])).toBe(BOT_REFUSED);
     }
     expect(upkeepWhy(['issue', 'edit', '7', '--remove-assignee', 'copilot'])).toBeNull();
     expect(upkeepWhy(['issue', 'edit', '7', '--add-assignee', 'copilotfan'])).toBeNull();

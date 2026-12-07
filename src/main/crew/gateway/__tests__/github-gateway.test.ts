@@ -699,6 +699,14 @@ describe('GithubGateway', () => {
       expect(await pending).toEqual({ refused: 'rate-limited' });
     });
 
+    test('a clean issues role creates a label and unassigns by api, with no issue check for the label', async () => {
+      const t = setup('token', ['acme/app']);
+      t.meta.set('repos/acme/app/issues/5', { code: 0, stdout: JSON.stringify({ html_url: 'https://github.com/acme/app/issues/5' }), stderr: '' });
+      expect((await t.gw.handle(writer(t, { access: 'issues' }), { token: T, args: ['label', 'create', 'p1', '-c', 'ff0000'] })).code).toBe(0);
+      expect((await t.gw.handle(writer(t, { access: 'issues' }), { token: T, args: ['api', '-X', 'DELETE', 'repos/acme/app/issues/5/assignees', '-f', 'assignees[]=ann'] })).code).toBe(0);
+      expect(t.ran.map(([a]) => a.slice(0, 3))).toEqual([['label', 'create', 'p1'], ['api', 'repos/acme/app/issues/5'], ['api', '-X', 'DELETE']]);
+    });
+
     describe('a run that read outside content', () => {
       const item = (n: number) => ({ code: 0, stdout: JSON.stringify({ html_url: `https://github.com/acme/app/issues/${n}` }), stderr: '' });
       const tainted = (access: 'write' | 'issues' = 'write', upkeep = true, git?: GitDeps) => {
