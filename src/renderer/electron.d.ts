@@ -1,4 +1,4 @@
-import { Group, Session, SessionEvent, SessionStats, GlobalStats, ClaudeAccount, AccountSwitchResult, AccountFailoverEvent, AccountUsageMap, LiveAccountBinding, LiveAccountBindings, ProviderStatus, ProviderInstallHint, ArenaRun, ArenaUpdate, KeyVaultStatus, RelayStatus, RelayShare, RelayResizeRequest, PortableExportResult, PortableImportResult, HandoffOfferState, HandoffPrepareResult, ArrivalReport, AccountRemovalCost, RunInboxRow, RunActiveRow, BoardResult, ConfigResult, RunPermissionRequest, RunArmResult, RunPrepareResult, RunCrossRepoPrepareResult, SeamManifest, ClaudeDesktopStatus, ClaudeDesktopActionResult, CrewStatus, CrewHireSummary, CrewHireDetail, CrewHireUsage, CrewCardList, CrewLinkView, CrewEditResult, CrewRoutineInput, CrewSignInStarted, CrewRole, CrewHireInput, CrewHireResult, CrewProduct, CrewHireAccount, CrewOfficeEmployees, CrewOfficeImportResult } from '../shared/types';
+import { Group, Session, SessionEvent, SessionStats, GlobalStats, ClaudeAccount, AccountSwitchResult, AccountFailoverEvent, AccountUsageMap, LiveAccountBinding, LiveAccountBindings, ProviderStatus, ProviderInstallHint, ArenaRun, ArenaUpdate, KeyVaultStatus, RelayStatus, RelayShare, RelayResizeRequest, PortableExportResult, PortableImportResult, HandoffOfferState, HandoffPrepareResult, ArrivalReport, AccountRemovalCost, RunInboxRow, RunActiveRow, BoardResult, ConfigResult, RunPermissionRequest, RunArmResult, RunPrepareResult, RunCrossRepoPrepareResult, SeamManifest, ClaudeDesktopStatus, ClaudeDesktopActionResult, CrewStatus, CrewHireSummary, CrewHireDetail, CrewHireUsage, CrewCardList, CrewLinkView, CrewEditResult, CrewRoutineInput, CrewSignInStarted, CrewRole, CrewHireInput, CrewHireResult, CrewProduct, CrewHireAccount, CrewOfficeEmployees, CrewOfficeImportResult, CrewChatPage, CrewChatResult, CrewCardAnswerInput, CrewChatEvent } from '../shared/types';
 import type { CrewSavedCopy, CrewWindowsProgress, CrewWindowsRepairResult, CrewWindowsSetupResult, CrewWindowsSignInResult, CrewWindowsState } from '../shared/types';
 
 interface ElectronAPI {
@@ -235,6 +235,10 @@ interface ElectronAPI {
   crewBeginLink: () => Promise<CrewLinkView>;
   crewConfirmLinkOwner: (isMe: boolean) => Promise<boolean>;
   onCrewChanged: (callback: () => void) => () => void;
+  crewChatRead: (hireId: string, before?: string) => Promise<CrewChatPage>;
+  crewChatSend: (id: string, hireId: string, text: string) => Promise<CrewChatResult>;
+  crewCardAnswer: (input: CrewCardAnswerInput) => Promise<CrewChatResult>;
+  onCrewChatEvent: (callback: (event: CrewChatEvent) => void) => () => void;
 
   // Vector Search
 

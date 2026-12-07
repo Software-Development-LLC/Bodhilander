@@ -229,10 +229,23 @@
   opacity: 0.75;
 }
 
+.crew-card--tainted {
+  border-color: var(--warning-color, #d79c40);
+}
+
 .crew-card__head {
   display: flex;
   justify-content: space-between;
   gap: 12px;
+}
+
+.crew-card__taint {
+  margin-right: auto;
+  border: 1px solid var(--warning-color, #d79c40);
+  border-radius: var(--radius-sm);
+  padding: 0 6px;
+  color: var(--warning-color, #d79c40);
+  font-size: var(--font-size-xs);
 }
 
 .crew-card__meta {
@@ -445,4 +458,127 @@
 
 .crew-panel__hires li.crew-team--depth-2 {
   padding-left: 32px;
+}
+
+.crew-detail__tabs {
+  display: flex;
+  gap: 4px;
+  margin: 12px 0 8px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.crew-detail .crew-detail__tabs button {
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  font-size: var(--font-size-sm);
+  padding: 4px 10px;
+}
+
+.crew-detail .crew-detail__tabs button.crew-detail__tab--on {
+  border-bottom-color: var(--color-accent);
+  font-weight: 600;
+}
+
+.crew-chat {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.crew-chat__notice {
+  display: block;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.crew-chat__waiting {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--color-waiting);
+  border-radius: var(--radius-md);
+}
+
+.crew-chat__waiting h3 {
+  margin: 0;
+  font-size: var(--font-size-sm);
+}
+
+.crew-chat__list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 60vh;
+  overflow-y: auto;
+  padding: 4px 2px;
+}
+
+.crew-chat__earlier {
+  align-self: center;
+}
+
+.crew-chat__msg {
+  max-width: 80%;
+  padding: 6px 10px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  font-size: var(--font-size-sm);
+}
+
+.crew-chat__msg--owner {
+  align-self: flex-end;
+  background: var(--color-accent-muted);
+}
+
+.crew-chat__msg--hire {
+  align-self: flex-start;
+}
+
+.crew-chat__msg--sending {
+  opacity: 0.7;
+}
+
+.crew-chat__msg--failed {
+  border: 1px solid var(--color-danger);
+}
+
+.crew-chat__who,
+.crew-chat__status {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.crew-chat__text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.crew-chat__composer {
+  display: flex;
+  gap: 6px;
+  align-items: flex-end;
+}
+
+.crew-chat__composer textarea,
+.crew-card__reply textarea {
+  flex: 1;
+  resize: vertical;
+  font: inherit;
+  font-size: var(--font-size-sm);
+  background: var(--color-bg);
+  color: var(--color-text);
+  border: 1px solid var(--color-border-control);
+  border-radius: var(--radius-sm);
+  padding: 4px 6px;
+}
+
+.crew-card__buttons,
+.crew-card__reply {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+  align-items: flex-end;
 }

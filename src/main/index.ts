@@ -1557,6 +1557,7 @@ registerClaudeDesktopIpc({
 wireCrewIpc(
   (channel, handler) => safeHandle(channel, handler),
   () => mainWindow?.webContents.send('crew:changed'),
+  (event) => mainWindow?.webContents.send('crew:chatEvent', event),
 );
 
 // ============================================================================

@@ -16,6 +16,8 @@ import {
   ROLE_GITHUB_ACCESS,
   GITHUB_ACCESS,
   REFUSED_REASONS,
+  CHAT_FROM,
+  CHAT_VIA,
   authMessage,
   linkMessage,
   type MachineFrame,
@@ -62,11 +64,11 @@ describe('the copied protocol', () => {
     expect([...MACHINE_FRAME_TYPES]).toEqual([
       'auth', 'ack', 'heartbeat', 'reply', 'typing', 'lease_revoked', 'file', 'send', 'card_raise', 'usage_record',
       'usage_read', 'sync_pull', 'edit', 'note_write', 'routine_fired', 'token_request', 'audit', 'unlink',
-      'artifact_request',
+      'artifact_request', 'chat_read', 'chat_send', 'card_answer',
     ]);
     expect([...HUB_FRAME_TYPES]).toEqual([
       'challenge', 'welcome', 'deliver', 'ack', 'renew', 'refused', 'lease_revoke', 'error', 'change',
-      'sync_page', 'edit_result', 'card_decision', 'usage', 'token', 'artifact',
+      'sync_page', 'edit_result', 'card_decision', 'usage', 'token', 'artifact', 'chat_page', 'chat_message', 'chat_card',
     ]);
     expect([...REFUSED_REASONS]).toEqual(['stale-epoch', 'not-home', 'unknown', 'wrong-hire', 'closed', 'scope', 'paused', 'malformed', 'rate-limited', 'denied']);
     expect([...ERROR_REASONS]).toEqual(['protocol-version', 'bad-auth', 'pending', 'unlinked', 'auth-timeout', 'replaced']);
@@ -74,7 +76,9 @@ describe('the copied protocol', () => {
   });
 
   test('the people, grant, needs-you, build and check-log additions match the contract', () => {
-    expect([...HUB_FEATURES]).toEqual(['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy']);
+    expect([...HUB_FEATURES]).toEqual(['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy', 'chat']);
+    expect([...CHAT_FROM]).toEqual(['owner', 'hire']);
+    expect([...CHAT_VIA]).toEqual(['teams', 'bodhilander']);
     expect([...MACHINE_CARD_KINDS]).toEqual(['permission', 'skill_change', 'note_patch', 'move', 'grant', 'needs_you', 'build', 'deploy']);
     expect([...NEEDS_YOU_CHOICES]).toEqual(['done', 'cant', 'reply']);
     expect(CREW_TOOL_NAMES).toContain('raise_needs_you');
@@ -334,5 +338,63 @@ describe('cutText', () => {
       expect(lastCode >= 0xd800 && lastCode <= 0xdbff).toBe(false);
       expect(cut.length).toBeLessThanOrEqual(MAX_TEXT);
     }
+  });
+});
+
+describe('chat frames', () => {
+  const message = { id: uuid(10), from: 'owner', text: 'hello', at: 5, via: 'bodhilander' };
+  const reply = { id: uuid(11), from: 'hire', text: 'on it', at: 6 };
+  const card = {
+    cardId: uuid(12), kind: 'needs_you', open: true, lines: ['Ship the fix', 'It needs your call'], status: '', tainted: false,
+    buttons: [{ title: 'Done', decision: 'approved', choice: 'done' }, { title: 'Reply', decision: 'approved', choice: 'reply' }], raisedAt: 4,
+  };
+  const page = { type: 'chat_page', id: uuid(1), hireId: HIRE, messages: [message, reply], cards: [card], more: true };
+  const parses = (frame: unknown) => parseHubFrame(JSON.stringify(frame)).ok;
+
+  test('a page, a message and a card the Hub renders all parse', () => {
+    expect(parses(page)).toBe(true);
+    expect(parses({ type: 'chat_message', hireId: HIRE, message: reply })).toBe(true);
+    expect(parses({ type: 'chat_card', hireId: HIRE, card: { ...card, open: false, status: 'Done, by Ann', buttons: [] } })).toBe(true);
+    expect(parses({ type: 'chat_card', hireId: HIRE, card: { ...card, kind: 'a-kind-added-later' } })).toBe(true);
+  });
+
+  test('a mistyped or out-of-set field drops the whole frame', () => {
+    expect(parses({ ...page, messages: [{ ...message, from: 'bot' }] })).toBe(false);
+    expect(parses({ ...page, messages: [{ ...message, via: 'email' }] })).toBe(false);
+    expect(parses({ ...page, messages: [{ ...reply, via: 'teams' }] })).toBe(false);
+    expect(parses({ ...page, messages: [{ ...message, at: '5' }] })).toBe(false);
+    expect(parses({ ...page, messages: [{ ...message, id: 'm1' }] })).toBe(false);
+    expect(parses({ ...page, more: 'yes' })).toBe(false);
+    expect(parses({ ...page, hireId: undefined })).toBe(false);
+    expect(parses({ ...page, cards: [{ ...card, buttons: [{ title: 'Go', decision: 'maybe' }] }] })).toBe(false);
+    expect(parses({ ...page, cards: [{ ...card, buttons: [{ title: 'Go', decision: 'approved', choice: 'later' }] }] })).toBe(false);
+    expect(parses({ ...page, cards: [{ ...card, lines: 'one line' }] })).toBe(false);
+    expect(parses({ type: 'chat_message', hireId: HIRE })).toBe(false);
+  });
+
+  test('a closed card that still offers buttons is refused, never shown answerable', () => {
+    expect(parses({ type: 'chat_card', hireId: HIRE, card: { ...card, open: false } })).toBe(false);
+  });
+
+  test('the machine sends chat_read, chat_send and card_answer in their exact shapes', () => {
+    const ok = (frame: unknown) => () => assertSendable(frame as MachineFrame);
+    expect(ok({ type: 'chat_read', id: uuid(1), hireId: HIRE })).not.toThrow();
+    expect(ok({ type: 'chat_read', id: uuid(1), hireId: HIRE, before: uuid(2) })).not.toThrow();
+    expect(ok({ type: 'chat_send', id: uuid(1), hireId: HIRE, text: 'hi' })).not.toThrow();
+    expect(ok({ type: 'card_answer', id: uuid(1), cardId: uuid(2), decision: 'approved' })).not.toThrow();
+    expect(ok({ type: 'card_answer', id: uuid(1), cardId: uuid(2), decision: 'approved', choice: 'reply', text: 'done it' })).not.toThrow();
+  });
+
+  test('a chat frame with a forbidden or extra key is never sent', () => {
+    const refused = (frame: unknown) => () => assertSendable(frame as MachineFrame);
+    expect(refused({ type: 'chat_read', id: uuid(1), hireId: HIRE, conversationKey: 'person:x' })).toThrow(/malformed/);
+    expect(refused({ type: 'chat_read', id: uuid(1), hireId: HIRE, before: 'oldest' })).toThrow(/malformed/);
+    expect(refused({ type: 'chat_read', id: uuid(1), hireId: HIRE, page: 2 })).toThrow(/malformed/);
+    expect(refused({ type: 'chat_send', id: uuid(1), hireId: HIRE, text: '' })).toThrow(/malformed/);
+    expect(refused({ type: 'chat_send', id: uuid(1), hireId: HIRE, text: 'hi', epoch: 1 })).toThrow(/malformed/);
+    expect(refused({ type: 'chat_send', id: uuid(1), hireId: HIRE, text: 'hi', mirror: false })).toThrow(/malformed/);
+    expect(refused({ type: 'card_answer', id: uuid(1), cardId: uuid(2), decision: 'approved', personId: PERSON })).toThrow(/malformed/);
+    expect(refused({ type: 'card_answer', id: uuid(1), cardId: uuid(2), decision: 'yes' })).toThrow(/malformed/);
+    expect(refused({ type: 'card_answer', id: uuid(1), cardId: uuid(2), decision: 'approved', text: 'x'.repeat(4001) })).toThrow(/malformed/);
   });
 });

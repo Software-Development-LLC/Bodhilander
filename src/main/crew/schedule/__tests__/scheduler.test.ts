@@ -135,6 +135,22 @@ describe('RoutineScheduler', () => {
     }
   });
 
+  test('routines run for an active hire only: provisioning, any other state or none at all is skipped', () => {
+    for (const state of ['provisioning', 'paused:owner', 'a-state-added-later', '']) {
+      const s = setup({ state });
+      s.state.now = at('2026-11-02', '08:00') + 10_000;
+      expect(s.scheduler.tick()).toEqual([]);
+    }
+  });
+
+  test('a hold this machine reported still fires, since the run loop lifts it only on the next job', () => {
+    for (const state of ['held:signed-out', 'held:rate-limited']) {
+      const s = setup({ state });
+      s.state.now = at('2026-11-02', '08:00') + 10_000;
+      expect(s.scheduler.tick()).toHaveLength(1);
+    }
+  });
+
   test('a routine never fired runs on time, never late', () => {
     const late = setup({ lastFired: null });
     late.state.now = at('2026-11-02', '09:42');
