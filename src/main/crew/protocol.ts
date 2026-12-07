@@ -1,4 +1,4 @@
-// Copied verbatim from bodhi-service-crew src/protocol.ts at 2bd59ae286a7918a2c69874c3340062fd8d3205f.
+// Copied verbatim from bodhi-service-crew src/protocol.ts at ec1aa02e35280d56051072ddcc9a9ecfb202a27c.
 // The machine protocol between the Crew Hub and Bodhilander, which keeps a verbatim copy at
 // src/main/crew/protocol.ts. Frame changes are additive, new keys only, and never bump
 // PROTOCOL_VERSION: both sides compare it exactly, so a bump disconnects every older Bodhilander.
@@ -250,6 +250,7 @@ export const EDIT_REFUSALS = {
   productsInvalid: "products is distinct catalog ids, and 'all' stands alone",
   scopeWidenedByRun: "a hire's run can't widen its scope or change its lead",
   jobDescriptionByRun: "a hire's run can't edit its job description",
+  nameTaken: 'you already have a hire with that name',
   leadInvalid: 'leadHireId is another hire of the same owner, not let go',
   leadCycle: 'that lead would make a cycle',
   leadTooDeep: `a lead chain is at most ${MAX_LEAD_CHAIN} hires`,
@@ -426,9 +427,10 @@ export type ChatReadFrame = { type: 'chat_read'; id: string; hireId: string; bef
 // The owner's message from Bodhilander. Acked once stored; the Hub posts its Teams copy itself.
 export type ChatSendFrame = { type: 'chat_send'; id: string; hireId: string; text: string };
 // The owner answers a card from the chat. choice and text are a needs_you card's, as on card_decision.
-// Trusted as the owner's tap, deploy, grant and tainted cards included: only the owner's Bodhilander
-// UI sends it, and a hire's run has no route to the machine's Hub socket or its key. The machine
-// enforces that; the Hub checks only that the machine's owner is the one the card is addressed to.
+// It carries only the machine key, which also raises cards, so the Hub refuses it 'denied' on deploy,
+// grant, outbound and tainted cards: those are decided by a tap in Teams alone, and their chat_card
+// has no buttons. Any other card addressed to the machine's owner
+// it takes as the owner's tap.
 export type CardAnswerFrame = { type: 'card_answer'; id: string; cardId: string; decision: CardDecision; choice?: NeedsYouChoice; text?: string };
 // With `repo-list`: the repos a hire's scope covers, addressed as token_request is. Mints nothing.
 export type ReposReadFrame = { type: 'repos_read'; id: string; hireId: string; epoch: number; requestedBy: string };
@@ -543,7 +545,8 @@ export type ArtifactFrame = { type: 'artifact'; id: string; name: string; url: s
 // via is on owner messages only.
 export type ChatMessage = { id: string; from: ChatFrom; text: string; at: number; via?: ChatVia };
 export type ChatCardButton = { title: string; decision: CardDecision; choice?: NeedsYouChoice };
-// A card as the Hub renders it: lines and status are the Teams card's words, buttons empty unless open.
+// A card as the Hub renders it: lines and status are the Teams card's words, buttons empty unless open
+// and answerable from the chat; an open card only Teams decides has status 'Answer in Teams'.
 export type ChatCardKind = MachineCardKind | 'outbound' | 'retry';
 export type ChatCard = { cardId: string; kind: ChatCardKind; open: boolean; lines: string[]; status: string; tainted: boolean; buttons: ChatCardButton[]; raisedAt: number };
 // messages: newest last. cards: those raised in the page's span, and every open one. more: older messages exist.
