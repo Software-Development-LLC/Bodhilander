@@ -41,7 +41,7 @@ import { absoluteBin } from './run/claude-bin';
 import { buildPaths, hirePaths, sweepBuildDirs } from './run/scope';
 import { listDir } from './list-dir';
 import { httpsTransport } from './tools/web-fetch';
-import { RunServiceManager, runGit, ServicesNotReady } from './run/services';
+import { gatewayGh, pathWithout, RunServiceManager, runGit, ServicesNotReady } from './run/services';
 import { reapLeftoverRuns, systemReap } from './run/reap';
 import { socketRoot, sweepRunDirs } from './run/sockets';
 import { RunSlots } from './run/slots';
@@ -144,6 +144,15 @@ export function hireGithub(hireId: string): HireGithub {
   };
 }
 
+function gatewayRunGh(): ReturnType<typeof runGh> {
+  if (process.platform === 'win32') return runGh(ghPath(), process.env.PATH ?? '');
+  const skip = [crewResourcePaths().shimDir];
+  const found = gatewayGh(ghPath(), process.env.PATH, skip);
+  if (found === null) log.error(`[Crew] no GitHub CLI found for the gateway outside ${skip[0]}, on PATH, /opt/homebrew/bin or /usr/local/bin; hires' GitHub commands will fail`);
+  else log.info(`[Crew] the GitHub gateway runs ${found}`);
+  return runGh(found ?? ghPath(), pathWithout(process.env.PATH, skip));
+}
+
 function ensureServices(): RunServiceManager {
   const db = getDatabase();
   const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
@@ -151,7 +160,7 @@ function ensureServices(): RunServiceManager {
   gateway ??= new GithubGateway({
     db,
     requestToken: tokenRequester(() => runtimeHub),
-    run: runGh(ghPath()),
+    run: gatewayRunGh(),
     git: process.platform === 'win32' ? wslGit(realWslExec()) : hostGit(app.getPath('userData'), runGit(process.env.PATH, [crewResourcePaths().shimDir, os.homedir()])),
     pushOff: process.platform === 'win32' ? WINDOWS_PUSH_MESSAGE : undefined,
     sendAudit: (event, detail, hireId) => {
