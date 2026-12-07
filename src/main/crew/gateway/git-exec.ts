@@ -1,5 +1,6 @@
 /** The gateway's own git on this machine: no user or system config, no hooks, a token only by credential helper. */
 import { spawn } from 'child_process';
+import log from 'electron-log';
 import * as fs from 'fs';
 import * as path from 'path';
 import { hirePaths } from '../run/scope';
@@ -77,6 +78,18 @@ const fileSize = (file: string): number => {
 };
 
 /**
+ * Once the child is running it must stay supervised, so a failed close is logged, never thrown; close(2) frees the
+ * fd even when it errors. EBADF means other code closed an fd it does not own: seen only under bun test, never in Electron.
+ */
+function closeGiven(fd: number): void {
+  try {
+    fs.closeSync(fd);
+  } catch (err) {
+    log.warn(`[Crew] closing a git output fd failed (${(err as NodeJS.ErrnoException).code ?? String(err)}); the run carries on`);
+  }
+}
+
+/**
  * Output goes to files, not pipes, so the result waits only on the exit and never on a pipe's end-of-file.
  * The files are watched while it runs, and a process that writes past the cap is killed then, not at exit.
  */
@@ -88,8 +101,8 @@ export function runToFiles(cmd: string, args: string[], env: Record<string, stri
   try {
     child = spawn(cmd, args, { env, cwd, stdio: ['ignore', out, err] });
   } finally {
-    fs.closeSync(out);
-    fs.closeSync(err);
+    closeGiven(out);
+    closeGiven(err);
   }
   return new Promise<GitResult>((resolve) => {
     let settled = false;

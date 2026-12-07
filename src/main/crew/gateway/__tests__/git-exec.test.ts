@@ -1,4 +1,7 @@
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, mock, spyOn, test } from 'bun:test';
+
+const warned: string[] = [];
+mock.module('electron-log', () => ({ default: { warn: (m: string) => warned.push(m), info() {}, error() {}, debug() {} } }));
 import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -127,6 +130,30 @@ describe.skipIf(process.platform === 'win32')('running a command to files', () =
     const out = await runToFiles('sh', ['-c', 'exec sleep 30'], env, root, io(), 200);
     expect(out.code).toBe(1);
     expect(Date.now() - started).toBeLessThan(10_000);
+  });
+
+  test.each([
+    ['EBADF on the stdout fd, as bun test produces when it closes the fd first', 1, 'EBADF'],
+    ['EIO on the stdout fd', 1, 'EIO'],
+    ['EIO on the stderr fd after stdout closed cleanly', 2, 'EIO'],
+  ])('%s: both fds are closed, the child is still supervised and its full result comes back', async (_, failing, code) => {
+    const close = fs.closeSync;
+    const closed: number[] = [];
+    const closes = spyOn(fs, 'closeSync').mockImplementation((fd: number) => {
+      close(fd);
+      closed.push(fd);
+      if (closed.length === failing) throw Object.assign(new Error(`${code}: close`), { code });
+    });
+    warned.length = 0;
+    try {
+      const out = await runToFiles('sh', ['-c', 'echo out; echo err >&2; exit 3'], env, root, io());
+      expect(closed.slice(0, 2)).toHaveLength(2);
+      expect(new Set(closed.slice(0, 2)).size).toBe(2);
+      expect(out).toEqual({ code: 3, stdout: 'out\n', stderr: 'err\n' });
+      expect(warned.join('\n')).toContain(`(${code})`);
+    } finally {
+      closes.mockRestore();
+    }
   });
 
   test('a command that cannot start reads as a failure', async () => {
