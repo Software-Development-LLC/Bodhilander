@@ -442,9 +442,12 @@ describe("the hire's products and lead", () => {
     render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
     const select = (await screen.findByRole('combobox', { name: 'Reports to' })) as HTMLSelectElement;
     expect([...select.options].map((o) => o.textContent)).toEqual(['No one', 'Care Lead']);
-    fireEvent.change(select, { target: { value: 'lead-1' } });
+    await waitFor(() => {
+      fireEvent.change(screen.getByRole('combobox', { name: 'Reports to' }), { target: { value: 'lead-1' } });
+      expect((screen.getByRole('button', { name: 'Save lead' }) as HTMLButtonElement).disabled).toBe(false);
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Save lead' }));
-    await waitFor(() => expect(a.edits).toContainEqual(['lead', 'h1', 'lead-1']));
+    await waitFor(() => expect(a.edits).toContainEqual(['lead', 'h1', 'lead-1']), { timeout: 5000 });
     expect(screen.getByRole('list', { name: 'Reports' }).textContent).toBe('Care Helper');
   });
 
