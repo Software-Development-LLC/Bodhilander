@@ -134,21 +134,26 @@ function fetchedBundleHash(hub: HubClient, bundleId: string, timeoutMs: number):
 const pinEdit = (hub: HubClient, hireId: string, bundleId: string, hash: string): Promise<EditOutcome> =>
   editAnswer(hub, { op: 'update', kind: 'hire', objectId: hireId, hireId, epoch: null, fields: { skillBundleId: bundleId, skillBundleHash: hash } });
 
-export async function renameHire(hireId: string, name: string): Promise<CrewEditResult> {
+/** An owner's edit to one hire, answered once the Hub has applied or refused it. */
+async function answeredHireEdit(hireId: string, fields: Record<string, unknown>, what: string): Promise<CrewEditResult> {
   const hub = getCrewHub();
   if (!hub || hub.getStatus() !== 'online') return { ok: false, error: 'Crew is offline; try again once it reconnects.' };
   const id = randomUUID();
   const answer = editResultFrom(hub, id, HIRE_ANSWER_MS);
   try {
-    hub.sendEdit({ id, op: 'update', kind: 'hire', objectId: hireId, hireId, epoch: null, fields: { name } });
+    hub.sendEdit({ id, op: 'update', kind: 'hire', objectId: hireId, hireId, epoch: null, fields });
   } catch (err) {
-    log.warn('[Crew] could not queue a rename', err);
-    return { ok: false, error: "The name couldn't be queued." };
+    log.warn(`[Crew] could not queue the ${what}`, err);
+    return { ok: false, error: `The ${what} couldn't be queued.` };
   }
   const frame = await answer;
-  if (!frame) return { ok: false, error: "Crew Hub hasn't answered yet; the name may still change." };
-  return frame.result === 'applied' ? { ok: true } : { ok: false, error: editRefusalText(frame, 'Crew Hub refused the name.') };
+  if (!frame) return { ok: false, error: `Crew Hub hasn't answered yet; the ${what} may still change.` };
+  return frame.result === 'applied' ? { ok: true } : { ok: false, error: editRefusalText(frame, `Crew Hub refused the ${what}.`) };
 }
+
+export const renameHire = (hireId: string, name: string): Promise<CrewEditResult> => answeredHireEdit(hireId, { name }, 'name');
+
+export const describeHire = (hireId: string, text: string): Promise<CrewEditResult> => answeredHireEdit(hireId, { jobDescription: text }, 'job description');
 
 export async function pinSkillBundle(hireId: string, bundleId: string): Promise<CrewEditResult> {
   const hub = getCrewHub();
@@ -318,6 +323,7 @@ export function wireCrewIpc(
     products: () => hub()?.products() ?? null,
     jobDescriptions: () => hub()?.has('job-description') ?? false,
     renameHire: (hireId, name) => renameHire(hireId, name).finally(notify),
+    describeHire: (hireId, text) => describeHire(hireId, text).finally(notify),
     defaultTimezone: (hireId) => hireTimeZone(cachedHire(getDatabase(), hireId)),
     confirmLinkOwner: (isMe) => {
       const confirmed = link?.confirmOwner(isMe) ?? false;

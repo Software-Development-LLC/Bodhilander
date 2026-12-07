@@ -126,7 +126,7 @@ describe('the Crew IPC wiring', () => {
     expect(sent.map((e) => [e.op, e.epoch])).toEqual([['delete', null]]);
   });
 
-  test('a rename the Hub refuses says why, in plain words when it is a name already taken', async () => {
+  test('a rename or job description the Hub refuses says why, in plain words when it is a name already taken', async () => {
     const hireId = '77777777-7777-4777-8777-777777777777';
     raw.query(`INSERT OR IGNORE INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, '{"name":"Dave"}')`).run(hireId);
     editAnswer = { result: 'refused', why: EDIT_REFUSALS.nameTaken };
@@ -134,6 +134,8 @@ describe('the Crew IPC wiring', () => {
       expect(await call('crew:setName', hireId, 'Ada')).toEqual({ ok: false, error: 'You already have a hire with that name. Pick another.' });
       editAnswer = { result: 'refused', why: 'not the owner' };
       expect(await call('crew:setName', hireId, 'Ada')).toEqual({ ok: false, error: 'not the owner' });
+      editAnswer = { result: 'refused', why: "a hire's run can't edit its job description" };
+      expect(await call('crew:setJobDescription', hireId, 'Triage.')).toEqual({ ok: false, error: "a hire's run can't edit its job description" });
     } finally {
       editAnswer = { result: 'applied', objectId: 'made-1' };
     }

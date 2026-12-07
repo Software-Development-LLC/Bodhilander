@@ -226,6 +226,7 @@ describe('the channels', () => {
   let catalog: { id: string; label: string }[] | null;
   let jobDescriptions: boolean;
   let renamed: { hireId: string; name: string }[];
+  let describeAnswer: { ok: true } | { ok: false; error: string } = { ok: true };
   let renameAnswer: { ok: true } | { ok: false; error: string };
 
   beforeEach(() => {
@@ -276,6 +277,10 @@ describe('the channels', () => {
       defaultTimezone: () => 'Europe/London',
       products: () => catalog,
       jobDescriptions: () => jobDescriptions,
+      describeHire: async (hireId: string, text: string) => {
+        edits.push({ hireId, fields: { jobDescription: text } });
+        return describeAnswer;
+      },
       renameHire: async (hireId: string, name: string) => {
         renamed.push({ hireId, name });
         return renameAnswer;
@@ -344,16 +349,22 @@ describe('the channels', () => {
     expect(edits).toHaveLength(2);
   });
 
-  test('a job description is any text up to the cap, sent as one edit; empty clears it, and the text is not trimmed', () => {
-    expect(call('crew:setJobDescription', HIRE, '  Keep Dependabot green.\n')).toEqual({ ok: true });
-    expect(call('crew:setJobDescription', HIRE, '')).toEqual({ ok: true });
-    expect(call('crew:setJobDescription', HIRE, 'x'.repeat(MAX_JOB_DESCRIPTION))).toEqual({ ok: true });
+  test('a job description is any text up to the cap, sent as one edit; empty clears it, and the text is not trimmed', async () => {
+    expect(await call('crew:setJobDescription', HIRE, '  Keep Dependabot green.\n')).toEqual({ ok: true });
+    expect(await call('crew:setJobDescription', HIRE, '')).toEqual({ ok: true });
+    expect(await call('crew:setJobDescription', HIRE, 'x'.repeat(MAX_JOB_DESCRIPTION))).toEqual({ ok: true });
     expect(edits.map((e) => e.fields)).toEqual([{ jobDescription: '  Keep Dependabot green.\n' }, { jobDescription: '' }, { jobDescription: 'x'.repeat(MAX_JOB_DESCRIPTION) }]);
     for (const bad of ['x'.repeat(MAX_JOB_DESCRIPTION + 1), 'a\0b', 42, null]) {
       expect((call('crew:setJobDescription', HIRE, bad) as { ok: boolean }).ok).toBe(false);
     }
     expect((call('crew:setJobDescription', 'unknown', 'x') as { ok: boolean }).ok).toBe(false);
     expect(edits).toHaveLength(3);
+    describeAnswer = { ok: false, error: "A hire's run can't edit its job description." };
+    try {
+      expect(await call('crew:setJobDescription', HIRE, 'x')).toEqual(describeAnswer);
+    } finally {
+      describeAnswer = { ok: true };
+    }
   });
 
   test("a Hub without job descriptions refuses the edit and the hire carries none, so the editor hides", () => {

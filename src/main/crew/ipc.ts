@@ -293,6 +293,8 @@ export interface CrewIpcDeps extends UsageReadPort {
   defaultTimezone?(hireId: string): string | null;
   /** Renames the hire and waits for the Hub's answer, its refusal included. */
   renameHire(hireId: string, name: string): Promise<CrewEditResult>;
+  /** Sets the hire's job description and waits for the Hub's answer. */
+  describeHire(hireId: string, text: string): Promise<CrewEditResult>;
   /** Whether the connected Hub stores a hire's job description. */
   jobDescriptions(): boolean;
   now(): number;
@@ -335,7 +337,7 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
     if (!deps.jobDescriptions()) return refuse('Crew Hub needs an update before job descriptions can change.');
     if (typeof text !== 'string' || text.includes('\0')) return refuse('A job description is plain text.');
     if (text.length > MAX_JOB_DESCRIPTION) return refuse(`A job description holds at most ${MAX_JOB_DESCRIPTION} characters.`);
-    return edit(hireId, { jobDescription: text });
+    return deps.describeHire(hireId, text);
   });
 
   deps.handle('crew:setRepos', (hireId, repos) => {
