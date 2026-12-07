@@ -1,5 +1,6 @@
 /** The gateway's own git on this machine: no user or system config, no hooks, a token only by credential helper. */
 import { spawn } from 'child_process';
+import log from 'electron-log';
 import * as fs from 'fs';
 import * as path from 'path';
 import { hirePaths } from '../run/scope';
@@ -76,12 +77,15 @@ const fileSize = (file: string): number => {
   }
 };
 
-/** The child holds its own copy, so an fd already closed under us (EBADF) leaves nothing to do. */
+/**
+ * Once the child is running it must stay supervised, so a failed close is logged, never thrown; close(2) frees the
+ * fd even when it errors. EBADF means other code closed an fd it does not own: seen only under bun test, never in Electron.
+ */
 function closeGiven(fd: number): void {
   try {
     fs.closeSync(fd);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'EBADF') throw err;
+    log.warn(`[Crew] closing a git output fd failed (${(err as NodeJS.ErrnoException).code ?? String(err)}); the run carries on`);
   }
 }
 
