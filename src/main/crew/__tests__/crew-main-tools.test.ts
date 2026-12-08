@@ -32,6 +32,7 @@ const features: string[] = [];
 const cardsSent: Record<string, unknown>[] = [];
 const messagesSent: Record<string, unknown>[] = [];
 const tokenAsks: { id: string; repos: string[]; extra: unknown }[] = [];
+const boardAsks: unknown[][] = [];
 const hub = Object.assign(new EventEmitter(), {
   canStart: () => true, sendReply: () => true, sendUsage: () => true, sendAudit: () => 'a',
   has: (f: string) => features.includes(f),
@@ -41,6 +42,7 @@ const hub = Object.assign(new EventEmitter(), {
   sendCard: (_jobId: string, raise: Record<string, unknown>) => (cardsSent.push(raise), true),
   sendMessage: (_jobId: string, send: Record<string, unknown>) => (messagesSent.push(send), true),
   sendTokenRequest: (_jobId: string, id: string, _by: string, repos: string[], _access: string, _tainted: boolean, extra: unknown) => (tokenAsks.push({ id, repos, extra }), true),
+  requestBoard: async (...a: unknown[]) => (boardAsks.push(a), { state: 'no-answer' }),
   getStatus: () => 'online',
   sendEdit: (edit: Record<string, unknown>) => {
     edits.push(edit);
@@ -200,6 +202,15 @@ describe('the work tools as the main process wires them', () => {
       expect(await asked).toMatchObject({ isError: true, content: [{ text: 'The Crew GitHub App does not have Actions: read' }] });
       const outside = await server.call('read_check_log', { repo: 'other', prNumber: 4 });
       expect(outside.content[0].text).toBe(`${ORG}/other is not one of your repos.`);
+    }));
+
+  test("a run's gateway asks the live Hub for board pages under the run's job", () =>
+    withCrew(async () => {
+      await engineer('job-w5');
+      const gw = (servicesDeps as Record<string, unknown>).gateway as { deps: { requestBoard?: (...a: unknown[]) => Promise<unknown> } };
+      const request = { op: 'item-list', board: 16 };
+      expect(await gw.deps.requestBoard?.('job-w5', 'owner-1', false, request)).toEqual({ state: 'no-answer' });
+      expect(boardAsks).toEqual([[{ jobId: 'job-w5' }, 'owner-1', false, request]]);
     }));
 
   test("a run's gateway gets the role's writes and the hire's branch prefix; a build gets its own clones and handbook", () =>
