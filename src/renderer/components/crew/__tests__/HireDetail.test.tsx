@@ -33,6 +33,7 @@ const detail = (over: Partial<CrewHireDetail> = {}): CrewHireDetail => ({
   reports: [],
   jobDescription: '',
   title: '',
+  bodhiApi: null,
   ...over,
 });
 
@@ -72,6 +73,7 @@ function api(over: Partial<HireDetailApi> = {}): HireDetailApi & { edits: unknow
     setName: async (...args) => (edits.push(['name', ...args]), ok()),
     setJobDescription: async (...args) => (edits.push(['job', ...args]), ok()),
     setTitle: async (...args) => (edits.push(['title', ...args]), ok()),
+    setBodhiApi: async (...args) => (edits.push(['bodhiApi', ...args]), ok()),
     pinSkillBundle: async (...args) => (edits.push(['pin', ...args]), ok()),
     setRepos: async (...args) => (edits.push(['repos', ...args]), ok()),
     setProducts: async (...args) => (edits.push(['products', ...args]), ok()),
@@ -317,6 +319,20 @@ describe('the rest of the hire page', () => {
     const hint = screen.getByText('Removes this hire for good.');
     expect(hint.nextElementSibling).toBe(button);
     expect(button.closest('section')?.nextElementSibling).toBeNull();
+  });
+
+  test('Bodhi API access is a checkbox that sends the edit, shown only when the Hub sends the flag', async () => {
+    const a = api({ getHire: async () => detail({ bodhiApi: false }) });
+    const { unmount } = render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
+    const box = (await screen.findByLabelText('Bodhi API access')) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    fireEvent.click(box);
+    await screen.findByText('Bodhi API access on.');
+    expect(a.edits).toEqual([['bodhiApi', 'h1', true]]);
+    unmount();
+    render(<HireDetail hireId="h1" api={api({ getHire: async () => detail({ bodhiApi: null }) })} now={() => NOW} />);
+    await screen.findByLabelText('Name');
+    expect(screen.queryByLabelText('Bodhi API access')).toBeNull();
   });
 
   test('a let-go hire offers Rehire in place of let go, and only from a Hub whose hire bodies carry a title', async () => {

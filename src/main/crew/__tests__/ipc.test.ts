@@ -306,6 +306,10 @@ describe('the channels', () => {
         edits.push({ hireId, fields: { title } });
         return { ok: true };
       },
+      allowBodhiApi: async (hireId: string, on: boolean) => {
+        edits.push({ hireId, fields: { bodhiApi: on } });
+        return { ok: true };
+      },
       now: () => NOW,
     });
   });
@@ -339,6 +343,7 @@ describe('the channels', () => {
       'crew:pinSkillBundle',
       'crew:rehire',
       'crew:removeAllowRule',
+      'crew:setBodhiApi',
       'crew:setDailyCap',
       'crew:setJobDescription',
       'crew:setLead',
@@ -423,6 +428,21 @@ describe('the channels', () => {
     expect((call('crew:getHire', HIRE_B) as { title: string | null }).title).toBeNull();
     expect(await call('crew:setTitle', HIRE_B, 'x')).toEqual({ ok: false, error: 'Crew Hub needs an update before titles can change.' });
     expect(edits).toHaveLength(3);
+  });
+
+  test('Bodhi API access is a boolean, sent only for a hire whose synced body carries the flag', async () => {
+    putHire(db, HIRE, hireBody({ bodhiApi: false }));
+    expect((call('crew:getHire', HIRE) as { bodhiApi: boolean | null }).bodhiApi).toBe(false);
+    expect(await call('crew:setBodhiApi', HIRE, true)).toEqual({ ok: true });
+    expect(await call('crew:setBodhiApi', HIRE, false)).toEqual({ ok: true });
+    for (const bad of ['true', 1, null, undefined]) {
+      expect(await call('crew:setBodhiApi', HIRE, bad)).toEqual({ ok: false, error: 'Bodhi API access is on or off.' });
+    }
+    expect(await call('crew:setBodhiApi', 'unknown', true)).toEqual({ ok: false, error: 'This hire has not synced to this machine yet.' });
+    putHire(db, HIRE_B, hireBody({ name: 'Care PO' }));
+    expect((call('crew:getHire', HIRE_B) as { bodhiApi: boolean | null }).bodhiApi).toBeNull();
+    expect(await call('crew:setBodhiApi', HIRE_B, true)).toEqual({ ok: false, error: 'Crew Hub needs an update before Bodhi API access can change.' });
+    expect(edits).toEqual([{ hireId: HIRE, fields: { bodhiApi: true } }, { hireId: HIRE, fields: { bodhiApi: false } }]);
   });
 
   test('rehire reaches the main process only for a let-go hire, and only from a Hub whose hire bodies carry a title', async () => {

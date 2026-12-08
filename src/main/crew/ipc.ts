@@ -223,6 +223,7 @@ export function readHire(db: Database.Database, hireId: string, machineId: strin
     accountEmail: ref?.email ?? null,
     jobDescription: str(body.jobDescription),
     title: typeof body.title === 'string' ? body.title : null,
+    bodhiApi: typeof body.bodhiApi === 'boolean' ? body.bodhiApi : null,
   };
 }
 
@@ -316,6 +317,7 @@ export interface CrewIpcDeps extends UsageReadPort {
   writePerson(personId: string | null, fields: PersonFields): Promise<CrewEditResult>;
   /** Sets the hire's title and waits for the Hub's answer. */
   titleHire(hireId: string, title: string): Promise<CrewEditResult>;
+  allowBodhiApi(hireId: string, on: boolean): Promise<CrewEditResult>;
   now(): number;
 }
 
@@ -367,6 +369,14 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
     if (title === null || /[\p{Cc}\p{Cf}]/u.test(title)) return refuse('A title is one line of plain text.');
     if (title.length > MAX_TITLE) return refuse(`A title holds at most ${MAX_TITLE} characters.`);
     return deps.titleHire(hireId as string, title);
+  });
+
+  deps.handle('crew:setBodhiApi', (hireId, on) => {
+    const hire = typeof hireId === 'string' ? readHire(deps.db(), hireId, deps.machineId(), deps.resolveAccount) : null;
+    if (!hire) return refuse('This hire has not synced to this machine yet.');
+    if (hire.bodhiApi === null) return refuse('Crew Hub needs an update before Bodhi API access can change.');
+    if (typeof on !== 'boolean') return refuse('Bodhi API access is on or off.');
+    return deps.allowBodhiApi(hireId as string, on);
   });
 
   deps.handle('crew:setRepos', (hireId, repos) => {

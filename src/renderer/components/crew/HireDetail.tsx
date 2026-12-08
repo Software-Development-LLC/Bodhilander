@@ -31,6 +31,7 @@ export interface HireDetailApi {
   setName(hireId: string, name: string): Promise<CrewEditResult>;
   setJobDescription(hireId: string, text: string): Promise<CrewEditResult>;
   setTitle(hireId: string, title: string): Promise<CrewEditResult>;
+  setBodhiApi(hireId: string, on: boolean): Promise<CrewEditResult>;
   pinSkillBundle(hireId: string, bundleId: string): Promise<CrewEditResult>;
   setRepos(hireId: string, repos: string[]): Promise<CrewEditResult>;
   setProducts(hireId: string, products: string[]): Promise<CrewEditResult>;
@@ -65,6 +66,7 @@ const windowApi = (): HireDetailApi => ({
   setName: (id, name) => window.electronAPI.crewSetName(id, name),
   setJobDescription: (id, text) => window.electronAPI.crewSetJobDescription(id, text),
   setTitle: (id, title) => window.electronAPI.crewSetTitle(id, title),
+  setBodhiApi: (id, on) => window.electronAPI.crewSetBodhiApi(id, on),
   pinSkillBundle: (id, bundleId) => window.electronAPI.crewPinSkillBundle(id, bundleId),
   setRepos: (id, repos) => window.electronAPI.crewSetRepos(id, repos),
   setProducts: (id, products) => window.electronAPI.crewSetProducts(id, products),
@@ -136,6 +138,16 @@ const TitleField: React.FC<{ hire: CrewHireDetail & { title: string }; apply(res
     </section>
   );
 };
+
+const BodhiApiField: React.FC<{ hire: CrewHireDetail & { bodhiApi: boolean }; apply(result: Promise<CrewEditResult>, done: string): void; api: HireDetailApi }> = ({ hire, apply, api }) => (
+  <section>
+    <label className="crew-detail__row">
+      <input type="checkbox" checked={hire.bodhiApi} onChange={(e) => apply(api.setBodhiApi(hire.hireId, e.target.checked), e.target.checked ? 'Bodhi API access on.' : 'Bodhi API access off.')} />
+      Bodhi API access
+    </label>
+    <span className="crew-detail__hint">Chat runs may reach the Bodhi API, and its answers are treated as outside content. Builds never reach it, nor do runs on Windows.</span>
+  </section>
+);
 
 const JobDescription: React.FC<{ hire: CrewHireDetail & { jobDescription: string }; apply(result: Promise<CrewEditResult>, done: string): void; api: HireDetailApi }> = ({ hire, apply, api }) => {
   const [draft, setDraft, field] = useSavedDraft<HTMLTextAreaElement>(hire.jobDescription);
@@ -638,6 +650,7 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
     <>
       <NameField hire={hire} api={api} apply={(r, done) => void apply(r, done)} />
       {typeof hire.title === 'string' && <TitleField hire={{ ...hire, title: hire.title }} api={api} apply={(r, done) => void apply(r, done)} />}
+      {typeof hire.bodhiApi === 'boolean' && <BodhiApiField hire={{ ...hire, bodhiApi: hire.bodhiApi }} api={api} apply={(r, done) => void apply(r, done)} />}
 
       <section>
         <h3>Usage</h3>

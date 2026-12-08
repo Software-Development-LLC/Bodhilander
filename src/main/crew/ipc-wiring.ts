@@ -219,6 +219,7 @@ async function writePerson(personId: string | null, fields: PersonFields): Promi
 export const describeHire = (hireId: string, text: string): Promise<CrewEditResult> => answeredHireEdit(hireId, { jobDescription: text }, 'job description');
 
 export const titleHire = (hireId: string, title: string): Promise<CrewEditResult> => answeredHireEdit(hireId, { title }, 'title');
+export const allowBodhiApi = (hireId: string, on: boolean): Promise<CrewEditResult> => answeredHireEdit(hireId, { bodhiApi: on }, 'Bodhi API access');
 
 export async function pinSkillBundle(hireId: string, bundleId: string): Promise<CrewEditResult> {
   const hub = getCrewHub();
@@ -420,6 +421,7 @@ export function wireCrewIpc(
     renameHire: (hireId, name) => renameHire(hireId, name).finally(notify),
     describeHire: (hireId, text) => describeHire(hireId, text).finally(notify),
     titleHire: (hireId, title) => titleHire(hireId, title).finally(notify),
+    allowBodhiApi: (hireId, on) => allowBodhiApi(hireId, on).finally(notify),
     rehire: (hireId) => rehireHire(hireId).finally(notify),
     defaultTimezone: (hireId) => hireTimeZone(cachedHire(getDatabase(), hireId)),
     confirmLinkOwner: (isMe) => {

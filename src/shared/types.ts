@@ -1151,6 +1151,8 @@ export interface CrewHireDetail extends CrewHireSummary {
   jobDescription: string | null;
   /** The owner's title for this hire; null when the Hub does not send one yet. */
   title: string | null;
+  /** Whether chat runs may call the Bodhi API; null when the Hub does not send it yet. */
+  bodhiApi: boolean | null;
 }
 
 /** The hire's tokens over the last 7 days, summed by the Hub. A failed read is a reason, never a zero. */
