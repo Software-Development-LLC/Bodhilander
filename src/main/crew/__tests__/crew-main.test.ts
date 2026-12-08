@@ -265,6 +265,25 @@ describe("the gateway's tainted upkeep", () => {
   }));
 });
 
+describe("the gateway's machine-side token requests", () => {
+  test.skipIf(process.platform === 'win32')('reach the running Hub stamped with the epoch given', () => onPlatform('darwin', async () => {
+    stopCrew();
+    userData = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-ud-'));
+    const sent: unknown[][] = [];
+    hub = Object.assign(fakeHub(), { has: () => false, sendHireTokenRequest: (...a: unknown[]) => (sent.push(a), true) });
+    startCrew();
+    try {
+      await crewPrepareDeps({} as never).services({ id: uuid(9), hireId: HIRE } as never, 't', 'r').catch(() => null);
+      expect(gateways.at(-1)!.requestHireToken!(HIRE, 3, 'i', PERSON, ['o/r'])).toBe(true);
+      expect(sent).toEqual([[HIRE, 3, 'i', PERSON, ['o/r']]]);
+    } finally {
+      stopCrew();
+      fs.rmSync(userData, { recursive: true, force: true });
+      userData = '/nonexistent/userData';
+    }
+  }));
+});
+
 describe('gh repo list through the running Crew', () => {
   test.skipIf(process.platform === 'win32')('asks a Hub that lists repos, and its page reaches the hire', () => onPlatform('darwin', async () => {
     const org = 'software-development-llc';
