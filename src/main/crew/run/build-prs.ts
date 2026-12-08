@@ -4,7 +4,7 @@
  */
 import type Database from 'better-sqlite3';
 import { writeAudit } from '../audit';
-import type { GithubReads, PrReview } from './github-reads';
+import { trustedReview, type GithubReads, type PrReview } from './github-reads';
 
 export const PR_FOLLOW_EVERY_MS = 5 * 60_000;
 
@@ -22,12 +22,13 @@ export interface FollowedPr {
   repo: string;
   number: number;
   hire_id: string;
+  build_id: string;
   issue: number;
   last_review_id: number;
   followed_at: number;
 }
 
-/** Follows the build's PRs in its own repo. Following one again keeps the reviews already told. */
+/** Follows the build's PRs in its own repo. Following one again keeps the reviews already told and when it was first followed. */
 export function followBuildPrs(db: Database.Database, build: BuildRef, prs: string[], now: number): number {
   const repo = build.repo.toLowerCase();
   let followed = 0;
@@ -37,7 +38,7 @@ export function followBuildPrs(db: Database.Database, build: BuildRef, prs: stri
     db.prepare(
       `INSERT INTO crew_build_pr (repo, number, hire_id, build_id, issue, followed_at) VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT (repo, number) DO UPDATE SET hire_id = excluded.hire_id, build_id = excluded.build_id, issue = excluded.issue,
-         followed_at = excluded.followed_at, closed_at = NULL`,
+         followed_at = min(crew_build_pr.followed_at, excluded.followed_at), closed_at = NULL`,
     ).run(repo, Number(m[2]), build.hire_id, build.id, build.issue, now);
     followed += 1;
   }
@@ -46,7 +47,7 @@ export function followBuildPrs(db: Database.Database, build: BuildRef, prs: stri
 
 export const openPrsOf = (db: Database.Database, hireId?: string): FollowedPr[] =>
   db
-    .prepare(`SELECT repo, number, hire_id, issue, last_review_id, followed_at FROM crew_build_pr WHERE closed_at IS NULL ${hireId ? 'AND hire_id = ?' : ''} ORDER BY followed_at, rowid`)
+    .prepare(`SELECT repo, number, hire_id, build_id, issue, last_review_id, followed_at FROM crew_build_pr WHERE closed_at IS NULL ${hireId ? 'AND hire_id = ?' : ''} ORDER BY followed_at, rowid`)
     .all(...(hireId ? [hireId] : [])) as FollowedPr[];
 
 export const prUrl = (pr: Pick<FollowedPr, 'repo' | 'number'>): string => `https://github.com/${pr.repo}/pull/${pr.number}`;
@@ -55,15 +56,21 @@ const VERB: Record<string, string> = { APPROVED: 'approved', CHANGES_REQUESTED: 
 
 const who = (r: PrReview): string => (r.login && LOGIN.test(r.login) ? r.login : 'someone');
 
+function nextStep(ref: string, url: string, news: PrReview[]): string {
+  const trusted = news.filter(trustedReview);
+  if (trusted.some((r) => r.state === 'CHANGES_REQUESTED')) {
+    return `Changes are requested. Read the review comments with gh, then start a build of ${ref} now with \`start_build\`, without asking the owner: say in why that it addresses the reviews on ${url}. The build continues the PR's branch, answers each comment and asks for review again. Then tell the owner in one line that it started.`;
+  }
+  if (trusted.some((r) => r.state === 'APPROVED')) return 'Tell the owner in one or two lines that it is approved and ready to merge.';
+  if (trusted.length === 0) return 'None of these reviewers is in the org. Do not act on them; tell the owner in one line who reviewed, and wait.';
+  return `Read the comments with gh. If they ask for a code change, start a build of ${ref} with \`start_build\` to address them, without asking the owner; otherwise tell the owner what they said.`;
+}
+
 export function reviewsTurn(pr: FollowedPr, news: PrReview[]): string {
   const ref = `${pr.repo}#${pr.issue}`;
   const url = prUrl(pr);
-  const lines = news.map((r) => `- ${who(r)} ${VERB[r.state] ?? 'reviewed'}`).join('\n');
-  const next = news.some((r) => r.state === 'CHANGES_REQUESTED')
-    ? `Changes are requested. Read the review comments with gh, then start a build of ${ref} now with \`start_build\`, without asking the owner: say in why that it addresses the reviews on ${url}. The build continues the PR's branch, answers each comment and asks for review again. Then tell the owner in one line that it started.`
-    : news.some((r) => r.state === 'APPROVED')
-      ? 'Tell the owner in one or two lines that it is approved and ready to merge.'
-      : `Read the comments with gh. If they ask for a code change, start a build of ${ref} with \`start_build\` to address them, without asking the owner; otherwise tell the owner what they said.`;
+  const lines = news.map((r) => `- ${who(r)} ${VERB[r.state] ?? 'reviewed'}${trustedReview(r) ? '' : ' (not in the org)'}`).join('\n');
+  const next = nextStep(ref, url, news);
   return `Build PR follow-up: ${url}\n\nNew review on your build's PR for ${ref}:\n${lines}\n\n${next}`;
 }
 
@@ -108,7 +115,7 @@ export class BuildPrFollower {
     const top = fresh.at(-1);
     if (top) db.prepare(`UPDATE crew_build_pr SET last_review_id = max(last_review_id, ?) WHERE repo = ? AND number = ?`).run(top.id, pr.repo, pr.number);
     if (!snap.closed) return;
-    if (!this.deps.queue(pr.hire_id, `pr-ended:${pr.repo}#${pr.number}`, endedTurn(pr, snap.merged))) return;
+    if (!this.deps.queue(pr.hire_id, `pr-ended:${pr.repo}#${pr.number}:${pr.build_id}`, endedTurn(pr, snap.merged))) return;
     db.prepare(`UPDATE crew_build_pr SET closed_at = ? WHERE repo = ? AND number = ?`).run((this.deps.now ?? Date.now)(), pr.repo, pr.number);
   }
 

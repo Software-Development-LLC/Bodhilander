@@ -26,12 +26,12 @@ describe('githubReads', () => {
     const { reads, seen } = fake({
       'repos/software-development-llc/app/pulls/4': { body: { state: 'closed', merged: true, user: { login: 'crew[bot]' }, head: { sha: 'abc' } } },
       'repos/software-development-llc/app/pulls/4/reviews?per_page=100&page=1': { body: page1 },
-      'repos/software-development-llc/app/pulls/4/reviews?per_page=100&page=2': { body: [{ id: 101, state: 'APPROVED', user: { login: 'b' }, submitted_at: '2026-12-01T00:00:00Z' }, { junk: true }] },
+      'repos/software-development-llc/app/pulls/4/reviews?per_page=100&page=2': { body: [{ id: 101, state: 'APPROVED', user: { login: 'b' }, submitted_at: '2026-12-01T00:00:00Z', author_association: 'MEMBER' }, { junk: true }] },
     });
     const pr = await reads.pr('tok', 'software-development-llc/app', 4);
     expect(pr).toMatchObject({ closed: true, merged: true, author: 'crew[bot]', headSha: 'abc' });
     expect(pr.reviews).toHaveLength(101);
-    expect(pr.reviews.at(-1)).toEqual({ id: 101, state: 'APPROVED', login: 'b', submittedAt: '2026-12-01T00:00:00Z' });
+    expect(pr.reviews.at(-1)).toEqual({ id: 101, state: 'APPROVED', login: 'b', submittedAt: '2026-12-01T00:00:00Z', association: 'MEMBER' });
     expect(seen.every((s) => s.auth === 'Bearer tok' && s.method === 'GET')).toBe(true);
   });
 

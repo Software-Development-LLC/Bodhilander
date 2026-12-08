@@ -8,15 +8,13 @@ import { writeAudit } from '../audit';
 import { CREW_ORG } from '../gateway/argv';
 import { MAX_TOKEN_REPOS, type Product } from '../protocol';
 import { openPrsOf } from './build-prs';
-import type { GithubReads, IssueField, PrReview } from './github-reads';
+import { trustedReview, type GithubReads, type IssueField, type PrReview } from './github-reads';
 import { MAX_BUILD_RUNS } from './slots';
 
 export const BUILD_BY_FIELD = 'Build By';
 export const BUILD_BY_BOT = 'Bot';
 export const APPROVED_FIELD = 'Approved for Development';
 export const APPROVED = 'Approved';
-/** Whose approval on a build's PR lets the next automatic build start. */
-export const BUILD_APPROVERS = ['brannon-bowden', 'william-long-ii'];
 export const AUTO_BUILD_EVERY_MS = 10 * 60_000;
 const NEVER_BUILT = new Set([`${CREW_ORG}/bodhi-code`]);
 
@@ -70,12 +68,14 @@ export function autoHires(db: Database.Database, catalog: Product[] | null, gith
 
 const option = (fields: IssueField[], name: string): string | null => fields.find((f) => f.name === name)?.option ?? null;
 
-/** Approved by one of BUILD_APPROVERS, with none of them still asking for changes. */
-export function approvedByApprovers(reviews: PrReview[]): boolean {
+/** Approved by an org reviewer other than its author, with no org reviewer still asking for changes. */
+export function approvedByOrg(reviews: PrReview[], author: string | null): boolean {
   const latest = new Map<string, string>();
-  for (const r of [...reviews].sort((a, b) => a.id - b.id)) {
+  const ordered = [...reviews];
+  ordered.sort((a, b) => a.id - b.id);
+  for (const r of ordered) {
     const login = r.login?.toLowerCase() ?? '';
-    if (BUILD_APPROVERS.includes(login) && r.state !== 'COMMENTED' && r.state !== 'PENDING') latest.set(login, r.state);
+    if (login && login !== author?.toLowerCase() && trustedReview(r) && r.state !== 'COMMENTED' && r.state !== 'PENDING') latest.set(login, r.state);
   }
   const states = [...latest.values()];
   return states.includes('APPROVED') && !states.includes('CHANGES_REQUESTED');
@@ -118,7 +118,7 @@ export class AutoBuilder {
     if (!token) return true;
     const snap = await this.deps.reads.pr(token, pr.repo, pr.number);
     if (snap.closed) return false;
-    if (!approvedByApprovers(snap.reviews) || !snap.headSha) return true;
+    if (!approvedByOrg(snap.reviews, snap.author) || !snap.headSha) return true;
     return !(await this.deps.reads.checksGreen(token, pr.repo, snap.headSha));
   }
 

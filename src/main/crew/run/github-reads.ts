@@ -13,6 +13,7 @@ export interface PrReview {
   state: string;
   login: string | null;
   submittedAt: string | null;
+  association: string | null;
 }
 
 export interface PrSnapshot {
@@ -59,7 +60,30 @@ const BOARD_ITEMS = `query($o:String!,$n:Int!,$after:String){organization(login:
 function review(raw: unknown): PrReview | null {
   if (!isRecord(raw) || !Number.isSafeInteger(raw.id) || typeof raw.state !== 'string') return null;
   const user = isRecord(raw.user) ? str(raw.user.login) : null;
-  return { id: raw.id as number, state: raw.state, login: user, submittedAt: str(raw.submitted_at) };
+  return { id: raw.id as number, state: raw.state, login: user, submittedAt: str(raw.submitted_at), association: str(raw.author_association) };
+}
+
+/** Org members, owners and collaborators: the reviewers whose word a hire acts on. */
+const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+export const trustedReview = (r: PrReview): boolean => TRUSTED_ASSOCIATIONS.has(r.association ?? '');
+
+type BoardFound = BoardIssue & { createdAt: string };
+
+function boardNode(node: unknown): BoardFound | null {
+  const c = isRecord(node) && isRecord(node.content) ? node.content : null;
+  if (!c || c.state !== 'OPEN' || !Number.isSafeInteger(c.number)) return null;
+  const repo = isRecord(c.repository) ? c.repository : null;
+  const owner = repo && isRecord(repo.owner) ? str(repo.owner.login) : null;
+  if (!repo || typeof repo.name !== 'string' || owner?.toLowerCase() !== CREW_ORG) return null;
+  return { repo: `${CREW_ORG}/${repo.name.toLowerCase()}`, number: c.number as number, createdAt: str(c.createdAt) ?? '' };
+}
+
+function boardItems(answer: unknown, board: number): { nodes: unknown[]; pageInfo: Record<string, unknown> } {
+  if (isRecord(answer) && Array.isArray(answer.errors) && answer.errors.length > 0) throw new Error(`board ${board} could not be read`);
+  const org = isRecord(answer) && isRecord(answer.data) && isRecord(answer.data.organization) ? answer.data.organization : null;
+  const items = org && isRecord(org.projectV2) && isRecord(org.projectV2.items) ? org.projectV2.items : null;
+  if (!items || !Array.isArray(items.nodes) || !isRecord(items.pageInfo)) throw new Error(`board ${board} could not be read`);
+  return { nodes: items.nodes, pageInfo: items.pageInfo };
 }
 
 export function githubReads(fetchImpl: GithubFetch = fetch as unknown as GithubFetch): GithubReads {
@@ -103,25 +127,16 @@ export function githubReads(fetchImpl: GithubFetch = fetch as unknown as GithubF
 
   /** Open issues on an org board, oldest first. */
   const boardIssues = async (token: string, board: number): Promise<BoardIssue[]> => {
-    const found: (BoardIssue & { createdAt: string })[] = [];
+    const found: BoardFound[] = [];
     let after: string | null = null;
     for (let page = 0; page < MAX_PAGES; page++) {
-      const answer = await call(token, 'graphql', { query: BOARD_ITEMS, variables: { o: CREW_ORG, n: board, after } });
-      if (isRecord(answer) && Array.isArray(answer.errors) && answer.errors.length > 0) throw new Error(`board ${board} could not be read`);
-      const org = isRecord(answer) && isRecord(answer.data) && isRecord(answer.data.organization) ? answer.data.organization : null;
-      const items = org && isRecord(org.projectV2) && isRecord(org.projectV2.items) ? org.projectV2.items : null;
-      if (!items || !Array.isArray(items.nodes) || !isRecord(items.pageInfo)) throw new Error(`board ${board} could not be read`);
-      for (const node of items.nodes) {
-        const c = isRecord(node) && isRecord(node.content) ? node.content : null;
-        const repo = c && isRecord(c.repository) ? c.repository : null;
-        const owner = repo && isRecord(repo.owner) ? str(repo.owner.login) : null;
-        if (!c || c.state !== 'OPEN' || !Number.isSafeInteger(c.number) || !repo || typeof repo.name !== 'string' || owner?.toLowerCase() !== CREW_ORG) continue;
-        found.push({ repo: `${CREW_ORG}/${repo.name.toLowerCase()}`, number: c.number as number, createdAt: str(c.createdAt) ?? '' });
-      }
+      const items = boardItems(await call(token, 'graphql', { query: BOARD_ITEMS, variables: { o: CREW_ORG, n: board, after } }), board);
+      found.push(...items.nodes.map(boardNode).filter((i): i is BoardFound => i !== null));
       if (items.pageInfo.hasNextPage !== true) break;
       after = str(items.pageInfo.endCursor);
     }
-    return found.sort((x, y) => x.createdAt.localeCompare(y.createdAt)).map(({ repo, number }) => ({ repo, number }));
+    found.sort((x, y) => x.createdAt.localeCompare(y.createdAt));
+    return found.map(({ repo, number }) => ({ repo, number }));
   };
 
   const issueFields = async (token: string, repo: string, issue: number): Promise<IssueField[]> => {

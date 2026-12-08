@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { HIRE, HIRE_B, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import type { Product } from '../../protocol';
-import { AutoBuilder, approvedByApprovers, autoHires, type AutoHire } from '../auto-build';
+import { AutoBuilder, approvedByOrg, autoHires, type AutoHire } from '../auto-build';
 import { followBuildPrs } from '../build-prs';
 import type { BoardIssue, GithubReads, IssueField, PrReview, PrSnapshot } from '../github-reads';
 
@@ -14,7 +14,7 @@ const ready: IssueField[] = [
   { name: 'Build By', option: 'Bot' },
   { name: 'Approved for Development', option: 'Approved' },
 ];
-const rev = (id: number, state: string, login = 'william-long-ii'): PrReview => ({ id, state, login, submittedAt: null });
+const rev = (id: number, state: string, login = 'william-long-ii', association = 'MEMBER'): PrReview => ({ id, state, login, submittedAt: null, association });
 
 interface World {
   board?: BoardIssue[];
@@ -107,8 +107,8 @@ describe('AutoBuilder', () => {
     expect(calls).toEqual([]);
   });
 
-  test('a build PR not yet approved by an approver holds the next', async () => {
-    const { db, builder, queued } = setup({ pr: { reviews: [rev(1, 'APPROVED', 'someone-else')] } });
+  test('a build PR approved only by someone outside the org, or by its own author, holds the next', async () => {
+    const { db, builder, queued } = setup({ pr: { author: 'crew[bot]', reviews: [rev(1, 'APPROVED', 'someone-else', 'NONE'), rev(2, 'APPROVED', 'crew[bot]')] } });
     followBuildPrs(db, { id: uuid(9), hire_id: HIRE, repo: LIB, issue: 7 }, [`https://github.com/${LIB}/pull/3`], NOW);
     await builder.poll();
     expect(queued).toEqual([]);
@@ -181,18 +181,19 @@ describe('AutoBuilder', () => {
   });
 });
 
-describe('approvedByApprovers', () => {
-  test("an approver's latest decided review counts; comments do not reset it", () => {
-    expect(approvedByApprovers([rev(1, 'APPROVED')])).toBe(true);
-    expect(approvedByApprovers([rev(1, 'APPROVED', 'Brannon-Bowden'), rev(2, 'COMMENTED', 'brannon-bowden')])).toBe(true);
-    expect(approvedByApprovers([rev(1, 'CHANGES_REQUESTED'), rev(2, 'APPROVED')])).toBe(true);
+describe('approvedByOrg', () => {
+  test("an org reviewer's latest decided review counts; comments do not reset it", () => {
+    expect(approvedByOrg([rev(1, 'APPROVED')], null)).toBe(true);
+    expect(approvedByOrg([rev(1, 'APPROVED', 'Brannon-Bowden', 'COLLABORATOR'), rev(2, 'COMMENTED', 'brannon-bowden')], null)).toBe(true);
+    expect(approvedByOrg([rev(1, 'CHANGES_REQUESTED'), rev(2, 'APPROVED')], null)).toBe(true);
   });
 
-  test('anyone else, or an approver still asking for changes, does not', () => {
-    expect(approvedByApprovers([rev(1, 'APPROVED', 'someone')])).toBe(false);
-    expect(approvedByApprovers([rev(1, 'APPROVED'), rev(2, 'CHANGES_REQUESTED', 'brannon-bowden')])).toBe(false);
-    expect(approvedByApprovers([rev(2, 'CHANGES_REQUESTED'), rev(1, 'APPROVED')])).toBe(false);
-    expect(approvedByApprovers([])).toBe(false);
+  test('anyone outside the org, the author, or an org reviewer still asking for changes, does not', () => {
+    expect(approvedByOrg([rev(1, 'APPROVED', 'someone', 'CONTRIBUTOR')], null)).toBe(false);
+    expect(approvedByOrg([rev(1, 'APPROVED', 'crew[bot]')], 'Crew[bot]')).toBe(false);
+    expect(approvedByOrg([rev(1, 'APPROVED'), rev(2, 'CHANGES_REQUESTED', 'brannon-bowden')], null)).toBe(false);
+    expect(approvedByOrg([rev(2, 'CHANGES_REQUESTED'), rev(1, 'APPROVED')], null)).toBe(false);
+    expect(approvedByOrg([], null)).toBe(false);
   });
 });
 

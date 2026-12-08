@@ -145,10 +145,15 @@ export function hireGithub(hireId: string): HireGithub {
 
 /** A read token for machine-side polling, stamped by any live job of the hire and asked for its owner. */
 export function autonomyToken(db: ReturnType<typeof getDatabase>, gw: () => Pick<GithubGateway, 'tokenFor'> | null) {
+  const warned = new Set<string>();
   return async (hireId: string, repos: string[]): Promise<string | null> => {
     const jobId = stampingJob(db, hireId);
     const requestedBy = ownerPersonId(db, hireId);
     const g = gw();
+    if (!jobId && !warned.has(hireId)) {
+      warned.add(hireId);
+      log.info(`[Crew] ${hireId} has run nothing this epoch, so its PRs and board wait for its next job`);
+    }
     if (!jobId || !requestedBy || !g || repos.length === 0) return null;
     return g.tokenFor({ jobId, hireId, threadKey: `autonomy:${hireId}`, requestedBy, repos, token: '' }, repos, 'read');
   };

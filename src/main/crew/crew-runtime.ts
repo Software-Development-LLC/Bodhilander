@@ -14,10 +14,9 @@ import type { CrewSignIn, Reminder } from './crew-token';
 import type { Holds } from './holds';
 import type { UsageInput } from './hub-client';
 import { hireBody, isMoveRaisedHere, moveDecided, type HomeDeps } from './home';
-import type { CardDecisionFrame, CardRaiseFrame, EditResultFrame, SendFrame } from './protocol';
 import type { Unstamped } from './protocol-parse';
 import { deliverHoldNotice, deliverReply, isRoutineJob } from './routine-reply';
-import { HOLD_STATES, type HubFeature, type Product } from './protocol';
+import { HOLD_STATES, type CardDecisionFrame, type CardRaiseFrame, type EditResultFrame, type HubFeature, type Product, type SendFrame } from './protocol';
 import { BUILD_DEADLINE_MS, ERROR_REPLY, RunLoop, spawnRun, type CrewJob, type Prepared, type RunChild, type PreparedRun, type RunFilter } from './run/loop';
 import { RunSlots } from './run/slots';
 import { RoutineScheduler, SCHEDULE_TICK_MS, type SchedulerHub } from './schedule/scheduler';
@@ -324,8 +323,12 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
         now,
       })
     : null;
-  const pollFollower = () => void follower?.poll().catch((err) => log.error('[Crew] following build PRs failed', err));
-  const pollAutoBuilds = () => void autoBuilder?.poll().catch((err) => log.error('[Crew] automatic builds failed', err));
+  const pollFollower = (): void => {
+    follower?.poll().catch((err) => log.error('[Crew] following build PRs failed', err));
+  };
+  const pollAutoBuilds = (): void => {
+    autoBuilder?.poll().catch((err) => log.error('[Crew] automatic builds failed', err));
+  };
   const followTimer = follower ? setInt(pollFollower, PR_FOLLOW_EVERY_MS) : null;
   const autoBuildTimer = autoBuilder ? setInt(pollAutoBuilds, AUTO_BUILD_EVERY_MS) : null;
   for (const [event, fn] of listeners) deps.hub.on(event, fn);
