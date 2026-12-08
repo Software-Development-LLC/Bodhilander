@@ -15,6 +15,9 @@ import type { CrewJob, Prepared, RunChild } from '../run/loop';
 import { initializeCrewTables } from '../crew-tables-sql';
 import { RunSlots } from '../run/slots';
 import { SCHEDULE_TICK_MS } from '../schedule/scheduler';
+import { AUTO_BUILD_EVERY_MS } from '../run/auto-build';
+import { PR_FOLLOW_EVERY_MS, followBuildPrs } from '../run/build-prs';
+import type { GithubReads } from '../run/github-reads';
 import { BUILD_TOKEN_WINDOW_MS } from '../protocol';
 import { HELD_TOO_LONG_TEXT } from '../run/build';
 import { markTainted } from '../taint';
@@ -187,6 +190,75 @@ describe('crew runtime', () => {
     expect(t.children).toHaveLength(1);
     rt.stop();
     expect(timer?.live).toBe(false);
+  });
+
+  function autonomous(o: { features?: string[]; platform?: NodeJS.Platform } = {}) {
+    const t = setup();
+    t.rt.stop();
+    t.db.prepare(`INSERT INTO crew_hire_cache (hire_id, rev, epoch, data) VALUES (?, 1, 1, ?)`).run(HIRE, JSON.stringify({ homeMachineId: MACHINE, state: 'active', ownerId: PERSON }));
+    const asked: string[] = [];
+    const reads: GithubReads = {
+      pr: async () => (asked.push('pr'), { closed: true, merged: true, author: null, headSha: null, reviews: [] }),
+      checksGreen: async () => true,
+      boardIssues: async () => (asked.push('board'), [{ repo: 'software-development-llc/app', number: 5 }]),
+      issueFields: async () => [{ name: 'Build By', option: 'Bot' }, { name: 'Approved for Development', option: 'Approved' }],
+    };
+    const features = new Set(o.features ?? ['boards', 'build']);
+    const hub = { routinesHeldForSkew: () => false, clockSkewMs: () => 0, canStart: () => true, knownEpoch: () => 1, sendRoutineFired: () => true };
+    const rt = startCrewRuntime({
+      ...t.deps,
+      schedule: { hub, machineId: () => MACHINE, tellOwner: () => {} },
+      autonomy: {
+        reads,
+        token: async () => 'tok',
+        has: (f) => features.has(f),
+        catalog: () => [{ id: 'care', label: 'Care', repos: ['app'], board: 16 }],
+        hireGithub: () => ({ access: 'write', repos: [], products: ['care'] }),
+        platform: o.platform ?? 'darwin',
+      },
+    });
+    const timer = (ms: number) => t.timers.find((x) => x.ms === ms && x.live);
+    return { t, rt, asked, timer };
+  }
+
+  test("the PR follower polls on its timer and gives a merged PR's news to the hire as a turn", async () => {
+    const { t, rt, asked, timer } = autonomous();
+    followBuildPrs(t.db, { id: uuid(60), hire_id: HIRE, repo: 'software-development-llc/app', issue: 5 }, ['https://github.com/software-development-llc/app/pull/8'], 1);
+    timer(PR_FOLLOW_EVERY_MS)?.fn();
+    await flush();
+    await flush();
+    expect(asked).toEqual(['pr']);
+    const turn = t.raw.query(`SELECT kind, scope, text FROM crew_job WHERE hire_id = ?`).get(HIRE) as { kind: string; scope: string; text: string };
+    expect(turn).toMatchObject({ kind: 'routine', scope: 'owner' });
+    expect(turn.text).toContain('was merged');
+    rt.stop();
+    expect(timer(PR_FOLLOW_EVERY_MS)).toBeUndefined();
+    expect(timer(AUTO_BUILD_EVERY_MS)).toBeUndefined();
+  });
+
+  test('automatic builds poll on their timer and hand an approved Bot issue to the hire', async () => {
+    const { t, rt, asked, timer } = autonomous();
+    timer(AUTO_BUILD_EVERY_MS)?.fn();
+    await flush();
+    await flush();
+    expect(asked).toEqual(['board']);
+    expect(t.raw.query(`SELECT repo, issue FROM crew_auto_build`).all()).toEqual([{ repo: 'software-development-llc/app', issue: 5 }]);
+    rt.stop();
+  });
+
+  test('without boards from the Hub, or on Windows for builds, nothing is read', async () => {
+    const off = autonomous({ features: ['build'] });
+    followBuildPrs(off.t.db, { id: uuid(60), hire_id: HIRE, repo: 'software-development-llc/app', issue: 5 }, ['https://github.com/software-development-llc/app/pull/8'], 1);
+    off.timer(PR_FOLLOW_EVERY_MS)?.fn();
+    off.timer(AUTO_BUILD_EVERY_MS)?.fn();
+    await flush();
+    expect(off.asked).toEqual([]);
+    off.rt.stop();
+    const win = autonomous({ platform: 'win32' });
+    win.timer(AUTO_BUILD_EVERY_MS)?.fn();
+    await flush();
+    expect(win.asked).toEqual([]);
+    win.rt.stop();
   });
 
   test("a replaced runtime's run still holds its hire and slot, and its end lets the new runtime start the next job", async () => {

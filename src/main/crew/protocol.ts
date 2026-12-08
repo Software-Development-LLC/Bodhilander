@@ -193,7 +193,7 @@ export const ROLE_GITHUB_ACCESS = ['read', 'issues', 'write'] as const;
 export type RoleGithubAccess = (typeof ROLE_GITHUB_ACCESS)[number];
 
 // What a Hub advertises on `challenge`; a machine echoes on `auth` the ones it understands.
-export const HUB_FEATURES = ['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy', 'chat', 'repo-list', 'job-description', 'tainted-upkeep'] as const;
+export const HUB_FEATURES = ['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy', 'chat', 'repo-list', 'job-description', 'tainted-upkeep', 'boards'] as const;
 export type HubFeature = (typeof HUB_FEATURES)[number];
 export const MAX_FEATURES = 16;
 
@@ -465,7 +465,7 @@ export type MachineFrame =
 export type ChallengeFrame = { type: 'challenge'; version: number; nonce: string; hubTime: number; features?: string[] };
 // repos: bare repo names in the org; patterns and exclude: case-insensitive whole-name globs, `*` any run.
 // A name in repos is in scope even if exclude matches it. An older Hub sends id and label only.
-export type Product = { id: string; label: string; repos?: string[]; patterns?: string[]; exclude?: string[] };
+export type Product = { id: string; label: string; repos?: string[]; patterns?: string[]; exclude?: string[]; board?: number };
 // products: the catalog a hire is scoped by, 'all' first. An older Hub sends none.
 export type WelcomeFrame = { type: 'welcome'; machineId: string; hubTime: number; ownerName: string; ownerUpn: string; products?: Product[] };
 export type DeliverFrame = {

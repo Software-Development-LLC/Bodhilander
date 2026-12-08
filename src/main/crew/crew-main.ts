@@ -33,6 +33,9 @@ import { sweepLetGo } from './let-go';
 import { cachedHire, type HomeDeps } from './home';
 import { signedInHere } from './hire';
 import { McpHost, hostSocketPath } from './mcp/host';
+import { githubReads } from './run/github-reads';
+import { stampingJob } from './run/owner-turn';
+import { ownerPersonId } from './schedule/scheduler';
 import { resolveAccountRef } from './account-ref';
 import { HireDayUsage } from './run/hire-usage';
 import { hireAccountRef, prepareRun, type PrepareDeps } from './run/prepare';
@@ -137,6 +140,17 @@ export function hireGithub(hireId: string): HireGithub {
     access: roleLevel(role.githubAccess),
     roleWrites: { deploys: role.deploys === true },
     branchPrefix: branchPrefixFor(db, hireId),
+  };
+}
+
+/** A read token for machine-side polling, stamped by any live job of the hire and asked for its owner. */
+export function autonomyToken(db: ReturnType<typeof getDatabase>, gw: () => Pick<GithubGateway, 'tokenFor'> | null) {
+  return async (hireId: string, repos: string[]): Promise<string | null> => {
+    const jobId = stampingJob(db, hireId);
+    const requestedBy = ownerPersonId(db, hireId);
+    const g = gw();
+    if (!jobId || !requestedBy || !g || repos.length === 0) return null;
+    return g.tokenFor({ jobId, hireId, threadKey: `autonomy:${hireId}`, requestedBy, repos, token: '' }, repos, 'read');
   };
 }
 
@@ -404,6 +418,16 @@ function attach(hub: HubClient): CrewRuntime {
       tellOwner: tellOwnerHere,
     },
     home: crewHomeDeps(hub, signIn),
+    autonomy: {
+      reads: githubReads(),
+      token: autonomyToken(db, () => {
+        ensureServices();
+        return gateway;
+      }),
+      has: (feature) => hub.has(feature),
+      catalog: () => hub.products(),
+      hireGithub: (hireId) => ({ ...hireGithub(hireId), repos: hireRepos(hireId) }),
+    },
     buildDirs: {
       remove: (hireId, buildId) => fs.rmSync(buildPaths(hirePaths(app.getPath('userData'), hireId), buildId).dir, { recursive: true, force: true }),
       sweep: (live) => {

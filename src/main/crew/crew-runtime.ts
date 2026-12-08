@@ -17,7 +17,7 @@ import { hireBody, isMoveRaisedHere, moveDecided, type HomeDeps } from './home';
 import type { CardDecisionFrame, CardRaiseFrame, EditResultFrame, SendFrame } from './protocol';
 import type { Unstamped } from './protocol-parse';
 import { deliverHoldNotice, deliverReply, isRoutineJob } from './routine-reply';
-import { HOLD_STATES } from './protocol';
+import { HOLD_STATES, type HubFeature, type Product } from './protocol';
 import { BUILD_DEADLINE_MS, ERROR_REPLY, RunLoop, spawnRun, type CrewJob, type Prepared, type RunChild, type PreparedRun, type RunFilter } from './run/loop';
 import { RunSlots } from './run/slots';
 import { RoutineScheduler, SCHEDULE_TICK_MS, type SchedulerHub } from './schedule/scheduler';
@@ -25,6 +25,10 @@ import type { EditInput } from './sync';
 import { mergeRunObservation, usageRecordFor } from './usage-report';
 import { answerThreadKey, askAnswered } from './asks';
 import { buildEnded, buildLive, buildStarted, expireHeldBuilds, expireParkedBuilds, expireStaleBuilds, reportCutOffBuilds } from './run/build';
+import { AUTO_BUILD_EVERY_MS, AutoBuilder, autoHires } from './run/auto-build';
+import { BuildPrFollower, PR_FOLLOW_EVERY_MS } from './run/build-prs';
+import type { GithubReads } from './run/github-reads';
+import { hireRunsHere, queueOwnerTurn } from './run/owner-turn';
 
 export const REMINDER_CHECK_MS = 60 * 60_000;
 /** Just over the Hub's 3 s floor per conversation, so network jitter never makes it drop one. */
@@ -69,6 +73,15 @@ export interface CrewRuntimeDeps {
   schedule?: { hub: SchedulerHub; machineId(): string | null; tellOwner(text: string): void };
   /** Tells the owner how a move card raised here was decided. */
   home?: HomeDeps;
+  /** The PR follower and automatic builds; they run only where `schedule` is given too. */
+  autonomy?: {
+    reads: GithubReads;
+    token(hireId: string, repos: string[]): Promise<string | null>;
+    has(feature: HubFeature): boolean;
+    catalog(): Product[] | null;
+    hireGithub(hireId: string): { access: string; repos: string[]; products: string[] };
+    platform?: NodeJS.Platform;
+  };
   /** Build folders: one removed as its build ends, and the rest swept against the builds still live. */
   buildDirs?: { remove(hireId: string, buildId: string): void; sweep(live: (buildId: string) => boolean): void };
 }
@@ -82,6 +95,8 @@ export interface CrewRuntime {
   stopHire(hireId: string, graceMs?: number): Promise<void>;
   checkReminders(): number;
   scheduler: RoutineScheduler | null;
+  follower: BuildPrFollower | null;
+  autoBuilder: AutoBuilder | null;
   stop(): void;
   /** The app is quitting: running jobs get their attempt back, then the runtime stops. */
   quit(): void;
@@ -287,6 +302,32 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
   const fireRoutines = () => guard('firing routines', () => scheduler?.tick());
   if (scheduler) listeners.push(['renewed', fireRoutines]);
   const scheduleTimer = scheduler ? setInt(fireRoutines, SCHEDULE_TICK_MS) : null;
+  const auto = schedule && deps.autonomy ? { ...deps.autonomy, schedule } : null;
+  const queueTurn = (hireId: string, key: string, text: string): string | null => {
+    if (!schedule) return null;
+    const id = queueOwnerTurn(deps.db, schedule.hub, schedule.machineId(), hireId, key, text);
+    if (id) void tick();
+    return id;
+  };
+  const autonomyOn = (): boolean => !!auto && auto.has('boards') && auto.has('build');
+  const follower = auto
+    ? new BuildPrFollower({ db: deps.db, reads: auto.reads, enabled: autonomyOn, token: auto.token, queue: (hireId, key, text) => queueTurn(hireId, key, text) !== null, now })
+    : null;
+  const autoBuilder = auto
+    ? new AutoBuilder({
+        db: deps.db,
+        reads: auto.reads,
+        enabled: () => autonomyOn() && (auto.platform ?? process.platform) !== 'win32',
+        hires: () => autoHires(deps.db, auto.catalog(), auto.hireGithub, (hireId) => hireRunsHere(deps.db, auto.schedule.hub, auto.schedule.machineId(), hireId) !== null),
+        token: auto.token,
+        queue: queueTurn,
+        now,
+      })
+    : null;
+  const pollFollower = () => void follower?.poll().catch((err) => log.error('[Crew] following build PRs failed', err));
+  const pollAutoBuilds = () => void autoBuilder?.poll().catch((err) => log.error('[Crew] automatic builds failed', err));
+  const followTimer = follower ? setInt(pollFollower, PR_FOLLOW_EVERY_MS) : null;
+  const autoBuildTimer = autoBuilder ? setInt(pollAutoBuilds, AUTO_BUILD_EVERY_MS) : null;
   for (const [event, fn] of listeners) deps.hub.on(event, fn);
   settle();
   replyOwed();
@@ -299,6 +340,8 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
   const stop = () => {
     clearInt(reminderTimer);
     if (scheduleTimer !== null) clearInt(scheduleTimer);
+    if (followTimer !== null) clearInt(followTimer);
+    if (autoBuildTimer !== null) clearInt(autoBuildTimer);
     for (const [event, fn] of listeners) deps.hub.off(event, fn);
     for (const jobId of [...typingTimers.keys()]) stopTyping(jobId);
     runLoop.stop();
@@ -322,6 +365,8 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
     },
     checkReminders,
     scheduler,
+    follower,
+    autoBuilder,
     stop,
     quit: () => {
       runLoop.stop();

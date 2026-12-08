@@ -1367,6 +1367,18 @@ describe('HubClient features and products', () => {
     ]);
   });
 
+  test("welcome.products keeps a product's board number, and drops one that is not a positive whole number", () => {
+    const t = setup();
+    const products = [
+      { id: 'care', label: 'Care', board: 16 },
+      { id: 'fresh', label: 'Fresh', board: '15' },
+      { id: 'core', label: 'Core', board: 0 },
+      { id: 'pulse', label: 'Pulse', board: 1.5 },
+    ];
+    connect(t, { features: ['products'] }, { products });
+    expect(t.client.products()).toEqual([products[0], { id: 'fresh', label: 'Fresh' }, { id: 'core', label: 'Core' }, { id: 'pulse', label: 'Pulse' }]);
+  });
+
   test('a scope name with a wildcard the Hub does not expand is dropped', () => {
     const t = setup();
     const products = [

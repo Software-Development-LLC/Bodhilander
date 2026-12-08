@@ -123,6 +123,7 @@ function catalogEntry(p: Product): Product {
   }
   // Patterns without the exclusions that narrow them would claim more than the Hub grants.
   if (p.exclude !== undefined && !entry.exclude) delete entry.patterns;
+  if (Number.isSafeInteger(p.board) && (p.board as number) > 0) entry.board = p.board;
   return entry;
 }
 

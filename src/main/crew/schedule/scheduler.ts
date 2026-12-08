@@ -93,7 +93,7 @@ function parse(data: string | undefined): Record<string, unknown> {
 
 // Routines run for an active hire only. An automatic hold this machine reported is let through:
 // the run loop lifts it only when it next tries a job, so skipping would leave it held.
-const RUNS_ROUTINES: ReadonlySet<unknown> = new Set<string>(['active', ...HOLD_STATES]);
+export const RUNS_ROUTINES: ReadonlySet<unknown> = new Set<string>(['active', ...HOLD_STATES]);
 
 function skewText(ms: number): string {
   const minutes = Math.round(Math.abs(ms) / 60_000);
