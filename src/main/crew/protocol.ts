@@ -1,4 +1,4 @@
-// Copied verbatim from bodhi-service-crew src/protocol.ts at 3dd222099bab6765f8b9f55845e9ff6a2de31e09.
+// Copied verbatim from bodhi-service-crew src/protocol.ts at e523b5f18c542d680b1e7b2302b227513a2c24b4.
 // The machine protocol between the Crew Hub and Bodhilander, which keeps a verbatim copy at
 // src/main/crew/protocol.ts. Frame changes are additive, new keys only, and never bump
 // PROTOCOL_VERSION: both sides compare it exactly, so a bump disconnects every older Bodhilander.
@@ -491,7 +491,7 @@ export type PersonFields = {
 export type PersonWriteFrame = { type: 'person_write'; id: string; personId?: string; fields: PersonFields };
 // With `boards`: a hire's board read or write, addressed as token_request is. Only tainted false is answered.
 // view and field-list take board; item-list board and after; item-add board and url;
-// item-edit projectId, itemId, fieldId and exactly one value or clear; issue-field-set repo, issue, issueFieldId and value.
+// item-edit projectId, itemId, fieldId and exactly one value or clear.
 export type BoardRequestFrame = {
   type: 'board_request';
   id: string;
@@ -512,6 +512,7 @@ export type BoardRequestFrame = {
   singleSelectOptionId?: string;
   iterationId?: string;
   clear?: true;
+  // issue-field-set: one org issue field on one issue, by GitHub's numeric field id.
   repo?: string;
   issue?: number;
   issueFieldId?: number;
@@ -683,12 +684,12 @@ export type BoardItem = {
 // The answer to board_request. op and board echo it (item-edit: the board projectId resolved to). Exactly one
 // of project, fields, items or item. item-list: more and cursor page it, withheld counts items not returned.
 // outside is true when an item is a pull request or in a repo not known private or internal.
-// issue-field-set answers with issueFields alone, the issue's field values read back, and no board.
 export type BoardPageFrame = {
   type: 'board_page';
   id: string;
   hireId: string;
   op: BoardOp;
+  // Absent for issue-field-set: an issue field is org-level, not a board's.
   board?: number;
   project?: BoardProject;
   fields?: BoardField[];
@@ -698,6 +699,7 @@ export type BoardPageFrame = {
   cursor?: string;
   withheld?: number;
   outside?: boolean;
+  // issue-field-set: the issue's field values read back after the write, field name to value or null.
   issueFields?: Record<string, string | number | null>;
 };
 
@@ -877,7 +879,7 @@ const SPECS: Record<MachineFrameType, Spec> = {
     singleSelectOptionId: [nonEmpty(200), OPT],
     iterationId: [nonEmpty(200), OPT],
     clear: [v => v === true, OPT],
-    repo: [isRepo, OPT],
+    repo: [v => typeof v === 'string' && /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/.test(v), OPT],
     issue: [v => Number.isSafeInteger(v) && (v as number) > 0, OPT],
     issueFieldId: [v => Number.isSafeInteger(v) && (v as number) > 0, OPT],
     value: [v => (typeof v === 'string' && v.length <= 1024) || (typeof v === 'number' && Number.isFinite(v)), OPT],
