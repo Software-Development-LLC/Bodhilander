@@ -188,7 +188,8 @@ function snapshotLines(p: Product, snap: KnowledgeSnapshot, room: number): { lin
   let used = 0;
   let left = 0;
   for (const f of snap.files.filter((x) => safeKnowledgePath(x.path))) {
-    const line = `- ${codeSpan(`${KNOWLEDGE_DIR}/${snap.product}/${f.path}`)}: ${knowledgeAbout(f.text)}${f.truncated ? ' (cut short)' : ''}`;
+    const file = codeSpan([KNOWLEDGE_DIR, snap.product, f.path].join('/'));
+    const line = `- ${file}: ${knowledgeAbout(f.text)}${f.truncated ? ' (cut short)' : ''}`;
     if (used + line.length > room) left++;
     else {
       lines.push(line);
