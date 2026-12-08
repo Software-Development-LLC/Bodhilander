@@ -244,6 +244,25 @@ describe('reading the handbook and skills for a hire', () => {
     expect(handbookFor(db, HIRE, null)).toContain('`acme/fresh`');
   });
 
+  test('the handbook names the shared notes and never an owner note, since a circle run reads it too', () => {
+    const { db } = crewDb();
+    seed(db);
+    expect(handbookFor(db, HIRE, null)).not.toContain('Shared notes:');
+    db.prepare(`INSERT INTO crew_note (note_id, hire_id, scope, path, body) VALUES ('n1', ?, 'owner', 'secret.md', 'x'), ('n2', ?, 'shared', 'team.md', 'y'), ('n3', ?, 'shared', 'runbook.md', 'z')`).run(HIRE, HIRE, HIRE);
+    const md = handbookFor(db, HIRE, null);
+    expect(md).toContain('- Shared notes: `shared/runbook.md`, `shared/team.md`.');
+    expect(md).not.toContain('secret.md');
+  });
+
+  test('the handbook says a clean run changes its skills at once, with an undo, and names note_list', () => {
+    const { db } = crewDb();
+    seed(db);
+    const md = handbookFor(db, HIRE, null);
+    expect(md).toContain('applied at once and your owner can undo it');
+    expect(md).toContain('`note_list`');
+    expect(md).not.toContain('nothing is written until then');
+  });
+
   test("the handbook resolves the hire's products against the catalog it is given", () => {
     const { db } = crewDb();
     seed(db, { hire: { products: ['care'], repos: [] } });

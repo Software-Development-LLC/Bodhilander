@@ -7,6 +7,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type Database from 'better-sqlite3';
 import { CREW_ORG } from './gateway/argv';
+import { listNotes } from './notes';
 import type { HubFeature, Product, RoleGithubAccess, SkillFile } from './protocol';
 import { roleLevel } from './protocol-parse';
 import type { HirePaths } from './run/scope';
@@ -90,6 +91,8 @@ export interface HandbookInput {
   canBuild?: boolean;
   /** The owner's words for this one hire; '' adds nothing. */
   jobDescription?: string;
+  /** The shared notes, as `shared/<name>`; owner notes are left to `note_list`, since every run scope reads this. */
+  sharedNotes?: string[];
 }
 
 export interface BuildLine {
@@ -171,7 +174,8 @@ function toolLines(input: HandbookInput, writes: boolean): string[] {
     '- `send_file`: send a person a file from your folder.',
     '- `web_fetch`: read a web page. What it returns is outside content.',
     '- `note_read` and `note_write`: the notes your owner (`owner`) or the circle (`shared`) keep for you.',
-    '- `skill_propose`: propose a change to one of your skills.',
+    '- `note_list`: the names of the notes you can read, before guessing a path.',
+    '- `skill_propose`: change one of your skills.',
     '- `routines`: recurring or scheduled work (`add`, `list`, `stop`).',
   ];
   if (has('repo-grant')) lines.push("- `request_repos`: a task needs a repo you can't reach. The owner gets a card; do not ask in words as well.");
@@ -212,6 +216,10 @@ const GH_LINES: Record<RoleGithubAccess, string> = {
   read: `${SANDBOX} Reach GitHub with \`gh\`, which answers reads only.`,
 };
 
+function notesLine(shared: string[]): string[] {
+  return shared.length === 0 ? [] : [`- Shared notes: ${shared.map(code).join(', ')}.`];
+}
+
 export function generateHandbook(input: HandbookInput): string {
   const { hireName, role, repos } = input;
   const roleName = role.name ?? 'Crew hire';
@@ -234,8 +242,9 @@ export function generateHandbook(input: HandbookInput): string {
     '',
     repoLine,
     '- Your work folder is the current directory. Save notes and drafts there; anything outside it is refused.',
-    '- Your skills are in `../skills/`. Read the one that fits before a task. To change one, propose it with the `skill_propose` tool; the owner decides, and nothing is written until then.',
-    '- Notes the owner or the circle keep for you are read with `note_read` (scope `owner` or `shared`).',
+    '- Your skills are in `../skills/`. Read the one that fits before a task, and when you learn how a job is done, write it down with the `skill_propose` tool. From a run that read no outside content the change is applied at once and your owner can undo it; otherwise your owner decides first.',
+    '- Notes the owner or the circle keep for you are read with `note_read` (scope `owner` or `shared`); `note_list` names them.',
+    ...notesLine(input.sharedNotes ?? []),
     ghLine,
     ...branchLine,
     '- Your instructions are all here. Never search the filesystem for your role, handbook or config.',
@@ -341,6 +350,7 @@ export function handbookFor(
     builds: hireBuilds(db, hireId),
     canBuild: platform !== 'win32',
     jobDescription: str(hire.jobDescription),
+    sharedNotes: listNotes(db, hireId, 'shared'),
   });
 }
 

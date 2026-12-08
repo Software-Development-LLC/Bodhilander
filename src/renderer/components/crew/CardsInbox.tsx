@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import type { CrewCard, CrewCardKind, CrewCardList } from '../../../shared/types';
+import type { CrewCard, CrewCardKind, CrewCardList, CrewEditResult } from '../../../shared/types';
 import './Crew.css';
 
 const KIND_TEXT: Record<CrewCardKind, string> = {
@@ -38,11 +38,12 @@ const OPENABLE: ReadonlySet<ShownState> = new Set(['waiting', 'parked']);
 export interface CardsInboxProps {
   load?: () => Promise<CrewCardList>;
   openCard?: (raiseId: string) => Promise<boolean>;
+  pinBundle?: (hireId: string, bundleId: string) => Promise<CrewEditResult>;
   pollMs?: number;
 }
 
 /** The cards Crew raised from this machine. Cards are decided in Teams, at the Hub; this view never decides one. */
-export const CardsInbox: React.FC<CardsInboxProps> = ({ load, openCard, pollMs = 10_000 }) => {
+export const CardsInbox: React.FC<CardsInboxProps> = ({ load, openCard, pinBundle, pollMs = 10_000 }) => {
   const [cards, setCards] = useState<CrewCardList | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -65,6 +66,14 @@ export const CardsInbox: React.FC<CardsInboxProps> = ({ load, openCard, pollMs =
   const open = async (raiseId: string) => {
     const opened = await (openCard ?? window.electronAPI.crewOpenCard)(raiseId).catch(() => false);
     setNote(opened ? null : 'Decide this card in Teams.');
+  };
+
+  const undo = async (c: CrewCard, bundleId: string) => {
+    const result = await (pinBundle ?? window.electronAPI.crewPinSkillBundle)(c.hireId, bundleId).catch(
+      (err: unknown): CrewEditResult => ({ ok: false, error: err instanceof Error ? err.message : String(err) }),
+    );
+    setNote(result.ok ? `${c.hireName} is back on the skills it had before this change.` : `Couldn't undo: ${result.error}`);
+    if (result.ok) await refresh();
   };
 
   let body: React.ReactNode;
@@ -99,6 +108,11 @@ export const CardsInbox: React.FC<CardsInboxProps> = ({ load, openCard, pollMs =
             {OPENABLE.has(state) && (
               <button type="button" onClick={() => void open(c.raiseId)}>
                 Open in Teams
+              </button>
+            )}
+            {c.undoBundleId && (
+              <button type="button" onClick={() => void undo(c, c.undoBundleId!)}>
+                Undo skill change
               </button>
             )}
           </li>

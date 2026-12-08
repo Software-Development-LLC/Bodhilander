@@ -135,4 +135,51 @@ describe("a card's state", () => {
     await screen.findByText(/Cards aren't available/);
     expect(document.querySelector('.crew-cards')?.textContent).not.toMatch(/\b0\b|No cards/);
   });
+
+  test('an applied skill change can be undone, which pins the bundle it was made against', async () => {
+    const pins: [string, string][] = [];
+    render(
+      <CardsInbox
+        load={async () => [card({ kind: 'skill_change', decision: 'approved', decidedBy: 'Brannon', undoBundleId: 'role:po' }), card({ raiseId: 'c2', decision: 'approved' })]}
+        openCard={async () => true}
+        pinBundle={async (h, b) => {
+          pins.push([h, b]);
+          return { ok: true };
+        }}
+        pollMs={60_000}
+      />,
+    );
+    const buttons = await screen.findAllByText('Undo skill change');
+    expect(buttons).toHaveLength(1);
+    fireEvent.click(buttons[0]);
+    await screen.findByText(/back on the skills it had before/);
+    expect(pins).toEqual([['h1', 'role:po']]);
+  });
+
+  test('an undo the Hub refuses says why', async () => {
+    render(
+      <CardsInbox
+        load={async () => [card({ kind: 'skill_change', decision: 'approved', undoBundleId: 'b1' })]}
+        openCard={async () => true}
+        pinBundle={async () => ({ ok: false, error: 'that bundle is not for this role' })}
+        pollMs={60_000}
+      />,
+    );
+    fireEvent.click(await screen.findByText('Undo skill change'));
+    await screen.findByText(/Couldn't undo: that bundle is not for this role/);
+    expect(screen.queryByText(/back on the skills/)).toBeNull();
+  });
+
+  test('a failed undo says so', async () => {
+    render(
+      <CardsInbox
+        load={async () => [card({ kind: 'skill_change', decision: 'approved', undoBundleId: 'b1' })]}
+        openCard={async () => true}
+        pinBundle={async () => { throw new Error('Hub offline'); }}
+        pollMs={60_000}
+      />,
+    );
+    fireEvent.click(await screen.findByText('Undo skill change'));
+    await screen.findByText(/Couldn't undo: Hub offline/);
+  });
 });

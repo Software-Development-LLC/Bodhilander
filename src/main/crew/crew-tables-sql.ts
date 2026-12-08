@@ -184,7 +184,8 @@ export const CREW_TABLES_SQL = `
       raised_at INTEGER NOT NULL,
       acked INTEGER NOT NULL DEFAULT 0,
       decision TEXT DEFAULT NULL CHECK (decision IN ('approved', 'denied')),
-      decided_by TEXT DEFAULT NULL
+      decided_by TEXT DEFAULT NULL,
+      undo_bundle_id TEXT DEFAULT NULL
     );
 
     -- A build an approved build card started; id is that card's raise id. parent_* is the chat that asked.
@@ -256,6 +257,7 @@ export function initializeCrewTables(database: Database.Database): void {
   addColumn('crew_ask', 'question', "question TEXT NOT NULL DEFAULT ''");
   addColumn('crew_build', 'report_owed', 'report_owed INTEGER NOT NULL DEFAULT 0');
   addColumn('crew_build', 'approved_at', 'approved_at INTEGER DEFAULT NULL');
+  addColumn('crew_card_log', 'undo_bundle_id', 'undo_bundle_id TEXT DEFAULT NULL');
   rebuildJobKinds(database);
 
   // A job left running by a quit or crash was interrupted: one waiting on a card parks, so the decision resumes it.

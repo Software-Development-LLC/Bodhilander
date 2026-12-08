@@ -155,6 +155,7 @@ export const CREW_TOOL_NAMES = [
   'read_check_log',
   'raise_needs_you',
   'request_deploy',
+  'note_list',
 ] as const;
 export type CrewToolName = (typeof CREW_TOOL_NAMES)[number];
 

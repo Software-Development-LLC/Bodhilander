@@ -1123,6 +1123,8 @@ export interface CrewCard {
   decidedBy: string | null;
   /** sending: not yet acked by the Hub. parked: the run stopped waiting and resumes on the decision. closed: the run ended without one. */
   state?: 'sending' | 'waiting' | 'parked' | 'decided' | 'closed';
+  /** On the hire's latest applied skill change: the bundle an undo pins again. */
+  undoBundleId?: string;
 }
 
 /** null when this machine cannot read its cards, so the inbox never claims to be empty when it does not know. */
