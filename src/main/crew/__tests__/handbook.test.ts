@@ -431,7 +431,7 @@ describe('a build handbook', () => {
     const { db } = crewDb();
     seed(db, { hire: { name: 'Ann Lee' } });
     db.prepare(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state, pr_urls) VALUES (?, ?, 'o/app', 12, 'p', 'running', '[]')`).run(uuid(5), HIRE);
-    const line = `"${signature('Ann Lee')}" and the hidden marker \`<!-- crew-hire: ${HIRE} -->\`.`;
+    const line = `"${signature('Ann Lee')}" and the hidden marker \`<!-- crew-hire: ${HIRE} -->\`, written as raw HTML and never inside backticks.`;
     expect(hireMarker(HIRE)).toBe(`<!-- crew-hire: ${HIRE} -->`);
     expect(handbookFor(db, HIRE, null)).toContain(`End every issue, comment and PR body you write with ${line}`);
     expect(buildHandbookFor(db, HIRE, uuid(5))).toContain(`- End every issue, comment and PR body you write with ${line}`);

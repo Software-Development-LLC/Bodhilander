@@ -73,8 +73,10 @@ export const signature = (hireName: string): string => `— ${hireName}, AI assi
 /** Hidden in what the hire writes on GitHub, so its own words can be found again after a rename. */
 export const hireMarker = (hireId: string): string => `<!-- crew-hire: ${hireId} -->`;
 
+const markerLine = (hireId: string): string => ` and the hidden marker ${code(hireMarker(hireId))}, written as raw HTML and never inside backticks`;
+
 const signOff = (hireName: string, hireId: string | undefined): string =>
-  `End every issue, comment and PR body you write with "${signature(hireName)}"${hireId ? ` and the hidden marker ${code(hireMarker(hireId))}` : ''}.`;
+  `End every issue, comment and PR body you write with "${signature(hireName)}"${hireId ? markerLine(hireId) : ''}.`;
 
 export interface HandbookInput {
   hireName: string;

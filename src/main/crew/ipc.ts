@@ -348,7 +348,7 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
     if (!hire) return refuse('This hire has not synced to this machine yet.');
     if (hire.title === null) return refuse('Crew Hub needs an update before titles can change.');
     const title = typeof raw === 'string' ? raw.trim() : null;
-    if (title === null || /\p{Cc}/u.test(title)) return refuse('A title is one line of plain text.');
+    if (title === null || /[\p{Cc}\p{Cf}]/u.test(title)) return refuse('A title is one line of plain text.');
     if (title.length > MAX_TITLE) return refuse(`A title holds at most ${MAX_TITLE} characters.`);
     return deps.titleHire(hireId as string, title);
   });

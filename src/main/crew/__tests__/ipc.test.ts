@@ -379,7 +379,7 @@ describe('the channels', () => {
     expect(await call('crew:setTitle', HIRE, '')).toEqual({ ok: true });
     expect(await call('crew:setTitle', HIRE, 'x'.repeat(MAX_TITLE))).toEqual({ ok: true });
     expect(edits.map((e) => e.fields)).toEqual([{ title: 'Product Owner, Bodhi Fresh' }, { title: '' }, { title: 'x'.repeat(MAX_TITLE) }]);
-    for (const bad of ['x'.repeat(MAX_TITLE + 1), 'two\nlines', 'a\tb', 42, null]) {
+    for (const bad of ['x'.repeat(MAX_TITLE + 1), 'two\nlines', 'a\tb', 'a\u202Eb', 42, null]) {
       expect(await call('crew:setTitle', HIRE, bad)).toEqual({ ok: false, error: expect.stringMatching(/^A title /) });
     }
     expect(await call('crew:setTitle', 'unknown', 'x')).toEqual({ ok: false, error: 'This hire has not synced to this machine yet.' });
