@@ -124,6 +124,17 @@ describe('preparing a run', () => {
     expect(s.sandbox.filesystem.allowWrite).toContain(path.join(t.root, 'repos'));
   });
 
+  test("the broker is handed the run's writable roots exactly as its settings file writes them", async () => {
+    const t = setup();
+    const handed: unknown[] = [];
+    const start = t.deps.services;
+    t.deps.services = async () => ({ ...(await start()), setWritable: (roots: unknown) => void handed.push(roots) });
+    const p = (await prepareRun(t.deps, job(), 'chat:owner', 'run-1')) as PreparedRun;
+    const s = JSON.parse(fs.readFileSync(p.args[p.args.indexOf('--settings') + 1], 'utf8'));
+    expect(handed).toEqual([{ allow: s.sandbox.filesystem.allowWrite, deny: s.sandbox.filesystem.denyWrite }]);
+    expect(s.sandbox.filesystem.allowWrite).toContain(path.join(t.root, 'owner'));
+  });
+
   posixOnly('settings that cannot be built fail naming the hire and the run', async () => {
     const t = setup();
     const base = t.deps.sandbox();

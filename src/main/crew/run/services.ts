@@ -6,6 +6,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { ApproveBroker } from '../approve/broker';
+import { resolveWriteRoots, type ResolvedRoots, type WriteRoots } from '../approve/write-roots';
 import { RUN_GIT } from '../gateway/git-relay';
 import type { GatewayRun, GithubGateway } from '../gateway/github-gateway';
 import type { McpHost, McpServerHandler } from '../mcp/host';
@@ -25,6 +26,8 @@ export interface RunServices {
   sockets: string[];
   pathFirst: string;
   env: Record<string, string>;
+  /** Hands the broker the run's writable roots, from the settings the run is started with. */
+  setWritable?(roots: WriteRoots): void;
 }
 
 export interface RunServicesDeps {
@@ -91,16 +94,20 @@ export class RunServiceManager {
     try {
       const ghSocket = socketPath(dir, 'gh');
       const gatewayToken = newRunToken();
+      let writable: ResolvedRoots | null = null;
       await this.deps.gateway.listen(ghSocket, { jobId: job.id, hireId: job.hireId, threadKey, requestedBy: job.requestedBy, ...this.gatewayScope(job), token: gatewayToken });
       const mcpToken = this.deps.host.register({
         jobId: job.id,
         hireId: job.hireId,
         servers: {
-          approve: broker.handler({ jobId: job.id, hireId: job.hireId, threadKey, scope: job.scope, requestedBy: job.requestedBy }),
+          approve: broker.handler({ jobId: job.id, hireId: job.hireId, threadKey, scope: job.scope, requestedBy: job.requestedBy, writable: () => writable }),
           tools: this.deps.tools(job, threadKey),
         },
       });
       return {
+        setWritable: (roots) => {
+          writable = resolveWriteRoots(roots);
+        },
         mcpToken,
         mcpServers: (tokenFile) => crewMcpServers({ execPath: this.deps.execPath, script: this.deps.relayScript, socket: this.deps.host.socketPath, tokenFile }),
         sockets: [ghSocket],

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { FILE_FLAG, HARD_LINE, ISSUES_ONLY, NEGATED, NO_HEADER, NO_PREVIEW, NO_QUERY, NO_WORKFLOWS, ONE_ISSUE, planWrite, type RoleWrites } from '../write-plan';
+import { FILE_FLAG, HARD_LINE, ISSUES_ONLY, LABEL_FORCE, NEGATED, NO_HEADER, NO_PREVIEW, NO_QUERY, NO_WORKFLOWS, ONE_ISSUE, planUpkeep, planWrite, BOT_REFUSED, UPKEEP_BODY, UPKEEP_LABEL_NAME, UPKEEP_LINK, UPKEEP_ONLY, type RoleWrites } from '../write-plan';
 import { normalizeArgv, type RepoScope } from '../argv';
 
 const ONE: RepoScope = { repos: ['acme/app'], open: false };
@@ -213,7 +213,7 @@ describe('role writes', () => {
     expect(planWrite(['api', '-X', 'POST', 'repos/acme/app/issues/7/comments', '-f', 'body=b'], ONE, {})).not.toHaveProperty('issue');
   });
 
-  test('an issues role never writes a PR, a label of the repo, a workflow or a deletion', () => {
+  test('an issues role never writes a PR, a workflow or a deletion', () => {
     const issues = { level: 'issues' as const, deploys: true };
     for (const argv of [
       ['pr', 'create', '--head', 'feat/x', '--title', 't', '--body', 'b'],
@@ -225,10 +225,55 @@ describe('role writes', () => {
       ['api', '-X', 'POST', 'repos/acme/app/pulls/7/reviews', '-f', 'event=COMMENT'],
       ['api', '-X', 'POST', 'repos/acme/app/pulls/7/comments', '-f', 'body=b'],
     ]) expect(roleWhy(argv, issues)).toBe(ISSUES_ONLY);
-    expect(roleWhy(['label', 'create', 'bug'], issues)).toBe('gh label create is not one of the GitHub writes a hire makes.');
     expect(roleWhy(['issue', 'delete', '7'], issues)).toBe(HARD_LINE);
-    expect(roleWhy(['api', '-X', 'DELETE', 'repos/acme/app/issues/7/labels/bug'], issues)).toBe(HARD_LINE);
-    expect(roleWhy(['api', '-X', 'POST', 'repos/acme/app/labels', '-f', 'name=bug'], issues)).toContain('is not one of the GitHub writes');
+    expect(roleWhy(['label', 'delete', 'bug'], issues)).toBe(HARD_LINE);
+    expect(roleWhy(['api', '-X', 'DELETE', 'repos/acme/app/labels/bug'], issues)).toBe(HARD_LINE);
+    expect(roleWhy(['api', '-X', 'DELETE', 'repos/acme/app/issues/7'], issues)).toBe(HARD_LINE);
+    expect(roleWhy(['api', '-X', 'PATCH', 'repos/acme/app/labels/bug', '-f', 'name=x'], issues)).toContain('is not one of the GitHub writes');
+  });
+
+  test.each(['issues', 'write'] as const)('a clean %s role does all a tainted run may', (level) => {
+    for (const argv of [
+      ['issue', 'edit', '7', '--add-label', 'bug', '--add-assignee', 'ann', '--remove-assignee', 'bob'],
+      ['issue', 'close', '7', '-c', 'done', '-r', 'not planned'],
+      ['label', 'create', 'type/bug', '-c', 'ff0000', '-d', 'Something broke'],
+      ['api', 'repos/acme/app/issues/7/labels', '-f', 'labels[]=bug'],
+      ['api', '-X', 'DELETE', 'repos/acme/app/issues/7/labels/needs-info'],
+      ['api', 'repos/acme/app/issues/7/assignees', '-f', 'assignees[]=ann'],
+      ['api', '-X', 'DELETE', 'repos/acme/app/issues/7/assignees', '-f', 'assignees[]=ann'],
+      ['api', 'repos/acme/app/labels', '-f', 'name=p1', '-f', 'color=ff0000', '-f', 'description=Urgent'],
+    ]) {
+      expect(planUpkeep(argv, ONE)).toMatchObject({ kind: 'write' });
+      expect([argv.join(' '), planWrite(argv, ONE, { level }).kind]).toEqual([argv.join(' '), 'write']);
+    }
+    expect(planWrite(['label', 'create', 'type/bug'], ONE, { level })).toMatchObject({ args: ['label', 'create', 'type/bug', '-R', 'acme/app'] });
+    expect(planWrite(['api', '-X', 'DELETE', 'repos/acme/app/issues/7/labels/needs-info'], ONE, { level })).toMatchObject({ command: 'api DELETE issues/N/labels/NAME' });
+  });
+
+  test('a clean role assigns no bot either, by any flag or field', () => {
+    for (const argv of [
+      ['issue', 'edit', '7', '--add-assignee', 'ann,Copilot'],
+      ['issue', 'create', '-t', 't', '-b', 'b', '-a', 'copilot-swe-agent'],
+      ['pr', 'create', '--head', 'feat/x', '-t', 't', '-b', 'b', '--assignee', 'renovate[bot]'],
+      ['pr', 'edit', '7', '--add-assignee', '@copilot'],
+      ['api', 'repos/acme/app/issues/7/assignees', '-f', 'assignees[]= copilot'],
+      ['api', 'repos/acme/app/issues', '-f', 'title=t', '-f', 'assignees[]=dependabot[bot]'],
+      ['api', '-X', 'PATCH', 'repos/acme/app/issues/7', '-f', 'assignee=Copilot'],
+      ['issue', 'edit', '7', '--add-assignee', '@me'],
+      ['issue', 'create', '-t', 't', '-b', 'b', '--assignee', 'ann,@me'],
+    ]) expect([argv.join(' '), roleWhy(argv, {})]).toEqual([argv.join(' '), BOT_REFUSED]);
+    expect(planWrite(['issue', 'edit', '7', '--add-assignee', 'copilotfan'], ONE, {})).toMatchObject({ kind: 'write' });
+    expect(roleWhy(['issue', 'edit', '7', '--remove-assignee', 'copilot'], {})).toBe(BOT_REFUSED);
+    expect(roleWhy(['api', '-X', 'DELETE', 'repos/acme/app/issues/7/assignees', '-f', 'assignees[]=copilot'], {})).toBe(BOT_REFUSED);
+  });
+
+  test('a clean role removes a label by api only when its name is plain, and never forces a label', () => {
+    expect(roleWhy(['api', '-X', 'DELETE', 'repos/acme/app/issues/7/labels/area:ui'], {})).toBe(UPKEEP_LABEL_NAME);
+    for (const name of ['.', '..']) expect(roleWhy(['api', '-X', 'DELETE', `repos/acme/app/issues/7/labels/${name}`], {})).toBe(UPKEEP_LABEL_NAME);
+    expect(planWrite(['api', '-X', 'DELETE', 'repos/acme/app/issues/7/labels/v1.2'], ONE, {})).toMatchObject({ kind: 'write' });
+    expect(roleWhy(['label', 'create', 'bug', '--force'], {})).toBe(LABEL_FORCE);
+    expect(roleWhy(['label', 'create', 'bug', '-f'], {})).toBe(LABEL_FORCE);
+    expect(roleWhy(['label', 'edit', 'bug', '-n', 'x'], {})).toContain('is not one of the GitHub writes');
   });
 
   test('a write role keeps its PR writes', () => {
@@ -316,5 +361,219 @@ describe('flags read the way gh reads them', () => {
     const plan = planWrite(['issue', 'create', '-tx', '-bhello', '-RAcme/app'], ONE);
     expect(plan).toMatchObject({ kind: 'write', repo: 'acme/app', args: ['issue', 'create', '-t', 'x', '-b', 'hello', '-R', 'Acme/app'] });
     expect(planWrite(['issue', 'close', '-rcompleted', '7'], ONE, { level: 'issues' })).toMatchObject({ kind: 'write', issue: 'issues/7' });
+  });
+});
+
+describe('planUpkeep', () => {
+  const upkeepWhy = (argv: string[], scope: RepoScope = ONE): string | null => {
+    const plan = planUpkeep(argv, scope);
+    return plan.kind === 'refused' ? plan.why : null;
+  };
+
+  test.each([
+    [['issue', 'comment', '7', '--body', 'x']],
+    [['issue', 'comment', '7', '-b', 'x']],
+    [['issue', 'close', '7', '-c', 'x']],
+    [['issue', 'close', '7', '--comment=x']],
+    [['issue', 'reopen', '7', '--comment', 'x']],
+    [['api', '-X', 'POST', 'repos/acme/app/issues/7/comments', '-f', 'body=x']],
+    [['issue', 'close', '7', '-r', 'completed']],
+    [['issue', 'reopen', '7']],
+    [['issue', 'edit', '7', '--add-assignee', 'ann']],
+    [['issue', 'edit', '7', '--add-label', 'bug']],
+    [['label', 'create', 'bug', '-c', 'ff0000']],
+    [['api', '-X', 'POST', 'repos/acme/app/labels', '-f', 'name=bug']],
+    [['api', '-X', 'POST', 'repos/acme/app/issues/7/labels', '-f', 'labels[]=bug']],
+    [['api', '-X', 'DELETE', 'repos/acme/app/issues/7/labels/bug']],
+    [['api', '-X', 'PATCH', 'repos/acme/app/issues/7', '-f', 'state=closed']],
+  ])('%j is held to a private repo', (argv) => {
+    const plan = planUpkeep(argv, ONE);
+    expect(plan.kind === 'write' && plan.privateOnly === true).toBe(true);
+  });
+
+  test.each([
+    [['issue', 'edit', '7', '--add-label', 'bug'], 'issue edit', 'issues/7'],
+    [['issue', 'edit', '7', '--remove-label', 'bug', '--add-assignee', 'ann', '--remove-assignee', 'bob'], 'issue edit', 'issues/7'],
+    [['issue', 'comment', '7', '-b', 'seen'], 'issue comment', 'issues/7'],
+    [['issue', 'comment', '7', '--body', 'seen'], 'issue comment', 'issues/7'],
+    [['issue', 'close', '7', '-c', 'done', '-r', 'not planned'], 'issue close', 'issues/7'],
+    [['issue', 'reopen', '7', '--comment', 'again'], 'issue reopen', 'issues/7'],
+    [['label', 'create', 'type/bug', '-c', 'ff0000', '-d', 'A bug'], 'label create', undefined],
+    [['api', 'repos/acme/app/issues/7/comments', '-f', 'body=seen'], 'api POST issues/N/comments', 'issues/7'],
+    [['api', 'repos/acme/app/issues/7/labels', '-f', 'labels[]=bug', '-f', 'labels[]=p1'], 'api POST issues/N/labels', 'issues/7'],
+    [['api', '-X', 'DELETE', 'repos/acme/app/issues/7/labels/needs-info'], 'api DELETE issues/N/labels/NAME', 'issues/7'],
+    [['api', 'repos/acme/app/issues/7/assignees', '-f', 'assignees[]=ann'], 'api POST issues/N/assignees', 'issues/7'],
+    [['api', '-X', 'DELETE', 'repos/acme/app/issues/7/assignees', '-f', 'assignees[]=ann'], 'api DELETE issues/N/assignees', 'issues/7'],
+    [['api', '-X', 'PATCH', 'repos/acme/app/issues/7', '-f', 'state=closed', '-f', 'state_reason=not_planned'], 'api PATCH issues/N', 'issues/7'],
+    [['api', 'repos/acme/app/labels', '-f', 'name=p1', '-f', 'color=ff0000', '-f', 'description=Urgent'], 'api POST labels', undefined],
+  ])('%j is upkeep against the one repo', (argv, command, issue) => {
+    const plan = planUpkeep(argv, ONE);
+    expect(plan).toMatchObject({ kind: 'write', repo: 'acme/app', command });
+    expect(plan.kind === 'write' ? plan.issue : 'refused').toBe(issue);
+    expect(plan.kind === 'write' ? plan.pr : 'refused').toBeUndefined();
+  });
+
+  test('a CLI command with no repo gets the one in scope; a slashed label name is a name, not a repo', () => {
+    expect(planUpkeep(['label', 'create', 'type/bug'], ONE)).toMatchObject({ kind: 'write', args: ['label', 'create', 'type/bug', '-R', 'acme/app'] });
+    expect(planUpkeep(['issue', 'close', '7', '-R', 'Acme/API'], TWO)).toMatchObject({ kind: 'write', repo: 'acme/api', args: ['issue', 'close', '7', '-R', 'Acme/API'] });
+  });
+
+  test.each([
+    [['issue', 'create', '-t', 'x', '-b', 'y']],
+    [['issue', 'edit', '7', '--title', 'x']],
+    [['issue', 'edit', '7', '-t', 'x']],
+    [['issue', 'edit', '7', '--body', 'x']],
+    [['issue', 'edit', '7', '-b', 'x']],
+    [['issue', 'edit', '7', '--milestone', 'v1']],
+    [['issue', 'edit', '7', '--add-project', 'Board']],
+    [['issue', 'comment', '7', '--edit-last', '-b', 'x']],
+    [['issue', 'comment', '7', '--body-file', 'f']],
+    [['issue', 'close', '7', '--duplicate-of', '3']],
+    [['issue', 'lock', '7']],
+    [['issue', 'pin', '7']],
+    [['issue', 'transfer', '7', 'acme/api']],
+    [['issue', 'delete', '7']],
+    [['label', 'create', 'bug', '--force']],
+    [['label', 'create', 'bug', '-f']],
+    [['label', 'edit', 'bug', '-c', 'ff0000']],
+    [['label', 'delete', 'bug']],
+    [['pr', 'comment', '7', '--body', 'x']],
+    [['pr', 'edit', '7', '--add-label', 'bug']],
+    [['pr', 'create', '--head', 'x', '--title', 't', '--body', 'b']],
+    [['release', 'create', 'v1']],
+    [['workflow', 'run', 'ci.yml']],
+    [['api', 'repos/acme/app/issues', '-f', 'title=x']],
+    [['api', '-X', 'PATCH', 'repos/acme/app/issues/7', '-f', 'title=x']],
+    [['api', '-X', 'PATCH', 'repos/acme/app/issues/7', '-f', 'body=x']],
+    [['api', '-X', 'PATCH', 'repos/acme/app/issues/7', '-f', 'milestone=1']],
+    [['api', '-X', 'PATCH', 'repos/acme/app/issues/comments/9', '-f', 'body=x']],
+    [['api', '-X', 'DELETE', 'repos/acme/app/issues/comments/9']],
+    [['api', 'repos/acme/app/issues/7/comments', '-f', 'body=x', '-f', 'title=y']],
+    [['api', 'repos/acme/app/issues/7/labels', '-f', 'labels=bug']],
+    [['api', '-X', 'PUT', 'repos/acme/app/issues/7/labels', '-f', 'labels[]=bug']],
+    [['api', '-X', 'PUT', 'repos/acme/app/issues/7/lock']],
+    [['api', '-X', 'PATCH', 'repos/acme/app/labels/bug', '-f', 'color=000000']],
+    [['api', '-X', 'DELETE', 'repos/acme/app/labels/bug']],
+    [['api', 'repos/acme/app/labels', '-f', 'name=p1', '-f', 'new_name=x']],
+    [['api', 'repos/acme/app/pulls', '-f', 'head=x']],
+    [['api', 'repos/acme/app/pulls/7/reviews', '-f', 'event=COMMENT']],
+    [['api', 'repos/acme/app/releases', '-f', 'tag_name=v1']],
+    [['api', 'repos/acme/app/git/refs', '-f', 'ref=refs/heads/x']],
+    [['api', 'repos/acme/app/actions/workflows/ci.yml/dispatches', '-f', 'ref=main']],
+    [['api', 'repos/acme/app/issues/7/comments', '-f', 'body']],
+  ])('%j is refused as outside upkeep', (argv) => {
+    expect(upkeepWhy(argv)).toBe(UPKEEP_ONLY);
+  });
+
+  test('an issue is named once, by its number', () => {
+    for (const argv of [['issue', 'edit', '--add-label', 'bug'], ['issue', 'edit', '7', '8', '--add-label', 'bug'], ['issue', 'close', 'https://github.com/acme/app/issues/7'], ['issue', 'close', 'acme/app#7'], ['issue', 'close', '#7']]) {
+      expect(upkeepWhy(argv)).toBe(ONE_ISSUE);
+    }
+    expect(upkeepWhy(['label', 'create'])).toBe('Name one label.');
+  });
+
+  test.each([
+    ['a URL', 'see https://example.com/x'],
+    ['an image', '![x](data)'],
+    ['an img tag', 'hi <img src=x>'],
+    ['a link tag', '<a href=x>y</a>'],
+    ['any tag', 'a <details>b</details>'],
+    ['a closing tag', 'a </b>'],
+    ['a reference-style link', 'text\n[x]: /path'],
+    ['an indented reference', '  [ref]:  x'],
+    ['a protocol-relative link', '[x](//evil.example/?d=1)'],
+    ['an inline link to a path', '[x](/owner/repo)'],
+    ['a bare www host', 'see www.evil.example/d'],
+    ['a reference-style image', '![x][r]'],
+    ['a bare protocol-relative host', 'see //evil.example/d'],
+    ['a reference in a blockquote', 'quoted\n> [x]: /evil'],
+    ['a reference in a nested blockquote', '>> [x]: /evil'],
+    ['a reference in a dash list item', 'list\n- [x]: /evil'],
+    ['a reference in a star list item', '  * [x]: /evil'],
+    ['a reference in a plus list item', '+ [x]: /evil'],
+    ['a reference in a numbered list item', '1. [x]: /evil'],
+    ['a reference in a list inside a blockquote', '> - [x]: /evil'],
+    ['a reference indented four spaces', '    [x]: /evil'],
+    ['a reference after a tab', '\t[x]: /evil'],
+    ['an entity-encoded destination', '[x]: &#x68;ttps&#x3a;&#x2f;&#x2f;evil.example'],
+    ['an entity-encoded destination in a blockquote', '> [x]: &#47;&#47;evil.example'],
+    ['a numeric entity beside a bracket', '[x]&#58; evil.example'],
+    ['a decimal entity spelling a host', 'www&#46;evil.example'],
+    ['a named entity spelling a scheme', 'https&colon;&sol;&sol;evil.example'],
+  ])('text carrying %s is refused in a comment, a label name and a label description', (_, text) => {
+    for (const argv of [
+      ['issue', 'comment', '7', '--body', text],
+      ['issue', 'close', '7', '-c', text],
+      ['issue', 'reopen', '7', '--comment', text],
+      ['api', '-X', 'POST', 'repos/acme/app/issues/7/comments', '-f', `body=${text}`],
+      ['label', 'create', text],
+      ['label', 'create', 'bug', '-d', text],
+      ['issue', 'edit', '7', '--add-label', text],
+      ['api', '-X', 'POST', 'repos/acme/app/labels', '-f', `name=${text}`],
+      ['api', '-X', 'POST', 'repos/acme/app/labels', '-f', 'name=bug', '-f', `description=${text}`],
+      ['api', '-X', 'POST', 'repos/acme/app/issues/7/labels', '-f', `labels[]=${text}`],
+    ]) expect([argv, upkeepWhy(argv)]).toEqual([argv, UPKEEP_LINK]);
+  });
+
+  test('the refusal names everything it refuses', () => {
+    for (const [text, named] of [
+      ['see https://x', '//'],
+      ['// TODO later', '//'],
+      ['see www.x', 'www.'],
+      ['![x]', '!['],
+      ['[x](y)', ']('],
+      ['<b>', '<tag>'],
+      ['> [x]: y', '[ref]:'],
+      ['&#47;', '&#'],
+    ]) {
+      expect([text, upkeepWhy(['issue', 'comment', '7', '--body', text])]).toEqual([text, UPKEEP_LINK]);
+      expect([named, UPKEEP_LINK.includes(named)]).toEqual([named, true]);
+    }
+  });
+
+  test('plain text with brackets, colons and a less-than still goes through', () => {
+    for (const text of ['a < b and [x] is: done', 'see issue 7: fixed', 'C# <3', 'ratio: 1<2', '> quoted [x] is: fine', '- [ ] task: open', 'Tom & Jerry, AT&T: R&D']) {
+      expect(upkeepWhy(['issue', 'comment', '7', '--body', text])).toBeNull();
+    }
+  });
+
+  test('Copilot or another bot is never assigned', () => {
+    for (const who of ['copilot', '@Copilot', 'ann,copilot-swe-agent', 'renovate[bot]', 'renovate[bot] ']) {
+      expect(upkeepWhy(['issue', 'edit', '7', '--add-assignee', who])).toBe(BOT_REFUSED);
+      expect(upkeepWhy(['api', 'repos/acme/app/issues/7/assignees', '-f', `assignees[]=${who}`])).toBe(BOT_REFUSED);
+    }
+    expect(upkeepWhy(['issue', 'edit', '7', '--remove-assignee', 'copilot'])).toBe(BOT_REFUSED);
+    expect(upkeepWhy(['api', '-X', 'DELETE', 'repos/acme/app/issues/7/assignees', '-f', 'assignees[]=copilot'])).toBe(BOT_REFUSED);
+    expect(upkeepWhy(['issue', 'edit', '7', '--add-assignee', 'copilotfan'])).toBeNull();
+    expect(upkeepWhy(['issue', 'edit', '7', '--add-assignee', '@me'])).toBe(BOT_REFUSED);
+    expect(upkeepWhy(['api', 'repos/acme/app/issues/7/assignees', '-f', 'assignees[]=@ME'])).toBe(BOT_REFUSED);
+    expect(upkeepWhy(['issue', 'edit', '7', '--add-assignee', 'me'])).toBeNull();
+    for (const name of ['.', '..']) expect(upkeepWhy(['api', '-X', 'DELETE', `repos/acme/app/issues/7/labels/${name}`])).toBe(UPKEEP_LABEL_NAME);
+    expect(upkeepWhy(['api', '-X', 'DELETE', 'repos/acme/app/issues/7/labels/v1.2'])).toBeNull();
+  });
+
+  test('a comment carries its text with --body', () => {
+    expect(upkeepWhy(['issue', 'comment', '7'])).toBe(UPKEEP_BODY);
+  });
+
+  test('a flag given with no value is refused', () => {
+    expect(upkeepWhy(['issue', 'edit', '7', '--add-label'])).toBe(UPKEEP_ONLY);
+  });
+
+  test('a label whose name needs encoding is removed through gh issue edit, and the refusal says so', () => {
+    for (const name of ['type%2Fbug', 'type/bug', 'needs info']) {
+      expect(upkeepWhy(['api', '-X', 'DELETE', `repos/acme/app/issues/7/labels/${name}`])).toBe(UPKEEP_LABEL_NAME);
+    }
+  });
+
+  test('repos outside scope, more than one repo and other hosts are refused', () => {
+    expect(upkeepWhy(['issue', 'close', '7', '-R', 'acme/other'])).toBe("acme/other is not one of this hire's repos.");
+    expect(upkeepWhy(['issue', 'close', '7', '-R', 'acme/app', '-R', 'acme/app'])).toBe('Name one repo with -R.');
+    expect(upkeepWhy(['issue', 'close', '7'], TWO)).toBe('Name the repo with -R: one of acme/app, acme/api.');
+    expect(upkeepWhy(['api', 'repos/acme/other/issues/7/comments', '-f', 'body=x'])).toBe("acme/other is not one of this hire's repos.");
+    expect(upkeepWhy(['api', 'repos/acme/app/issues/7/comments?x=1', '-f', 'body=x'])).toBe(NO_QUERY);
+    expect(upkeepWhy(['issue', 'close', '7', '--hostname', 'evil.example'])).toBe('gh reaches github.com only.');
+    expect(upkeepWhy(['api', '-H', 'X: y', 'repos/acme/app/issues/7/comments', '-f', 'body=x'])).toBe(NO_HEADER);
+    expect(upkeepWhy(['api', 'repos/acme/app/issues/7/comments', '-F', 'body=@f'])).toBe(FILE_FLAG);
   });
 });

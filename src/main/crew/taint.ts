@@ -30,6 +30,11 @@ export function clonesTainted(db: Database.Database, hireId: string): boolean {
   return isTainted(db, hireId, CLONES_KEY);
 }
 
+/** A write counts as clean only when neither the thread nor the hire's clones hold untrusted content: another thread can plant files in the clones. */
+export function writeTainted(db: Database.Database, hireId: string, threadKey: string): boolean {
+  return isTainted(db, hireId, threadKey) || clonesTainted(db, hireId);
+}
+
 /** A run that resumes a tainted session re-marks the clones; otherwise the clones are due a re-make when marked. */
 export function cloneRemakeDue(db: Database.Database, hireId: string, threadKey: string, resumesSession: boolean): boolean {
   if (resumesSession && isTainted(db, hireId, threadKey)) {

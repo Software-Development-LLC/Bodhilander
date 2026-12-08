@@ -300,6 +300,7 @@ function writeRunFiles(deps: PrepareDeps, { job, runId, paths, build, services, 
   };
   const settings = settingsForRun({ hireId: job.hireId, runId }, () => buildRunSettings(sandbox));
   fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2), { mode: 0o600 });
+  services.setWritable?.({ allow: settings.sandbox.filesystem.allowWrite, deny: settings.sandbox.filesystem.denyWrite });
   const mcpConfigPath = path.join(paths.run, `mcp-${fileTag}.json`);
   const mcpTokenPath = path.join(paths.run, `mcp-${fileTag}.token`);
   fs.writeFileSync(mcpTokenPath, services.mcpToken, { mode: 0o600 });

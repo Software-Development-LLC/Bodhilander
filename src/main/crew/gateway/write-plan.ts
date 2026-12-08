@@ -5,7 +5,7 @@
 import { argumentRepo, defaultRepo, endpointRepo, flagName, flagValues, hasFlag, inScope, normalizeArgv, positionals, readArgv, REPO_FLAGS, type RepoScope } from './argv';
 
 export type WritePlan =
-  | { kind: 'write'; args: string[]; repo: string; command: string; pr?: number; issue?: string }
+  | { kind: 'write'; args: string[]; repo: string; command: string; pr?: number; issue?: string; privateOnly?: true }
   | { kind: 'refused'; why: string; command: string };
 
 export const HARD_LINE = 'Hires never merge, approve or delete, and never change repo settings. A person does that.';
@@ -16,13 +16,25 @@ export interface RoleWrites {
   /** An issues role writes issues, their labels and comments only. Absent means write. */
   level?: 'issues' | 'write';
 }
-export const ISSUES_ONLY = "This hire's role writes issues, labels on them and comments only. This command was not run.";
+export const ISSUES_ONLY = "This hire's role writes issues only: opening, editing, commenting on, labelling and assigning them, and creating labels. This command was not run.";
 export const NO_WORKFLOWS = 'A hire never starts, re-runs or cancels a workflow. Ask for a deploy with request_deploy; the Hub dispatches it once the owner approves.';
 export const FILE_FLAG = "Give the text with --body or -f; the gateway can't read your files.";
+export const LABEL_FORCE = 'A hire creates a new label; it never overwrites one with --force.';
+export const BOT_REFUSED = 'A hire assigns people by login only, never @me, Copilot or another bot.';
+const BOT_ASSIGNEE = /(?:^@me$)|(?:^@?copilot(?:-swe-agent)?$)|(?:\[bot\]$)/i;
+const ASSIGNEE_FLAGS = new Set(['--add-assignee', '--remove-assignee', '-a', '--assignee']);
+const botAssigned = (values: readonly string[]): boolean => values.some((v) => v.split(',').some((a) => BOT_ASSIGNEE.test(a.trim())));
+const LABEL_PATH = /\/issues\/\d+\/labels\/(.+)$/;
+const labelNameRefusal = (method: string, endpoint: string): string | null => {
+  const name = method === 'DELETE' ? LABEL_PATH.exec(endpoint)?.[1] : undefined;
+  return name !== undefined && (!/^[\w.-]+$/.test(name) || /^\.{1,2}$/.test(name)) ? UPKEEP_LABEL_NAME : null;
+};
+const assigneeFields = (fields: readonly string[]): string[] => fields.filter((f) => /^assignees?(?:\[\])?=/.test(f)).map((f) => f.slice(f.indexOf('=') + 1));
 
 const WRITES: Record<string, readonly string[]> = {
   issue: ['create', 'comment', 'edit', 'close', 'reopen'],
   pr: ['create', 'edit', 'comment', 'ready', 'close', 'reopen', 'review'],
+  label: ['create'],
 };
 
 const HARD: Record<string, readonly string[]> = {
@@ -60,6 +72,7 @@ const WRITE_VALUES: Record<string, readonly string[]> = {
   'issue comment': BODY,
   'issue close': [...CLOSES, '-r', '--reason', '--duplicate-of'],
   'issue reopen': CLOSES,
+  'label create': ['-c', '--color', '-d', '--description'],
 };
 
 const valueFlagsOf = (command: string): Set<string> => new Set([...REPO_FLAGS, ...(WRITE_VALUES[command] ?? [])]);
@@ -72,7 +85,7 @@ export const NO_QUERY = 'A gh api write takes its values as -f or -F fields, nev
 
 const refuse = (why: string, command: string): WritePlan => ({ kind: 'refused', why, command });
 
-function written(args: string[], repo: string, command: string, pr: number | undefined, issue?: string): WritePlan {
+function written(args: string[], repo: string, command: string, pr: number | undefined, issue?: string): Extract<WritePlan, { kind: 'write' }> {
   return { kind: 'write', args, repo, command, ...(pr === undefined ? {} : { pr }), ...(issue === undefined ? {} : { issue }) };
 }
 
@@ -98,7 +111,7 @@ function hardShape(group: string, sub: string, rest: string[]): boolean {
 function repoOf(group: string, rest: string[], scope: RepoScope, command: string): { repo: string; args: string[] } | WritePlan {
   const named = flagValues(rest, REPO_FLAGS);
   if (named.length > 1) return refuse('Name one repo with -R.', command);
-  const inArgs = argumentRepo(group, rest);
+  const inArgs = group === 'label' ? null : argumentRepo(group, rest);
   const given = named[0] ?? inArgs;
   if (given === null) {
     const d = defaultRepo(scope);
@@ -125,9 +138,11 @@ function reviewRefusal(rest: string[]): string | null {
 function cliRefusal(group: string, sub: string, rest: string[], role: RoleWrites, valueFlags: Set<string>, negated: boolean): string | null {
   if (hardShape(group, sub, rest)) return HARD_LINE;
   if (!WRITES[group]?.includes(sub)) return `gh ${group} ${sub} is not one of the GitHub writes a hire makes.`;
-  if (role.level === 'issues' && group !== 'issue') return ISSUES_ONLY;
+  if (role.level === 'issues' && group === 'pr') return ISSUES_ONLY;
   if (negated) return NEGATED;
-  if (outsideText(rest, valueFlags).some((a) => /:\/\/|github\.com/i.test(a))) return 'Name the issue or PR by number, not by URL.';
+  if (group === 'label' && hasFlag(rest, ['-f', '--force'])) return LABEL_FORCE;
+  if (group !== 'label' && outsideText(rest, valueFlags).some((a) => /:\/\/|github\.com/i.test(a))) return 'Name the issue or PR by number, not by URL.';
+  if (botAssigned(flagValues(rest, ASSIGNEE_FLAGS))) return BOT_REFUSED;
   if (hasFlag(rest, LOCAL_FLAGS)) return FILE_FLAG;
   return group === 'pr' && sub === 'review' ? reviewRefusal(rest) : null;
 }
@@ -157,8 +172,9 @@ function cliWrite(group: string, sub: string, raw: string[], scope: RepoScope, r
 }
 
 const API_WRITES: Record<string, readonly RegExp[]> = {
-  POST: [/^issues$/, /^issues\/\d+\/comments$/, /^issues\/\d+\/labels$/, /^pulls$/, /^pulls\/\d+\/comments$/, /^pulls\/\d+\/comments\/\d+\/replies$/, /^pulls\/\d+\/reviews$/],
+  POST: [/^issues$/, /^issues\/\d+\/comments$/, /^issues\/\d+\/labels$/, /^issues\/\d+\/assignees$/, /^labels$/, /^pulls$/, /^pulls\/\d+\/comments$/, /^pulls\/\d+\/comments\/\d+\/replies$/, /^pulls\/\d+\/reviews$/],
   PATCH: [/^issues\/\d+$/, /^pulls\/\d+$/, /^issues\/comments\/\d+$/, /^pulls\/comments\/\d+$/],
+  DELETE: [/^issues\/\d+\/assignees$/, /^issues\/\d+\/labels\/[\w.-]+$/],
 };
 const API_FIELD_FLAGS = new Set(['-f', '--raw-field', '-F', '--field']);
 const API_VALUE_FLAGS = new Set(['-H', '--header', '-q', '--jq', '-t', '--template', '-p', '--preview', '--cache', '-X', '--method', '--input', '--hostname', ...API_FIELD_FLAGS]);
@@ -194,7 +210,7 @@ function apiShapeRefusal(method: string, tail: string, role: RoleWrites): string
   if (!(API_WRITES[method] ?? []).some((re) => re.test(tail))) {
     return method === 'DELETE' || method === 'PUT' ? HARD_LINE : `gh api ${method} ${tail || '/'} is not one of the GitHub writes a hire makes.`;
   }
-  return role.level === 'issues' && !ISSUE_API.test(tail) ? ISSUES_ONLY : null;
+  return role.level === 'issues' && !ISSUE_API.test(tail) && tail !== 'labels' ? ISSUES_ONLY : null;
 }
 
 function reviewEventRefusal(tail: string, fields: string[]): string | null {
@@ -209,6 +225,8 @@ function apiWrite(raw: string[], scope: RepoScope, role: RoleWrites): WritePlan 
   const req = apiRequest(rest);
   if ('why' in req) return refuse(req.why, command);
   const { method, fields, endpoint } = req;
+  const label = labelNameRefusal(method, endpoint);
+  if (label !== null) return refuse(label, command);
   const repo = endpointRepo(endpoint);
   if (!repo) return refuse('gh api writes go under repos/<owner>/<repo>/ only.', command);
   if (/[?#]/.test(endpoint)) return refuse(NO_QUERY, command);
@@ -217,9 +235,10 @@ function apiWrite(raw: string[], scope: RepoScope, role: RoleWrites): WritePlan 
   if (WORKFLOW_API.test(tail)) return refuse(NO_WORKFLOWS, command);
   const why = apiShapeRefusal(method, tail, role) ?? reviewEventRefusal(tail, fields);
   if (why !== null) return refuse(why, command);
+  if (botAssigned(assigneeFields(fields))) return refuse(BOT_REFUSED, command);
   const pr = /^(?:pulls|issues)\/(\d+)/.exec(tail)?.[1];
   const issue = role.level === 'issues' ? ISSUE_TARGET.exec(tail)?.[0] : undefined;
-  return written(['api', ...rest], repo.toLowerCase(), `api ${method} ${tail.replace(/\d+/g, 'N')}`, pr ? Number(pr) : undefined, issue);
+  return written(['api', ...rest], repo.toLowerCase(), `api ${method} ${tail.replace(/\/labels\/[\w.-]+$/, '/labels/NAME').replace(/\d+/g, 'N')}`, pr ? Number(pr) : undefined, issue);
 }
 
 /** Plan an argv the read planner called a write. Every write names exactly one repo. */
@@ -228,4 +247,122 @@ export function planWrite(argv: string[], scope: RepoScope, role: RoleWrites = {
   const [group = '', sub = '', ...rest] = argv;
   if (group === 'api') return apiWrite(argv.slice(1), scope, role);
   return cliWrite(group, sub, rest, scope, role);
+}
+
+export const TAINTED_WRITE_MESSAGE = "This run read outside content, such as a public repo or a web page, so it can't write to GitHub. Send your owner the change instead: the issue, the files, the diff, and what you tested.";
+export const UPKEEP_ONLY =
+  'This run read outside content, such as a public repo or a web page, so on GitHub it may only label, assign, comment on, close or reopen an issue, or create a label. For anything else, send your owner the change instead.';
+export const UPKEEP_LABEL_NAME =
+  'gh api removes a label only when its name is letters, digits, ".", "_" or "-", and not "." or "..". For any other name use gh issue edit N --remove-label NAME.';
+export const UPKEEP_BODY = 'Give the comment with --body.';
+export const upkeepPublicRepo = (repo: string, why: string): string =>
+  `This run read outside content, so it can't change issues on ${repo}: ${UPKEEP_REPO_WHY[why] ?? 'the repo is public'}. Send your owner the change instead: the issue, the labels, assignees or state it needs, and why.`;
+const UPKEEP_REPO_WHY: Record<string, string> = {
+  'lookup-failed': "GitHub didn't confirm it is a private org repo, so it counts as public",
+  'outside-org': "it isn't one of the org's own repos",
+};
+export const UPKEEP_LINK =
+  "This run read outside content, so text it writes to GitHub can't carry a link, an image or HTML: no //, www., ![, ](, <tag>, a [ref]: line (in a quote or list too), or an &# or &name; character reference. Write it as plain text, or send your owner the text instead.";
+/** Text a reader's browser would fetch or follow: a URL or www. host, an image, an inline or reference link, any HTML tag, or any of those spelled with character references. */
+const LINK_TEXT = /\/\/|!\[|\]\(|\bwww\.|<[a-z!/?]|^[ \t>*+\-\d.)]*\[[^\]\n]*\]:|&(?:#|[a-z][a-z\d]{0,31};)/im;
+
+/** What a run that read outside content may still write: issue upkeep, never text that edits an issue or a label. */
+const UPKEEP_CLI: Record<string, readonly string[]> = {
+  'issue edit': ['--add-label', '--remove-label', '--add-assignee', '--remove-assignee'],
+  'issue comment': ['-b', '--body'],
+  'issue close': ['-c', '--comment', '-r', '--reason'],
+  'issue reopen': ['-c', '--comment'],
+  'label create': ['-c', '--color', '-d', '--description'],
+};
+
+const UPKEEP_API: readonly { method: string; path: RegExp; fields: readonly string[] }[] = [
+  { method: 'POST', path: /^issues\/\d+\/comments$/, fields: ['body'] },
+  { method: 'POST', path: /^issues\/\d+\/labels$/, fields: ['labels[]'] },
+  { method: 'DELETE', path: /^issues\/\d+\/labels\/[\w.-]+$/, fields: [] },
+  { method: 'POST', path: /^issues\/\d+\/assignees$/, fields: ['assignees[]'] },
+  { method: 'DELETE', path: /^issues\/\d+\/assignees$/, fields: ['assignees[]'] },
+  { method: 'PATCH', path: /^issues\/\d+$/, fields: ['state', 'state_reason'] },
+  { method: 'POST', path: /^labels$/, fields: ['name', 'color', 'description'] },
+];
+
+/** The flags and positionals of an upkeep argv, or why it is refused. Every flag allowed here takes a value. */
+function upkeepArgs(rest: string[], valueFlags: Set<string>): { flags: string[]; positionals: string[] } | { why: string } {
+  const flags: string[] = [];
+  const named: string[] = [];
+  let i = 0;
+  while (i < rest.length) {
+    const a = rest[i];
+    if (valueFlags.has(a)) {
+      if (i + 1 >= rest.length) return { why: UPKEEP_ONLY };
+      flags.push(a, rest[i + 1]);
+      i += 2;
+    } else if (a.startsWith('-')) return { why: UPKEEP_ONLY };
+    else {
+      named.push(a);
+      i += 1;
+    }
+  }
+  return { flags, positionals: named };
+}
+
+function upkeepCli(group: string, sub: string, raw: string[], scope: RepoScope): WritePlan {
+  const command = `${group} ${sub}`;
+  const allowed = UPKEEP_CLI[command];
+  if (!allowed) return refuse(UPKEEP_ONLY, command);
+  const valueFlags = new Set([...REPO_FLAGS, ...allowed]);
+  const rest = readArgv(raw, valueFlags).argv;
+  const read = upkeepArgs(rest, valueFlags);
+  if ('why' in read) return refuse(read.why, command);
+  const label = group === 'label';
+  if (read.positionals.length !== 1 || (label ? read.positionals[0] === '' : !/^\d+$/.test(read.positionals[0]))) return refuse(label ? 'Name one label.' : ONE_ISSUE, command);
+  if (command === 'issue comment' && !hasFlag(read.flags, ['-b', '--body'])) return refuse(UPKEEP_BODY, command);
+  if (botAssigned(flagValues(read.flags, ASSIGNEE_FLAGS))) return refuse(BOT_REFUSED, command);
+  if ([...read.positionals, ...read.flags].some((a) => LINK_TEXT.test(a))) return refuse(UPKEEP_LINK, command);
+  const named = flagValues(rest, REPO_FLAGS);
+  if (named.length > 1) return refuse('Name one repo with -R.', command);
+  let repo: string;
+  let args = rest;
+  if (named.length === 1) {
+    if (!inScope(scope, named[0])) return refuse(`${named[0]} is not one of this hire's repos.`, command);
+    repo = named[0].toLowerCase();
+  } else {
+    const d = defaultRepo(scope);
+    if ('why' in d) return refuse(d.why, command);
+    repo = d.repo;
+    args = [...rest, '-R', repo];
+  }
+  const issue = label ? undefined : `issues/${read.positionals[0]}`;
+  const plan = written([group, sub, ...args], repo, command, undefined, issue);
+  return { ...plan, privateOnly: true };
+}
+
+function upkeepApi(raw: string[], scope: RepoScope): WritePlan {
+  const command = 'api';
+  const rest = normalizeArgv(raw, API_VALUE_FLAGS);
+  const req = apiRequest(rest);
+  if ('why' in req) return refuse(req.why, command);
+  const { method, fields, endpoint } = req;
+  const label = labelNameRefusal(method, endpoint);
+  if (label !== null) return refuse(label, command);
+  const repo = endpointRepo(endpoint);
+  if (!repo) return refuse('gh api writes go under repos/<owner>/<repo>/ only.', command);
+  if (/[?#]/.test(endpoint)) return refuse(NO_QUERY, command);
+  if (!inScope(scope, repo)) return refuse(`${repo} is not one of this hire's repos.`, command);
+  const tail = endpointTail(endpoint);
+  const shape = UPKEEP_API.find((s) => s.method === method && s.path.test(tail));
+  if (!shape) return refuse(UPKEEP_ONLY, command);
+  if (fields.some((f) => !f.includes('=') || !shape.fields.includes(f.slice(0, f.indexOf('='))))) return refuse(UPKEEP_ONLY, command);
+  if (botAssigned(assigneeFields(fields))) return refuse(BOT_REFUSED, command);
+  if (fields.some((f) => LINK_TEXT.test(f.slice(f.indexOf('=') + 1)))) return refuse(UPKEEP_LINK, command);
+  const issue = /^issues\/\d+/.exec(tail)?.[0];
+  const plan = written(['api', ...rest], repo.toLowerCase(), `api ${method} ${tail.replace(/\/labels\/[\w.-]+$/, '/labels/NAME').replace(/\d+/g, 'N')}`, undefined, issue);
+  return { ...plan, privateOnly: true };
+}
+
+/** Plan a write on a run that read outside content: issue upkeep in the hire's repos, and nothing else. */
+export function planUpkeep(argv: string[], scope: RepoScope): WritePlan {
+  if (argv.some((a) => flagName(a) === '--hostname')) return refuse('gh reaches github.com only.', argv.slice(0, 2).join(' '));
+  const [group = '', sub = '', ...rest] = argv;
+  if (group === 'api') return upkeepApi(argv.slice(1), scope);
+  return upkeepCli(group, sub, rest, scope);
 }

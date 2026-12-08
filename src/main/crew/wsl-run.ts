@@ -201,6 +201,7 @@ export class WslRuns {
       jobId: job.id,
       hireId: job.hireId,
       servers: {
+        // No writable roots: they would be Linux paths, so every file write here raises the card.
         approve: broker.handler({ jobId: job.id, hireId: job.hireId, threadKey, scope: job.scope, requestedBy: job.requestedBy }),
         tools: d.tools(job, threadKey),
       },
