@@ -598,3 +598,51 @@
   margin-top: 6px;
   align-items: flex-end;
 }
+
+.crew-people__chart {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  font-size: var(--font-size-sm);
+}
+
+.crew-people__chart li {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
+
+.crew-detail button.crew-people__name {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--color-text);
+  text-decoration: underline;
+}
+
+.crew-people__hire .crew-people__name {
+  color: var(--color-text-muted);
+}
+
+.crew-people__form {
+  display: grid;
+  gap: 8px;
+  border: none;
+  margin: 0;
+  padding: 0;
+  max-width: 520px;
+  font-size: var(--font-size-sm);
+}
+
+.crew-people__form > label {
+  display: grid;
+  gap: 2px;
+}
+
+.crew-people__hours {
+  border: none;
+  margin: 0;
+  padding: 0;
+}

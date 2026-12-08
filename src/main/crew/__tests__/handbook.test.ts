@@ -606,3 +606,56 @@ describe('boards, issue fields and the Bodhi API', () => {
     expect(book()).not.toContain('api.gobodhi.com');
   });
 });
+
+describe('the people in a handbook', () => {
+  const person = (n: number, name: string, extra: Record<string, unknown> = {}) => ({
+    id: uuid(n), name, upn: null, githubLogin: null, aliases: [], title: '', about: '', responsibilities: '', workingHours: null, timezone: '', managerId: null, ...extra,
+  });
+  const OWNER = uuid(80);
+  const people = [
+    person(81, 'Bea Ortiz', { title: 'Engineer', managerId: uuid(82), about: 'Runs the API.', responsibilities: 'Billing',
+      workingHours: { days: [5, 1, 2], start: '08:00', end: '16:00' }, timezone: 'Europe/Lisbon' }),
+    person(82, 'Cal Diaz', { title: 'CTO', managerId: OWNER }),
+    person(80, 'Zed Owner', { title: 'CEO' }),
+  ];
+
+  test('every person in the spike format, the owner first and marked, and the owner named up top', () => {
+    const { db } = crewDb();
+    seed(db, { hire: { ownerId: OWNER } });
+    const md = handbookFor(db, HIRE, null, undefined, 'darwin', [], { people, ownerName: 'Zed' });
+    expect(md).toContain('Your owner is Zed Owner, CEO.');
+    expect(md.indexOf('Your owner is')).toBeLessThan(md.indexOf('## Objective'));
+    const section = md.slice(md.indexOf('## People'));
+    expect(section.indexOf('### Zed Owner, CEO (your owner)')).toBeLessThan(section.indexOf('### Bea Ortiz, Engineer'));
+    expect(section).toContain(['### Bea Ortiz, Engineer', '- Reports to Cal Diaz', '- About: Runs the API.', '- Responsible for: Billing', '- Working hours: Mon, Tue, Fri 08:00–16:00 (Europe/Lisbon)'].join('\n'));
+    expect(section).toContain('### Cal Diaz, CTO\n- Reports to Zed Owner\n');
+  });
+
+  test('a hire reporting to a person names them, the people under them and the hires beside it', () => {
+    const { db } = crewDb();
+    seed(db, { hire: { ownerId: OWNER, reportsToPersonId: uuid(82) } });
+    db.prepare(`INSERT INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(uuid(71), JSON.stringify({ name: 'Peer', state: 'active', reportsToPersonId: uuid(82) }));
+    db.prepare(`INSERT INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(uuid(72), JSON.stringify({ name: 'Other', state: 'active', reportsToPersonId: uuid(81) }));
+    const md = handbookFor(db, HIRE, null, undefined, 'darwin', [], { people, ownerName: 'Zed' });
+    expect(md).toContain('- You report to Cal Diaz, CTO, a person: ask them with `ask_person`.');
+    expect(md).toContain('- Your teammates under Cal Diaz: Bea Ortiz.');
+    expect(md).toContain('- Hires who share your lead: Peer.');
+    expect(md).not.toContain('Other');
+    expect(md).not.toContain('`hire` set to their name');
+  });
+
+  test('without the directory the handbook is as it was', () => {
+    const { db } = crewDb();
+    seed(db, { hire: { ownerId: OWNER, reportsToPersonId: uuid(82) } });
+    const md = handbookFor(db, HIRE, null);
+    expect(md).not.toContain('## People');
+    expect(md).not.toContain('Your owner is');
+    expect(md).not.toContain('## Team');
+  });
+
+  test('the owner falls back to the name the Hub gave when the directory lacks them', () => {
+    const { db } = crewDb();
+    seed(db, { hire: { ownerId: uuid(99) } });
+    expect(handbookFor(db, HIRE, null, undefined, 'darwin', [], { people, ownerName: 'Zed' })).toContain('Your owner is Zed.');
+  });
+});

@@ -65,7 +65,7 @@ const hub = Object.assign(new EventEmitter(), {
 });
 mock.module('../hub-service', () => ({ getCrewHub: () => hub, newLinkFlow: () => null }));
 
-const { wireCrewIpc } = await import('../ipc-wiring');
+const { wireCrewIpc, ownerIdIn, personWriteAnswer } = await import('../ipc-wiring');
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 const chatEvents: unknown[] = [];
 wireCrewIpc((channel, fn) => void handlers.set(channel, fn), () => {}, (event) => chatEvents.push(event));
@@ -186,5 +186,34 @@ describe('the Crew IPC wiring', () => {
       { id: 'a1', label: 'Work', needs: null },
       { id: 'a2', label: 'Personal', needs: 'sign-in' },
     ]);
+  });
+});
+
+describe("the owner's directory entry", () => {
+  const people = [{ id: 'p1', upn: 'Ann@X.com' }, { id: 'p2', upn: null }];
+  test('is theirs by upn, ignoring case, else the one their hires name', () => {
+    expect(ownerIdIn(people, 'ann@x.com', ['p2'])).toBe('p1');
+    expect(ownerIdIn(people, 'bo@x.com', ['p9', 'p2'])).toBe('p2');
+    expect(ownerIdIn(people, null, ['p9'])).toBe(null);
+  });
+});
+
+describe("the answer to a person's write", () => {
+  const hub = () => new EventEmitter() as unknown as Parameters<typeof personWriteAnswer>[0];
+  test('a refused frame is a refusal, not silence', async () => {
+    const h = hub();
+    const answer = personWriteAnswer(h, 'w1', 5_000);
+    (h as unknown as EventEmitter).emit('refused', { type: 'refused', id: 'other', reason: 'denied' });
+    (h as unknown as EventEmitter).emit('refused', { type: 'refused', id: 'w1', reason: 'rate-limited' });
+    expect(await answer).toEqual({ ok: false, error: "Crew Hub refused the person's details (rate-limited)." });
+    expect((h as unknown as EventEmitter).listenerCount('refused') + (h as unknown as EventEmitter).listenerCount('edit-result')).toBe(0);
+  });
+
+  test('an applied edit_result is ok, and no answer says so', async () => {
+    const h = hub();
+    const answer = personWriteAnswer(h, 'w2', 5_000);
+    (h as unknown as EventEmitter).emit('edit-result', { type: 'edit_result', id: 'w2', result: 'applied' });
+    expect(await answer).toEqual({ ok: true });
+    expect(await personWriteAnswer(hub(), 'w3', 5)).toEqual({ ok: false, error: "Crew Hub hasn't answered yet; the change may still apply." });
   });
 });

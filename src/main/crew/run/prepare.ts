@@ -57,6 +57,8 @@ export interface PrepareDeps {
   claudePath: string;
   env: Record<string, string | undefined>;
   timeZone(hireId: string): string | null;
+  /** Who wrote a message job, as a line above its text; null leaves the text alone. */
+  speaker?(job: CrewJob): string | null;
   /** The role's handbook for CLAUDE.md; throws SteeringUnavailable when the role has not synced. */
   handbook(hireId: string, knowledge?: KnowledgeSnapshot[]): string;
   /** The hire's product snapshots for this run, refreshed from the Hub when due; never throws. */
@@ -217,8 +219,16 @@ export function remakeTaintedClones(db: Database.Database, job: CrewJob, threadK
 }
 
 /** The thread's session resumed, or a fresh one carrying the last turns when it can't be. A card decision resumes a tainted session, mark and all. */
-export function chooseSession(db: Database.Database, job: CrewJob, threadKey: string, now: number, timeZone: string | null, accountId: string): { sessionId: string | null; input: string } {
-  const chosen = pickSession(db, job, threadKey, now, timeZone, accountId);
+export function chooseSession(
+  db: Database.Database,
+  job: CrewJob,
+  threadKey: string,
+  now: number,
+  timeZone: string | null,
+  accountId: string,
+  speaker: string | null = null,
+): { sessionId: string | null; input: string } {
+  const chosen = pickSession(db, speaker ? { ...job, text: `${speaker}\n\n${job.text}` } : job, threadKey, now, timeZone, accountId);
   if (job.tainted) markTainted(db, job.hireId, threadKey, job.askId ? 'ask' : `hire:${job.fromHireId ?? 'unknown'}`);
   return takeRemadeNotice(db, job.hireId) ? { ...chosen, input: `${CLONES_REMADE}\n\n${chosen.input}` } : chosen;
 }
@@ -346,7 +356,7 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
   const bodhiApi = !build && hireUsesBodhiApi(deps.db, job.hireId);
   const { settings, settingsPath, mcpConfigPath } = writeRunFiles(deps, { job, runId, paths, build, services, configDir: account.configDir, bodhiApi });
 
-  const { sessionId, input } = chooseSession(deps.db, job, threadKey, now, deps.timeZone(job.hireId), account.id);
+  const { sessionId, input } = chooseSession(deps.db, job, threadKey, now, deps.timeZone(job.hireId), account.id, deps.speaker?.(job) ?? null);
   if (bodhiApi) markApiTainted(deps.db, job.hireId, threadKey);
   return {
     command: deps.claudePath,

@@ -52,6 +52,11 @@ import {
   type ReposReadFrame,
   type KnowledgePageFrame,
   type KnowledgeReadFrame,
+  type DirectoryPerson,
+  type PeoplePageFrame,
+  type PeopleReadFrame,
+  type PersonFields,
+  type PersonWriteFrame,
   type GithubAccess,
   type TypingFrame,
   type ArtifactRequestFrame,
@@ -81,6 +86,9 @@ export const CHAT_ANSWER_WAIT_MS = 10_000;
 const chatOutcome = (answer: LiveAnswer): string => (answer.state === 'refused' ? `refused: ${answer.reason}` : answer.state);
 export const FILE_ANSWER_WAIT_MS = 120_000;
 export const SEND_ANSWER_WAIT_MS = 10_000;
+export const PEOPLE_ANSWER_WAIT_MS = 10_000;
+/** Pages one directory read may take before it stops: far above any org this serves. */
+export const MAX_PEOPLE_PAGES = 50;
 /** How often a paced file send looks again while the socket still holds the last chunk. */
 export const FILE_PACE_MS = 10;
 
@@ -284,6 +292,8 @@ export class HubClient extends EventEmitter {
   private filePump: unknown = null;
   private readonly answerWaiters = new Map<string, (answer: HubAnswer) => void>();
   private readonly chatWaiters = new Map<string, ChatWaiter>();
+  private readonly peopleWaiters = new Map<string, (frame: PeoplePageFrame | null) => void>();
+  private people: DirectoryPerson[] | null = null;
 
   constructor(private readonly deps: HubClientDeps) {
     super();
@@ -368,6 +378,7 @@ export class HubClient extends EventEmitter {
     this.features = [];
     for (const settle of [...this.usageWaiters.values()]) settle(null);
     for (const settle of [...this.knowledgeWaiters.values()]) settle(null);
+    for (const settle of [...this.peopleWaiters.values()]) settle(null);
     for (const waiter of [...this.chatWaiters.values()]) waiter.settle({ state: 'no-answer' });
     this.lease.onConnectionClosed();
     this.outbox.onConnectionClosed();
@@ -558,6 +569,9 @@ export class HubClient extends EventEmitter {
       case 'knowledge_page':
         this.knowledgeWaiters.get(frame.id)?.(frame);
         return;
+      case 'people_page':
+        this.peopleWaiters.get(frame.id)?.(frame);
+        return;
       case 'chat_page':
         return this.onChatPage(frame);
       case 'chat_message':
@@ -612,6 +626,7 @@ export class HubClient extends EventEmitter {
     this.guarded('drain', () => this.outbox.drain(this.sender, this.clocks.wall()));
     this.guarded('pull', () => this.sendPull(this.sync.onConnect(this.clocks.wall())));
     this.guarded('heartbeat', () => this.heartbeat());
+    if (this.has('directory')) this.readDirectory().catch((err) => log.warn('[Crew] could not read the directory', err));
     this.heartbeatTimer = this.timers.setInterval(() => this.guarded('heartbeat', () => this.heartbeat()), HEARTBEAT_MS);
   }
 
@@ -729,6 +744,8 @@ export class HubClient extends EventEmitter {
     if (usageWaiter) return usageWaiter(null);
     const knowledgeWaiter = this.knowledgeWaiters.get(frame.id);
     if (knowledgeWaiter) return knowledgeWaiter(null);
+    const peopleWaiter = this.peopleWaiters.get(frame.id);
+    if (peopleWaiter) return peopleWaiter(null);
     if (!result) {
       this.emit('refused', frame);
       return;
@@ -1037,7 +1054,55 @@ export class HubClient extends EventEmitter {
   }
 
   private idHeld(id: string): boolean {
-    return this.answerWaiters.has(id) || this.usageWaiters.has(id) || this.knowledgeWaiters.has(id) || this.outbox.frameOf(id) !== null;
+    return this.answerWaiters.has(id) || this.usageWaiters.has(id) || this.knowledgeWaiters.has(id) || this.peopleWaiters.has(id) || this.outbox.frameOf(id) !== null;
+  }
+
+  /** The org directory as last read whole; null before the first read, or from a Hub without `directory`. */
+  directory(): DirectoryPerson[] | null {
+    return this.people;
+  }
+
+  private peoplePage(after: string | undefined, waitMs: number): Promise<PeoplePageFrame | null> {
+    const id = this.newId();
+    return new Promise((resolve) => {
+      const timer = this.timers.setTimeout(() => settle(null), waitMs);
+      const settle = (frame: PeoplePageFrame | null) => {
+        this.peopleWaiters.delete(id);
+        this.timers.clearTimeout(timer);
+        resolve(frame);
+      };
+      this.peopleWaiters.set(id, settle);
+      const frame: PeopleReadFrame = { type: 'people_read', id, ...(after === undefined ? {} : { after }) };
+      this.send(frame);
+    });
+  }
+
+  /** Read the whole directory a page at a time; a partial read keeps the last whole one. Live only. */
+  async readDirectory(waitMs = PEOPLE_ANSWER_WAIT_MS): Promise<DirectoryPerson[] | null> {
+    if (this.phase !== 'open' || !this.has('directory')) return null;
+    const people: DirectoryPerson[] = [];
+    let after: string | undefined;
+    for (let page = 0; page < MAX_PEOPLE_PAGES; page += 1) {
+      const frame = await this.peoplePage(after, waitMs);
+      if (!frame) return null;
+      people.push(...frame.people);
+      if (!frame.more || frame.people.length === 0) {
+        this.people = people;
+        this.emit('directory', people);
+        return people;
+      }
+      after = frame.people.at(-1)?.id;
+    }
+    log.warn(`[Crew] the directory ran past ${MAX_PEOPLE_PAGES} pages; keeping the last whole read`);
+    return null;
+  }
+
+  /** Send an owner's directory edit; the answer is an `edit-result` event with the returned id. Null when not sent. */
+  sendPersonWrite(personId: string | null, fields: PersonFields): string | null {
+    if (this.phase !== 'open' || !this.has('directory')) return null;
+    const frame: PersonWriteFrame = { type: 'person_write', id: this.newId(), ...(personId === null ? {} : { personId }), fields };
+    this.send(frame);
+    return frame.id;
   }
 
   /** One page of the owner's conversation with a hire, the newest unless `before` names the oldest message held. */
@@ -1133,6 +1198,7 @@ export class HubClient extends EventEmitter {
       writeAudit(db, null, 'unlinked', {});
     })();
     this.sync.forget();
+    this.people = null;
     this.deps.forgetMachineId();
     this.stopReconnecting('unlinked');
   }

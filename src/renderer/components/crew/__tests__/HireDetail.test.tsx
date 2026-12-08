@@ -532,7 +532,7 @@ describe("the hire's products and lead", () => {
     render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
     const select = (await screen.findByRole('combobox', { name: 'Reports to' })) as HTMLSelectElement;
     expect([...select.options].map((o) => o.textContent)).toEqual(['No one', 'Care Lead']);
-    fireEvent.change(select, { target: { value: 'lead-1' } });
+    fireEvent.change(select, { target: { value: 'hire:lead-1' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save lead' }));
     await waitFor(() => expect(a.edits).toContainEqual(['lead', 'h1', 'lead-1']));
     expect(screen.getByRole('list', { name: 'Reports' }).textContent).toBe('Care Helper');
@@ -558,8 +558,8 @@ describe("the hire's products and lead", () => {
   }
 
   test('a lead picked the moment the picker appears is kept', async () => {
-    await pickOnArrival((select) => fireEvent.change(select, { target: { value: 'lead-1' } }));
-    expect((screen.getByRole('combobox', { name: 'Reports to' }) as HTMLSelectElement).value).toBe('lead-1');
+    await pickOnArrival((select) => fireEvent.change(select, { target: { value: 'hire:lead-1' } }));
+    expect((screen.getByRole('combobox', { name: 'Reports to' }) as HTMLSelectElement).value).toBe('hire:lead-1');
     expect((screen.getByRole('button', { name: 'Save lead' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
@@ -567,6 +567,47 @@ describe("the hire's products and lead", () => {
     await pickOnArrival(() => fireEvent.click(box('Fresh')));
     expect(box('Fresh').checked).toBe(true);
     expect(box('Care').checked).toBe(true);
+  });
+
+  const ada = { id: 'p-ada', name: 'Ada Ops', title: 'Head of Ops', githubLogin: null, aliases: [], about: '', responsibilities: '', workingHours: null, timezone: '', managerId: null };
+
+  test('a hire whose body carries a person manager can report to a person from the directory', async () => {
+    const a = api({ getHire: async () => detail({ reportsToPersonId: null }), listPeople: async () => [ada], setManager: async (...args) => (a.edits.push(['manager', ...args]), { ok: true }) });
+    render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
+    await screen.findByRole('option', { name: 'Ada Ops, Head of Ops' });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Reports to' }), { target: { value: 'person:p-ada' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save lead' }));
+    await waitFor(() => expect(a.edits).toContainEqual(['manager', 'h1', 'p-ada']));
+    expect(a.edits.some((e) => e[0] === 'lead')).toBe(false);
+  });
+
+  test('a Hub whose hires carry no person manager offers no people', async () => {
+    render(<HireDetail hireId="h1" api={api({ listPeople: async () => [ada], setManager: async () => ({ ok: true }) })} now={() => NOW} />);
+    const select = (await screen.findByRole('combobox', { name: 'Reports to' })) as HTMLSelectElement;
+    await act(async () => {});
+    expect([...select.options].map((o) => o.textContent)).toEqual(['No one', 'Care Lead']);
+  });
+
+  test('a hire under a person shows them selected, and No one clears the person', async () => {
+    const a = api({ getHire: async () => detail({ reportsToPersonId: 'p-ada' }), listPeople: async () => [ada], setManager: async (...args) => (a.edits.push(['manager', ...args]), { ok: true }) });
+    render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
+    await screen.findByRole('option', { name: 'Ada Ops, Head of Ops' });
+    const select = screen.getByRole('combobox', { name: 'Reports to' }) as HTMLSelectElement;
+    expect(select.value).toBe('person:p-ada');
+    fireEvent.change(select, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save lead' }));
+    await waitFor(() => expect(a.edits).toContainEqual(['manager', 'h1', null]));
+  });
+
+  test('a person manager stays selected when the directory cannot be read', async () => {
+    render(<HireDetail hireId="h1" api={api({ getHire: async () => detail({ reportsToPersonId: 'p-ada' }), listPeople: async () => null, setManager: async () => ({ ok: true }) })} now={() => NOW} />);
+    const select = (await screen.findByRole('combobox', { name: 'Reports to' })) as HTMLSelectElement;
+    expect(select.value).toBe('person:p-ada');
+  });
+
+  test('read only, a person manager is shown by name', async () => {
+    render(<HireDetail hireId="h1" api={api({ listProducts: async () => null, listPeople: async () => [ada], getHire: async () => detail({ reportsToPersonId: 'p-ada' }) })} now={() => NOW} />);
+    await screen.findByText('Ada Ops');
   });
 
   test('with no catalog from the Hub both are read only', async () => {

@@ -30,6 +30,7 @@ import { MACHINE_ID_PREF, type HubClient } from './hub-client';
 import { getCrewHub, setCrewHubReplaced, setCrewInterrupt, startCrewHub, stopCrewHub } from './hub-service';
 import type { RefusedFrame, ReposPageFrame, TokenFrame } from './protocol';
 import { roleLevel } from './protocol-parse';
+import { hoursLookup, speakerFor } from './people';
 import type { CrewJob, Prepared } from './run/loop';
 import { sweepLetGo } from './let-go';
 import { cachedHire, type HomeDeps } from './home';
@@ -66,6 +67,8 @@ function hireKnowledge(job: CrewJob): Promise<KnowledgeSnapshot[]> {
   const read = (product: string, after?: string) => runtimeHub?.knowledgeRead(job.hireId, job.epoch, product, after) ?? Promise.resolve(null);
   return cache.current(knowledgeProducts(getDatabase(), job.hireId), read);
 }
+
+const directoryOf = (hub: HubClient | null) => ({ people: hub?.directory() ?? null, ownerName: hub?.owner()?.name ?? null });
 let host: McpHost | null = null;
 let gateway: GithubGateway | null = null;
 let services: RunServiceManager | null = null;
@@ -294,10 +297,11 @@ function ensureWindowsCrew(signIn: CrewSignIn): WindowsCrew | null {
     repos: hireRepos,
     github: hireGithub,
     onLost: (hireId) => runtime?.interrupt(hireId, { builds: true }),
-    handbook: (hireId, knowledge) => handbookFor(db, hireId, runtimeHub?.products() ?? null, (f) => runtimeHub?.has(f) ?? false, process.platform, knowledge),
+    handbook: (hireId, knowledge) => handbookFor(db, hireId, runtimeHub?.products() ?? null, (f) => runtimeHub?.has(f) ?? false, process.platform, knowledge, directoryOf(runtimeHub)),
     knowledge: hireKnowledge,
     skills: (hireId) => pinnedSkills(db, hireId),
     timeZone: (hireId) => hireTimeZone(cachedHire(db, hireId)),
+    speaker: (job) => speakerFor(job, runtimeHub?.directory() ?? null, cachedHire(db, job.hireId)?.ownerId ?? null),
     audit: (event, detail) => writeAudit(db, null, event, detail),
     openExternal: (url) => void shell.openExternal(url),
     belongsTo: (accountId, _token, accountUuid) => {
@@ -353,7 +357,8 @@ export function crewPrepareDeps(signIn: CrewSignIn): PrepareDeps {
     claudePath: runClaude(),
     env: process.env,
     timeZone: (hireId) => hireTimeZone(cachedHire(getDatabase(), hireId)),
-    handbook: (hireId, knowledge) => handbookFor(getDatabase(), hireId, runtimeHub?.products() ?? null, (f) => runtimeHub?.has(f) ?? false, process.platform, knowledge),
+    speaker: (job) => speakerFor(job, runtimeHub?.directory() ?? null, cachedHire(getDatabase(), job.hireId)?.ownerId ?? null),
+    handbook: (hireId, knowledge) => handbookFor(getDatabase(), hireId, runtimeHub?.products() ?? null, (f) => runtimeHub?.has(f) ?? false, process.platform, knowledge, directoryOf(runtimeHub)),
     knowledge: hireKnowledge,
     buildHandbook: (hireId, buildId) => buildHandbookFor(getDatabase(), hireId, buildId),
     restoreSkills: (paths, hireId) => restoreSkills(paths, pinnedSkills(getDatabase(), hireId)),
@@ -418,6 +423,7 @@ function attach(hub: HubClient): CrewRuntime {
       hub,
       machineId: () => getPreference(MACHINE_ID_PREF),
       tellOwner: tellOwnerHere,
+      directory: hoursLookup(() => hub.directory()),
     },
     home: crewHomeDeps(hub, signIn),
     buildDirs: {

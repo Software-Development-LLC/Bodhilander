@@ -391,6 +391,17 @@ describe('preparing a run', () => {
     expect(fs.readFileSync(path.join(owner, 'CLAUDE.md'), 'utf8')).toBe('# Role\n');
   });
 
+  test("the speaker's line heads the message, on a resumed session as on a fresh one", async () => {
+    const t = setup();
+    const deps = { ...t.deps, speaker: () => 'Bea (CTO) messaged you; your reply goes to them.' };
+    const fresh = (await prepareRun(deps, job(), 'chat:owner', 'run-1')) as PreparedRun;
+    expect(fresh.input).toBe('Bea (CTO) messaged you; your reply goes to them.\n\ndo the thing');
+    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 'old', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
+    const resumed = (await prepareRun(deps, job(), 'chat:owner', 'run-2')) as PreparedRun;
+    expect(resumed.sessionId).toBe('old');
+    expect(resumed.input).toBe('Bea (CTO) messaged you; your reply goes to them.\n\ndo the thing');
+  });
+
   test('an untainted thread on the same day resumes its session', async () => {
     const t = setup();
     t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 'old', 'a1', '2026-11-27 11:00:00')`).run(HIRE);

@@ -2,7 +2,7 @@
 import { randomUUID } from 'crypto';
 import { app, safeStorage, shell } from 'electron';
 import log from 'electron-log';
-import type { CrewCardList, CrewChatEvent, CrewEditResult, CrewHireAccount, CrewHireInput, CrewHireResult, CrewLinkView, CrewOfficeImportResult } from '../../shared/types';
+import type { CrewCardList, CrewChatEvent, CrewEditResult, CrewHireAccount, CrewHireInput, CrewHireResult, CrewLinkView, CrewOfficeImportResult, CrewPeople } from '../../shared/types';
 import { getDatabase } from '../database';
 import { getAllAccounts } from '../repositories/accounts';
 import { getPreference } from '../repositories/preferences';
@@ -20,7 +20,7 @@ import { crewStatusFrom, KEYCHAIN_NEEDED, linkViewFrom, registerCrewIpc } from '
 import { registerCrewChatIpc, watchChat } from './chat';
 import { isUuidV4 } from './protocol-parse';
 import { LET_GO_ANSWER_MS, letGoHire as letGo, moveHireAside } from './let-go';
-import type { EditResultFrame, UsageFrame } from './protocol';
+import type { EditResultFrame, PersonFields, RefusedFrame, UsageFrame } from './protocol';
 import { findOfficeData, importFromOffice, officeEmployees, type EditOutcome } from './import-office';
 import { cachedNote, parseNotePath } from './notes';
 import { editRefusalText } from './edit-refusal';
@@ -153,6 +153,59 @@ async function answeredHireEdit(hireId: string, fields: Record<string, unknown>,
 
 export const renameHire = (hireId: string, name: string): Promise<CrewEditResult> => answeredHireEdit(hireId, { name }, 'name');
 
+/** The owner's directory entry: theirs by upn, else the one every hire names as its owner. */
+export function ownerIdIn(people: { id: string; upn: string | null }[], ownerUpn: string | null, hireOwnerIds: string[]): string | null {
+  const byUpn = ownerUpn ? people.find((p) => p.upn?.toLowerCase() === ownerUpn.toLowerCase()) : undefined;
+  return byUpn?.id ?? hireOwnerIds.find((id) => people.some((p) => p.id === id)) ?? null;
+}
+
+async function readPeople(): Promise<CrewPeople> {
+  const hub = getCrewHub();
+  if (!hub?.has('directory') && !hub?.directory()) return null;
+  const people = (await hub.readDirectory()) ?? hub.directory();
+  if (!people) return null;
+  const owners = (getDatabase().prepare(`SELECT json_extract(data, '$.ownerId') AS owner FROM crew_hire_cache WHERE rev > 0`).all() as { owner: unknown }[])
+    .map((r) => r.owner)
+    .filter((o): o is string => typeof o === 'string');
+  return { people: people.map((p) => ({ ...p, timezone: p.timezone ?? '' })), ownerId: ownerIdIn(people, hub.owner()?.upn ?? null, owners) };
+}
+
+/** The Hub answers person_write with edit_result, or with refused when the frame itself is turned away. */
+export function personWriteAnswer(hub: Pick<HubClient, 'on' | 'off'>, id: string, timeoutMs: number): Promise<CrewEditResult> {
+  return new Promise((resolve) => {
+    const done = (result: CrewEditResult) => {
+      clearTimeout(timer);
+      hub.off('edit-result', onResult);
+      hub.off('refused', onRefused);
+      resolve(result);
+    };
+    const onResult = (frame: EditResultFrame) => {
+      if (frame.id !== id) return;
+      done(frame.result === 'applied' ? { ok: true } : { ok: false, error: editRefusalText(frame, "Crew Hub refused the person's details.") });
+    };
+    const onRefused = (frame: RefusedFrame) => frame.id === id && done({ ok: false, error: `Crew Hub refused the person's details (${frame.reason}).` });
+    const timer = setTimeout(() => done({ ok: false, error: "Crew Hub hasn't answered yet; the change may still apply." }), timeoutMs);
+    hub.on('edit-result', onResult);
+    hub.on('refused', onRefused);
+  });
+}
+
+async function writePerson(personId: string | null, fields: PersonFields): Promise<CrewEditResult> {
+  const hub = getCrewHub();
+  if (!hub || hub.getStatus() !== 'online') return { ok: false, error: 'Crew is offline; try again once it reconnects.' };
+  let id: string | null;
+  try {
+    id = hub.sendPersonWrite(personId, fields);
+  } catch (err) {
+    log.warn('[Crew] could not send a directory edit', err);
+    return { ok: false, error: "The person's details couldn't be sent." };
+  }
+  if (!id) return { ok: false, error: 'Crew Hub needs an update before people can be edited here.' };
+  const answer = await personWriteAnswer(hub, id, HIRE_ANSWER_MS);
+  if (answer.ok) await hub.readDirectory().catch((err) => log.warn('[Crew] could not re-read the directory after a write', err));
+  return answer;
+}
+
 export const describeHire = (hireId: string, text: string): Promise<CrewEditResult> => answeredHireEdit(hireId, { jobDescription: text }, 'job description');
 
 export async function pinSkillBundle(hireId: string, bundleId: string): Promise<CrewEditResult> {
@@ -214,7 +267,7 @@ async function routineForPanel(req: RoutineRequest): Promise<CrewEditResult> {
   return result.ok ? { ok: true } : { ok: false, error: result.error };
 }
 
-const CHANGE_EVENTS = ['status', 'synced', 'job', 'renewed', 'epoch', 'revoked', 'edit-result', 'lapsed', 'welcome'] as const;
+const CHANGE_EVENTS = ['status', 'synced', 'job', 'renewed', 'epoch', 'revoked', 'edit-result', 'lapsed', 'welcome', 'directory'] as const;
 
 const ACCOUNT_REFUSALS: Record<string, string> = {
   'unknown-account': "That account hasn't signed in, so Crew can't name it.",
@@ -252,7 +305,7 @@ export function wireCrewIpc(
     status: () => {
       const client = hub();
       const status = crewStatusFrom(client?.getStatus() ?? null, client?.owner() ?? null, !!getPreference(MACHINE_ID_PREF));
-      return { ...status, chat: client?.chatReady() ?? false };
+      return { ...status, chat: client?.chatReady() ?? false, directory: client?.has('directory') ?? false };
     },
     online: () => hub()?.getStatus() === 'online',
     epochOf: (hireId) => hub()?.fence.known(hireId) ?? null,
@@ -322,6 +375,8 @@ export function wireCrewIpc(
     deleteRoutine: (hireId, routineId) => routineForPanel({ op: 'delete', hireId, routineId }).finally(notify),
     products: () => hub()?.products() ?? null,
     jobDescriptions: () => hub()?.has('job-description') ?? false,
+    people: readPeople,
+    writePerson,
     renameHire: (hireId, name) => renameHire(hireId, name).finally(notify),
     describeHire: (hireId, text) => describeHire(hireId, text).finally(notify),
     defaultTimezone: (hireId) => hireTimeZone(cachedHire(getDatabase(), hireId)),

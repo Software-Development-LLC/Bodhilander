@@ -105,6 +105,36 @@ function isChatCard(v: unknown): boolean {
   );
 }
 
+const HH_MM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const isNullOr = (check: (v: unknown) => boolean) => (v: unknown): boolean => v === null || check(v);
+
+function isWorkingHours(v: unknown): boolean {
+  return (
+    isObj(v) &&
+    Array.isArray(v.days) &&
+    v.days.every((d) => Number.isInteger(d) && (d as number) >= 0 && (d as number) <= 6) &&
+    isStr(v.start) && HH_MM.test(v.start) &&
+    isStr(v.end) && HH_MM.test(v.end)
+  );
+}
+
+export function isDirectoryPerson(v: unknown): boolean {
+  return (
+    isObj(v) &&
+    isUuidV4(v.id) &&
+    isNonEmpty(v.name) &&
+    isNullOr(isNonEmpty)(v.upn) &&
+    isNullOr(isNonEmpty)(v.githubLogin) &&
+    Array.isArray(v.aliases) && v.aliases.every(isNonEmpty) &&
+    isStr(v.title) &&
+    isStr(v.about) &&
+    isStr(v.responsibilities) &&
+    isNullOr(isWorkingHours)(v.workingHours) &&
+    isNullOr(isStr)(v.timezone) &&
+    isNullOr(isUuidV4)(v.managerId)
+  );
+}
+
 const SHAPES: Partial<Record<HubFrameType, (f: Obj) => boolean>> = {
   challenge: (f) => isInt(f.version) && isNonEmpty(f.nonce) && isEpoch(f.hubTime),
   welcome: (f) => isUuidV4(f.machineId) && isEpoch(f.hubTime) && isStr(f.ownerName) && isStr(f.ownerUpn),
@@ -157,6 +187,7 @@ const SHAPES: Partial<Record<HubFrameType, (f: Obj) => boolean>> = {
   knowledge_page: (f) =>
     isUuidV4(f.id) && isUuidV4(f.hireId) && isNonEmpty(f.product) && isNonEmpty(f.ref) && typeof f.more === 'boolean' &&
     Array.isArray(f.files) && f.files.every((x) => isObj(x) && isNonEmpty(x.path) && typeof x.text === 'string' && typeof x.truncated === 'boolean'),
+  people_page: (f) => isUuidV4(f.id) && Array.isArray(f.people) && f.people.every(isDirectoryPerson) && typeof f.more === 'boolean',
 };
 
 /**

@@ -5,7 +5,7 @@ mock.module('electron-log', () => ({ default: { info() {}, warn() {}, error() {}
 const { activityFor, crewStatusFrom, readHire, readHires, readHireUsage, registerCrewIpc, USAGE_WINDOW_MS } = await import('../ipc');
 import type { ClaudeAccount } from '../../../shared/types';
 import { MAX_JOB_DESCRIPTION, type UsageFrame } from '../protocol';
-import { crewDb, HIRE, HIRE_B, MACHINE, type Db } from './crew-db';
+import { crewDb, HIRE, HIRE_B, MACHINE, uuid, type Db } from './crew-db';
 
 const OTHER_MACHINE = '55555555-5555-4555-8555-555555555555';
 const NOW = Date.parse('2026-11-27T12:00:00Z');
@@ -228,9 +228,13 @@ describe('the channels', () => {
   let renamed: { hireId: string; name: string }[];
   let describeAnswer: { ok: true } | { ok: false; error: string } = { ok: true };
   let renameAnswer: { ok: true } | { ok: false; error: string };
+  let directory: { people: Record<string, unknown>[]; ownerId: string | null } | null;
+  let personWrites: [string | null, Record<string, unknown>][];
 
   beforeEach(() => {
     jobDescriptions = true;
+    directory = null;
+    personWrites = [];
     renamed = [];
     renameAnswer = { ok: true };
     catalog = [{ id: 'all', label: 'Everything' }, { id: 'care', label: 'Care' }, { id: 'fresh', label: 'Fresh' }];
@@ -277,6 +281,8 @@ describe('the channels', () => {
       defaultTimezone: () => 'Europe/London',
       products: () => catalog,
       jobDescriptions: () => jobDescriptions,
+      people: async () => directory as never,
+      writePerson: async (personId, fields) => (personWrites.push([personId, fields as Record<string, unknown>]), { ok: true }),
       describeHire: async (hireId: string, text: string) => {
         edits.push({ hireId, fields: { jobDescription: text } });
         return describeAnswer;
@@ -307,6 +313,7 @@ describe('the channels', () => {
       'crew:letGo',
       'crew:listCards',
       'crew:listHires',
+      'crew:listPeople',
       'crew:listProducts',
       'crew:listRoles',
       'crew:makeHome',
@@ -316,11 +323,13 @@ describe('the channels', () => {
       'crew:setDailyCap',
       'crew:setJobDescription',
       'crew:setLead',
+      'crew:setManager',
       'crew:setName',
       'crew:setProducts',
       'crew:setRepos',
       'crew:unlink',
       'crew:updateRoutine',
+      'crew:writePerson',
     ]);
   });
 
@@ -433,6 +442,56 @@ describe('the channels', () => {
     catalog = null;
     expect((call('crew:setLead', HIRE, HIRE_B) as { ok: boolean }).ok).toBe(false);
     expect(edits.map((e) => e.fields)).toEqual([{ leadHireId: HIRE_B }, { leadHireId: null }]);
+  });
+
+  const person = (n: number, name: string, managerId: string | null = null) => ({
+    id: uuid(n), name, upn: null, githubLogin: null, aliases: [], title: '', about: '', responsibilities: '', workingHours: null, timezone: '', managerId,
+  });
+  const input = (over: Record<string, unknown> = {}) => ({
+    name: 'Bea', githubLogin: null, aliases: [], title: 'CTO', about: '', responsibilities: '', workingHours: null, timezone: '', managerId: null, ...over,
+  });
+
+  test('a hire reports to a person only when its Hub sends the key, and only to a person in the directory', async () => {
+    directory = { people: [person(90, 'Bea')], ownerId: null };
+    expect(((await call('crew:setManager', HIRE, uuid(90))) as { error: string }).error).toContain('needs an update');
+    expect(((await call('crew:getHire', HIRE)) as Record<string, unknown>)).not.toHaveProperty('reportsToPersonId');
+    putHire(db, HIRE, hireBody({ reportsToPersonId: null }));
+    expect(((await call('crew:getHire', HIRE)) as { reportsToPersonId: unknown }).reportsToPersonId).toBe(null);
+    expect(await call('crew:setManager', HIRE, uuid(90))).toEqual({ ok: true });
+    expect(await call('crew:setManager', HIRE, null)).toEqual({ ok: true });
+    expect(((await call('crew:setManager', HIRE, uuid(91))) as { ok: boolean }).ok).toBe(false);
+    expect(((await call('crew:setManager', 'unknown', uuid(90))) as { ok: boolean }).ok).toBe(false);
+    expect(edits.map((e) => e.fields)).toEqual([{ reportsToPersonId: uuid(90), leadHireId: null }, { reportsToPersonId: null }]);
+  });
+
+  test('a lead hire clears a person manager, but only on a Hub that sends the key', () => {
+    putHire(db, HIRE_B, hireBody({ name: 'Ada' }));
+    expect(call('crew:setLead', HIRE, HIRE_B)).toEqual({ ok: true });
+    putHire(db, HIRE, hireBody({ reportsToPersonId: uuid(90) }));
+    expect(call('crew:setLead', HIRE, HIRE_B)).toEqual({ ok: true });
+    expect(call('crew:setLead', HIRE, null)).toEqual({ ok: true });
+    expect(edits.map((e) => e.fields)).toEqual([{ leadHireId: HIRE_B }, { leadHireId: HIRE_B, reportsToPersonId: null }, { leadHireId: null }]);
+  });
+
+  test('a person is written only to a Hub with a directory, with checked fields and a manager from it', async () => {
+    expect(((await call('crew:writePerson', null, input())) as { error: string }).error).toContain('needs an update');
+    directory = { people: [person(90, 'Bea'), person(91, 'Cal', uuid(90))], ownerId: null };
+    expect(await call('crew:writePerson', null, input({ name: ' Dee ', githubLogin: '@dee', aliases: ['D', 'D', ' '], workingHours: { days: [5, 1], start: '09:00', end: '17:00' }, timezone: 'UTC' }))).toEqual({ ok: true });
+    expect(personWrites[0]).toEqual([null, { name: 'Dee', title: 'CTO', about: '', responsibilities: '', aliases: ['D'], githubLogin: 'dee', timezone: 'UTC', workingHours: { days: [1, 5], start: '09:00', end: '17:00' }, managerId: null }]);
+    expect(await call('crew:writePerson', uuid(91), input({ managerId: uuid(90) }))).toEqual({ ok: true });
+    const refused = async (personId: string | null, over: Record<string, unknown>) => ((await call('crew:writePerson', personId, input(over))) as { error?: string }).error;
+    expect(await refused(null, { name: '  ' })).toContain('name');
+    expect(await refused(null, { title: 'x'.repeat(101) })).toContain('title');
+    expect(await refused(null, { githubLogin: 'not a login' })).toContain('GitHub');
+    expect(await refused(null, { timezone: 'Mars/Base' })).toContain('time zone');
+    expect(await refused(null, { workingHours: { days: [], start: '09:00', end: '17:00' } })).toContain('days');
+    expect(await refused(null, { workingHours: { days: [1], start: '9am', end: '17:00' } })).toContain('HH:MM');
+    expect(await refused(null, { workingHours: { days: [1], start: '17:00', end: '09:00' } })).toContain('end after');
+    expect(await refused(null, { managerId: uuid(99) })).toContain('manager');
+    expect(await refused(uuid(90), { managerId: uuid(91) })).toContain('under themselves');
+    expect(await refused(uuid(90), { managerId: uuid(90) })).toContain('manager');
+    expect(await refused(uuid(98), {})).toContain('no longer');
+    expect(personWrites).toHaveLength(2);
   });
 
   test('the hire carries its products, lead choices and reports, and a let-go lead reads as none', () => {
