@@ -284,8 +284,11 @@ export const NO_BOARD_ANSWER = 'No answer from Crew Hub about the board; try aga
 export const offBoardAnswer = (board: number | undefined): string =>
   board === undefined
     ? "Crew Hub didn't say which board it changed, but the edit was applied. Tell your owner before editing anything else."
-    : `${notYourBoard(String(board))} Crew Hub made the change anyway: the edit was applied on board ${board}. Tell your owner before editing anything else.`;
+    : `${notYourBoard(String(board))} Crew Hub made the change anyway: the edit was applied on board ${board}. ` +
+      'Tell your owner before editing anything else.';
 export const NO_READ_GRANT = "Crew Hub gave no read grant to check that this number is an issue and not a pull request, so no field was set; try again.";
+export const readGrantRefused = (why: string): string =>
+  `Crew Hub refused a read grant to check that this number is an issue and not a pull request, so no field was set: ${why}`;
 /** item-list pages asked for one command at most. */
 export const MAX_BOARD_PAGES = 20;
 const GIT_NETWORK = new Set(['push', 'fetch', 'pull']);
@@ -786,7 +789,11 @@ export class GithubGateway {
     const offBoard = answer.frame.board === undefined || !(run.boards ?? []).includes(answer.frame.board);
     this.audit(run, 'gh.write', { ...detail, repo: item.repo.toLowerCase(), board: answer.frame.board, ...(offBoard ? { offBoard: true } : {}) });
     if (offBoard) {
-      log.warn(`[Crew] Crew Hub applied ${plan.command} on board ${answer.frame.board ?? 'unknown'}, which is not one of this hire's boards`, { hireId: run.hireId, jobId: run.jobId });
+      const where = answer.frame.board ?? 'unknown';
+      log.warn(`[Crew] Crew Hub applied ${plan.command} on board ${where}, which is not one of this hire's boards`, {
+        hireId: run.hireId,
+        jobId: run.jobId,
+      });
       return refusedResult(offBoardAnswer(answer.frame.board));
     }
     const said = plan.kind === 'write' ? `Added ${item.url} to board ${answer.frame.board} as item ${item.id}.` : `Edited item ${item.id} on board ${answer.frame.board}.`;
@@ -905,8 +912,12 @@ export class GithubGateway {
       return refusedResult(TAINTED_WRITE_MESSAGE);
     }
     const grant = await this.grantFor(run, [plan.repo], 'read');
-    if (grant === null || !('token' in grant) || !grant.repos.includes(plan.repo)) {
-      this.audit(run, 'gh.write-refused', { ...detail, reason: 'no read grant' });
+    if (grant !== null && 'refused' in grant) {
+      this.audit(run, 'gh.write-refused', { ...detail, reason: 'no read grant', why: grant.refused });
+      return refusedResult(readGrantRefused(grant.refused));
+    }
+    if (!grant?.repos.includes(plan.repo)) {
+      this.audit(run, 'gh.write-refused', { ...detail, reason: 'no read grant', why: grant === null ? 'timeout' : 'repo-not-granted' });
       return refusedResult(NO_READ_GRANT);
     }
     if (await this.notPullRequest(plan.repo, path, grant.token)) return null;

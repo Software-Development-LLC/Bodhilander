@@ -16,7 +16,7 @@ import { spawnSync } from 'node:child_process';
 const warned: unknown[][] = [];
 const errored: unknown[][] = [];
 mock.module('electron-log', () => ({ default: { warn: (...a: unknown[]) => warned.push(a), info: () => {}, error: (...a: unknown[]) => errored.push(a), debug: () => {} } }));
-const { BOARDS_TAINTED, offBoardAnswer, NO_READ_GRANT, ISSUES_ROLE_NO_PR, NO_BOARD_ANSWER, NO_BOARDS_HUB, GithubGateway, GH_MISSING_MESSAGE, GH_UNSTARTABLE_MESSAGE, GhMissingError, runGh, ITEM_CHECK_CONCURRENCY, Slots, TAINTED_WRITE_MESSAGE, TOKEN_REUSE_MS, VISIBILITY_REUSE_MS, FAILED_LOOKUP_REUSE_MS, WINDOWS_PUSH_MESSAGE, WRITE_MESSAGE, planGh } = await import('../github-gateway');
+const { BOARDS_TAINTED, offBoardAnswer, NO_READ_GRANT, readGrantRefused, ISSUES_ROLE_NO_PR, NO_BOARD_ANSWER, NO_BOARDS_HUB, GithubGateway, GH_MISSING_MESSAGE, GH_UNSTARTABLE_MESSAGE, GhMissingError, runGh, ITEM_CHECK_CONCURRENCY, Slots, TAINTED_WRITE_MESSAGE, TOKEN_REUSE_MS, VISIBILITY_REUSE_MS, FAILED_LOOKUP_REUSE_MS, WINDOWS_PUSH_MESSAGE, WRITE_MESSAGE, planGh } = await import('../github-gateway');
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { clearCloneTaint, clonesTainted, isTainted, markTainted, wrapUntrusted } from '../../taint';
 import { HUMAN_FIELDS, ISSUES_ONLY, NO_WORKFLOWS, UPKEEP_ONLY, upkeepPublicRepo } from '../write-plan';
@@ -517,8 +517,8 @@ describe('GithubGateway', () => {
       const fieldPage = (issueFields: Record<string, string | number | null>, outside = false): BoardAnswer => ({
         state: 'page', frame: { type: 'board_page', id: uuid(500), hireId: HIRE, op: 'issue-field-set', issueFields, outside },
       });
-      function fields(answers: BoardAnswer[] = [], wired = true) {
-        const t = setup('token', ['acme/app']);
+      function fields(answers: BoardAnswer[] = [], wired = true, answer: 'token' | 'none' = 'token', grant = (asked: string[]) => asked) {
+        const t = setup(answer, ['acme/app'], grant);
         const asked: [string, string, boolean, BoardRequestKeys][] = [];
         const gw = t.gw;
         // Wired into the same gateway, so a token the Hub mints reaches the one that asked for it.
@@ -600,13 +600,24 @@ describe('GithubGateway', () => {
         expect(ok.asked).toHaveLength(1);
       });
 
-      test('an issues role with no read grant to tell an issue from a pull request is refused as no read grant', async () => {
+      test('an issues role with no read grant in time, or one missing the repo, is refused as no read grant and told to try again', async () => {
+        const input = '[{"field_id": 19848835, "value": "High"}]';
+        for (const [t, why] of [[fields([fieldPage({ Priority: 'High' })], true, 'none'), 'timeout'], [fields([fieldPage({ Priority: 'High' })], true, 'token', () => []), 'repo-not-granted']] as const) {
+          const out = await t.gw.handle(writer(t, { access: 'issues' }), { token: T, args: FV, input });
+          expect(out.stderr).toBe(`${NO_READ_GRANT}\n`);
+          expect(t.asked).toEqual([]);
+          expect(t.audits('gh.write-refused').map((d) => [d.reason, d.why])).toEqual([['no read grant', why]]);
+        }
+      });
+
+      test("an issues role the Hub refuses a read grant is told the Hub's reason, not to try again, and the audit keeps it", async () => {
         const t = fields([fieldPage({ Priority: 'High' })]);
-        t.hub.refuseAll = 'none';
+        t.hub.refuseAll = 'the owner cannot read acme/app';
         const out = await t.gw.handle(writer(t, { access: 'issues' }), { token: T, args: FV, input: '[{"field_id": 19848835, "value": "High"}]' });
-        expect(out.stderr).toBe(`${NO_READ_GRANT}\n`);
+        expect(out.stderr).toBe(`${readGrantRefused('the owner cannot read acme/app')}\n`);
+        expect(out.stderr).not.toContain('try again');
         expect(t.asked).toEqual([]);
-        expect(t.audits('gh.write-refused').map((d) => d.reason)).toEqual(['no read grant']);
+        expect(t.audits('gh.write-refused').map((d) => [d.reason, d.why])).toEqual([['no read grant', 'the owner cannot read acme/app']]);
       });
 
       test("the Hub's outside taints the thread", async () => {
@@ -2293,7 +2304,9 @@ describe('boards', () => {
 
   test('an item-add the Hub answers for a board outside run.boards is refused to the hire, says the change was applied, and is flagged offBoard', async () => {
     const t = board('write', [{ state: 'page', frame: page({ op: 'item-add', board: 99, item: item(9) }) }]);
+    warned.length = 0;
     expect(await t.gw.handle(t.br, { token: T, args: ADD })).toEqual({ code: 1, stdout: '', stderr: `${offBoardAnswer(99)}\n` });
+    expect(warned.some(([msg]) => String(msg).includes('project item-add on board 99, which is not one of'))).toBe(true);
     expect(offBoardAnswer(99)).toContain('the edit was applied on board 99');
     expect(t.audits('gh.write')).toEqual([expect.objectContaining({ command: 'project item-add', board: 99, offBoard: true })]);
   });
