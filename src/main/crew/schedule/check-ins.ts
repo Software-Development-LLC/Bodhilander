@@ -71,8 +71,10 @@ export class CheckInScheduler {
   tick(): CheckIn[] {
     const { db, hub } = this.deps;
     const mine = this.deps.machineId();
-    if (!mine || !this.deps.directory || hub.routinesHeldForSkew()) return [];
+    if (!mine) return [];
     const now = this.now();
+    this.expire(now);
+    if (!this.deps.directory || hub.routinesHeldForSkew()) return [];
     const rows = db.prepare(`SELECT hire_id, home_machine_id, data FROM crew_hire_cache ORDER BY hire_id`).all() as { hire_id: string; home_machine_id: string | null; data: string }[];
     const out: CheckIn[] = [];
     for (const row of rows) {
@@ -119,6 +121,21 @@ export class CheckInScheduler {
     if (!this.queue(h, jobId, 'check-in', CHECK_IN_PROMPT, now, shiftDate(new Date(now), h.hours))) return null;
     writeAudit(this.deps.db, h.hireId, 'check-in', { jobId, reason });
     return { hireId: h.hireId, jobId, kind: 'check-in', reason };
+  }
+
+  /** A queued one whose moment has passed would reach the owner at the wrong time, so it is dropped. */
+  private expire(now: number): void {
+    const { db } = this.deps;
+    const stale = db
+      .prepare(
+        `SELECT c.job_id, c.hire_id FROM crew_check_in c JOIN crew_job j ON j.id = c.job_id
+          WHERE j.state = 'queued' AND c.at <= ? - CASE c.kind WHEN 'wrap-up' THEN ? ELSE ? END`,
+      )
+      .all(now, WRAP_UP_WINDOW_MS, IDLE_CHECK_IN_EVERY_MS) as { job_id: string; hire_id: string }[];
+    for (const row of stale) {
+      db.prepare(`UPDATE crew_job SET state = 'dropped', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND state = 'queued'`).run(row.job_id);
+      writeAudit(db, row.hire_id, 'check-in-expired', { jobId: row.job_id });
+    }
   }
 
   private busy(hireId: string): boolean {

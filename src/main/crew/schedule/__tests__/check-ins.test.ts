@@ -142,6 +142,29 @@ describe('idle check-ins', () => {
   });
 });
 
+describe('a check-in or wrap-up that waited too long', () => {
+  test('is dropped before it runs: a check-in after an hour, a wrap-up after its window', () => {
+    const t = setup();
+    const [check] = t.tick(at(MON, '09:00'));
+    const state = (id: string) => (t.db.prepare(`SELECT state FROM crew_job WHERE id = ?`).get(id) as { state: string }).state;
+    expect(t.tick(at(MON, '09:59'))).toEqual([]);
+    expect(state(check.jobId)).toBe('queued');
+    t.tick(at(MON, '10:00'));
+    expect(state(check.jobId)).toBe('dropped');
+    const w = setup();
+    const [wrap] = w.tick(at(MON, '16:45'));
+    w.db.prepare(`UPDATE crew_job SET state = 'running' WHERE id = ?`).run(wrap.jobId);
+    w.tick(at(MON, '17:30'));
+    expect((w.db.prepare(`SELECT state FROM crew_job WHERE id = ?`).get(wrap.jobId) as { state: string }).state).toBe('running');
+    const v = setup();
+    const [late] = v.tick(at(MON, '16:45'));
+    v.tick(at(MON, '16:59'));
+    expect((v.db.prepare(`SELECT state FROM crew_job WHERE id = ?`).get(late.jobId) as { state: string }).state).toBe('queued');
+    v.tick(at(MON, '17:00'));
+    expect((v.db.prepare(`SELECT state FROM crew_job WHERE id = ?`).get(late.jobId) as { state: string }).state).toBe('dropped');
+  });
+});
+
 describe('the end-of-shift wrap-up', () => {
   test('once in the last 15 minutes of the shift, busy or not, and no check-in after it', () => {
     const t = setup();
