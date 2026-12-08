@@ -59,7 +59,17 @@ let buffered = '';
 conn.setEncoding('utf8');
 const argv = process.argv.slice(2);
 const dropped = argv[0] === '--git' && argv[1] === 'push' ? pushBundle(argv.slice(2)) : null;
-const request = argv[0] === '--git' ? { token, git: argv.slice(1), cwd: process.cwd(), ...(dropped ? { bundle: dropped.name } : {}) } : { token, args: argv };
+// `--input -` is the one stdin gh reads for a run; the gateway decides whether the body is allowed.
+function stdinInput(args) {
+  const i = args.indexOf('--input');
+  if (!(i >= 0 && args[i + 1] === '-') && !args.includes('--input=-')) return {};
+  try {
+    return { input: fs.readFileSync(0, 'utf8').slice(0, 65536) };
+  } catch {
+    return {};
+  }
+}
+const request = argv[0] === '--git' ? { token, git: argv.slice(1), cwd: process.cwd(), ...(dropped ? { bundle: dropped.name } : {}) } : { token, args: argv, ...stdinInput(argv) };
 const discard = () => dropped && forget(dropped.file);
 process.on('exit', discard);
 conn.on('connect', () => conn.write(`${JSON.stringify(request)}\n`));

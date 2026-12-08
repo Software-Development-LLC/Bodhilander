@@ -221,7 +221,8 @@ export interface GhResult {
 export interface GatewayDeps {
   db: Database.Database;
   requestToken(jobId: string, id: string, requestedBy: string, repos: string[], access: GithubAccess, tainted: boolean, extra?: TokenExtra): boolean;
-  run(args: string[], env: Record<string, string>): Promise<GhResult>;
+  /** `input` is gh's stdin, for the one write that reads `--input -`. */
+  run(args: string[], env: Record<string, string>, input?: string): Promise<GhResult>;
   /** Ships an audit event to the Hub. */
   sendAudit?(event: string, detail: Record<string, unknown>, hireId: string): void;
   git?: GitDeps;
@@ -635,16 +636,16 @@ export class GithubGateway {
     return wrapped(result);
   }
 
-  private async runGh(args: string[], token: string): Promise<GhResult> {
+  private async runGh(args: string[], token: string, input?: string): Promise<GhResult> {
     const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-gh-'));
     try {
-      return await this.deps.run(args, { GH_TOKEN: token, GH_CONFIG_DIR: configDir, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' });
+      return await this.deps.run(args, { GH_TOKEN: token, GH_CONFIG_DIR: configDir, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' }, input);
     } finally {
       fs.rmSync(configDir, { recursive: true, force: true });
     }
   }
 
-  async handle(run: GatewayRun, request: { token?: unknown; args?: unknown; git?: unknown; cwd?: unknown; bundle?: unknown }): Promise<GhResult> {
+  async handle(run: GatewayRun, request: { token?: unknown; args?: unknown; git?: unknown; cwd?: unknown; bundle?: unknown; input?: unknown }): Promise<GhResult> {
     try {
       return await this.answer(run, request);
     } catch (err) {
@@ -653,7 +654,7 @@ export class GithubGateway {
     }
   }
 
-  private async answer(run: GatewayRun, request: { token?: unknown; args?: unknown; git?: unknown; cwd?: unknown; bundle?: unknown }): Promise<GhResult> {
+  private async answer(run: GatewayRun, request: { token?: unknown; args?: unknown; git?: unknown; cwd?: unknown; bundle?: unknown; input?: unknown }): Promise<GhResult> {
     if (typeof request.token !== 'string' || !tokenMatches(request.token, run.token)) {
       writeAudit(this.deps.db, run.hireId, 'gateway-refused', { jobId: run.jobId, reason: 'token' });
       return { code: 1, stdout: '', stderr: 'refused\n' };
@@ -667,7 +668,7 @@ export class GithubGateway {
     if (listing) return this.handleList(run, listing);
     const scope = runScope(run);
     const plan = planGh(args, scope);
-    if (plan.kind === 'write') return this.handleWrite(run, args, scope);
+    if (plan.kind === 'write') return this.handleWrite(run, args, scope, request.input);
     if (plan.kind === 'refused') return refusedResult(plan.why);
     const targets = targetsOf(plan.args);
     if (targets.length === 0 || targets.length > MAX_TOKEN_REPOS) return refusedResult(`Name up to ${MAX_TOKEN_REPOS} repos.`);
@@ -679,7 +680,7 @@ export class GithubGateway {
     return this.untrusted(run, await this.runGh(granted.args, grant.token), repos, grant.token, () => this.readVerdict(granted.args, repos, grant.token));
   }
 
-  private async handleWrite(run: GatewayRun, args: string[], scope: RepoScope): Promise<GhResult> {
+  private async handleWrite(run: GatewayRun, args: string[], scope: RepoScope, input?: unknown): Promise<GhResult> {
     const command = args.slice(0, 2).join(' ');
     if (run.access !== 'write' && run.access !== 'issues') {
       this.audit(run, 'gh.write-refused', { command, reason: 'role' });
@@ -690,7 +691,7 @@ export class GithubGateway {
       this.audit(run, 'gh.write-refused', { command, reason: 'tainted' });
       return refusedResult(TAINTED_WRITE_MESSAGE);
     }
-    const plan = tainted ? planUpkeep(args, scope) : planWrite(args, scope, { ...run.roleWrites, level: run.access });
+    const plan = tainted ? planUpkeep(args, scope) : planWrite(args, scope, { ...run.roleWrites, level: run.access }, input);
     if (plan.kind === 'refused') {
       this.audit(run, 'gh.write-refused', { command: plan.command, reason: tainted ? 'tainted' : plan.why, ...(tainted ? { why: plan.why } : {}) });
       return refusedResult(plan.why);
@@ -728,7 +729,7 @@ export class GithubGateway {
       this.audit(run, 'gh.write-refused', { ...detail, reason: 'tainted' });
       return refusedResult(TAINTED_WRITE_MESSAGE);
     }
-    const result = await this.runGh(plan.args, token);
+    const result = await this.runGh(plan.args, token, plan.input);
     this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });
     if (plan.args[0] !== 'api') return wrapped(result);
     const unfiltered = !reshapes(plan.args);
@@ -877,9 +878,9 @@ export class GithubGateway {
 }
 
 export function runGh(ghPath: string, pathEnv: string): GatewayDeps['run'] {
-  return (args, env) =>
+  return (args, env, input) =>
     new Promise((resolve, reject) => {
-      execFile(ghPath, args, { env: { ...env, PATH: pathEnv }, cwd: env.GH_CONFIG_DIR || undefined, maxBuffer: MAX_OUTPUT_BYTES, timeout: 60_000 }, (err, stdout, stderr) => {
+      const child = execFile(ghPath, args, { env: { ...env, PATH: pathEnv }, cwd: env.GH_CONFIG_DIR || undefined, maxBuffer: MAX_OUTPUT_BYTES, timeout: 60_000 }, (err, stdout, stderr) => {
         const exit = (err as { code?: unknown } | null)?.code;
         if (typeof exit === 'string' && SPAWN_ERRORS.has(exit)) {
           if (missingLogged !== ghPath) log.error(`[Crew] the GitHub gateway could not start gh at ${ghPath} (${exit}); hires' GitHub commands fail until gh is installed or BODHI_GH names it`);
@@ -892,5 +893,7 @@ export function runGh(ghPath: string, pathEnv: string): GatewayDeps['run'] {
         if (err) code = typeof exit === 'number' ? exit : 1;
         resolve({ code, stdout: String(stdout), stderr: String(stderr) });
       });
+      child.stdin?.on('error', () => undefined);
+      child.stdin?.end(input ?? '');
     });
 }

@@ -458,6 +458,17 @@ describe('GithubGateway', () => {
       expect(rows.map((r) => JSON.parse(r.detail).reason)).toEqual(['gh missing']);
     });
 
+    test('an issue-field-values write runs gh with the validated body on stdin; a bad body runs nothing', async () => {
+      const inputs: (string | undefined)[] = [];
+      const t = setup('token', ['acme/app'], (asked) => asked, undefined, undefined, async (args, _env, input) => (inputs.push(input), args[0] === 'api' && !args.includes('--input') ? PERSON_REST : { code: 0, stdout: '[]', stderr: '' }));
+      const args = ['api', '-X', 'POST', 'repos/acme/app/issues/7/issue-field-values', '--input', '-'];
+      expect((await t.gw.handle(writer(t), { token: T, args, input: '[{"field_id": 46800985, "value": "Approved"}]' })).code).toBe(0);
+      expect(inputs.at(-1)).toBe('[{"field_id":46800985,"value":"Approved"}]');
+      const before = inputs.length;
+      expect((await t.gw.handle(writer(t, { jobId: uuid(2) }), { token: T, args, input: '[{"field_id": 1, "value": "x", "extra": 1}]' })).code).toBe(1);
+      expect(inputs.length).toBe(before);
+    });
+
     test('a build write asks for its token with the build id; a chat write does not', async () => {
       const t = setup('token', ['acme/app']);
       await t.gw.handle(writer(t, { buildId: uuid(9) }), { token: T, args: ['issue', 'comment', '5', '-b', 'hi', '-R', 'acme/app'] });
@@ -1992,6 +2003,11 @@ describe.skipIf(process.platform === 'win32')('runGh', () => {
     const failure = await runGh(gh, '/usr/bin')([], { GH_CONFIG_DIR: configDir() }).then(() => null, (err: unknown) => err);
     expect(failure).toBeInstanceOf(GhMissingError);
     expect((failure as InstanceType<typeof GhMissingError>).code).toBe('EACCES');
+  });
+
+  test("gh gets the write's input on stdin, and an empty stdin otherwise", async () => {
+    expect(await runGh('/bin/cat', '/usr/bin:/bin')([], { GH_CONFIG_DIR: configDir() }, '[{"field_id":1,"value":"x"}]')).toEqual({ code: 0, stdout: '[{"field_id":1,"value":"x"}]', stderr: '' });
+    expect(await runGh('/bin/cat', '/usr/bin:/bin')([], { GH_CONFIG_DIR: configDir() })).toEqual({ code: 0, stdout: '', stderr: '' });
   });
 
   test('a gh that ran and failed is still an ordinary failure', async () => {
