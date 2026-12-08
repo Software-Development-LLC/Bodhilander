@@ -199,6 +199,43 @@ describe('run loop', () => {
     expect(t.loop.interrupt(HIRE)).toBe(false);
   });
 
+  test('at a clean quit, a chat run that only read runs again told it was stopped; one that wrote waits for the owner', async () => {
+    const t = setup();
+    t.job(1);
+    t.job(2, uuid(60));
+    await t.loop.tick();
+    t.children[0].out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read', input: {} }] } });
+    t.children[1].out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: {} }] } });
+    t.loop.returnAttempts();
+    t.loop.interruptAll();
+    t.children[0].exit();
+    t.children[1].exit();
+    const row = (n: number) => t.raw.query(`SELECT state, attempts, resume_ask, resume_lead, wrote FROM crew_job WHERE id = ?`).get(uuid(n));
+    expect(row(1)).toEqual({ state: 'queued', attempts: 0, resume_ask: 0, resume_lead: 'restart', wrote: 0 });
+    expect(row(2)).toEqual({ state: 'parked', attempts: 0, resume_ask: 1, resume_lead: null, wrote: 1 });
+    expect(t.replies).toEqual([]);
+  });
+
+  test('an owner stop is not a restart: the run requeues with no lead and never asks', async () => {
+    const t = setup();
+    t.job(1);
+    await t.loop.tick();
+    t.children[0].out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Edit', input: {} }] } });
+    t.loop.interrupt(HIRE);
+    t.children[0].exit();
+    expect(t.raw.query(`SELECT state, resume_ask, resume_lead FROM crew_job WHERE id = ?`).get(uuid(1))).toEqual({ state: 'queued', resume_ask: 0, resume_lead: null });
+  });
+
+  test('a queued run carries its lead into the job it starts, and starting clears it', async () => {
+    const seen: (string | null | undefined)[] = [];
+    const t = setup({ prepare: async (job) => (seen.push(job.resumeLead), { accountId: 'acct-a', command: 'x', args: [], cwd: '/', env: {}, token: null, threadKey: 'chat:owner' }) as unknown as Prepared });
+    t.job(1);
+    t.raw.query(`UPDATE crew_job SET resume_lead = 'limit', wrote = 1 WHERE id = ?`).run(uuid(1));
+    await t.loop.tick();
+    expect(seen).toEqual(['limit']);
+    expect(t.raw.query(`SELECT resume_lead, wrote FROM crew_job WHERE id = ?`).get(uuid(1))).toEqual({ resume_lead: null, wrote: 0 });
+  });
+
   test('an auth failure requeues the job and reports the account signed out', async () => {
     const t = setup();
     t.job(1);
@@ -240,6 +277,7 @@ describe('run loop', () => {
     expect(t.lastRun().outcome).toBe('rate-limited');
     expect(t.replies).toEqual([]);
     expect(t.limited).toEqual([['acct-a', 1_787_767_200_000]]);
+    expect(t.raw.query(`SELECT resume_lead FROM crew_job WHERE id = ?`).get(uuid(1))).toEqual({ resume_lead: 'limit' });
   });
 
   test("the CLI's quotaLimits entry counts as a rejection; one without a reset holds for the retry interval", async () => {

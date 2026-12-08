@@ -261,6 +261,8 @@ describe('the channels', () => {
       },
       cards: () => null,
       openCard: () => false,
+      interruptedRuns: () => null,
+      decideInterrupted: (jobId, resume) => (imported.push([jobId, `interrupted:${resume}`]), true),
       letGo: async () => ({ ok: false, error: 'not yet' }),
       createHire: async (input) => (hired.push(input), { ok: true, hireId: 'h-new' }),
       hireAccounts: async () => [{ id: 'acc-1', label: 'Work', needs: null }],
@@ -298,6 +300,7 @@ describe('the channels', () => {
       'crew:confirmLinkOwner',
       'crew:createHire',
       'crew:createRoutine',
+      'crew:decideInterrupted',
       'crew:deleteRoutine',
       'crew:getHire',
       'crew:getHireUsage',
@@ -307,6 +310,7 @@ describe('the channels', () => {
       'crew:letGo',
       'crew:listCards',
       'crew:listHires',
+      'crew:listInterrupted',
       'crew:listProducts',
       'crew:listRoles',
       'crew:makeHome',
@@ -483,6 +487,15 @@ describe('the channels', () => {
 
   test('unreadable cards stay null, so the inbox never claims to be empty', () => {
     expect(call('crew:listCards')).toBeNull();
+    expect(call('crew:listInterrupted')).toBeNull();
+  });
+
+  test('an interrupted run is resumed or discarded by id and a plain yes or no, nothing else', () => {
+    expect(call('crew:decideInterrupted', 'j1', true)).toBe(true);
+    expect(call('crew:decideInterrupted', 'j2', false)).toBe(true);
+    expect(call('crew:decideInterrupted', 'j3', 'yes')).toBe(false);
+    expect(call('crew:decideInterrupted', 7, true)).toBe(false);
+    expect(imported).toEqual([['j1', 'interrupted:true'], ['j2', 'interrupted:false']]);
   });
 
   test('a hire is made from the three fields the form sends, and nothing else', async () => {

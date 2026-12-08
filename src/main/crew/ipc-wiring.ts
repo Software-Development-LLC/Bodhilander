@@ -2,7 +2,7 @@
 import { randomUUID } from 'crypto';
 import { app, safeStorage, shell } from 'electron';
 import log from 'electron-log';
-import type { CrewCardList, CrewChatEvent, CrewEditResult, CrewHireAccount, CrewHireInput, CrewHireResult, CrewLinkView, CrewOfficeImportResult } from '../../shared/types';
+import type { CrewCardList, CrewInterruptedRun, CrewChatEvent, CrewEditResult, CrewHireAccount, CrewHireInput, CrewHireResult, CrewLinkView, CrewOfficeImportResult } from '../../shared/types';
 import { getDatabase } from '../database';
 import { getAllAccounts } from '../repositories/accounts';
 import { getPreference } from '../repositories/preferences';
@@ -23,6 +23,7 @@ import { LET_GO_ANSWER_MS, letGoHire as letGo, moveHireAside } from './let-go';
 import type { EditResultFrame, UsageFrame } from './protocol';
 import { findOfficeData, importFromOffice, officeEmployees, type EditOutcome } from './import-office';
 import { cachedNote, parseNotePath } from './notes';
+import { decideInterrupted, listInterrupted } from './run/interrupted';
 import { editRefusalText } from './edit-refusal';
 import { hirePaths } from './run/scope';
 import { hireTimeZone } from './holds';
@@ -39,6 +40,15 @@ export function hubCards(): CrewCardList {
     return listCards(getDatabase());
   } catch (err) {
     log.warn('[Crew] could not read the card log', err);
+    return null;
+  }
+}
+
+export function interruptedRunsHere(): CrewInterruptedRun[] | null {
+  try {
+    return listInterrupted(getDatabase());
+  } catch (err) {
+    log.warn('[Crew] could not read interrupted runs', err);
     return null;
   }
 }
@@ -283,6 +293,12 @@ export function wireCrewIpc(
     },
     cards: hubCards,
     openCard: openHubCard,
+    interruptedRuns: interruptedRunsHere,
+    decideInterrupted: (jobId, resume) => {
+      const decided = decideInterrupted(getDatabase(), jobId, resume);
+      if (decided && resume) void crewRuntime()?.loop.tick().catch((err) => log.warn('[Crew] could not start a resumed run', err));
+      return decided;
+    },
     letGo: letGoHire,
     hireAccounts: hireAccountsHere,
     createHire: async (input) => {

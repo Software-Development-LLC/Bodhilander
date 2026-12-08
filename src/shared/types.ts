@@ -1127,6 +1127,15 @@ export interface CrewCard {
   undoBundleId?: string;
 }
 
+/** A chat run stopped after it changed something, waiting for the owner to resume or discard it. */
+export interface CrewInterruptedRun {
+  jobId: string;
+  hireId: string;
+  hireName: string;
+  text: string;
+  stoppedAt: number;
+}
+
 /** null when this machine cannot read its cards, so the inbox never claims to be empty when it does not know. */
 export type CrewCardList = CrewCard[] | null;
 

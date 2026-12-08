@@ -108,6 +108,38 @@ describe('crew tables', () => {
     expect(raw.query(`SELECT 1 FROM crew_audit WHERE event = 'job-crash-limit'`).all()).toEqual([]);
   });
 
+  test('a chat run that wrote waits for the owner at start; one that only read runs again, told it was stopped', () => {
+    const { raw, db } = crewDb();
+    raw.exec(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, state, attempts, wrote) VALUES
+      ('wrote', 'h', 'message', 1, 'owner', 'p', 'running', 1, 1),
+      ('read', 'h', 'message', 1, 'owner', 'p', 'running', 1, 0),
+      ('routine', 'h', 'routine', 1, 'owner', 'p', 'running', 1, 1)`);
+    initializeCrewTables(db);
+    const rows = raw.query(`SELECT id, state, resume_ask, resume_lead FROM crew_job ORDER BY id`).all();
+    expect(rows).toEqual([
+      { id: 'read', state: 'queued', resume_ask: 0, resume_lead: 'restart' },
+      { id: 'routine', state: 'queued', resume_ask: 0, resume_lead: null },
+      { id: 'wrote', state: 'parked', resume_ask: 1, resume_lead: null },
+    ]);
+  });
+
+  test('a chat run that wrote and hit the crash limit is dead, not waiting for a resume', () => {
+    const { raw, db } = crewDb();
+    raw.exec(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, state, attempts, wrote) VALUES ('j1', 'h', 1, 'owner', 'p', 'running', ${MAX_ATTEMPTS}, 1)`);
+    initializeCrewTables(db);
+    expect(raw.query(`SELECT state, resume_ask FROM crew_job WHERE id = 'j1'`).get()).toEqual({ state: 'dead', resume_ask: 0 });
+  });
+
+  test('an existing crew_job and card log gain the resume and undo columns', () => {
+    const raw = new Database(':memory:');
+    raw.exec(`CREATE TABLE claude_accounts (id TEXT PRIMARY KEY, label TEXT NOT NULL, config_dir TEXT NOT NULL UNIQUE, email TEXT)`);
+    raw.exec(`CREATE TABLE crew_job (id TEXT PRIMARY KEY, hire_id TEXT NOT NULL, epoch INTEGER NOT NULL, scope TEXT NOT NULL, requested_by TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0, updated_at TEXT)`);
+    raw.exec(`CREATE TABLE crew_card_log (raise_id TEXT PRIMARY KEY, hire_id TEXT NOT NULL, kind TEXT NOT NULL, summary TEXT NOT NULL, raised_at INTEGER NOT NULL)`);
+    initializeCrewTables(raw as unknown as Db);
+    expect(columns(raw, 'crew_job')).toEqual(expect.arrayContaining(['wrote', 'resume_lead', 'resume_ask']));
+    expect(columns(raw, 'crew_card_log')).toContain('undo_bundle_id');
+  });
+
   test('an existing crew_job gains quit_clean', () => {
     const raw = new Database(':memory:');
     raw.exec(`CREATE TABLE claude_accounts (id TEXT PRIMARY KEY, label TEXT NOT NULL, config_dir TEXT NOT NULL UNIQUE, email TEXT)`);

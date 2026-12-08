@@ -182,4 +182,41 @@ describe("a card's state", () => {
     fireEvent.click(await screen.findByText('Undo skill change'));
     await screen.findByText(/Couldn't undo: Hub offline/);
   });
+
+  test('a run stopped mid-task is offered to resume or discard, and the choice goes back by job id', async () => {
+    const decided: [string, boolean][] = [];
+    let waiting = [{ jobId: 'j1', hireId: 'h1', hireName: 'Fresh PO', text: 'Fix the rota', stoppedAt: NOW }];
+    render(
+      <CardsInbox
+        load={async () => []}
+        openCard={async () => true}
+        loadInterrupted={async () => waiting}
+        decideInterrupted={async (jobId, resume) => {
+          decided.push([jobId, resume]);
+          waiting = [];
+          return true;
+        }}
+        pollMs={60_000}
+      />,
+    );
+    await screen.findByText('Fix the rota');
+    fireEvent.click(screen.getByText('Resume'));
+    await screen.findByText('Fresh PO carries on with it.');
+    expect(decided).toEqual([['j1', true]]);
+    expect(screen.queryByText('Fix the rota')).toBeNull();
+  });
+
+  test('a stopped run already handled elsewhere says so', async () => {
+    render(
+      <CardsInbox
+        load={async () => []}
+        openCard={async () => true}
+        loadInterrupted={async () => [{ jobId: 'j1', hireId: 'h1', hireName: 'Fresh PO', text: 'Fix the rota', stoppedAt: NOW }]}
+        decideInterrupted={async () => false}
+        pollMs={60_000}
+      />,
+    );
+    fireEvent.click(await screen.findByText('Discard'));
+    await screen.findByText('That run is no longer waiting.');
+  });
 });
