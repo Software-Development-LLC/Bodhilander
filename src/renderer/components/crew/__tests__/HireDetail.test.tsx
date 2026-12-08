@@ -538,25 +538,35 @@ describe("the hire's products and lead", () => {
     expect(screen.getByRole('list', { name: 'Reports' }).textContent).toBe('Care Helper');
   });
 
-  test('a pick made the moment the picker appears is kept', async () => {
-    const a = api();
-    const picked = new Promise<void>((resolve) => {
-      const seen = new MutationObserver(() => {
-        const select = document.querySelector('select[aria-label="Reports to"]');
-        const care = document.querySelector<HTMLInputElement>('input[type="checkbox"]:checked');
-        if (!select || !care) return;
-        seen.disconnect();
-        fireEvent.change(select, { target: { value: 'lead-1' } });
-        fireEvent.click(box('Fresh'));
-        resolve();
-      });
-      seen.observe(document.body, { childList: true, subtree: true });
-    });
-    render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
-    await picked;
+  // Picks in the microtask after the commit, ahead of its passive effects. Not a MutationObserver: happy-dom drops one on GC.
+  async function pickOnArrival(pick: (select: HTMLSelectElement) => void) {
+    let picked = false;
+    const onRender = () => {
+      const select = document.querySelector<HTMLSelectElement>('select[aria-label="Reports to"]');
+      if (picked || !select) return;
+      picked = true;
+      queueMicrotask(() => pick(select));
+    };
+    render(
+      <React.Profiler id="hire" onRender={onRender}>
+        <HireDetail hireId="h1" api={api()} now={() => NOW} />
+      </React.Profiler>,
+    );
+    await screen.findByRole('combobox', { name: 'Reports to' });
     await act(async () => {});
+    expect(picked).toBe(true);
+  }
+
+  test('a lead picked the moment the picker appears is kept', async () => {
+    await pickOnArrival((select) => fireEvent.change(select, { target: { value: 'lead-1' } }));
     expect((screen.getByRole('combobox', { name: 'Reports to' }) as HTMLSelectElement).value).toBe('lead-1');
+    expect((screen.getByRole('button', { name: 'Save lead' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  test('a product picked the moment the picker appears is kept', async () => {
+    await pickOnArrival(() => fireEvent.click(box('Fresh')));
     expect(box('Fresh').checked).toBe(true);
+    expect(box('Care').checked).toBe(true);
   });
 
   test('with no catalog from the Hub both are read only', async () => {
