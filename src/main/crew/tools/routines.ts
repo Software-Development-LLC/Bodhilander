@@ -19,7 +19,7 @@ export const ROUTINES_TOOL: McpTool = {
   name: 'routines',
   description:
     'Set up, list and stop your own recurring work. Use it whenever your owner asks for something done on a schedule or repeatedly ("triage every weekday at 7am", "post the board summary each Monday"): you schedule it yourself, so never send them to an admin. ' +
-    "add: cron (five fields, at most once an hour), task (what to do each time, readable on its own), tz (IANA zone; your owner's by default). Each run's final answer is sent to your owner as a message headed by the routine. " +
+    "add: cron (five fields, at most once an hour), task (what to do each time, readable on its own), tz (IANA zone; your owner's by default), business_hours_only (true to run only inside your owner's working hours). Each run's final answer is sent to your owner as a message headed by the routine. " +
     'list: your routines with their ids and next runs. stop: id. Only a conversation your owner started can add or stop one, or list them.',
   inputSchema: {
     type: 'object',
@@ -28,6 +28,7 @@ export const ROUTINES_TOOL: McpTool = {
       cron: { type: 'string', description: 'Five cron fields, such as 0 7 * * 1-5 for 7:00 on weekdays' },
       task: { type: 'string', description: 'What to do each time, readable on its own' },
       tz: { type: 'string', description: 'IANA zone, such as America/Chicago' },
+      business_hours_only: { type: 'boolean', description: "Run only inside your owner's working hours" },
       id: { type: 'string', description: 'The routine to stop, from list' },
     },
     required: ['action'],
@@ -57,6 +58,7 @@ interface Routine {
   task: string;
   cron: string;
   tz: string;
+  businessHoursOnly: boolean;
   next: Date | null;
 }
 
@@ -96,7 +98,7 @@ function hireRoutines(db: Database.Database, hireId: string, now: Date): Routine
       }
       const cron = typeof body.cron === 'string' ? body.cron : '';
       const tz = typeof body.timezone === 'string' ? body.timezone : '';
-      return { id: row.routine_id, task: typeof body.prompt === 'string' ? body.prompt : '', cron, tz, next: nextRun(cron, tz, now) };
+      return { id: row.routine_id, task: typeof body.prompt === 'string' ? body.prompt : '', cron, tz, businessHoursOnly: body.businessHoursOnly === true, next: nextRun(cron, tz, now) };
     })
     .sort((a, b) => (a.next?.getTime() ?? Infinity) - (b.next?.getTime() ?? Infinity));
 }
@@ -108,7 +110,8 @@ const shortTask = (task: string): string => {
 
 function listLine(r: Routine, now: Date): string {
   const next = r.next ? `, next ${runLabel(r.next, r.tz, now)}` : '';
-  return `- ${r.id}: "${shortTask(r.task)}" — ${r.cron} (${r.tz})${next}`;
+  const hours = r.businessHoursOnly ? ', business hours only' : '';
+  return `- ${r.id}: "${shortTask(r.task)}" — ${r.cron} (${r.tz})${hours}${next}`;
 }
 
 /** Whether this run is a conversation the hire's owner started, not a circle, routine, card or another hire's run. */
@@ -161,7 +164,8 @@ export function routinesTool(deps: RoutineToolDeps, job: RoutineToolJob, tainted
     for (const id of stopped) held.delete(id);
     if (held.size >= MAX_HIRE_ROUTINES) return textResult(`You already have ${MAX_HIRE_ROUTINES} routines. Stop one first.`, true);
     const tz = (typeof args.tz === 'string' && args.tz.trim()) || hireTimeZone(cachedHire(db, job.hireId)) || 'UTC';
-    const fields = routineFields({ cron: args.cron, timezone: tz, prompt: typeof args.task === 'string' ? args.task.trim() : '' }, 'task');
+    const hoursOnly = args.business_hours_only === true ? { businessHoursOnly: true } : {};
+    const fields = routineFields({ cron: args.cron, timezone: tz, prompt: typeof args.task === 'string' ? args.task.trim() : '', ...hoursOnly }, 'task');
     if (typeof fields === 'string') return textResult(fields, true);
     if (tooOften(fields.cron)) return textResult('A routine runs at most once an hour.', true);
     const slot = `pending:${++reserved}`;
@@ -173,7 +177,7 @@ export function routinesTool(deps: RoutineToolDeps, job: RoutineToolJob, tainted
     added.add(result.routineId ?? slot);
     writeAudit(db, job.hireId, 'routine-added', { jobId: job.id, routineId: result.routineId ?? null, cron: fields.cron, timezone: fields.timezone });
     const next = nextRun(fields.cron, fields.timezone, now);
-    const when = next ? ` Next run ${runLabel(next, fields.timezone, now)} (${fields.timezone}).` : '';
+    const when = next ? ` Next run ${runLabel(next, fields.timezone, now)} (${fields.timezone})${fields.businessHoursOnly ? ", and only inside your owner's working hours" : ''}.` : '';
     const named = result.routineId ? ` ${result.routineId}` : '';
     return textResult(`Routine${named} added: "${shortTask(fields.prompt)}".${when} Each run's final answer is sent to your owner, headed by the routine, and it shows in Bodhilander's Routines panel.`);
   };

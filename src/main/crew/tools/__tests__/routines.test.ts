@@ -80,6 +80,16 @@ describe('the routines tool', () => {
     expect(t.audits('routine-added')).toBe(1);
   });
 
+  test('add sends business hours only when asked for it, and leaves the key out otherwise', async () => {
+    const t = setup();
+    expect((await t.call({ action: 'add', cron: '0 * * * *', task: 'Check the queue.', business_hours_only: true })).text).toContain("only inside your owner's working hours");
+    await t.call({ action: 'add', cron: '0 7 * * 1-5', task: 'Triage.', business_hours_only: false });
+    await t.call({ action: 'add', cron: '0 8 * * 1-5', task: 'Plan.', business_hours_only: 'yes' });
+    expect(t.edits.map((e) => e.fields.businessHoursOnly)).toEqual([true, undefined, undefined]);
+    expect(t.edits.map((e) => 'businessHoursOnly' in e.fields)).toEqual([true, false, false]);
+    expect(ROUTINES_TOOL.inputSchema).toMatchObject({ properties: { business_hours_only: { type: 'boolean' } } });
+  });
+
   test('add takes a zone when one is given', async () => {
     const t = setup();
     expect((await t.call({ action: 'add', cron: '0 9 * * 1', task: 'Post the summary.', tz: 'Europe/London' })).text).toContain('Next run Mon 9:00 am (Europe/London)');
@@ -230,6 +240,12 @@ describe('the routines tool', () => {
     expect((await t.call({ action: 'list' })).text).toBe(
       [`- ${uuid(802)}: "Triage the board." — 0 7 * * 1-5 (${TZ}), next Mon 7:00 am`, `- ${uuid(801)}: "Weekly summary." — 0 9 * * 1 (Europe/London), next Mon 9:00 am`].join('\n'),
     );
+  });
+
+  test('list marks a business-hours-only routine', async () => {
+    const t = setup();
+    t.cache(uuid(801), { cron: '0 9 * * 1', timezone: TZ, prompt: 'Weekly summary.', businessHoursOnly: true });
+    expect((await t.call({ action: 'list' })).text).toBe(`- ${uuid(801)}: "Weekly summary." — 0 9 * * 1 (${TZ}), business hours only, next Mon 9:00 am`);
   });
 
   test("stop deletes one of this hire's routines by id, and refuses any other id", async () => {

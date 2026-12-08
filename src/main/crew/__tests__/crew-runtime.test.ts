@@ -189,6 +189,23 @@ describe('crew runtime', () => {
     expect(timer?.live).toBe(false);
   });
 
+  test('an idle hire checks in on the schedule timer once a directory is given, and not without one', async () => {
+    const t = setup();
+    t.rt.stop();
+    t.db.prepare(`INSERT INTO crew_hire_cache (hire_id, rev, epoch, data) VALUES (?, 1, 1, ?)`).run(HIRE, JSON.stringify({ homeMachineId: MACHINE, state: 'active', ownerId: PERSON, ownerTimezone: 'UTC', products: ['fresh'] }));
+    const hub = { routinesHeldForSkew: () => false, clockSkewMs: () => 0, canStart: () => true, knownEpoch: () => 1, sendRoutineFired: () => true };
+    const allDay = { workingHours: { days: [0, 1, 2, 3, 4, 5, 6], start: '00:00', end: '23:59' }, timezone: 'UTC' };
+    for (const directory of [undefined, () => allDay]) {
+      const rt = startCrewRuntime({ ...t.deps, schedule: { hub, machineId: () => MACHINE, tellOwner: () => {}, ...(directory ? { directory } : {}) } });
+      t.timers.find((x) => x.ms === SCHEDULE_TICK_MS && x.live)?.fn();
+      await flush();
+      rt.stop();
+    }
+    const rows = t.db.prepare(`SELECT kind FROM crew_check_in`).all();
+    expect(rows).toEqual([{ kind: 'check-in' }]);
+    expect(t.children).toHaveLength(1);
+  });
+
   test("a replaced runtime's run still holds its hire and slot, and its end lets the new runtime start the next job", async () => {
     const t = setup();
     const slots = new RunSlots(() => 2);

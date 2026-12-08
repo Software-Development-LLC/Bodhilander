@@ -223,6 +223,16 @@ export const CREW_TABLES_SQL = `
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
+    -- A check-in or end-of-shift wrap-up this machine queued; shift_date is the owner's local date.
+    CREATE TABLE IF NOT EXISTS crew_check_in (
+      job_id TEXT PRIMARY KEY,
+      hire_id TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('check-in', 'wrap-up')),
+      at INTEGER NOT NULL,
+      shift_date TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_crew_check_in_hire ON crew_check_in(hire_id, kind, at);
+
     CREATE TABLE IF NOT EXISTS crew_sync_state (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL

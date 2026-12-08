@@ -1073,6 +1073,7 @@ export interface CrewRoutineInput {
   cron: string;
   timezone: string;
   prompt: string;
+  businessHoursOnly?: boolean;
 }
 
 export interface CrewRoutine {
@@ -1081,6 +1082,8 @@ export interface CrewRoutine {
   timezone: string;
   prompt: string;
   lastFired: number | null;
+  /** Absent when the Hub that synced the routine predates the flag. */
+  businessHoursOnly?: boolean;
 }
 
 export interface CrewHireDetail extends CrewHireSummary {

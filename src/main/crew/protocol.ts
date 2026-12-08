@@ -352,8 +352,8 @@ export type AccountRef = { accountUuid: string; email: string; label: string };
 export type HireBody = { name: string; roleId: string; skillBundleId: string; skillBundleHash: string; repos: string[]; sharedWith: string[]; accountRef: AccountRef; homeMachineId: string | null; epoch: number; state: HireState; dailyTokenCap: number | null; ownerTimezone: string | null; ownerId: string; products: string[]; leadHireId: string | null; jobDescription: string };
 // skillBundleId and skillBundleHash pin the hire's bundle: an update only, and only together.
 export type HireFields = { name?: string; roleId?: string; repos?: string[]; accountRef?: AccountRef; dailyTokenCap?: number | null; skillBundleId?: string; skillBundleHash?: string; products?: string[]; leadHireId?: string | null; jobDescription?: string };
-export type RoutineBody = { hireId: string; cron: string; timezone: string; prompt: string; lastFired: number | null; lastRun: number | null };
-export type RoutineFields = { cron?: string; timezone?: string; prompt?: string };
+export type RoutineBody = { hireId: string; cron: string; timezone: string; prompt: string; lastFired: number | null; lastRun: number | null; businessHoursOnly: boolean };
+export type RoutineFields = { cron?: string; timezone?: string; prompt?: string; businessHoursOnly?: boolean };
 export const NOTE_SCOPES = ['owner', 'shared'] as const;
 export type NoteScope = (typeof NOTE_SCOPES)[number];
 export type NoteBody = { hireId: string; scope: NoteScope; path: string; content: string };

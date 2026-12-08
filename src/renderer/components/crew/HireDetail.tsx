@@ -153,6 +153,12 @@ const RoutineForm: React.FC<{ initial: CrewRoutineInput; label: string; onSave(i
         {'Time zone '}
         <input value={draft.timezone} onChange={set('timezone')} />
       </label>
+      {draft.businessHoursOnly !== undefined && (
+        <label>
+          <input type="checkbox" checked={draft.businessHoursOnly} onChange={(e) => setDraft({ ...draft, businessHoursOnly: e.target.checked })} />
+          {' Business hours only'}
+        </label>
+      )}
       <div className="crew-detail__row">
         <button type="button" onClick={() => void save()} disabled={saving}>
           Save routine
@@ -194,7 +200,8 @@ const Routines: React.FC<{ hire: CrewHireDetail; api: HireDetailApi; reload(): P
     const failed = await answered(api.deleteRoutine(hire.hireId, r.routineId));
     setRowError(failed ? { id: r.routineId, text: failed } : null);
   };
-  const blank: CrewRoutineInput = { prompt: '', cron: '0 8 * * 1-5', timezone: hire.defaultTimezone ?? localZone() };
+  const hubHasFlag = hire.routines.some((r) => r.businessHoursOnly !== undefined);
+  const blank: CrewRoutineInput = { prompt: '', cron: '0 8 * * 1-5', timezone: hire.defaultTimezone ?? localZone(), ...(hubHasFlag ? { businessHoursOnly: false } : {}) };
   return (
     <section>
       <h3>Routines</h3>
@@ -205,7 +212,7 @@ const Routines: React.FC<{ hire: CrewHireDetail; api: HireDetailApi; reload(): P
             <li key={r.routineId}>
               <RoutineForm
                 label={`Edit routine ${r.prompt}`}
-                initial={{ prompt: r.prompt, cron: r.cron, timezone: r.timezone }}
+                initial={{ prompt: r.prompt, cron: r.cron, timezone: r.timezone, ...(r.businessHoursOnly === undefined ? {} : { businessHoursOnly: r.businessHoursOnly }) }}
                 onSave={(input) => answered(api.updateRoutine(hire.hireId, r.routineId, input))}
                 onCancel={() => setEditing(null)}
               />
@@ -214,7 +221,8 @@ const Routines: React.FC<{ hire: CrewHireDetail; api: HireDetailApi; reload(): P
             <li key={r.routineId}>
               <div>{r.prompt}</div>
               <div className="crew-detail__hint">
-                {r.cron} ({r.timezone}){r.lastFired === null ? '' : ` · last fired ${new Date(r.lastFired).toLocaleString()}`}
+                {r.cron} ({r.timezone}){r.businessHoursOnly ? ' · business hours only' : ''}
+                {r.lastFired === null ? '' : ` · last fired ${new Date(r.lastFired).toLocaleString()}`}
               </div>
               <div className="crew-detail__row">
                 <button type="button" aria-label={`Edit routine ${r.prompt}`} onClick={() => setEditing(r.routineId)}>

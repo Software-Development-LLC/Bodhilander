@@ -180,6 +180,7 @@ function routinesOf(db: Database.Database, hireId: string): CrewRoutine[] {
         timezone: str(body.timezone),
         prompt: str(body.prompt),
         lastFired: typeof body.lastFired === 'number' ? body.lastFired : null,
+        ...(typeof body.businessHoursOnly === 'boolean' ? { businessHoursOnly: body.businessHoursOnly } : {}),
       },
     ];
   });

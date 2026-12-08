@@ -15,6 +15,7 @@ const TABLES = [
   'crew_taint',
   'crew_audit',
   'crew_outbox_local',
+  'crew_check_in',
   'crew_sync_state',
 ];
 

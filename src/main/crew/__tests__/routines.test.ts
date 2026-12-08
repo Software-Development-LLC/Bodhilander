@@ -45,6 +45,13 @@ describe('routine fields', () => {
     expect(routineFields({ ...TRIAGE, prompt: 'x'.repeat(20_001) })).toContain('prompt');
     expect(routineFields(null)).toContain('five cron fields');
   });
+
+  test('business hours only is kept when it is a boolean, left out when absent, and refused otherwise', () => {
+    expect(routineFields({ ...TRIAGE, businessHoursOnly: true })).toEqual({ ...TRIAGE, businessHoursOnly: true });
+    expect(routineFields({ ...TRIAGE, businessHoursOnly: false })).toEqual({ ...TRIAGE, businessHoursOnly: false });
+    expect(routineFields(TRIAGE)).toEqual(TRIAGE);
+    expect(routineFields({ ...TRIAGE, businessHoursOnly: 'yes' })).toBe('Business hours only is on or off.');
+  });
 });
 
 describe('routine edits', () => {
@@ -52,6 +59,12 @@ describe('routine edits', () => {
     const t = setup();
     expect(await editRoutine(t.deps, { op: 'create', hireId: HIRE, input: TRIAGE })).toEqual({ ok: true, routineId: ROUTINE });
     expect(t.frames).toEqual([{ type: 'edit', id: uuid(700), op: 'create', kind: 'routine', fields: TRIAGE, hireId: HIRE }]);
+  });
+
+  test('create carries business hours only when it is set', async () => {
+    const t = setup();
+    await editRoutine(t.deps, { op: 'create', hireId: HIRE, input: { ...TRIAGE, businessHoursOnly: true } });
+    expect(t.frames[0].fields).toEqual({ ...TRIAGE, businessHoursOnly: true });
   });
 
   test('update and delete go at the cached rev', async () => {
