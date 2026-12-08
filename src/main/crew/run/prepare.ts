@@ -15,7 +15,7 @@ import { SteeringUnavailable } from '../handbook';
 import { KNOWLEDGE_DIR, writeKnowledge, type KnowledgeSnapshot } from '../knowledge';
 import { writeAudit } from '../audit';
 import { clearChatRules } from '../approve/rules';
-import { apiTaintedOnly, clearCloneTaint, cloneRemakeDue, consumeTaint, markApiTainted, markTainted, sessionTainted, takeRemadeNotice } from '../taint';
+import { apiTainted, clearCloneTaint, cloneRemakeDue, consumeTaint, markApiTainted, markClonesTainted, markTainted, sessionTainted, takeRemadeNotice } from '../taint';
 import { runArgs, runEnv } from './env';
 import type { CrewJob, Prepared } from './loop';
 import { buildRunSettings, settingsForRun, type SandboxInput } from './sandbox-settings';
@@ -373,15 +373,18 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
   if ('hold' in started) return started;
   const { services } = started;
   const build: RunBuild | null = job.kind === 'build' ? { id: job.id, ...buildPaths(paths, job.id) } : null;
+  const bodhiApi = !build && hireUsesBodhiApi(deps.db, job.hireId);
+  if (!bodhiApi && !build && apiTainted(deps.db, job.hireId, threadKey)) {
+    markClonesTainted(deps.db, job.hireId, threadKey);
+    forgetTaintedSession(deps.db, job.hireId, threadKey);
+  }
   if (!build) remakeTaintedClones(deps.db, job, threadKey, paths.repos, now);
   const cwd = build?.cwd ?? cwdFor(paths, job.scope);
   const knowledge = build ? [] : await runKnowledge(deps, job);
   const unsteered = steer(deps, job.hireId, paths, cwd, build, knowledge) ?? (build ? copyPlugin(deps, paths, account.configDir) : null);
   if (unsteered) return unsteered;
-  const bodhiApi = !build && hireUsesBodhiApi(deps.db, job.hireId);
   const { settings, settingsPath, mcpConfigPath } = writeRunFiles(deps, { job, runId, paths, build, services, configDir: account.configDir, bodhiApi });
 
-  if (!bodhiApi && !build && apiTaintedOnly(deps.db, job.hireId, threadKey)) forgetTaintedSession(deps.db, job.hireId, threadKey);
   const { sessionId, input } = chooseSession(deps.db, job, threadKey, now, deps.timeZone(job.hireId), account.id, deps.speaker?.(job) ?? null);
   if (bodhiApi) markApiTainted(deps.db, job.hireId, threadKey);
   return {

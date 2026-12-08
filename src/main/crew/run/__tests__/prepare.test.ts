@@ -13,7 +13,7 @@ const { prepareRun, HOLD_MISSING, HOLD_SIGNED_OUT, HOLD_SETUP, CLONES_REMADE, SE
 const { CrewSignIn } = await import('../../crew-token');
 const { SocketRootError } = await import('../sockets');
 const { ServicesNotReady } = await import('../services');
-const { markTainted, markApiTainted, isTainted, clonesTainted } = await import('../../taint');
+const { markTainted, markApiTainted, isTainted, clonesTainted, writeTainted } = await import('../../taint');
 const { Holds } = await import('../../holds');
 const { hirePaths } = await import('../scope');
 const { HireDayUsage } = await import('../hire-usage');
@@ -501,6 +501,18 @@ describe('a run of a hire opted in to the Bodhi API', () => {
     t.raw.query(`UPDATE crew_hire_cache SET data = json_set(data, '$.bodhiApi', json('false')) WHERE hire_id = ?`).run(HIRE);
     expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-2')) as PreparedRun).sessionId).toBeNull();
     expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
+  });
+
+  test('once access is turned off, the clones that API-reaching session wrote to are re-made before the clean run', async () => {
+    const t = setup({ bodhiApi: true });
+    await prepareRun(t.deps, job(), 'chat:owner', 'run-1');
+    const repos = hirePaths(t.deps.userData, HIRE).repos;
+    fs.mkdirSync(path.join(repos, 'app'), { recursive: true });
+    t.raw.query(`UPDATE crew_hire_cache SET data = json_set(data, '$.bodhiApi', json('false')) WHERE hire_id = ?`).run(HIRE);
+    const next = (await prepareRun(t.deps, job(), 'chat:owner', 'run-2')) as PreparedRun;
+    expect(fs.existsSync(path.join(repos, 'app'))).toBe(false);
+    expect(next.input).toContain(CLONES_REMADE);
+    expect(writeTainted(t.db, HIRE, 'chat:owner')).toBe(false);
   });
 
   test('does not hide an earlier taint, which still resets the session', async () => {

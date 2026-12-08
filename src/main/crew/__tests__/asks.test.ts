@@ -18,7 +18,7 @@ describe('asks', () => {
     recordAsk(db, ownerAsk());
     new EpochFence(db).recordDelivery(answer(2, uuid(50)));
     expect(askAnswered(db, uuid(2))).toEqual({ askId: uuid(50), jobId: uuid(1), scope: 'owner', requestedBy: PERSON, person: ANSWERER, question: 'Is the window\nstill Tuesday?' });
-    expect(raw.query(`SELECT ask_id, tainted FROM crew_job WHERE id = ?`).get(uuid(2))).toEqual({ ask_id: uuid(50), tainted: 0 });
+    expect(raw.query(`SELECT ask_id, tainted FROM crew_job WHERE id = ?`).get(uuid(2))).toEqual({ ask_id: uuid(50), tainted: 1 });
   });
 
   test("the answer becomes a turn of the asker's conversation, for the owner, quoting the question and the answer", () => {
@@ -35,10 +35,11 @@ describe('asks', () => {
   test.each([
     ['an org member', false, false],
     ['someone outside the org', true, true],
-  ])("%s's answer taints its run only when the Hub says so", (_who, tainted, after) => {
+    ['a Hub that does not say', undefined, true],
+  ])("%s: an answer is trusted only when the Hub says it is", (_who, tainted, after) => {
     const { raw, db } = crewDb();
     recordAsk(db, ownerAsk());
-    new EpochFence(db).recordDelivery({ ...answer(2, uuid(50)), tainted });
+    new EpochFence(db).recordDelivery({ ...answer(2, uuid(50)), ...(tainted === undefined ? {} : { tainted }) });
     const row = raw.query(`SELECT text, tainted FROM crew_job WHERE id = ?`).get(uuid(2)) as { text: string; tainted: number };
     const job: CrewJob = { id: uuid(2), hireId: HIRE, kind: 'message', epoch: 1, scope: 'owner', requestedBy: PERSON, sender: 'Bo', text: row.text, attempts: 0, tainted: row.tainted === 1, askId: uuid(50) };
     const thread = answerThreadKey({ askId: uuid(50), scope: 'owner' });

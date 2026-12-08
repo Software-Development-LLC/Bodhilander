@@ -93,7 +93,7 @@ export class EpochFence {
         )
         .run(
           frame.id, frame.hireId, frame.epoch, turn.scope, turn.requestedBy, frame.from, turn.text, stale ? 'dropped' : 'queued', frame.fromHireId ?? null,
-          frame.tainted === true ? 1 : 0, frame.askId ?? null,
+          frame.tainted === true || (frame.askId !== undefined && frame.tainted !== false) ? 1 : 0, frame.askId ?? null,
         );
       if (result.changes === 0) return 'duplicate';
       return stale ? 'stale' : 'stored';
