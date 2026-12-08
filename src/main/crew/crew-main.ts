@@ -36,6 +36,9 @@ import { sweepLetGo } from './let-go';
 import { cachedHire, type HomeDeps } from './home';
 import { signedInHere } from './hire';
 import { McpHost, hostSocketPath } from './mcp/host';
+import { githubReads } from './run/github-reads';
+import { autonomyTokens, type AutonomyTokens } from './run/autonomy-token';
+import { hireRunsHere, type TurnHub } from './run/owner-turn';
 import { resolveAccountRef } from './account-ref';
 import { HireDayUsage } from './run/hire-usage';
 import { hireAccountRef, prepareRun, type PrepareDeps } from './run/prepare';
@@ -116,6 +119,11 @@ export function forwardRefused(gw: Pick<GithubGateway, 'onRefused'>, frame: Refu
   gw.onRefused(frame.id, frame.why, frame.reason);
 }
 
+/** The gateway's job-free read token request, sent on whichever Hub is live. */
+export function hireTokenRequester(hub: () => Pick<HubClient, 'sendHireTokenRequest'> | null): NonNullable<ConstructorParameters<typeof GithubGateway>[0]['requestHireToken']> {
+  return (hireId, epoch, id, requestedBy, repos) => hub()?.sendHireTokenRequest(hireId, epoch, id, requestedBy, repos) ?? false;
+}
+
 /** The gateway's token request, sent on whichever Hub is live, carrying the thread's taint as given. */
 export function tokenRequester(hub: () => Pick<HubClient, 'sendTokenRequest'> | null): ConstructorParameters<typeof GithubGateway>[0]['requestToken'] {
   return (jobId, id, requestedBy, repos, access, tainted, extra) => hub()?.sendTokenRequest(jobId, id, requestedBy, repos, access, tainted, extra) ?? false;
@@ -158,6 +166,15 @@ export function hireGithub(hireId: string): HireGithub {
   };
 }
 
+/** Tokens for machine-side polling, asked for under the hire's epoch while it is at home here. */
+export function autonomyToken(db: ReturnType<typeof getDatabase>, hub: TurnHub, machineId: () => string | null, gw: () => Pick<GithubGateway, 'hireGrant'> | null): AutonomyTokens {
+  return autonomyTokens({
+    db,
+    epoch: (hireId) => hireRunsHere(db, hub, machineId(), hireId),
+    grant: async (hireId, epoch, requestedBy, repos) => (await gw()?.hireGrant(hireId, epoch, requestedBy, repos)) ?? null,
+  });
+}
+
 function gatewayRunGh(): ReturnType<typeof runGh> {
   return (args, env, input) => {
     const gh = ghCommand(ghPath(), process.env.PATH, crewResourcePaths().shimDir, process.platform);
@@ -172,6 +189,7 @@ function ensureServices(): RunServiceManager {
   gateway ??= new GithubGateway({
     db,
     requestToken: tokenRequester(() => runtimeHub),
+    requestHireToken: hireTokenRequester(() => runtimeHub),
     requestRepos: (jobId, id, requestedBy) => runtimeHub?.sendReposRead(jobId, id, requestedBy) ?? false,
     listsRepos: () => runtimeHub?.has('repo-list') ?? false,
     run: gatewayRunGh(),
@@ -430,6 +448,16 @@ function attach(hub: HubClient): CrewRuntime {
       directory: hoursLookup(() => hub.directory()),
     },
     home: crewHomeDeps(hub, signIn),
+    autonomy: {
+      reads: githubReads(),
+      tokens: autonomyToken(db, hub, () => getPreference(MACHINE_ID_PREF), () => {
+        ensureServices();
+        return gateway;
+      }),
+      has: (feature) => hub.has(feature),
+      catalog: () => hub.products(),
+      hireGithub: (hireId) => ({ ...hireGithub(hireId), repos: hireRepos(hireId) }),
+    },
     buildDirs: {
       remove: (hireId, buildId) => fs.rmSync(buildPaths(hirePaths(app.getPath('userData'), hireId), buildId).dir, { recursive: true, force: true }),
       sweep: (live) => {

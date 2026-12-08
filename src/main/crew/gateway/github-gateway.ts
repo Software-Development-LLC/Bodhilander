@@ -226,6 +226,8 @@ export interface GhResult {
 export interface GatewayDeps {
   db: Database.Database;
   requestToken(jobId: string, id: string, requestedBy: string, repos: string[], access: GithubAccess, tainted: boolean, extra?: TokenExtra): boolean;
+  /** An untainted read request stamped with the hire's epoch, for work the machine does with no job running. */
+  requestHireToken?(hireId: string, epoch: number, id: string, requestedBy: string, repos: string[]): boolean;
   /** `input` is gh's stdin, for the one write that reads `--input -`. */
   run(args: string[], env: Record<string, string>, input?: string): Promise<GhResult>;
   /** Ships an audit event to the Hub. */
@@ -433,6 +435,10 @@ export class GithubGateway {
 
   /** One token request to the Hub and its answer, or null when none came in time. */
   private mint(run: GatewayRun, repos: string[], access: GithubAccess, tainted: boolean, extra: TokenExtra | undefined): Promise<GrantAnswer> {
+    return this.awaitGrant(tainted, (id) => this.deps.requestToken(run.jobId, id, run.requestedBy, repos, access, tainted, extra));
+  }
+
+  private awaitGrant(tainted: boolean, send: (id: string) => boolean): Promise<GrantAnswer> {
     const id = this.newId();
     return new Promise<GrantAnswer>((resolve) => {
       const timer = setTimeout(() => {
@@ -440,8 +446,16 @@ export class GithubGateway {
         resolve(null);
       }, this.deps.tokenWaitMs ?? TOKEN_WAIT_MS);
       this.pending.set(id, { resolve, timer, tainted });
-      if (!this.deps.requestToken(run.jobId, id, run.requestedBy, repos, access, tainted, extra)) this.onRefused(id);
+      if (!send(id)) this.onRefused(id);
     });
+  }
+
+  /** A read grant for the hire under `epoch`, with no job behind it, never cached; null unless the Hub granted a read. */
+  async hireGrant(hireId: string, epoch: number, requestedBy: string, repos: string[]): Promise<Grant | null> {
+    const ask = this.deps.requestHireToken;
+    if (!ask) return null;
+    const grant = await this.awaitGrant(false, (id) => ask(hireId, epoch, id, requestedBy, repos));
+    return grant && 'token' in grant && grant.access === 'read' ? grant : null;
   }
 
   /** The repos the hire may list, shared by every listing of the same hire and requester while one is waiting. */

@@ -210,6 +210,41 @@ export const CREW_TABLES_SQL = `
     );
     CREATE INDEX IF NOT EXISTS idx_crew_build_hire_state ON crew_build(hire_id, state);
 
+    -- A PR a build opened, followed until it is merged or closed.
+    CREATE TABLE IF NOT EXISTS crew_build_pr (
+      repo TEXT NOT NULL,
+      number INTEGER NOT NULL,
+      hire_id TEXT NOT NULL,
+      build_id TEXT NOT NULL,
+      issue INTEGER NOT NULL,
+      followed_at INTEGER NOT NULL,
+      closed_at INTEGER DEFAULT NULL,
+      PRIMARY KEY (repo, number)
+    );
+    -- The reviews on a followed PR its hire has been told of.
+    CREATE TABLE IF NOT EXISTS crew_build_pr_review (
+      repo TEXT NOT NULL,
+      number INTEGER NOT NULL,
+      review_id INTEGER NOT NULL,
+      PRIMARY KEY (repo, number, review_id)
+    );
+
+    -- The conversation a turn the machine queued is answered in, when it is not the owner directly.
+    CREATE TABLE IF NOT EXISTS crew_turn_inbound (
+      job_id TEXT PRIMARY KEY,
+      inbound_id TEXT NOT NULL
+    );
+
+    -- An issue the automatic builder handed to a hire; it is never handed over again.
+    CREATE TABLE IF NOT EXISTS crew_auto_build (
+      repo TEXT NOT NULL,
+      issue INTEGER NOT NULL,
+      hire_id TEXT NOT NULL,
+      job_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (repo, issue)
+    );
+
     -- A question this machine sent; id is the send's id, which the answer carries as askId.
     CREATE TABLE IF NOT EXISTS crew_ask (
       id TEXT PRIMARY KEY,

@@ -1299,6 +1299,17 @@ describe('HubClient features and products', () => {
     expect(sent.map((f) => [f.access, f.tainted])).toEqual([[undefined, true], ['write', false]]);
   });
 
+  test("a hire's own read token request needs no job: stamped with the epoch given, untainted, live only, never behind the fence", () => {
+    const t = setup();
+    connect(t, { features: ['token-taint'] });
+    t.sock().hub(deliver(1, 2));
+    expect(t.client.sendHireTokenRequest(HIRE, 2, uuid(30), PERSON, ['o/r'])).toBe(true);
+    expect(t.sock().sent.filter((f) => f.type === 'token_request')).toEqual([{ type: 'token_request', id: uuid(30), hireId: HIRE, epoch: 2, requestedBy: PERSON, repos: ['o/r'], tainted: false }]);
+    expect(t.client.sendHireTokenRequest(HIRE, 1, uuid(31), PERSON, ['o/r'])).toBe(false);
+    t.sock().drop(1006);
+    expect(t.client.sendHireTokenRequest(HIRE, 2, uuid(32), PERSON, ['o/r'])).toBe(false);
+  });
+
   test('a Hub that did not advertise token-taint gets token requests with no tainted key', () => {
     const t = setup();
     connect(t, { features: ['hire-send'] });

@@ -68,6 +68,15 @@ describe('deliverReply', () => {
     expect(t.sends).toEqual([]);
   });
 
+  test('a turn given the conversation that asked for its build is answered there, unheaded', () => {
+    const t = setup(OWNER);
+    t.db.prepare(`INSERT INTO crew_turn_inbound (job_id, inbound_id) VALUES (?, ?)`).run(uuid(1), uuid(30));
+    const sent: [string, { recipient?: string; inboundId?: string; text: string }][] = [];
+    const hub = { ...t.hub, sendMessage: (id: string, send: { recipient?: string; inboundId?: string; text: string }) => (sent.push([id, send]), true) };
+    expect(deliverReply(t.db, hub, uuid(1), uuid(1), 'It merged.')).toBe(true);
+    expect(sent).toEqual([[uuid(1), { id: derivedUuid(`turn-reply:${uuid(1)}`), text: 'It merged.', tainted: true, inboundId: uuid(30) }]]);
+  });
+
   test('an answer to an ask is a send into the asking conversation under its own id, since the asking run already replied', () => {
     const t = setup({ name: 'Owner', upn: 'owner@bodhi.test' });
     const sent: unknown[] = [];
