@@ -157,7 +157,10 @@ const FormerHire: React.FC<{ hire: CrewHireSummary; selectedHireId: string | nul
       <div className="crew-link crew-link__actions">
         {confirming ? (
           <>
-            <button type="button" className="crew-detail__danger" onClick={() => {
+            <button
+              type="button"
+              className="crew-detail__danger"
+              onClick={() => {
                 setConfirming(false);
                 onRemove();
               }}
