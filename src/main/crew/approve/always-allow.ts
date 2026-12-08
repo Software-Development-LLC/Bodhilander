@@ -24,6 +24,8 @@ export const TASK_RUNNERS: readonly string[] = [
 const FILE_TOOLS: readonly string[] = ['Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
 export const COMPOUND = /[;&|<>`$(){}\\\n\r]/;
 const GLOB = /[*?[\]{}]/;
+/** A quoted word can hide a flag from the checks below, so a prefix rule never covers a command with quotes. */
+const QUOTE = /["']/;
 const SUBCOMMAND = /^[a-z][a-z0-9_-]*$/;
 
 interface Cli {
@@ -192,7 +194,7 @@ export function covers(rule: string, command: string): boolean {
   const said = words(command);
   const prefix = /^Bash\((.+):\*\)$/.exec(rule)?.[1];
   if (prefix === undefined) return rule === `Bash(${command.trim()})`;
-  if (said.some((w) => WRITE_FLAGS.some((flag) => flag.test(w)))) return false;
+  if (QUOTE.test(command) || said.some((w) => WRITE_FLAGS.some((flag) => flag.test(w)))) return false;
   return prefix.split(' ').every((w, i) => said[i] === w);
 }
 

