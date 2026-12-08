@@ -145,6 +145,10 @@ describe('reading hires from the local store', () => {
       JSON.stringify({ hireId: HIRE, cron: '0 9 * * 1-5', timezone: 'America/Chicago', prompt: 'Standup', lastFired: 1000, lastRun: null }),
     );
     db.prepare(`INSERT INTO crew_routine_cache (routine_id, hire_id, rev, data) VALUES ('r2', ?, 1, '{}')`).run(HIRE_B);
+    db.prepare(`INSERT INTO crew_routine_cache (routine_id, hire_id, rev, data) VALUES ('r3', ?, 1, ?)`).run(
+      HIRE,
+      JSON.stringify({ hireId: HIRE, cron: '0 * * * *', timezone: 'UTC', prompt: 'Queue', lastFired: null, lastRun: null, businessHoursOnly: false }),
+    );
     const detail = readHire(db, HIRE, MACHINE, resolve);
     expect(detail).toMatchObject({
       repos: ['acme/bodhi-fresh', 'acme/bodhi-care'],
@@ -154,7 +158,10 @@ describe('reading hires from the local store', () => {
       accountId: 'acc-1',
       accountEmail: 'a@x.com',
     });
-    expect(detail?.routines).toEqual([{ routineId: 'r1', cron: '0 9 * * 1-5', timezone: 'America/Chicago', prompt: 'Standup', lastFired: 1000 }]);
+    expect(detail?.routines).toEqual([
+      { routineId: 'r1', cron: '0 9 * * 1-5', timezone: 'America/Chicago', prompt: 'Standup', lastFired: 1000 },
+      { routineId: 'r3', cron: '0 * * * *', timezone: 'UTC', prompt: 'Queue', lastFired: null, businessHoursOnly: false },
+    ]);
   });
 
   test('an unknown hire has no detail', () => {

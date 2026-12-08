@@ -14,13 +14,14 @@ import type { CrewSignIn, Reminder } from './crew-token';
 import type { Holds } from './holds';
 import type { UsageInput } from './hub-client';
 import { hireBody, isMoveRaisedHere, moveDecided, type HomeDeps } from './home';
-import type { PersonHoursLookup } from './people';
 import type { Unstamped } from './protocol-parse';
 import { deliverHoldNotice, deliverReply, isRoutineJob } from './routine-reply';
 import { HOLD_STATES, type CardDecisionFrame, type CardRaiseFrame, type EditResultFrame, type HubFeature, type Product, type SendFrame } from './protocol';
 import { BUILD_DEADLINE_MS, ERROR_REPLY, RunLoop, spawnRun, type CrewJob, type Prepared, type RunChild, type PreparedRun, type RunFilter } from './run/loop';
 import { RunSlots } from './run/slots';
+import { CheckInScheduler } from './schedule/check-ins';
 import { RoutineScheduler, SCHEDULE_TICK_MS, type SchedulerHub } from './schedule/scheduler';
+import type { DirectoryLookup } from './schedule/working-hours';
 import type { EditInput } from './sync';
 import { mergeRunObservation, usageRecordFor } from './usage-report';
 import { answerThreadKey, askAnswered } from './asks';
@@ -71,7 +72,7 @@ export interface CrewRuntimeDeps {
   setInterval?(fn: () => void, ms: number): unknown;
   clearInterval?(handle: unknown): void;
   /** Routines fire only where this is given: the Hub client, this machine's id, and a way to tell the owner. */
-  schedule?: { hub: SchedulerHub; machineId(): string | null; tellOwner(text: string): void; directory?: PersonHoursLookup };
+  schedule?: { hub: SchedulerHub; machineId(): string | null; tellOwner(text: string): void; directory?: DirectoryLookup };
   /** Tells the owner how a move card raised here was decided. */
   home?: HomeDeps;
   /** The PR follower and automatic builds; they run only where `schedule` is given too. */
@@ -287,7 +288,10 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
   ];
   const schedule = deps.schedule;
   const scheduler = schedule
-    ? new RoutineScheduler({ db: deps.db, hub: schedule.hub, machineId: schedule.machineId, tellOwner: schedule.tellOwner, queued: () => void tick(), now })
+    ? new RoutineScheduler({ db: deps.db, hub: schedule.hub, machineId: schedule.machineId, tellOwner: schedule.tellOwner, directory: schedule.directory, queued: () => void tick(), now })
+    : null;
+  const checkIns = schedule
+    ? new CheckInScheduler({ db: deps.db, hub: schedule.hub, machineId: schedule.machineId, directory: schedule.directory, queued: () => void tick(), now })
     : null;
   const replyOwed = () =>
     guard('replying for crash-capped jobs', () =>
@@ -297,7 +301,10 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
         (jobId) => !isRoutineJob(deps.db, broker.replyIdOf(jobId)) || !!deps.hub.owner()?.upn,
       ),
     );
-  const fireRoutines = () => guard('firing routines', () => scheduler?.tick());
+  const fireRoutines = () => {
+    guard('firing routines', () => scheduler?.tick());
+    guard('checking in', () => checkIns?.tick());
+  };
   if (scheduler) listeners.push(['renewed', fireRoutines]);
   const scheduleTimer = scheduler ? setInt(fireRoutines, SCHEDULE_TICK_MS) : null;
   const auto = schedule && deps.autonomy ? { ...deps.autonomy, schedule } : null;

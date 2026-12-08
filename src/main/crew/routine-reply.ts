@@ -10,6 +10,7 @@ import { derivedUuid } from './hub-client';
 import { MAX_TEXT, type SendFrame } from './protocol';
 import { cutText, type Unstamped } from './protocol-parse';
 import type { HoldNoticeResult } from './run/loop';
+import { isCheckInJob } from './schedule/check-ins';
 import { isTainted } from './taint';
 import { turnInbound } from './run/owner-turn';
 
@@ -49,7 +50,10 @@ export const undeliveredHeading = (meantFor: string): string => `Reply meant for
 function meantFor(db: Database.Database, replyId: string): string {
   const job = db.prepare(`SELECT kind, scope, requested_by, text FROM crew_job WHERE id = ?`).get(replyId) as { kind: string; scope: string; requested_by: string; text: string } | undefined;
   if (!job) return 'a conversation this machine no longer has';
-  if (job.kind === 'routine') return turnInbound(db, replyId).inboundId ? 'the conversation that asked for the build' : `you, from ${routineHeading(job.text)}`;
+  if (job.kind === 'routine') {
+    if (isCheckInJob(db, replyId)) return 'you, from a check-in';
+    return turnInbound(db, replyId).inboundId ? 'the conversation that asked for the build' : `you, from ${routineHeading(job.text)}`;
+  }
   return job.requested_by ? `the ${job.scope} conversation with ${job.requested_by}` : `the ${job.scope} conversation`;
 }
 
@@ -116,7 +120,12 @@ function replyFromRoutine(db: Database.Database, hub: ReplyHub, ids: ReplyIds, t
     writeAudit(db, hireId, 'routine-reply-dropped', { jobId: replyId });
     return false;
   }
-  const send: Unstamped<SendFrame> = { id: derivedUuid(`routine-reply:${runJobId}`), text: withHeading(routineHeading(task), text), tainted, recipient: upn };
+  const send: Unstamped<SendFrame> = {
+    id: derivedUuid(`routine-reply:${runJobId}`),
+    text: isCheckInJob(db, replyId) ? cutText(text, MAX_TEXT) : withHeading(routineHeading(task), text),
+    tainted,
+    recipient: upn,
+  };
   if (hub.sendMessage(replyId, send)) return true;
   if (alreadyQueued(db, replyId)) return false;
   return replyToOwner(db, hub, ids, send.text, tainted);
@@ -138,6 +147,7 @@ export function deliverHoldNotice(db: Database.Database, hub: ReplyHub, targetId
   let send: Unstamped<SendFrame>;
   if (job && ownersOwnMessage(job)) send = { id, text, tainted: false, inboundId: targetId };
   else if (job?.kind === 'routine') {
+    if (isCheckInJob(db, targetId)) return 'not-applicable';
     const upn = hub.owner()?.upn;
     if (!upn) return 'retry';
     send = { id, text: withHeading(routineHeading(job.text), text), tainted: false, recipient: upn };

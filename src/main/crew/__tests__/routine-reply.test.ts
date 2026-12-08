@@ -212,6 +212,34 @@ describe('deliverReply', () => {
   });
 });
 
+describe('a check-in or wrap-up', () => {
+  const checkIn = (db: Parameters<typeof deliverReply>[0]) =>
+    db.prepare(`INSERT INTO crew_check_in (job_id, hire_id, kind, at, shift_date) VALUES (?, ?, 'check-in', 1, '2026-12-07')`).run(uuid(1), HIRE);
+
+  test("answers the owner as the hire would in chat, with no routine heading, cut to one message", () => {
+    const t = setup(OWNER);
+    checkIn(t.db);
+    const hub = fencedHub(t.db, OWNER);
+    expect(deliverReply(t.db, hub, uuid(1), uuid(1), "I'm free. Want me to take #12 next?")).toBe(true);
+    expect(hub.sent).toEqual([[uuid(1), expect.objectContaining({ recipient: OWNER.upn, text: "I'm free. Want me to take #12 next?" })]]);
+    expect(deliverReply(t.db, hub, uuid(1), uuid(1), 'x'.repeat(MAX_TEXT + 10))).toBe(true);
+    expect(hub.sent[1][1].text.length).toBeLessThanOrEqual(MAX_TEXT);
+  });
+
+  test('is never told the owner about as held, and is named as a check-in when its reply goes astray', () => {
+    const t = setup(OWNER);
+    checkIn(t.db);
+    const hub = fencedHub(t.db, OWNER);
+    expect(deliverHoldNotice(t.db, hub, uuid(1), 'held')).toBe('not-applicable');
+    expect(hub.sent).toEqual([]);
+    fenceAt(t.db, 2);
+    answerJob(t.db, 2);
+    const fenced = fencedHub(t.db, OWNER);
+    expect(deliverReply(t.db, fenced, uuid(1), uuid(3), 'hi')).toBe(true);
+    expect(fenced.sent.at(-1)?.[1].text).toBe(`${undeliveredHeading('you, from a check-in')}\n\nhi`);
+  });
+});
+
 describe('deliverHoldNotice', () => {
   const NOTICE = "I can't start yet: the tools host is down. I'll pick this up as soon as it clears.";
 

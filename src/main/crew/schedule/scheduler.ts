@@ -8,6 +8,7 @@ import { HOLD_STATES, type HireBody } from '../protocol';
 import { writeAudit } from '../audit';
 import { derivedUuid } from '../hub-client';
 import { cronMatchesDay, parseCron, type Cron } from './cron';
+import { inWorkingHours, ownerHours, type DirectoryLookup } from './working-hours';
 import { addDays, isZone, zonedDate, zonedTime, zonedToUtc } from './zoned';
 
 export const LATE_AFTER_MS = 2 * 60_000;
@@ -31,6 +32,8 @@ export interface SchedulerDeps {
   /** A routine job was queued. */
   queued?(): void;
   now?(): number;
+  /** Working hours for a business-hours-only routine; without it, weekdays 9 to 5. */
+  directory?: DirectoryLookup;
 }
 
 export interface Fired {
@@ -52,14 +55,14 @@ function occurrencesOn(cron: Cron, tz: string, date: string): Date[] {
   return [...out.values()].sort((a, b) => a.getTime() - b.getTime());
 }
 
-/** The latest occurrence in (after, upTo], or null. */
-export function latestOccurrence(cron: Cron, tz: string, after: Date | null, upTo: Date): Date | null {
+/** The latest occurrence in (after, upTo] that passes `keep`, or null. */
+export function latestOccurrence(cron: Cron, tz: string, after: Date | null, upTo: Date, keep: (at: Date) => boolean = () => true): Date | null {
   const last = zonedDate(upTo, tz);
   const first = after ? addDays(zonedDate(after, tz), -1) : addDays(last, -1);
   for (let date = last, i = 0; date >= first && i <= SEARCH_DAYS; date = addDays(date, -1), i++) {
     const hit = occurrencesOn(cron, tz, date)
       .reverse()
-      .find((at) => at <= upTo && (!after || at > after));
+      .find((at) => at <= upTo && (!after || at > after) && keep(at));
     if (hit) return hit;
   }
   return null;
@@ -110,8 +113,9 @@ function lastFiredOf(body: Record<string, unknown>, row: Row): number | null {
 }
 
 /** The firing to run now, or null: a late one needs a prior firing and no next one close by. */
-function dueFiring(cron: Cron, tz: string, lastFired: number | null, now: number): { at: Date; late: boolean } | null {
-  const at = latestOccurrence(cron, tz, lastFired === null ? null : new Date(lastFired), new Date(now));
+function dueFiring(cron: Cron, tz: string, lastFired: number | null, now: number, keep: (at: Date) => boolean): { at: Date; late: boolean } | null {
+  if (!keep(new Date(now))) return null;
+  const at = latestOccurrence(cron, tz, lastFired === null ? null : new Date(lastFired), new Date(now), keep);
   if (!at) return null;
   const late = now - at.getTime() >= LATE_AFTER_MS;
   if (!late) return { at, late };
@@ -180,6 +184,15 @@ export class RoutineScheduler {
     }
   }
 
+  /** Every moment for an ordinary routine; for a business-hours-only one, the owner's working hours. */
+  private inHours(body: Record<string, unknown>, hire: Record<string, unknown>, routineTz: string): (at: Date) => boolean {
+    if (body.businessHoursOnly !== true) return () => true;
+    const owner = typeof hire.ownerId === 'string' ? hire.ownerId : '';
+    const ownerTz = typeof hire.ownerTimezone === 'string' && hire.ownerTimezone ? hire.ownerTimezone : null;
+    const hours = ownerHours(owner ? this.deps.directory?.(owner) : undefined, ownerTz ?? routineTz);
+    return hours ? (at) => inWorkingHours(at, hours) : () => false;
+  }
+
   private consider(row: Row, mine: string, now: number): Fired | null {
     const hire = parse(row.hire_data);
     const home = typeof hire.homeMachineId === 'string' ? hire.homeMachineId : row.hire_home;
@@ -190,7 +203,7 @@ export class RoutineScheduler {
     if (!when) return null;
     const epoch = this.deps.hub.knownEpoch(row.hire_id) ?? (typeof hire.epoch === 'number' ? hire.epoch : 0);
     if (!this.deps.hub.canStart(row.hire_id, epoch)) return null;
-    const due = dueFiring(when.cron, when.tz, lastFiredOf(body, row), now);
+    const due = dueFiring(when.cron, when.tz, lastFiredOf(body, row), now, this.inHours(body, hire, when.tz));
     if (!due) return null;
 
     const requestedBy = ownerPersonId(this.deps.db, row.hire_id);

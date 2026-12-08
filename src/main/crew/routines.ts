@@ -41,7 +41,9 @@ export function routineFields(input: unknown, promptLabel = 'prompt'): CrewRouti
   }
   if (!timezone || !isZone(timezone)) return 'Choose a time zone, for example America/Chicago.';
   if (!prompt.trim() || prompt.length > ROUTINE_PROMPT_MAX) return `The ${promptLabel} is 1 to ${ROUTINE_PROMPT_MAX} characters.`;
-  return { cron, timezone, prompt };
+  if (!('businessHoursOnly' in o)) return { cron, timezone, prompt };
+  if (typeof o.businessHoursOnly !== 'boolean') return 'Business hours only is on or off.';
+  return { cron, timezone, prompt, businessHoursOnly: o.businessHoursOnly };
 }
 
 function answerText(why: string): string {

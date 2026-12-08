@@ -534,6 +534,30 @@ describe("the hire's routines", () => {
     await waitFor(() => expect(a.edits[1]).toEqual(['routine-delete', 'h1', 'r1']));
   });
 
+  test('a Hub that synced the business-hours flag gets a box for it on edit and on add, and the list says so', async () => {
+    const synced = [{ routineId: 'r1', cron: '0 9 * * 1-5', timezone: 'America/Chicago', prompt: 'Morning standup', lastFired: null, businessHoursOnly: true }];
+    const a = api({ getHire: async () => detail({ routines: synced }) });
+    render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
+    expect((await screen.findByText(/business hours only/)).textContent).toContain('0 9 * * 1-5 (America/Chicago) · business hours only');
+    fireEvent.click(screen.getByLabelText('Edit routine Morning standup'));
+    const hours = screen.getByRole('checkbox', { name: 'Business hours only' }) as HTMLInputElement;
+    expect(hours.checked).toBe(true);
+    fireEvent.click(hours);
+    fireEvent.click(screen.getByText('Save routine'));
+    await waitFor(() => expect(a.edits[0]).toEqual(['routine-update', 'h1', 'r1', { prompt: 'Morning standup', cron: '0 9 * * 1-5', timezone: 'America/Chicago', businessHoursOnly: false }]));
+    fireEvent.click(await screen.findByText('Add routine'));
+    expect((screen.getByRole('checkbox', { name: 'Business hours only' }) as HTMLInputElement).checked).toBe(false);
+  });
+
+  test('a routine synced without the flag gets no box, so an older Hub is never sent it', async () => {
+    render(<HireDetail hireId="h1" api={api()} now={() => NOW} />);
+    fireEvent.click(await screen.findByLabelText('Edit routine Morning standup'));
+    expect(screen.queryByRole('checkbox', { name: 'Business hours only' })).toBeNull();
+    fireEvent.click(screen.getByText('Cancel'));
+    fireEvent.click(screen.getByText('Add routine'));
+    expect(screen.queryByRole('checkbox', { name: 'Business hours only' })).toBeNull();
+  });
+
   test('a conflict or a refusal shows inline and keeps the form open', async () => {
     const conflict = 'This routine changed somewhere else since it was shown. It has been refreshed; make the change again.';
     const a = api({ updateRoutine: async () => ({ ok: false, error: conflict }), deleteRoutine: async () => ({ ok: false, error: 'Crew refused the routine (unknown).' }) });

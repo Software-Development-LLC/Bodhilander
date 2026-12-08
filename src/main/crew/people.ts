@@ -1,5 +1,6 @@
 /** The org directory as a hire's handbook and runs see it. */
 import { MAX_ALIASES, MAX_NAME, MAX_PERSON_TEXT, MAX_PERSON_TITLE, type DirectoryPerson, type PersonFields, type WorkingHours } from './protocol';
+import type { DirectoryLookup } from './schedule/working-hours';
 import { onTeam, type TeamHire } from './team';
 
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -77,9 +78,7 @@ export function peersOf(hires: TeamHire[], hireId: string, managerOf: (hireId: s
 }
 
 /** Each person's working hours and zone for the scheduler; undefined while there is no directory or no such person. */
-export type PersonHoursLookup = (personId: string) => { workingHours: WorkingHours | null; timezone: string | null } | undefined;
-
-export function hoursLookup(people: () => DirectoryPerson[] | null): PersonHoursLookup {
+export function hoursLookup(people: () => DirectoryPerson[] | null): DirectoryLookup {
   return (personId) => {
     const person = people()?.find((p) => p.id === personId);
     return person ? { workingHours: person.workingHours, timezone: person.timezone || null } : undefined;
