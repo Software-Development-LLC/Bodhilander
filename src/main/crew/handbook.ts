@@ -315,7 +315,7 @@ function boardLines(input: HandbookInput): string[] {
   lines.push(`- "Approved for Development" is an org-level issue field. It is not a board Status column and not a label; "Approved" means approved to build. Read it per issue with \`gh api repos/${ORG}/<repo>/issues/<n>/issue-field-values --jq '.[]|select(.issue_field_name=="Approved for Development")|.single_select_option.name'\`.`);
   lines.push(`- Org issue fields (name, field id: options): ${ISSUE_FIELDS} The board's own Priority and Approved columns are unused; ignore them and never ask to change the board's fields.`);
   if (writes) {
-    lines.push(`- Set an issue field with \`echo '[{"field_id":19848835,"value":"High"}]' | gh api -X POST repos/${ORG}/<repo>/issues/<n>/issue-field-values --input -\`: a bare JSON array, the value the option's name, text or number. POST changes only the fields you send. Never PUT: it replaces every field. Read it back after.`);
+    lines.push(`- Set an issue field with \`echo '[{"field_id":19848835,"value":"High"}]' | gh api -X POST repos/${ORG}/<repo>/issues/<n>/issue-field-values --input -\`: a bare JSON array, the value the option's name, text or number. POST changes only the fields you send. Never PUT. The answer is the issue's fields read back.`);
     lines.push("- Never set Approved for Development or Build By, even when asked: those are a person's approval for a build, and the gateway refuses them.");
     lines.push("- Act, don't ask: when the next step is plain triage (set a priority, add an issue to the board, move a merged item to Done), do it and report it with links. Bring your owner only real product choices, at most three, each with your recommendation.");
   }

@@ -6,7 +6,9 @@ import { argumentRepo, defaultRepo, endpointRepo, flagName, flagValues, hasFlag,
 
 export type WritePlan =
   | { kind: 'write'; args: string[]; repo: string; command: string; pr?: number; issue?: string; privateOnly?: true; input?: string }
+  | { kind: 'issue-fields'; repo: string; issue: number; values: IssueFieldValue[]; command: string }
   | { kind: 'refused'; why: string; command: string };
+export type IssueFieldValue = { issueFieldId: number; value: string | number };
 
 export const HARD_LINE = 'Hires never merge, approve or delete, and never change repo settings. A person does that.';
 
@@ -298,7 +300,10 @@ function apiWrite(raw: string[], scope: RepoScope, role: RoleWrites, input?: unk
   if (stdin && !fieldValues) return refuse(FILE_FLAG, command);
   const pr = /^(?:pulls|issues)\/(\d+)/.exec(tail)?.[1];
   const issue = role.level === 'issues' ? ISSUE_TARGET.exec(tail)?.[0] : undefined;
-  if (body !== null) return { ...written(['api', ...rest], repo.toLowerCase(), `api ${method} ${tail.replace(/\d+/g, 'N')}`, pr ? Number(pr) : undefined, issue), input: body.input };
+  if (body !== null) {
+    const values = (JSON.parse(body.input) as { field_id: number; value: string | number }[]).map((v) => ({ issueFieldId: v.field_id, value: v.value }));
+    return { kind: 'issue-fields', repo: repo.toLowerCase(), issue: Number(pr), values, command: `api ${method} ${tail.replace(/\d+/g, 'N')}` };
+  }
   return written(['api', ...rest], repo.toLowerCase(), `api ${method} ${tail.replace(/\/labels\/[\w.-]+$/, '/labels/NAME').replace(/\d+/g, 'N')}`, pr ? Number(pr) : undefined, issue);
 }
 

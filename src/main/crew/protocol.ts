@@ -218,7 +218,7 @@ export type HubFeature = (typeof HUB_FEATURES)[number];
 export const MAX_FEATURES = 32;
 
 // With `boards`: the gh project subcommands a hire may run, done by the Hub. No other board op exists.
-export const BOARD_OPS = ['view', 'field-list', 'item-list', 'item-add', 'item-edit'] as const;
+export const BOARD_OPS = ['view', 'field-list', 'item-list', 'item-add', 'item-edit', 'issue-field-set'] as const;
 export type BoardOp = (typeof BOARD_OPS)[number];
 // A board item's content. Draft and redacted items are never returned: board_page.withheld counts them.
 export const BOARD_ITEM_TYPES = ['Issue', 'PullRequest'] as const;
@@ -491,7 +491,7 @@ export type PersonFields = {
 export type PersonWriteFrame = { type: 'person_write'; id: string; personId?: string; fields: PersonFields };
 // With `boards`: a hire's board read or write, addressed as token_request is. Only tainted false is answered.
 // view and field-list take board; item-list board and after; item-add board and url;
-// item-edit projectId, itemId, fieldId and exactly one value or clear.
+// item-edit projectId, itemId, fieldId and exactly one value or clear; issue-field-set repo, issue, issueFieldId and value.
 export type BoardRequestFrame = {
   type: 'board_request';
   id: string;
@@ -512,6 +512,10 @@ export type BoardRequestFrame = {
   singleSelectOptionId?: string;
   iterationId?: string;
   clear?: true;
+  repo?: string;
+  issue?: number;
+  issueFieldId?: number;
+  value?: string | number;
 };
 
 export type MachineFrame =
@@ -679,12 +683,13 @@ export type BoardItem = {
 // The answer to board_request. op and board echo it (item-edit: the board projectId resolved to). Exactly one
 // of project, fields, items or item. item-list: more and cursor page it, withheld counts items not returned.
 // outside is true when an item is a pull request or in a repo not known private or internal.
+// issue-field-set answers with issueFields alone, the issue's field values read back, and no board.
 export type BoardPageFrame = {
   type: 'board_page';
   id: string;
   hireId: string;
   op: BoardOp;
-  board: number;
+  board?: number;
   project?: BoardProject;
   fields?: BoardField[];
   items?: BoardItem[];
@@ -693,6 +698,7 @@ export type BoardPageFrame = {
   cursor?: string;
   withheld?: number;
   outside?: boolean;
+  issueFields?: Record<string, string | number | null>;
 };
 
 export type HubFrame =
@@ -871,6 +877,10 @@ const SPECS: Record<MachineFrameType, Spec> = {
     singleSelectOptionId: [nonEmpty(200), OPT],
     iterationId: [nonEmpty(200), OPT],
     clear: [v => v === true, OPT],
+    repo: [isRepo, OPT],
+    issue: [v => Number.isSafeInteger(v) && (v as number) > 0, OPT],
+    issueFieldId: [v => Number.isSafeInteger(v) && (v as number) > 0, OPT],
+    value: [v => (typeof v === 'string' && v.length <= 1024) || (typeof v === 'number' && Number.isFinite(v)), OPT],
   },
 };
 // `type` is checked by the switch, not by the spec.
@@ -945,6 +955,7 @@ const BOARD_KEYS: Record<BoardOp, { need: string[]; may: string[] }> = {
   'item-list': { need: ['board'], may: ['after'] },
   'item-add': { need: ['board', 'url'], may: [] },
   'item-edit': { need: ['projectId', 'itemId', 'fieldId'], may: [...BOARD_EDIT_VALUES, 'clear'] },
+  'issue-field-set': { need: ['repo', 'issue', 'issueFieldId', 'value'], may: [] },
 };
 const BOARD_BASE = new Set(['type', 'id', 'hireId', 'epoch', 'requestedBy', 'op', 'tainted']);
 function boardKeysFit(o: Record<string, unknown>): boolean {

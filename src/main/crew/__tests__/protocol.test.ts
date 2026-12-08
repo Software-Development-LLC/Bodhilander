@@ -73,7 +73,7 @@ describe('the copied protocol', () => {
       'challenge', 'welcome', 'deliver', 'ack', 'renew', 'refused', 'lease_revoke', 'error', 'change',
       'sync_page', 'edit_result', 'card_decision', 'usage', 'token', 'artifact', 'chat_page', 'chat_message', 'chat_card', 'repos_page', 'knowledge_page', 'people_page', 'board_page',
     ]);
-    expect([...BOARD_OPS]).toEqual(['view', 'field-list', 'item-list', 'item-add', 'item-edit']);
+    expect([...BOARD_OPS]).toEqual(['view', 'field-list', 'item-list', 'item-add', 'item-edit', 'issue-field-set']);
     expect([...BOARD_ITEM_TYPES]).toEqual(['Issue', 'PullRequest']);
     expect([...REFUSED_REASONS]).toEqual(['stale-epoch', 'not-home', 'unknown', 'wrong-hire', 'closed', 'scope', 'paused', 'malformed', 'rate-limited', 'denied']);
     expect([...ERROR_REASONS]).toEqual(['protocol-version', 'bad-auth', 'pending', 'unlinked', 'auth-timeout', 'replaced']);
@@ -475,6 +475,21 @@ describe('board frames', () => {
     ]) {
       expect(parseHubFrame(JSON.stringify({ ...page, ...over }))).toEqual({ ok: false, problem: 'bad-shape', type: 'board_page' });
     }
+  });
+
+  test('issue-field-set takes repo, issue, issueFieldId and value, and its page carries issueFields and no board', () => {
+    const set = { ...request, op: 'issue-field-set', repo: ORG_REPO, issue: 7, issueFieldId: 19848835, value: 'High' };
+    expect(() => assertSendable(set as MachineFrame)).not.toThrow();
+    expect(() => assertSendable({ ...set, value: 3 } as MachineFrame)).not.toThrow();
+    for (const bad of [{ value: undefined }, { issue: 0 }, { issueFieldId: 'Priority' }, { repo: 'x' }, { board: 16 }, { field_id: 1 }, { value: {} }]) {
+      expect(() => assertSendable({ ...set, ...bad } as MachineFrame)).toThrow(/malformed/);
+    }
+    const answer = { type: 'board_page', id: uuid(1), hireId: HIRE, op: 'issue-field-set', issueFields: { Priority: 'High', Estimate: null }, outside: false };
+    expect(parseHubFrame(JSON.stringify(answer)).ok).toBe(true);
+    for (const over of [{ board: 16 }, { issueFields: undefined, item }, { issueFields: { a: {} } }, { op: 'item-edit' }]) {
+      expect(parseHubFrame(JSON.stringify({ ...answer, ...over }))).toEqual({ ok: false, problem: 'bad-shape', type: 'board_page' });
+    }
+    expect(parseHubFrame(JSON.stringify({ ...page, board: undefined }))).toEqual({ ok: false, problem: 'bad-shape', type: 'board_page' });
   });
 
   test('a board_request carries exactly the keys its op takes, and no token', () => {

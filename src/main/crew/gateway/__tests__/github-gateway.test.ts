@@ -504,16 +504,69 @@ describe('GithubGateway', () => {
       expect(rows.map((r) => JSON.parse(r.detail).reason)).toEqual(['gh missing']);
     });
 
-    test('an issue-field-values write runs gh with the validated body on stdin; a bad body runs nothing', async () => {
-      const inputs: (string | undefined)[] = [];
-      const t = setup('token', ['acme/app'], (asked) => asked, undefined, undefined, async (args, _env, input) => (inputs.push(input), args[0] === 'api' && !args.includes('--input') ? PERSON_REST : { code: 0, stdout: '[]', stderr: '' }));
-      const args = ['api', '-X', 'POST', 'repos/acme/app/issues/7/issue-field-values', '--input', '-'];
-      expect((await t.gw.handle(writer(t), { token: T, args, input: '[{"field_id": 19848835, "value": 2}]' })).code).toBe(0);
-      expect(inputs.at(-1)).toBe('[{"field_id":19848835,"value":2}]');
-      const before = inputs.length;
-      expect((await t.gw.handle(writer(t, { jobId: uuid(2) }), { token: T, args, input: '[{"field_id": 1, "value": "x", "extra": 1}]' })).code).toBe(1);
-      expect((await t.gw.handle(writer(t, { jobId: uuid(3) }), { token: T, args, input: '[{"field_id": 46800985, "value": "Approved"}]' })).code).toBe(1);
-      expect(inputs.length).toBe(before);
+    describe('issue fields, set by the Hub', () => {
+      const FV = ['api', '-X', 'POST', 'repos/acme/app/issues/7/issue-field-values', '--input', '-'];
+      const fieldPage = (issueFields: Record<string, string | number | null>, outside = false): BoardAnswer => ({
+        state: 'page', frame: { type: 'board_page', id: uuid(500), hireId: HIRE, op: 'issue-field-set', issueFields, outside },
+      });
+      function fields(answers: BoardAnswer[] = [], wired = true) {
+        const t = setup('token', ['acme/app']);
+        const asked: [string, string, boolean, BoardRequestKeys][] = [];
+        const gw = new GithubGateway({
+          ...(t.gw as unknown as { deps: GatewayDeps }).deps,
+          ...(wired ? { requestBoard: async (jobId: string, by: string, tainted: boolean, request: BoardRequestKeys) => (asked.push([jobId, by, tainted, request]), answers.shift() ?? { state: 'unavailable' as const }) } : {}),
+        });
+        const audits = (event: string) => (t.raw.query(`SELECT detail FROM crew_audit WHERE event = ?`).all(event) as { detail: string }[]).map((r) => JSON.parse(r.detail) as Record<string, unknown>);
+        return { ...t, gw, asked, audits };
+      }
+
+      test('setting Priority sends one issue-field-set board_request per field, runs no gh and mints no token, and shows the fields read back', async () => {
+        const t = fields([fieldPage({ Priority: 'High', Estimate: null }), fieldPage({ Priority: 'High', Estimate: 3 })]);
+        const out = await t.gw.handle(writer(t), { token: T, args: FV, input: '[{"field_id": 19848835, "value": "High"}, {"field_id": 7, "value": 3}]' });
+        expect(out.code).toBe(0);
+        expect(out.stdout).toContain('{"Priority":"High","Estimate":3}');
+        expect(t.asked).toEqual([
+          [uuid(1), PERSON, false, { op: 'issue-field-set', repo: 'acme/app', issue: 7, issueFieldId: 19848835, value: 'High' }],
+          [uuid(1), PERSON, false, { op: 'issue-field-set', repo: 'acme/app', issue: 7, issueFieldId: 7, value: 3 }],
+        ]);
+        expect([t.ran, t.requests]).toEqual([[], []]);
+        expect(t.audits('gh.write').map((d) => [d.repo, d.issue, d.issueFieldId])).toEqual([['acme/app', 7, 19848835], ['acme/app', 7, 7]]);
+      });
+
+      test("a Hub scope refusal reaches the hire with the Hub's why, audited gh.write-refused", async () => {
+        const why = 'Ann cannot write acme/app.';
+        const t = fields([{ state: 'refused', reason: 'scope', why }]);
+        expect(await t.gw.handle(writer(t), { token: T, args: FV, input: '[{"field_id": 19848835, "value": "High"}]' })).toEqual({ code: 1, stdout: '', stderr: `${why}\n` });
+        expect(t.audits('gh.write-refused').map((d) => [d.command, d.reason])).toEqual([['api POST issues/N/issue-field-values', 'scope']]);
+        expect(t.ran).toEqual([]);
+      });
+
+      test('a Hub denial of a protected field is HUMAN_FIELDS; the local refusal still stops one before anything is sent', async () => {
+        const t = fields([{ state: 'refused', reason: 'denied', why: 'protected field' }]);
+        expect((await t.gw.handle(writer(t), { token: T, args: FV, input: '[{"field_id": 9, "value": "Bot"}]' })).stderr).toBe(`${HUMAN_FIELDS}\n`);
+        expect(t.audits('gh.write-refused').map((d) => d.reason)).toEqual(['human field']);
+        const local = fields();
+        expect((await local.gw.handle(writer(local), { token: T, args: FV, input: '[{"field_id": 46800985, "value": "Approved"}]' })).stderr).toBe(`${HUMAN_FIELDS}\n`);
+        expect((await local.gw.handle(writer(local), { token: T, args: FV, input: '[{"field_id": 1, "value": "x", "extra": 1}]' })).code).toBe(1);
+        expect(local.asked).toEqual([]);
+      });
+
+      test('a tainted run sends nothing; without boards echoed, or nothing wired, the write is refused locally', async () => {
+        const tainted = fields([fieldPage({})]);
+        markTainted(tainted.db, HIRE, 'chat:owner', 'github:outside-org');
+        expect((await tainted.gw.handle(writer(tainted), { token: T, args: FV, input: '[{"field_id": 19848835, "value": "High"}]' })).code).toBe(1);
+        expect(tainted.asked).toEqual([]);
+        for (const t of [fields([{ state: 'unavailable' }]), fields([], false)]) {
+          expect((await t.gw.handle(writer(t), { token: T, args: FV, input: '[{"field_id": 19848835, "value": "High"}]' })).stderr).toBe(`${NO_BOARDS_HUB}\n`);
+          expect([t.ran, t.requests]).toEqual([[], []]);
+        }
+      });
+
+      test("the Hub's outside taints the thread", async () => {
+        const t = fields([fieldPage({ Priority: 'High' }, true)]);
+        expect((await t.gw.handle(writer(t), { token: T, args: FV, input: '[{"field_id": 19848835, "value": "High"}]' })).code).toBe(0);
+        expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
+      });
     });
 
     test('a build write asks for its token with the build id; a chat write does not', async () => {

@@ -172,9 +172,11 @@ const isBoardProject = (v: unknown): boolean =>
 
 /** Exactly the answer its op asks for. */
 function isBoardAnswer(f: Obj): boolean {
-  const present = ['project', 'fields', 'items', 'item'].filter((k) => f[k] !== undefined);
+  const present = ['project', 'fields', 'items', 'item', 'issueFields'].filter((k) => f[k] !== undefined);
   if (present.length !== 1) return false;
-  const want = { view: 'project', 'field-list': 'fields', 'item-list': 'items', 'item-add': 'item', 'item-edit': 'item' }[f.op as string];
+  const want = { view: 'project', 'field-list': 'fields', 'item-list': 'items', 'item-add': 'item', 'item-edit': 'item', 'issue-field-set': 'issueFields' }[f.op as string];
+  if (want === 'issueFields') return f.board === undefined && isObj(f.issueFields) && Object.values(f.issueFields).every(isFieldValue);
+  if (!isBoardNumber(f.board)) return false;
   if (present[0] !== want) return false;
   if (f.project !== undefined && !isBoardProject(f.project)) return false;
   if (f.fields !== undefined && !(Array.isArray(f.fields) && f.fields.every(isBoardField))) return false;
@@ -236,7 +238,7 @@ const SHAPES: Partial<Record<HubFrameType, (f: Obj) => boolean>> = {
     Array.isArray(f.files) && f.files.every((x) => isObj(x) && isNonEmpty(x.path) && typeof x.text === 'string' && typeof x.truncated === 'boolean'),
   people_page: (f) => isUuidV4(f.id) && Array.isArray(f.people) && f.people.every(isDirectoryPerson) && typeof f.more === 'boolean',
   board_page: (f) =>
-    isUuidV4(f.id) && isUuidV4(f.hireId) && isIn(BOARD_OPS)(f.op) && isBoardNumber(f.board) && isBoardAnswer(f) &&
+    isUuidV4(f.id) && isUuidV4(f.hireId) && isIn(BOARD_OPS)(f.op) && isBoardAnswer(f) &&
     (f.more === undefined || typeof f.more === 'boolean') &&
     (f.cursor === undefined || isNonEmpty(f.cursor)) &&
     (f.withheld === undefined || isEpoch(f.withheld)) &&

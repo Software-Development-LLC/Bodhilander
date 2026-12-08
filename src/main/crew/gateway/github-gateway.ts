@@ -21,7 +21,7 @@ import { isBoardCommand, planBoard, type BoardPlan } from './board-plan';
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
 import { authorCheck, checkRunsVerdict, ciRunVerdict, headRunsVerdict, jobRunId, listVerdict, postedCalls, postedVerdict, pullHead, reshapes, restVerdict, runCalls, statusesVerdict, type AuthorCheck } from './read-authors';
 import { cleanNames, listPlan, renderList, type ListPlan } from './repo-list';
-import { HUMAN_FIELDS, ISSUES_ONLY, planUpkeep, planWrite, TAINTED_WRITE_MESSAGE, UPKEEP_ONLY, upkeepPublicRepo, type RoleWrites, type WritePlan } from './write-plan';
+import { HUMAN_FIELDS, ISSUES_ONLY, planUpkeep, planWrite, TAINTED_WRITE_MESSAGE, UPKEEP_ONLY, upkeepPublicRepo, type IssueFieldValue, type RoleWrites, type WritePlan } from './write-plan';
 
 export const TOKEN_REUSE_MS = 5 * 60_000;
 export const VISIBILITY_REUSE_MS = 60_000;
@@ -295,6 +295,8 @@ function boardRoleRefusal(run: GatewayRun, plan: Extract<BoardPlan, { kind: 'wri
 }
 
 type BoardRefusal = Extract<BoardAnswer, { state: 'refused' }>;
+const issueFieldSet = (plan: { repo: string; issue: number }, v: IssueFieldValue): BoardRequestKeys => ({ op: 'issue-field-set', repo: plan.repo, issue: plan.issue, ...v });
+
 const hubTainted = (r: BoardRefusal): boolean => r.reason === 'denied' && (r.why ?? '').startsWith('tainted');
 
 /** What the hire is told for a Hub refusal of a board request, and the audit reason for a write. */
@@ -830,6 +832,7 @@ export class GithubGateway {
       this.audit(run, 'gh.write-refused', { command: plan.command, reason: tainted ? 'tainted' : plan.why, ...(tainted ? { why: plan.why } : {}) });
       return refusedResult(plan.why);
     }
+    if (plan.kind === 'issue-fields') return this.setIssueFields(run, plan);
     const detail = { repo: plan.repo, command: plan.command, ...(plan.pr === undefined ? {} : { pr: plan.pr }), ...(tainted ? { tainted } : {}) };
     if (plan.privateOnly && !plan.repo.startsWith(`${CREW_ORG}/`)) {
       this.audit(run, 'gh.write-refused', { ...detail, reason: 'public repo', why: 'outside-org' });
@@ -846,6 +849,30 @@ export class GithubGateway {
       if (err instanceof GhMissingError) this.audit(run, 'gh.write-refused', { ...detail, reason: 'gh missing' });
       throw err;
     }
+  }
+
+  /** Issue fields are written by the Hub, one field per request; the hire is shown the values it read back. */
+  private async setIssueFields(run: GatewayRun, plan: Extract<WritePlan, { kind: 'issue-fields' }>): Promise<GhResult> {
+    let read: Record<string, string | number | null> = {};
+    for (const { issueFieldId, value } of plan.values) {
+      const detail = { repo: plan.repo, command: plan.command, issue: plan.issue, issueFieldId };
+      const refuse = (reason: string, why: string): GhResult => {
+        this.audit(run, 'gh.write-refused', { ...detail, reason });
+        return refusedResult(why);
+      };
+      if (this.writeTainted(run)) return refuse('tainted', TAINTED_WRITE_MESSAGE);
+      const answer = await this.askBoard(run, false, issueFieldSet(plan, { issueFieldId, value }));
+      if (answer.state === 'unavailable') return refuse('no boards proxy', NO_BOARDS_HUB);
+      if (answer.state === 'no-answer') return refuse('no answer', NO_BOARD_ANSWER);
+      if (answer.state === 'refused') {
+        const r = boardRefusal(answer, true, true);
+        return refuse(r.reason, r.why);
+      }
+      if (answer.frame.outside) markTainted(this.deps.db, run.hireId, run.threadKey, 'github:board-items');
+      this.audit(run, 'gh.write', detail);
+      read = answer.frame.issueFields ?? read;
+    }
+    return wrapped({ code: 0, stdout: `${JSON.stringify(read)}\n`, stderr: '' });
   }
 
   private async runWrite(run: GatewayRun, plan: Extract<WritePlan, { kind: 'write' }>, detail: Record<string, unknown>, token: string): Promise<GhResult> {

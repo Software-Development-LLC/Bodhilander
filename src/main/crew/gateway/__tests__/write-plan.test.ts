@@ -593,13 +593,14 @@ describe('boards and issue fields', () => {
     expect(why(argv)).toBe(NO_PROJECT_FLAG);
   });
 
-  test('POST issue-field-values with --input - sends exactly the validated body, for a write or issues role', () => {
+  test('POST issue-field-values with --input - becomes the validated values for the Hub to set, for a write or issues role', () => {
     for (const level of ['write', 'issues'] as const) {
       const plan = planWrite(FV, ONE, { level }, body);
-      expect(plan).toMatchObject({ kind: 'write', repo: 'acme/app', command: 'api POST issues/N/issue-field-values', input: body });
+      expect(plan).toMatchObject({ kind: 'issue-fields', repo: 'acme/app', issue: 7, command: 'api POST issues/N/issue-field-values' });
     }
-    expect(planWrite(['api', '--method=POST', 'repos/acme/app/issues/7/issue-field-values', '--input=-'], ONE, {}, ' [ {"value":"x", "field_id":1} ] ')).toMatchObject({ kind: 'write', input: '[{"field_id":1,"value":"x"}]' });
-    expect(planWrite(FV, ONE, { level: 'issues' }, body)).toMatchObject({ issue: 'issues/7' });
+    expect(planWrite(['api', '--method=POST', 'repos/acme/app/issues/7/issue-field-values', '--input=-'], ONE, {}, ' [ {"value":"x", "field_id":1} ] ')).toEqual({
+      kind: 'issue-fields', repo: 'acme/app', issue: 7, values: [{ issueFieldId: 1, value: 'x' }], command: 'api POST issues/N/issue-field-values',
+    });
   });
 
   test.each([
@@ -643,7 +644,7 @@ describe('boards and issue fields', () => {
 
   test('values that only mention the words, or other numbers, are not human fields', () => {
     const ok = '[{"field_id":47552184,"value":"rebuild by Friday"},{"field_id":19848838,"value":468009850}]';
-    expect(planWrite(FV, ONE, {}, ok)).toMatchObject({ kind: 'write', input: ok });
+    expect(planWrite(FV, ONE, {}, ok)).toMatchObject({ kind: 'issue-fields', values: [{ issueFieldId: 47552184, value: 'rebuild by Friday' }, { issueFieldId: 19848838, value: 468009850 }] });
   });
 
   test('--input reads stdin on issue-field-values only, never a file, a PUT or a tainted run', () => {
