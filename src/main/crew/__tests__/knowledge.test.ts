@@ -3,7 +3,7 @@ import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { KNOWLEDGE_CHECK_MS, KnowledgeCache, knowledgeAbout, knowledgeEntries, safeKnowledgePath, writeKnowledge, WSL_KNOWLEDGE_UNPACK, type KnowledgeSnapshot } from '../knowledge';
+import { KNOWLEDGE_CHECK_MS, KNOWLEDGE_MARKER, KNOWLEDGE_RETRY_MS, KnowledgeCache, knowledgeAbout, knowledgeEntries, safeKnowledgePath, writeKnowledge, WSL_KNOWLEDGE_UNPACK, type KnowledgeSnapshot } from '../knowledge';
 import type { KnowledgeFile, KnowledgePageFrame } from '../protocol';
 
 const HIRE = '00000000-0000-4000-8000-000000000001';
@@ -70,7 +70,23 @@ describe('KnowledgeCache', () => {
       return page;
     };
     expect(await cache.refresh('care', moving)).toBe(kept);
+    now += KNOWLEDGE_RETRY_MS;
     expect(await cache.refresh('care', async () => Promise.reject(new Error('gone')))).toBe(kept);
+  });
+
+  test('after a read the Hub could not answer, runs use the last copy without asking again until the retry interval passes', async () => {
+    let now = 1_000;
+    const h = hub({ care: [file('a.md')] });
+    const cache = new KnowledgeCache(tmp(), () => now);
+    h.state.down = true;
+    expect(await cache.refresh('care', h.read)).toBe(null);
+    h.state.down = false;
+    now += KNOWLEDGE_RETRY_MS - 1;
+    expect(await cache.refresh('care', h.read)).toBe(null);
+    expect(h.state.reads.length).toBe(1);
+    now += 1;
+    expect((await cache.refresh('care', h.read))?.files).toEqual([file('a.md')]);
+    expect(h.state.reads.length).toBe(2);
   });
 
   test('two runs refreshing one product share one read; a product id that could leave the folder is never read', async () => {
@@ -104,18 +120,30 @@ describe('the run copy', () => {
       { product: 'care', ref: 'r', checkedAt: 0, files: [file('README.md', '# Care'), file('Roadmap/x.md', 'x'), file('CLAUDE.md', 'steer')] },
       { product: 'pulse', ref: 'r', checkedAt: 0, files: [file('README.md', '# Pulse')] },
     ];
-    fs.mkdirSync(dest, { recursive: true });
-    fs.writeFileSync(path.join(dest, 'stale.md'), 'old');
+    writeKnowledge(dest, snaps);
+    fs.chmodSync(path.join(dest, 'care', 'README.md'), 0o644);
     writeKnowledge(dest, snaps);
     expect(fs.readFileSync(path.join(dest, 'care', 'Roadmap', 'x.md'), 'utf8')).toBe('x');
     expect(fs.readFileSync(path.join(dest, 'pulse', 'README.md'), 'utf8')).toBe('# Pulse');
     expect(fs.existsSync(path.join(dest, 'care', 'CLAUDE.md'))).toBe(false);
-    expect(fs.existsSync(path.join(dest, 'stale.md'))).toBe(false);
     expect(fs.statSync(path.join(dest, 'care', 'README.md')).mode & 0o777).toBe(0o444);
     writeKnowledge(dest, [snaps[1]]);
     expect(fs.existsSync(path.join(dest, 'care'))).toBe(false);
     writeKnowledge(dest, []);
     expect(fs.existsSync(dest)).toBe(false);
+  });
+
+  test("a knowledge/ the hire made is never deleted: it is moved aside when the name is needed, and left alone when not", () => {
+    const root = tmp();
+    const dest = path.join(root, 'knowledge');
+    fs.mkdirSync(dest);
+    fs.writeFileSync(path.join(dest, 'mine.md'), 'notes');
+    writeKnowledge(dest, [], 7);
+    expect(fs.readFileSync(path.join(dest, 'mine.md'), 'utf8')).toBe('notes');
+    writeKnowledge(dest, [{ product: 'care', ref: 'r', checkedAt: 0, files: [file('a.md')] }], 7);
+    expect(fs.readFileSync(path.join(root, 'knowledge.kept-7', 'mine.md'), 'utf8')).toBe('notes');
+    expect(fs.existsSync(path.join(dest, KNOWLEDGE_MARKER))).toBe(true);
+    expect(fs.readFileSync(path.join(dest, 'care', 'a.md'), 'utf8')).toBe('a.md');
   });
 
   test('the BodhiCrew unpacker lays the files out exactly as the host writer does', () => {
@@ -124,16 +152,24 @@ describe('the run copy', () => {
     const script = path.join(root, 'unpack.js');
     fs.writeFileSync(script, WSL_KNOWLEDGE_UNPACK);
     const dest = path.join(root, 'knowledge');
-    fs.mkdirSync(path.join(dest, 'old'), { recursive: true });
-    execFileSync(process.execPath.endsWith('bun') ? 'node' : process.execPath, [script, dest], { input: JSON.stringify(knowledgeEntries(snaps)) });
+    const node = process.execPath.endsWith('bun') ? 'node' : process.execPath;
+    const unpack = (s: KnowledgeSnapshot[]) => execFileSync(node, [script, dest], { input: JSON.stringify(knowledgeEntries(s)) });
+    fs.mkdirSync(path.join(dest, 'mine'), { recursive: true });
+    unpack([]);
+    expect(fs.existsSync(path.join(dest, 'mine'))).toBe(true);
+    unpack(snaps);
+    expect(fs.readdirSync(root).filter((n) => n.startsWith('knowledge.kept-')).map((n) => fs.existsSync(path.join(root, n, 'mine')))).toEqual([true]);
     expect(fs.readFileSync(path.join(dest, 'care', 'Roadmap', 'x.md'), 'utf8')).toBe('x');
     expect(fs.statSync(path.join(dest, 'care', 'README.md')).mode & 0o777).toBe(0o444);
-    expect(fs.existsSync(path.join(dest, 'old'))).toBe(false);
+    unpack([{ ...snaps[0], files: [file('README.md', '# Care')] }]);
+    expect(fs.existsSync(path.join(dest, 'care', 'Roadmap'))).toBe(false);
+    expect(fs.readdirSync(root).filter((n) => n.startsWith('knowledge.kept-')).length).toBe(1);
   });
 
   test('a file is described by its frontmatter description, else its first heading, else its first line, on one short line', () => {
     expect(knowledgeAbout('---\nname: x\ndescription: What Care is\n---\n# Heading')).toBe('What Care is');
     expect(knowledgeAbout('intro\n## The roadmap\nbody')).toBe('The roadmap');
+    expect(knowledgeAbout('# Title\n\n---\ndescription: not frontmatter\n---\n')).toBe('Title');
     expect(knowledgeAbout('\n\nfirst line `here`\nsecond')).toBe('first line here');
     const long = knowledgeAbout(`# ${'x'.repeat(200)}`);
     expect(long.length).toBe(120);

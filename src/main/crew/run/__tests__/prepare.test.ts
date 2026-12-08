@@ -20,6 +20,7 @@ const { HireDayUsage } = await import('../hire-usage');
 const { SteeringUnavailable } = await import('../../handbook');
 import type { AccountUsage, ClaudeAccount } from '../../../../shared/types';
 import type { CrewJob, PreparedRun } from '../loop';
+import { KNOWLEDGE_MARKER } from '../../knowledge';
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 
 // Runs inside WSL2 on Windows, never natively, so native Windows CI skips it.
@@ -194,6 +195,7 @@ describe('preparing a run', () => {
   posixOnly('a knowledge read that throws never holds the run, and leaves no stale copy behind', async () => {
     const t = setup();
     fs.mkdirSync(path.join(t.root, 'owner', 'knowledge', 'care'), { recursive: true });
+    fs.writeFileSync(path.join(t.root, 'owner', 'knowledge', KNOWLEDGE_MARKER), '');
     fs.writeFileSync(path.join(t.root, 'owner', 'knowledge', 'care', 'old.md'), 'old');
     const deps = { ...t.deps, knowledge: async () => { throw new Error('hub gone'); } };
     const p = (await prepareRun(deps, job(), 'chat:owner', 'run-1')) as PreparedRun;

@@ -997,7 +997,11 @@ export class HubClient extends EventEmitter {
       };
       this.knowledgeWaiters.set(id, settle);
       const frame: KnowledgeReadFrame = { type: 'knowledge_read', id, hireId, epoch, product, ...(after === undefined ? {} : { after }) };
-      this.send(frame);
+      try {
+        this.send(frame);
+      } catch {
+        settle(null);
+      }
     });
   }
 

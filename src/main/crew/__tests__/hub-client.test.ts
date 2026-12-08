@@ -1225,7 +1225,7 @@ describe('HubClient features and products', () => {
     expect(pages).toEqual([{ type: 'repos_page', id: uuid(50), hireId: HIRE, repos: ['o/a', 'o/b'] }]);
   });
 
-  test('knowledge_read goes only to a Hub that advertised knowledge; the page answers it, and a refusal, timeout or close is null', async () => {
+  test('knowledge_read goes only to a Hub that advertised knowledge; the page answers it, and a refusal, timeout, unsendable frame or close is null', async () => {
     const old = setup();
     connect(old, { features: ['chat'] });
     expect(await old.client.knowledgeRead(HIRE, 1, 'care')).toBe(null);
@@ -1249,6 +1249,10 @@ describe('HubClient features and products', () => {
     const timedOut = t.client.knowledgeRead(HIRE, 3, 'care');
     t.timeouts.at(-1)?.fn();
     expect(await timedOut).toBe(null);
+
+    const sentBefore = reads().length;
+    expect(await t.client.knowledgeRead(HIRE, 3, 'care', 'x'.repeat(400))).toBe(null);
+    expect(reads().length).toBe(sentBefore);
 
     const closed = t.client.knowledgeRead(HIRE, 3, 'care');
     t.sock().drop(1006);
