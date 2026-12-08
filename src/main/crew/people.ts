@@ -131,7 +131,8 @@ export function personFieldsFrom(input: unknown, personId: string | null): { fie
   const responsibilities = text('responsibilities');
   if (about.length > MAX_PERSON_ABOUT || responsibilities.length > MAX_PERSON_ABOUT) return { error: `About and responsibilities are at most ${MAX_PERSON_ABOUT} characters each.` };
   const aliases = Array.isArray(v.aliases) ? [...new Set(v.aliases.filter((a): a is string => typeof a === 'string').map((a) => a.trim()).filter(Boolean))] : [];
-  if (aliases.length > MAX_PERSON_ALIASES || aliases.some((a) => a.length > MAX_PERSON_NAME)) return { error: `Give at most ${MAX_PERSON_ALIASES} other names.` };
+  if (aliases.length > MAX_PERSON_ALIASES) return { error: `Give at most ${MAX_PERSON_ALIASES} other names.` };
+  if (aliases.some((a) => a.length > MAX_PERSON_NAME)) return { error: `Each other name is at most ${MAX_PERSON_NAME} characters.` };
   const login = text('githubLogin').replace(/^@/, '');
   if (login && !GITHUB_LOGIN.test(login)) return { error: "That isn't a GitHub username." };
   const timezone = text('timezone');

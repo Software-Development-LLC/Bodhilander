@@ -20,7 +20,7 @@ import { crewStatusFrom, KEYCHAIN_NEEDED, linkViewFrom, registerCrewIpc } from '
 import { registerCrewChatIpc, watchChat } from './chat';
 import { isUuidV4 } from './protocol-parse';
 import { LET_GO_ANSWER_MS, letGoHire as letGo, moveHireAside } from './let-go';
-import type { EditResultFrame, PersonFields, UsageFrame } from './protocol';
+import type { EditResultFrame, PersonFields, RefusedFrame, UsageFrame } from './protocol';
 import { findOfficeData, importFromOffice, officeEmployees, type EditOutcome } from './import-office';
 import { cachedNote, parseNotePath } from './notes';
 import { editRefusalText } from './edit-refusal';
@@ -170,6 +170,26 @@ async function readPeople(): Promise<CrewPeople> {
   return { people, ownerId: ownerIdIn(people, hub.owner()?.upn ?? null, owners) };
 }
 
+/** The Hub answers person_write with edit_result, or with refused when the frame itself is turned away. */
+export function personWriteAnswer(hub: Pick<HubClient, 'on' | 'off'>, id: string, timeoutMs: number): Promise<CrewEditResult> {
+  return new Promise((resolve) => {
+    const done = (result: CrewEditResult) => {
+      clearTimeout(timer);
+      hub.off('edit-result', onResult);
+      hub.off('refused', onRefused);
+      resolve(result);
+    };
+    const onResult = (frame: EditResultFrame) => {
+      if (frame.id !== id) return;
+      done(frame.result === 'applied' ? { ok: true } : { ok: false, error: editRefusalText(frame, "Crew Hub refused the person's details.") });
+    };
+    const onRefused = (frame: RefusedFrame) => frame.id === id && done({ ok: false, error: `Crew Hub refused the person's details (${frame.reason}).` });
+    const timer = setTimeout(() => done({ ok: false, error: "Crew Hub hasn't answered yet; the change may still apply." }), timeoutMs);
+    hub.on('edit-result', onResult);
+    hub.on('refused', onRefused);
+  });
+}
+
 async function writePerson(personId: string | null, fields: PersonFields): Promise<CrewEditResult> {
   const hub = getCrewHub();
   if (!hub || hub.getStatus() !== 'online') return { ok: false, error: 'Crew is offline; try again once it reconnects.' };
@@ -181,11 +201,9 @@ async function writePerson(personId: string | null, fields: PersonFields): Promi
     return { ok: false, error: "The person's details couldn't be sent." };
   }
   if (!id) return { ok: false, error: 'Crew Hub needs an update before people can be edited here.' };
-  const frame = await editResultFrom(hub, id, HIRE_ANSWER_MS);
-  if (!frame) return { ok: false, error: "Crew Hub hasn't answered yet; the change may still apply." };
-  if (frame.result !== 'applied') return { ok: false, error: editRefusalText(frame, "Crew Hub refused the person's details.") };
-  await hub.readDirectory();
-  return { ok: true };
+  const answer = await personWriteAnswer(hub, id, HIRE_ANSWER_MS);
+  if (answer.ok) await hub.readDirectory();
+  return answer;
 }
 
 export const describeHire = (hireId: string, text: string): Promise<CrewEditResult> => answeredHireEdit(hireId, { jobDescription: text }, 'job description');

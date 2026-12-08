@@ -612,7 +612,7 @@ export class HubClient extends EventEmitter {
     this.guarded('drain', () => this.outbox.drain(this.sender, this.clocks.wall()));
     this.guarded('pull', () => this.sendPull(this.sync.onConnect(this.clocks.wall())));
     this.guarded('heartbeat', () => this.heartbeat());
-    if (this.has('directory')) void this.readDirectory();
+    if (this.has('directory')) this.readDirectory().catch((err) => log.warn('[Crew] could not read the directory', err));
     this.heartbeatTimer = this.timers.setInterval(() => this.guarded('heartbeat', () => this.heartbeat()), HEARTBEAT_MS);
   }
 

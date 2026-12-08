@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { hoursText, peersOf, speakerFor, speakerLine } from '../people';
+import { hoursText, managerCycle, peersOf, personFieldsFrom, speakerFor, speakerLine } from '../people';
 import { uuid } from './crew-db';
 
 const person = (n: number, name: string, title = '') => ({
@@ -44,5 +44,34 @@ describe('peers and hours', () => {
   test('working hours name the days in order, Sunday as 0', () => {
     expect(hoursText({ days: [5, 0, 1], start: '09:00', end: '17:00' }, 'UTC')).toBe('Sun, Mon, Fri 09:00–17:00 (UTC)');
     expect(hoursText({ days: [6], start: '10:00', end: '12:00' }, '')).toBe('Sat 10:00–12:00');
+  });
+});
+
+describe("an owner's person input", () => {
+  test('is trimmed and normalised', () => {
+    const out = personFieldsFrom({ name: ' Ada ', githubLogin: '@ada-l', aliases: ['A', 'A', ' '], workingHours: { days: [5, 1], start: '09:00', end: '17:00' }, timezone: 'Europe/London' }, null);
+    expect(out).toEqual({ fields: { name: 'Ada', title: '', about: '', responsibilities: '', aliases: ['A'], githubLogin: 'ada-l', timezone: 'Europe/London', workingHours: { days: [1, 5], start: '09:00', end: '17:00' }, managerId: null } });
+  });
+
+  test('each problem says what it is', () => {
+    const err = (v: Record<string, unknown>, id: string | null = null) => ('error' in personFieldsFrom({ name: 'Ada', ...v }, id) ? (personFieldsFrom({ name: 'Ada', ...v }, id) as { error: string }).error : null);
+    expect(err({ name: '' })).toMatch(/name/);
+    expect(err({ aliases: Array.from({ length: 11 }, (_, i) => `a${i}`) })).toBe('Give at most 10 other names.');
+    expect(err({ aliases: ['x'.repeat(201)] })).toBe('Each other name is at most 200 characters.');
+    expect(err({ githubLogin: 'no spaces' })).toBe("That isn't a GitHub username.");
+    expect(err({ timezone: 'Mars/Base' })).toMatch(/isn't a time zone/);
+    expect(err({ workingHours: { days: [1], start: '17:00', end: '09:00' } })).toBe('Working hours end after they start.');
+    const self = uuid(7);
+    expect(err({ managerId: self }, self)).toBe('Pick a manager from the list.');
+  });
+});
+
+describe('a manager cycle', () => {
+  test('is found up a long chain, and a directory that already loops still ends', () => {
+    const chain = [{ id: 'a', managerId: null }, { id: 'b', managerId: 'a' }, { id: 'c', managerId: 'b' }, { id: 'd', managerId: 'c' }];
+    expect(managerCycle(chain, 'a', 'd')).toBe(true);
+    expect(managerCycle(chain, 'd', 'a')).toBe(false);
+    const looped = [{ id: 'x', managerId: 'y' }, { id: 'y', managerId: 'x' }, { id: 'z', managerId: null }];
+    expect(managerCycle(looped, 'z', 'x')).toBe(false);
   });
 });
