@@ -610,6 +610,19 @@ describe('permission card choices', () => {
     expect(t.raised).toHaveLength(2);
   });
 
+  test('an Always chosen in a circle run is kept for circle runs, and is not matched in an owner run', async () => {
+    const t = setup(true, true);
+    const circle = { ...RUN, scope: 'circle' as const };
+    const first = t.broker.ask(circle, GH(12));
+    t.broker.decide(choose(t, uuid(101), 'approved', 'always'));
+    expect((await first).behavior).toBe('allow');
+    expect(t.raw.query(`SELECT scope, rule FROM crew_allow_rule WHERE hire_id = ?`).all(HIRE)).toEqual([{ scope: 'circle', rule: 'Bash(gh pr view:*)' }]);
+    expect((await t.broker.ask(circle, GH(13))).behavior).toBe('allow');
+    expect(t.raised).toHaveLength(1);
+    void t.broker.ask(RUN, GH(14));
+    expect(t.raised).toHaveLength(2);
+  });
+
   test('Allow for this chat keeps the rule for its thread alone', async () => {
     const t = setup(true, true);
     const first = t.broker.ask(RUN, { tool_name: 'Bash', input: { command: 'ls src', dangerouslyDisableSandbox: true } });
