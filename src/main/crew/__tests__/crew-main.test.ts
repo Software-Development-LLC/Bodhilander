@@ -72,6 +72,14 @@ mock.module('../gateway/github-gateway', () => ({
   runGh: (bin: string, pathEnv: string) => (ghStarted.push([bin, pathEnv]), async () => ({ code: 0, stdout: '', stderr: '' })),
 }));
 
+const realRuntime = { ...(await import('../crew-runtime')) };
+type RuntimeDeps = Parameters<typeof realRuntime.startCrewRuntime>[0];
+const runtimeDeps: RuntimeDeps[] = [];
+mock.module('../crew-runtime', () => ({
+  ...realRuntime,
+  startCrewRuntime: (deps: RuntimeDeps) => (runtimeDeps.push(deps), realRuntime.startCrewRuntime(deps)),
+}));
+
 const { startCrew, stopCrew, tokenRequester, forwardRefused, hireGithub, crewPrepareDeps } = await import('../crew-main');
 
 async function onPlatform(platform: NodeJS.Platform, fn: () => Promise<void>): Promise<void> {
@@ -156,6 +164,24 @@ describe('Crew in the main process', () => {
     interrupt?.(HIRE);
     expect(calls).toEqual([[HIRE, { builds: true }]]);
     stopCrew();
+  }));
+});
+
+describe("the scheduler's working hours", () => {
+  test('come from the running Hub directory, read when asked', () => onPlatform('linux', async () => {
+    const hours = { days: [1, 2, 3, 4, 5], start: '09:00', end: '17:00' };
+    let people = [{ id: PERSON, workingHours: hours, timezone: 'America/Chicago' }];
+    hub = Object.assign(fakeHub(), { directory: () => people });
+    startCrew();
+    try {
+      const lookup = runtimeDeps.at(-1)!.schedule!.directory!;
+      expect(lookup(PERSON)).toEqual({ workingHours: hours, timezone: 'America/Chicago' });
+      expect(lookup('someone-else')).toBeUndefined();
+      people = [];
+      expect(lookup(PERSON)).toBeUndefined();
+    } finally {
+      stopCrew();
+    }
   }));
 });
 
