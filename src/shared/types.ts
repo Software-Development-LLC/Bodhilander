@@ -1019,6 +1019,8 @@ export interface CrewStatus {
   owner: { name: string; upn: string } | null;
   /** Whether chat frames may be sent: online to a Hub that advertised `chat`. */
   chat?: boolean;
+  /** Whether the Hub serves the org directory, so People can be shown and edited. */
+  directory?: boolean;
 }
 
 /** A Repair export of Crew's Windows setup, under Crew → Windows setup → Saved copies. */
@@ -1061,6 +1063,47 @@ export interface CrewHireSummary {
   leadHireId: string | null;
   /** Whether a new hire may report to this one. */
   canLead: boolean;
+  /** The directory person this hire reports to instead of a lead hire. */
+  reportsToPersonId?: string | null;
+}
+
+/** Days are 0 = Sunday; start and end are HH:MM in the person's timezone. */
+export interface CrewWorkingHours {
+  days: number[];
+  start: string;
+  end: string;
+}
+
+/** One person in the owner's org directory. upn is null until their first Teams contact or sign-in. */
+export interface CrewPerson {
+  id: string;
+  name: string;
+  upn: string | null;
+  githubLogin: string | null;
+  aliases: string[];
+  title: string;
+  about: string;
+  responsibilities: string;
+  workingHours: CrewWorkingHours | null;
+  timezone: string;
+  managerId: string | null;
+}
+
+/** The directory and who in it is the owner; null when the Hub serves no directory or none has been read. */
+export type CrewPeople = { people: CrewPerson[]; ownerId: string | null } | null;
+
+export interface CrewPersonInput {
+  name: string;
+  githubLogin: string | null;
+  aliases: string[];
+  title: string;
+  about: string;
+  responsibilities: string;
+  workingHours: CrewWorkingHours | null;
+  timezone: string;
+  managerId: string | null;
+  /** Blank leaves the stored address as it is; the directory never shows it. */
+  email: string;
 }
 
 /** One entry of the Hub's product catalog; `all` is Everything. */
@@ -1073,6 +1116,7 @@ export interface CrewRoutineInput {
   cron: string;
   timezone: string;
   prompt: string;
+  businessHoursOnly?: boolean;
 }
 
 export interface CrewRoutine {
@@ -1081,6 +1125,8 @@ export interface CrewRoutine {
   timezone: string;
   prompt: string;
   lastFired: number | null;
+  /** Absent when the Hub that synced the routine predates the flag. */
+  businessHoursOnly?: boolean;
 }
 
 export interface CrewHireDetail extends CrewHireSummary {
@@ -1090,6 +1136,8 @@ export interface CrewHireDetail extends CrewHireSummary {
   leadChoices: { hireId: string; name: string }[];
   reports: { hireId: string; name: string }[];
   routines: CrewRoutine[];
+  /** The Always allow rules the owner chose on this machine's permission cards. */
+  allowRules: string[];
   /** The zone a new routine starts in: the owner's, else this machine's. */
   defaultTimezone?: string;
   /** Tokens per day; null is off. */
@@ -1103,6 +1151,10 @@ export interface CrewHireDetail extends CrewHireSummary {
   accountEmail: string | null;
   /** The owner's words for this hire, added to every run's instructions; null when the Hub can't store them yet. */
   jobDescription: string | null;
+  /** The owner's title for this hire; null when the Hub does not send one yet. */
+  title: string | null;
+  /** Whether chat runs may call the Bodhi API; null when the Hub does not send it yet. */
+  bodhiApi: boolean | null;
 }
 
 /** The hire's tokens over the last 7 days, summed by the Hub. A failed read is a reason, never a zero. */
@@ -1123,6 +1175,17 @@ export interface CrewCard {
   decidedBy: string | null;
   /** sending: not yet acked by the Hub. parked: the run stopped waiting and resumes on the decision. closed: the run ended without one. */
   state?: 'sending' | 'waiting' | 'parked' | 'decided' | 'closed';
+  /** On the hire's latest applied skill change: the bundle an undo pins again. */
+  undoBundleId?: string;
+}
+
+/** A chat run stopped after it changed something, waiting for the owner to resume or discard it. */
+export interface CrewInterruptedRun {
+  jobId: string;
+  hireId: string;
+  hireName: string;
+  text: string;
+  stoppedAt: number;
 }
 
 /** null when this machine cannot read its cards, so the inbox never claims to be empty when it does not know. */

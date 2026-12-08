@@ -7,6 +7,7 @@ import type {
   CrewHireUsage,
   CrewOfficeEmployees,
   CrewOfficeImportResult,
+  CrewPerson,
   CrewProduct,
   CrewRoutine,
   CrewRoutineInput,
@@ -29,13 +30,19 @@ export interface HireDetailApi {
   setDailyCap(hireId: string, cap: number | null): Promise<CrewEditResult>;
   setName(hireId: string, name: string): Promise<CrewEditResult>;
   setJobDescription(hireId: string, text: string): Promise<CrewEditResult>;
+  setTitle(hireId: string, title: string): Promise<CrewEditResult>;
+  setBodhiApi(hireId: string, on: boolean): Promise<CrewEditResult>;
   pinSkillBundle(hireId: string, bundleId: string): Promise<CrewEditResult>;
   setRepos(hireId: string, repos: string[]): Promise<CrewEditResult>;
   setProducts(hireId: string, products: string[]): Promise<CrewEditResult>;
   setLead(hireId: string, leadHireId: string | null): Promise<CrewEditResult>;
   listProducts(): Promise<CrewProduct[] | null>;
+  /** Absent: this window cannot set a person as the hire's manager. */
+  setManager?(hireId: string, personId: string | null): Promise<CrewEditResult>;
+  listPeople?(): Promise<CrewPerson[] | null>;
   changeAccount(hireId: string, accountId: string): Promise<CrewEditResult>;
   letGo(hireId: string): Promise<CrewEditResult>;
+  rehire(hireId: string): Promise<CrewEditResult>;
   signInAgain(accountId: string): Promise<CrewEditResult>;
   onSignInStarted(fn: (started: CrewSignInStarted) => void): () => void;
   closeSignIn(ptyId: string): Promise<void>;
@@ -45,6 +52,7 @@ export interface HireDetailApi {
   createRoutine(hireId: string, input: CrewRoutineInput): Promise<CrewEditResult>;
   updateRoutine(hireId: string, routineId: string, input: CrewRoutineInput): Promise<CrewEditResult>;
   deleteRoutine(hireId: string, routineId: string): Promise<CrewEditResult>;
+  removeAllowRule(hireId: string, rule: string): Promise<CrewEditResult>;
   /** Absent: this window has no chat, and the hire shows its settings alone. */
   chat?: CrewChatApi;
 }
@@ -57,13 +65,18 @@ const windowApi = (): HireDetailApi => ({
   setDailyCap: (id, cap) => window.electronAPI.crewSetDailyCap(id, cap),
   setName: (id, name) => window.electronAPI.crewSetName(id, name),
   setJobDescription: (id, text) => window.electronAPI.crewSetJobDescription(id, text),
+  setTitle: (id, title) => window.electronAPI.crewSetTitle(id, title),
+  setBodhiApi: (id, on) => window.electronAPI.crewSetBodhiApi(id, on),
   pinSkillBundle: (id, bundleId) => window.electronAPI.crewPinSkillBundle(id, bundleId),
   setRepos: (id, repos) => window.electronAPI.crewSetRepos(id, repos),
   setProducts: (id, products) => window.electronAPI.crewSetProducts(id, products),
   setLead: (id, leadHireId) => window.electronAPI.crewSetLead(id, leadHireId),
   listProducts: () => window.electronAPI.crewListProducts(),
+  setManager: (id, personId) => window.electronAPI.crewSetManager(id, personId),
+  listPeople: () => window.electronAPI.crewListPeople().then((d) => d?.people ?? null),
   changeAccount: (id, accountId) => window.electronAPI.crewChangeAccount(id, accountId),
   letGo: (id) => window.electronAPI.crewLetGo(id),
+  rehire: (id) => window.electronAPI.crewRehire(id),
   signInAgain: (accountId) => window.electronAPI.crewSignInAgain(accountId),
   onSignInStarted: (fn) => window.electronAPI.onCrewSignInStarted(fn),
   closeSignIn: (ptyId) => window.electronAPI.cancelAccountLogin(ptyId, false),
@@ -73,10 +86,12 @@ const windowApi = (): HireDetailApi => ({
   createRoutine: (id, input) => window.electronAPI.crewCreateRoutine(id, input),
   updateRoutine: (id, routineId, input) => window.electronAPI.crewUpdateRoutine(id, routineId, input),
   deleteRoutine: (id, routineId) => window.electronAPI.crewDeleteRoutine(id, routineId),
+  removeAllowRule: (id, rule) => window.electronAPI.crewRemoveAllowRule(id, rule),
   chat: windowChatApi(),
 });
 
 const JOB_DESCRIPTION_MAX = 8000;
+const TITLE_MAX = 100;
 
 /** A draft that follows the saved value when it changes, unless its field has focus. */
 export function useSavedDraft<T extends HTMLElement>(saved: string) {
@@ -106,6 +121,33 @@ const NameField: React.FC<{ hire: CrewHireDetail; apply(result: Promise<CrewEdit
     </section>
   );
 };
+
+const TitleField: React.FC<{ hire: CrewHireDetail & { title: string }; apply(result: Promise<CrewEditResult>, done: string): void; api: HireDetailApi }> = ({ hire, apply, api }) => {
+  const [draft, setDraft, field] = useSavedDraft<HTMLInputElement>(hire.title);
+  const title = draft.trim();
+  return (
+    <section>
+      <div className="crew-detail__row">
+        <label htmlFor="crew-title">Title</label>
+        <input id="crew-title" ref={field} value={draft} maxLength={TITLE_MAX} placeholder="Product Owner, Bodhi Fresh" onChange={(e) => setDraft(e.target.value)} />
+        <button type="button" disabled={title === hire.title} onClick={() => apply(api.setTitle(hire.hireId, title), 'Title saved.')}>
+          Save title
+        </button>
+      </div>
+      <span className="crew-detail__hint">Shown in the hire's Teams profile when its app is next published. Leave empty for none.</span>
+    </section>
+  );
+};
+
+const BodhiApiField: React.FC<{ hire: CrewHireDetail & { bodhiApi: boolean }; apply(result: Promise<CrewEditResult>, done: string): void; api: HireDetailApi }> = ({ hire, apply, api }) => (
+  <section>
+    <label className="crew-detail__row">
+      <input type="checkbox" checked={hire.bodhiApi} onChange={(e) => apply(api.setBodhiApi(hire.hireId, e.target.checked), e.target.checked ? 'Bodhi API access on.' : 'Bodhi API access off.')} />
+      <span>Bodhi API access</span>
+    </label>
+    <span className="crew-detail__hint">Chat runs may reach the Bodhi API, and its answers are treated as outside content. Builds never reach it, nor do runs on Windows.</span>
+  </section>
+);
 
 const JobDescription: React.FC<{ hire: CrewHireDetail & { jobDescription: string }; apply(result: Promise<CrewEditResult>, done: string): void; api: HireDetailApi }> = ({ hire, apply, api }) => {
   const [draft, setDraft, field] = useSavedDraft<HTMLTextAreaElement>(hire.jobDescription);
@@ -153,6 +195,12 @@ const RoutineForm: React.FC<{ initial: CrewRoutineInput; label: string; onSave(i
         {'Time zone '}
         <input value={draft.timezone} onChange={set('timezone')} />
       </label>
+      {draft.businessHoursOnly !== undefined && (
+        <label>
+          <input type="checkbox" checked={draft.businessHoursOnly} onChange={(e) => setDraft({ ...draft, businessHoursOnly: e.target.checked })} />
+          {' Business hours only'}
+        </label>
+      )}
       <div className="crew-detail__row">
         <button type="button" onClick={() => void save()} disabled={saving}>
           Save routine
@@ -194,7 +242,8 @@ const Routines: React.FC<{ hire: CrewHireDetail; api: HireDetailApi; reload(): P
     const failed = await answered(api.deleteRoutine(hire.hireId, r.routineId));
     setRowError(failed ? { id: r.routineId, text: failed } : null);
   };
-  const blank: CrewRoutineInput = { prompt: '', cron: '0 8 * * 1-5', timezone: hire.defaultTimezone ?? localZone() };
+  const hubHasFlag = hire.routines.some((r) => r.businessHoursOnly !== undefined);
+  const blank: CrewRoutineInput = { prompt: '', cron: '0 8 * * 1-5', timezone: hire.defaultTimezone ?? localZone(), ...(hubHasFlag ? { businessHoursOnly: false } : {}) };
   return (
     <section>
       <h3>Routines</h3>
@@ -205,7 +254,7 @@ const Routines: React.FC<{ hire: CrewHireDetail; api: HireDetailApi; reload(): P
             <li key={r.routineId}>
               <RoutineForm
                 label={`Edit routine ${r.prompt}`}
-                initial={{ prompt: r.prompt, cron: r.cron, timezone: r.timezone }}
+                initial={{ prompt: r.prompt, cron: r.cron, timezone: r.timezone, ...(r.businessHoursOnly === undefined ? {} : { businessHoursOnly: r.businessHoursOnly }) }}
                 onSave={(input) => answered(api.updateRoutine(hire.hireId, r.routineId, input))}
                 onCancel={() => setEditing(null)}
               />
@@ -214,7 +263,8 @@ const Routines: React.FC<{ hire: CrewHireDetail; api: HireDetailApi; reload(): P
             <li key={r.routineId}>
               <div>{r.prompt}</div>
               <div className="crew-detail__hint">
-                {r.cron} ({r.timezone}){r.lastFired === null ? '' : ` · last fired ${new Date(r.lastFired).toLocaleString()}`}
+                {r.cron} ({r.timezone}){r.businessHoursOnly ? ' · business hours only' : ''}
+                {r.lastFired === null ? '' : ` · last fired ${new Date(r.lastFired).toLocaleString()}`}
               </div>
               <div className="crew-detail__row">
                 <button type="button" aria-label={`Edit routine ${r.prompt}`} onClick={() => setEditing(r.routineId)}>
@@ -240,6 +290,45 @@ const Routines: React.FC<{ hire: CrewHireDetail; api: HireDetailApi; reload(): P
           Add routine
         </button>
       )}
+    </section>
+  );
+};
+
+/** The Always allow rules kept on this machine for the hire, each removable. */
+const AllowRules: React.FC<{ hire: CrewHireDetail; api: HireDetailApi; reload(): Promise<void> }> = ({ hire, api, reload }) => {
+  const [rowError, setRowError] = useState<{ rule: string; text: string } | null>(null);
+  const remove = async (rule: string) => {
+    let failed: string | null;
+    try {
+      const r = await api.removeAllowRule(hire.hireId, rule);
+      failed = r.ok ? null : r.error;
+    } catch (err) {
+      failed = err instanceof Error ? err.message : String(err);
+    }
+    setRowError(failed ? { rule, text: failed } : null);
+    await reload();
+  };
+  return (
+    <section>
+      <h3>Always allowed</h3>
+      {hire.allowRules.length === 0 && <p className="crew-detail__hint">No Always allow rules. Choosing Always allow on a permission card adds one here.</p>}
+      <ul className="crew-detail__routines">
+        {hire.allowRules.map((rule) => (
+          <li key={rule}>
+            <div className="crew-detail__row">
+              <code>{rule}</code>
+              <button type="button" aria-label={`Remove ${rule}`} onClick={() => void remove(rule)}>
+                Remove
+              </button>
+            </div>
+            {rowError?.rule === rule && (
+              <div className="crew-detail__error" role="alert">
+                {rowError.text}
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
     </section>
   );
 };
@@ -294,19 +383,26 @@ export interface HireDetailProps {
 
 const NO_REPOS = 'This assistant has no GitHub repos yet.';
 
+function leadValue(hire: CrewHireDetail): string {
+  if (hire.leadHireId) return `hire:${hire.leadHireId}`;
+  return hire.reportsToPersonId ? `person:${hire.reportsToPersonId}` : '';
+}
+
 const sameSet = (a: string[], b: string[]): boolean => a.length === b.length && a.every((x) => b.includes(x));
 
 /** Products and lead, editable only while the Hub sends a catalog; ids it does not list are shown as they are. */
-export const HireTeam: React.FC<{ hire: CrewHireDetail; catalog: CrewProduct[] | null; apply(result: Promise<CrewEditResult>, done: string): void; api: HireDetailApi }> = ({
-  hire,
-  catalog,
-  apply,
-  api,
-}) => {
+export const HireTeam: React.FC<{
+  hire: CrewHireDetail;
+  catalog: CrewProduct[] | null;
+  people?: CrewPerson[] | null;
+  apply(result: Promise<CrewEditResult>, done: string): void;
+  api: HireDetailApi;
+}> = ({ hire, catalog, people = null, apply, api }) => {
+  const savedLead = leadValue(hire);
   const [draft, setDraft] = useState(hire.products);
-  const [lead, setLead] = useState(hire.leadHireId ?? '');
+  const [lead, setLead] = useState(savedLead);
   const saved = hire.products.join('\n');
-  const savedLead = hire.leadHireId ?? '';
+  const personChoices = hire.reportsToPersonId !== undefined && api.setManager ? people : null;
   // Reset during render, not in an effect: a mount effect can flush after the first edit and undo it.
   const [shownSaved, setShownSaved] = useState(saved);
   const [shownLead, setShownLead] = useState(savedLead);
@@ -322,6 +418,13 @@ export const HireTeam: React.FC<{ hire: CrewHireDetail; catalog: CrewProduct[] |
   const unknown = hire.products.filter((p) => !known.has(p));
   const label = (id: string) => catalog?.find((p) => p.id === id)?.label ?? id;
   const leadName = (id: string | null) => (id ? (hire.leadChoices.find((h) => h.hireId === id)?.name ?? id) : 'No one');
+  const personName = (id: string) => people?.find((p) => p.id === id)?.name ?? id;
+  const saveLead = () => {
+    const [kind, id] = lead.split(':');
+    if (kind === 'person' && api.setManager) return apply(api.setManager(hire.hireId, id), 'Manager saved.');
+    if (!lead && hire.reportsToPersonId && api.setManager) return apply(api.setManager(hire.hireId, null), 'Lead saved.');
+    return apply(api.setLead(hire.hireId, kind === 'hire' ? id : null), 'Lead saved.');
+  };
   return (
     <section>
       <h3>Products</h3>
@@ -343,18 +446,32 @@ export const HireTeam: React.FC<{ hire: CrewHireDetail; catalog: CrewProduct[] |
         <div className="crew-detail__row">
           <select aria-label="Reports to" value={lead} onChange={(e) => setLead(e.target.value)}>
             <option value="">No one</option>
-            {hire.leadChoices.map((h) => (
-              <option key={h.hireId} value={h.hireId}>
-                {h.name}
-              </option>
-            ))}
+            <optgroup label="Hires">
+              {hire.leadChoices.map((h) => (
+                <option key={h.hireId} value={`hire:${h.hireId}`}>
+                  {h.name}
+                </option>
+              ))}
+            </optgroup>
+            {hire.reportsToPersonId && !personChoices?.some((p) => p.id === hire.reportsToPersonId) && (
+              <option value={`person:${hire.reportsToPersonId}`}>{personName(hire.reportsToPersonId)}</option>
+            )}
+            {personChoices && personChoices.length > 0 && (
+              <optgroup label="People">
+                {personChoices.map((p) => (
+                  <option key={p.id} value={`person:${p.id}`}>
+                    {p.title ? `${p.name}, ${p.title}` : p.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
-          <button type="button" disabled={lead === (hire.leadHireId ?? '')} onClick={() => apply(api.setLead(hire.hireId, lead || null), 'Lead saved.')}>
+          <button type="button" disabled={lead === savedLead} onClick={() => saveLead()}>
             Save lead
           </button>
         </div>
       ) : (
-        <p>{leadName(hire.leadHireId)}</p>
+        <p>{hire.reportsToPersonId ? personName(hire.reportsToPersonId) : leadName(hire.leadHireId)}</p>
       )}
       {!catalog && <span className="crew-detail__hint">Crew Hub needs an update before products or the lead can change.</span>}
       {hire.reports.length > 0 && (
@@ -409,6 +526,7 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
   const [office, setOffice] = useState<string[]>([]);
   const [importing, setImporting] = useState(false);
   const [catalog, setCatalog] = useState<CrewProduct[] | null>(null);
+  const [people, setPeople] = useState<CrewPerson[] | null>(null);
   const [tab, setTab] = useState<Tab | null>(null);
   const chatShown = useChatShown(api.chat);
   const loginPtyRef = useRef<string | null>(null);
@@ -452,6 +570,7 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
     api.getAccountUsage().then((u) => live && setAccountUsage(u), () => {});
     api.officeEmployees().then((e) => live && setOffice(e ?? []), () => {});
     api.listProducts().then((c) => live && setCatalog(c), () => live && setCatalog(null));
+    api.listPeople?.().then((p) => live && setPeople(p), () => live && setPeople(null));
     return () => {
       live = false;
     };
@@ -530,6 +649,8 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
   const settings = (
     <>
       <NameField hire={hire} api={api} apply={(r, done) => void apply(r, done)} />
+      {typeof hire.title === 'string' && <TitleField hire={{ ...hire, title: hire.title }} api={api} apply={(r, done) => void apply(r, done)} />}
+      {typeof hire.bodhiApi === 'boolean' && <BodhiApiField hire={{ ...hire, bodhiApi: hire.bodhiApi }} api={api} apply={(r, done) => void apply(r, done)} />}
 
       <section>
         <h3>Usage</h3>
@@ -561,7 +682,7 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
         <WindowsHireSignIn accountId={hire.accountId} label={hire.accountLabel ?? 'this account'} />
       </section>
 
-      <HireTeam hire={hire} catalog={catalog} apply={(r, done) => void apply(r, done)} api={api} />
+      <HireTeam hire={hire} catalog={catalog} people={people} apply={(r, done) => void apply(r, done)} api={api} />
 
       {typeof hire.jobDescription === 'string' && <JobDescription hire={{ ...hire, jobDescription: hire.jobDescription }} api={api} apply={(r, done) => void apply(r, done)} />}
 
@@ -585,6 +706,7 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
       </section>
 
       <Routines hire={hire} api={api} reload={loadHire} />
+      <AllowRules hire={hire} api={api} reload={loadHire} />
 
       <section>
         <h3>Caps</h3>
@@ -632,23 +754,34 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
         </section>
       )}
 
-      <section>
-        <p className="crew-detail__hint">Removes this hire for good.</p>
-        {confirmingLetGo ? (
-          <div className="crew-detail__row">
-            <button type="button" className="crew-detail__danger" onClick={() => void letGo()}>
-              Let go of {hire.name}
+      {hire.activity === 'let-go' ? (
+        typeof hire.title === 'string' && (
+          <section>
+            <p className="crew-detail__hint">Brings this hire back with its settings, and sets it up in Teams again.</p>
+            <button type="button" onClick={() => void apply(api.rehire(hire.hireId), `Rehired ${hire.name}. It is being set up in Teams again.`)}>
+              Rehire {hire.name}
             </button>
-            <button type="button" onClick={() => setConfirmingLetGo(false)}>
-              Cancel
+          </section>
+        )
+      ) : (
+        <section>
+          <p className="crew-detail__hint">Removes this hire for good.</p>
+          {confirmingLetGo ? (
+            <div className="crew-detail__row">
+              <button type="button" className="crew-detail__danger" onClick={() => void letGo()}>
+                Let go of {hire.name}
+              </button>
+              <button type="button" onClick={() => setConfirmingLetGo(false)}>
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button type="button" className="crew-detail__danger" onClick={() => setConfirmingLetGo(true)}>
+              Let go…
             </button>
-          </div>
-        ) : (
-          <button type="button" className="crew-detail__danger" onClick={() => setConfirmingLetGo(true)}>
-            Let go…
-          </button>
-        )}
-      </section>
+          )}
+        </section>
+      )}
     </>
   );
 

@@ -4,7 +4,7 @@ const logged: string[] = [];
 const record = (...args: unknown[]) => void logged.push(args.map(String).join(' '));
 mock.module('electron-log', () => ({ default: { warn: record, info: record, error: record } }));
 
-const { HubClient, resolveHubUrl, HUB_URL_DEVELOPMENT, HUB_URL_PRODUCTION } = await import('../hub-client');
+const { GROUNDING_MAX, HubClient, resolveHubUrl, HUB_URL_DEVELOPMENT, HUB_URL_PRODUCTION } = await import('../hub-client');
 import type { HubSocket } from '../hub-client';
 import { FILE_CHUNK_BYTES, FILE_MAX_BYTES, HEARTBEAT_MS, LEASE_MS, MACHINE_FRAME_TYPES, MAX_FRAME_BYTES, parseMachineFrame } from '../protocol';
 import { createHash } from 'crypto';
@@ -276,7 +276,7 @@ describe('HubClient close handling', () => {
     t.raw.exec(`INSERT INTO crew_taint_cutoff (hire_id, thread_key, run_rowid) VALUES ('${HIRE}', 'chat:x', 7)`);
     t.raw.exec(`INSERT INTO crew_card (raise_id, job_id, hire_id, thread_key, scope, requested_by, kind) VALUES ('c', 'j', '${HIRE}', 'chat:owner', 'owner', 'p', 'tool')`);
     t.raw.exec(`INSERT INTO crew_card_log (raise_id, hire_id, kind, summary, raised_at) VALUES ('c', '${HIRE}', 'tool', 's', 1)`);
-    t.client.sendReply(uuid(1), 'pending reply');
+    t.client.sendReply(uuid(1), 'pending reply', false);
     t.sock().drop(4410);
     expect(t.client.getStatus()).toBe('unlinked');
     expect(t.interrupted).toEqual([HIRE]);
@@ -349,7 +349,7 @@ describe('HubClient after welcome', () => {
     expect(epochs).toEqual([{ hireId: HIRE, epoch: 2 }]);
     expect(t.interrupted).toEqual([HIRE]);
     expect((t.raw.query(`SELECT state FROM crew_job`).get() as { state: string }).state).toBe('dropped');
-    expect(t.client.sendReply(uuid(1), 'late')).toBe(false);
+    expect(t.client.sendReply(uuid(1), 'late', false)).toBe(false);
   });
 
   test('a delivery at a newer epoch interrupts the older run; one at the same epoch does not', () => {
@@ -373,7 +373,7 @@ describe('HubClient after welcome', () => {
     const t = setup();
     t.online();
     t.sock().hub(deliver(1, 3));
-    expect(t.client.sendReply(uuid(1), 'x'.repeat(30_000))).toBe(true);
+    expect(t.client.sendReply(uuid(1), 'x'.repeat(30_000), false)).toBe(true);
     const reply = t.sock().sent.find((f) => f.type === 'reply') as { epoch: number; text: string; id: string; hireId: string };
     expect(reply.epoch).toBe(3);
     expect(reply.hireId).toBe(HIRE);
@@ -386,7 +386,7 @@ describe('HubClient after welcome', () => {
     const t = setup();
     t.online();
     t.sock().hub(deliver(1));
-    t.client.sendReply(uuid(1), 'r');
+    t.client.sendReply(uuid(1), 'r', false);
     t.sock().drop(1006);
     t.timeouts[0].fn();
     t.sock().hub({ type: 'challenge', version: 2, nonce: 'n2', hubTime: 1 });
@@ -401,7 +401,7 @@ describe('HubClient after welcome', () => {
     t.online();
     for (const n of [1, 2]) {
       t.sock().hub(deliver(n));
-      t.client.sendReply(uuid(n), 'r');
+      t.client.sendReply(uuid(n), 'r', false);
     }
     t.sock().hub({ type: 'refused', id: uuid(1), reason: 'stale-epoch' });
     t.sock().hub({ type: 'refused', id: uuid(2), reason: 'not-home' });
@@ -526,7 +526,7 @@ describe('HubClient sync', () => {
     const t = setup();
     t.online();
     t.sock().hub(deliver(1));
-    t.client.sendReply(uuid(1), 'r');
+    t.client.sendReply(uuid(1), 'r', false);
     t.sock().drop(1006);
     t.timeouts[0].fn();
     t.sock().hub({ type: 'challenge', version: 2, nonce: 'n2', hubTime: t.c.w });
@@ -542,7 +542,7 @@ describe('HubClient sync', () => {
     t.online();
     t.sock().hub({ type: 'sync_page', id: pulls(t)[0].id, changes: [], next: 0, more: false });
     t.sock().hub(deliver(1));
-    t.client.sendReply(uuid(1), 'r');
+    t.client.sendReply(uuid(1), 'r', false);
     t.sock().hub({ type: 'refused', id: uuid(1), reason: 'stale-epoch' });
     expect(pulls(t)).toHaveLength(2);
   });
@@ -637,7 +637,7 @@ describe('HubClient queued frames', () => {
     const [sent] = sentOf(t, 'routine_fired');
     expect(sent).toEqual({ type: 'routine_fired', id: sent.id, hireId: HIRE, epoch: 2, routineId: uuid(60), dueAt: 1000, startedAt: 2000 });
     expect(sent.id).not.toBe(uuid(1));
-    expect(t.client.sendReply(uuid(1), 'done')).toBe(true);
+    expect(t.client.sendReply(uuid(1), 'done', false)).toBe(true);
     expect(t.client.sendRoutineFired(uuid(99), uuid(60), 1000, 2000)).toBe(false);
   });
 
@@ -855,7 +855,7 @@ describe('HubClient connection health', () => {
     t.online();
     t.sock().hub(deliver(1));
     t.sock().drop(1006);
-    expect(t.client.sendReply(uuid(1), 'r')).toBe(true);
+    expect(t.client.sendReply(uuid(1), 'r', false)).toBe(true);
     expect(t.client.outbox.sentIndex(uuid(1))).toBeNull();
   });
 
@@ -863,8 +863,8 @@ describe('HubClient connection health', () => {
     const t = setup();
     t.online();
     t.sock().hub(deliver(1));
-    expect(t.client.sendReply(uuid(1), 'a')).toBe(true);
-    expect(t.client.sendReply(uuid(1), 'b')).toBe(false);
+    expect(t.client.sendReply(uuid(1), 'a', false)).toBe(true);
+    expect(t.client.sendReply(uuid(1), 'b', false)).toBe(false);
     expect(t.sock().sent.filter((f) => f.type === 'reply')).toHaveLength(1);
   });
 
@@ -1225,6 +1225,92 @@ describe('HubClient features and products', () => {
     expect(pages).toEqual([{ type: 'repos_page', id: uuid(50), hireId: HIRE, repos: ['o/a', 'o/b'] }]);
   });
 
+  test('knowledge_read goes only to a Hub that advertised knowledge; the page answers it, and a refusal, timeout, unsendable frame or close is null', async () => {
+    const old = setup();
+    connect(old, { features: ['chat'] });
+    expect(await old.client.knowledgeRead(HIRE, 1, 'care')).toBe(null);
+    expect(old.sock().sent.filter((f) => f.type === 'knowledge_read')).toEqual([]);
+
+    const t = setup();
+    expect(await t.client.knowledgeRead(HIRE, 1, 'care')).toBe(null);
+    connect(t, { features: ['knowledge'] });
+    const first = t.client.knowledgeRead(HIRE, 3, 'care');
+    const reads = () => t.sock().sent.filter((f) => f.type === 'knowledge_read') as { id: string }[];
+    expect(reads()[0]).toEqual({ type: 'knowledge_read', id: reads()[0].id, hireId: HIRE, epoch: 3, product: 'care' });
+    const page = { type: 'knowledge_page', id: reads()[0].id, hireId: HIRE, product: 'care', ref: 'r1', files: [{ path: 'README.md', text: '# Care', truncated: false }], more: false };
+    t.sock().hub(page);
+    expect(await first).toEqual(page);
+
+    const next = t.client.knowledgeRead(HIRE, 3, 'care', 'README.md');
+    expect(reads()[1]).toMatchObject({ product: 'care', after: 'README.md' });
+    t.sock().hub({ type: 'refused', id: reads()[1].id, reason: 'scope', why: 'no' });
+    expect(await next).toBe(null);
+
+    const timedOut = t.client.knowledgeRead(HIRE, 3, 'care');
+    t.timeouts.at(-1)?.fn();
+    expect(await timedOut).toBe(null);
+
+    const sentBefore = reads().length;
+    expect(await t.client.knowledgeRead(HIRE, 3, 'care', 'x'.repeat(400))).toBe(null);
+    expect(reads().length).toBe(sentBefore);
+
+    const closed = t.client.knowledgeRead(HIRE, 3, 'care');
+    t.sock().drop(1006);
+    expect(await closed).toBe(null);
+  });
+
+  test('a reply carries the run\'s taint as given, true or false', () => {
+    const t = setup();
+    t.online();
+    t.sock().hub(deliver(1));
+    t.sock().hub(deliver(2));
+    expect(t.client.sendReply(uuid(1), 'clean', false)).toBe(true);
+    expect(t.client.sendReply(uuid(2), 'dirty', true)).toBe(true);
+    const replies = t.sock().sent.filter((f) => f.type === 'reply').map((f) => [f.id, f.tainted]);
+    expect(replies).toEqual([[uuid(1), false], [uuid(2), true]]);
+  });
+
+  test('board_request goes only to a Hub that echoed boards, under the job or the hire epoch; a page, refusal, timeout or close answers it', async () => {
+    const LIST = { op: 'item-list' as const, board: 16 };
+    const old = setup();
+    connect(old, { features: ['chat', 'knowledge'] });
+    old.sock().hub(deliver(1, 1));
+    expect(await old.client.requestBoard({ jobId: uuid(1) }, PERSON, false, LIST)).toEqual({ state: 'unavailable' });
+    expect(await old.client.requestBoard({ hireId: HIRE, epoch: 1 }, PERSON, false, LIST)).toEqual({ state: 'unavailable' });
+    expect(old.sock().sent.filter((f) => f.type === 'board_request')).toEqual([]);
+
+    const t = setup();
+    expect(await t.client.requestBoard({ hireId: HIRE, epoch: 1 }, PERSON, false, LIST)).toEqual({ state: 'unavailable' });
+    connect(t, { features: ['boards'] });
+    t.sock().hub(deliver(1, 2));
+    const asks = () => t.sock().sent.filter((f) => f.type === 'board_request') as { id: string }[];
+    expect(await t.client.requestBoard({ jobId: uuid(9) }, PERSON, false, LIST)).toEqual({ state: 'unavailable' });
+
+    const first = t.client.requestBoard({ jobId: uuid(1) }, PERSON, true, { ...LIST, after: 'c1' });
+    expect(asks()[0]).toEqual({ type: 'board_request', id: asks()[0].id, hireId: HIRE, epoch: 2, requestedBy: PERSON, tainted: true, op: 'item-list', board: 16, after: 'c1' });
+    const page = { type: 'board_page', id: asks()[0].id, hireId: HIRE, op: 'item-list', board: 16, items: [], more: false, withheld: 0, outside: false };
+    t.sock().hub(page);
+    expect(await first).toEqual({ state: 'page', frame: page });
+
+    expect(await t.client.requestBoard({ hireId: HIRE, epoch: 1 }, PERSON, false, LIST)).toEqual({ state: 'unavailable' });
+    const refused = t.client.requestBoard({ hireId: HIRE, epoch: 2 }, PERSON, false, { op: 'item-add', board: 16, url: 'https://github.com/o/r/issues/1' });
+    expect(asks().at(-1)).toMatchObject({ hireId: HIRE, epoch: 2, tainted: false, op: 'item-add' });
+    t.sock().hub({ type: 'refused', id: asks().at(-1)?.id, reason: 'scope', why: 'Ann cannot write o/r.' });
+    expect(await refused).toEqual({ state: 'refused', reason: 'scope', why: 'Ann cannot write o/r.' });
+
+    const timedOut = t.client.requestBoard({ jobId: uuid(1) }, PERSON, false, LIST);
+    t.timeouts.at(-1)?.fn();
+    expect(await timedOut).toEqual({ state: 'no-answer' });
+
+    const malformed = asks().length;
+    expect(await t.client.requestBoard({ jobId: uuid(1) }, PERSON, false, { op: 'item-list' } as never)).toEqual({ state: 'unavailable' });
+    expect(asks().length).toBe(malformed);
+
+    const closed = t.client.requestBoard({ jobId: uuid(1) }, PERSON, false, LIST);
+    t.sock().drop(1006);
+    expect(await closed).toEqual({ state: 'no-answer' });
+  });
+
   test('a deploy card goes only to a Hub that advertised deploy', () => {
     const raise = { id: uuid(40), kind: 'deploy' as const, tainted: true, payload: { repo: 'o/r', workflow: 'deploy.yml', ref: 'development', why: 'w' } };
     const old = setup();
@@ -1263,6 +1349,17 @@ describe('HubClient features and products', () => {
     expect(t.client.sendTokenRequest(uuid(1), uuid(22), PERSON, ['o/r'], 'write', false)).toBe(true);
     const sent = t.sock().sent.filter((f) => f.type === 'token_request');
     expect(sent.map((f) => [f.access, f.tainted])).toEqual([[undefined, true], ['write', false]]);
+  });
+
+  test("a hire's own read token request needs no job: stamped with the epoch given, untainted, live only, never behind the fence", () => {
+    const t = setup();
+    connect(t, { features: ['token-taint'] });
+    t.sock().hub(deliver(1, 2));
+    expect(t.client.sendHireTokenRequest(HIRE, 2, uuid(30), PERSON, ['o/r'])).toBe(true);
+    expect(t.sock().sent.filter((f) => f.type === 'token_request')).toEqual([{ type: 'token_request', id: uuid(30), hireId: HIRE, epoch: 2, requestedBy: PERSON, repos: ['o/r'], tainted: false }]);
+    expect(t.client.sendHireTokenRequest(HIRE, 1, uuid(31), PERSON, ['o/r'])).toBe(false);
+    t.sock().drop(1006);
+    expect(t.client.sendHireTokenRequest(HIRE, 2, uuid(32), PERSON, ['o/r'])).toBe(false);
   });
 
   test('a Hub that did not advertise token-taint gets token requests with no tainted key', () => {
@@ -1348,6 +1445,36 @@ describe('HubClient features and products', () => {
     ];
     connect(t, { features: ['products'] }, { products });
     expect(t.client.products()).toEqual([products[0], products[1], { id: 'care', label: 'Care' }, { id: 'fresh', label: 'Fresh' }]);
+  });
+
+  test("welcome.products keeps a product's board and grounding, and drops a malformed one while the product stays", () => {
+    const t = setup();
+    const long = 'g'.repeat(GROUNDING_MAX + 10);
+    const products = [
+      { id: 'care', label: 'Care', board: 16, grounding: '# Bodhi Care\nMaintenance.' },
+      { id: 'fresh', label: 'Fresh', board: 0, grounding: '' },
+      { id: 'pulse', label: 'Pulse', board: 1.5, grounding: 7 },
+      { id: 'gpt', label: 'GPT', board: '30', grounding: long },
+    ];
+    connect(t, { features: ['products'] }, { products });
+    expect(t.client.products()).toEqual([
+      products[0],
+      { id: 'fresh', label: 'Fresh' },
+      { id: 'pulse', label: 'Pulse' },
+      { id: 'gpt', label: 'GPT', grounding: long.slice(0, GROUNDING_MAX) },
+    ]);
+  });
+
+  test("welcome.products keeps a product's board number, and drops one that is not a positive whole number", () => {
+    const t = setup();
+    const products = [
+      { id: 'care', label: 'Care', repos: ['bodhi-care'], board: 16 },
+      { id: 'fresh', label: 'Fresh', board: '15' },
+      { id: 'core', label: 'Core', board: 0 },
+      { id: 'pulse', label: 'Pulse', board: 17.5 },
+    ];
+    connect(t, { features: ['products'] }, { products });
+    expect(t.client.products()).toEqual([products[0], { id: 'fresh', label: 'Fresh' }, { id: 'core', label: 'Core' }, { id: 'pulse', label: 'Pulse' }]);
   });
 
   test('a malformed exclude drops the patterns it narrows, so the catalog never grants more than the Hub does', () => {
@@ -1557,13 +1684,13 @@ describe('no token reaches the Hub', () => {
     try {
       const t = setup();
       t.client.start();
-      t.sock().hub({ type: 'challenge', version: 2, nonce: 'n1', hubTime: t.c.w, features: ['chat', 'repo-list'] });
+      t.sock().hub({ type: 'challenge', version: 2, nonce: 'n1', hubTime: t.c.w, features: ['chat', 'repo-list', 'knowledge', 'directory', 'boards'] });
       t.sock().hub({ type: 'welcome', machineId: MACHINE, hubTime: t.c.w, ownerName: 'Ann', ownerUpn: 'ann@x' });
       t.sock().hub(renewFor(1));
       t.sock().hub(deliver(1));
       t.sock().hub({ type: 'token', id: uuid(21), token: GATEWAY, expiresAt: t.c.w + 60_000, repos: ['o/r'] });
       for (const i of t.intervals.filter((x) => x.live)) i.fn();
-      t.client.sendReply(uuid(1), `reply`);
+      t.client.sendReply(uuid(1), `reply`, false);
       t.client.sendTyping(uuid(1));
       t.client.sendMessage(uuid(1), { id: uuid(30), text: 'hello', tainted: false, recipient: 'a@b.c' });
       void t.client.sendFile(uuid(1), { id: uuid(40), name: 'r.md', size: 1, sha256: createHash('sha256').update('x').digest('hex'), tainted: false, bytes: Buffer.from('x'), recipient: 'a@b.c' });
@@ -1580,6 +1707,9 @@ describe('no token reaches the Hub', () => {
       t.client.sendRoutineFired(uuid(1), uuid(24), 1, 2);
       t.client.sendTokenRequest(uuid(1), uuid(22), PERSON, ['o/r']);
       t.client.sendReposRead(uuid(1), uuid(25), PERSON);
+      void t.client.knowledgeRead(HIRE, 1, 'care');
+      void t.client.requestBoard({ jobId: uuid(1) }, PERSON, false, { op: 'item-list', board: 16 });
+      t.client.sendPersonWrite(null, { name: 'Bo' });
       t.client.sendAudit('hold', { state: 'held:setup' }, HIRE);
       t.client.sendArtifactRequest(uuid(23), 'crew-agent.tar');
       t.client.sendUnlink(MACHINE);
@@ -1755,5 +1885,72 @@ describe('HubClient chat', () => {
     t.sock().hub(message);
     t.sock().hub(card);
     expect(seen).toEqual([message, card]);
+  });
+});
+
+describe('HubClient directory', () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const person = (n: number, name: string) => ({
+    id: uuid(n), name, upn: null, githubLogin: null, aliases: [], title: '', about: '', responsibilities: '', workingHours: null, timezone: '', managerId: null,
+  });
+  const connect = (t: ReturnType<typeof setup>, features: string[]) => {
+    t.client.start();
+    t.sock().hub({ type: 'challenge', version: 2, nonce: 'n1', hubTime: t.c.w, features });
+    t.sock().hub({ type: 'welcome', machineId: MACHINE, hubTime: t.c.w, ownerName: 'Ann', ownerUpn: 'ann@x' });
+  };
+  const reads = (t: ReturnType<typeof setup>) => t.sock().sent.filter((f) => f.type === 'people_read') as { id: string; after?: string }[];
+
+  test('a Hub without directory is never sent people_read or person_write', async () => {
+    const t = setup();
+    connect(t, ['chat']);
+    expect(await t.client.readDirectory()).toBe(null);
+    expect(t.client.sendPersonWrite(null, { name: 'Bo' })).toBe(null);
+    expect(t.sock().sent.filter((f) => f.type === 'people_read' || f.type === 'person_write')).toEqual([]);
+    expect(t.client.directory()).toBe(null);
+  });
+
+  test('welcome reads the whole directory page by page, after the last id of each page', async () => {
+    const t = setup();
+    const seen: unknown[] = [];
+    t.client.on('directory', (p) => seen.push(p));
+    connect(t, ['directory']);
+    expect(reads(t)).toHaveLength(1);
+    expect(reads(t)[0]).not.toHaveProperty('after');
+    t.sock().hub({ type: 'people_page', id: reads(t)[0].id, people: [person(60, 'Ana')], more: true });
+    await flush();
+    expect(reads(t)[1].after).toBe(uuid(60));
+    t.sock().hub({ type: 'people_page', id: reads(t)[1].id, people: [person(61, 'Bo')], more: false });
+    await flush();
+    expect(t.client.directory()?.map((p) => p.name)).toEqual(['Ana', 'Bo']);
+    expect(seen).toHaveLength(1);
+  });
+
+  test('a refused, unanswered or cut-off read keeps the last whole directory', async () => {
+    const t = setup();
+    connect(t, ['directory']);
+    t.sock().hub({ type: 'people_page', id: reads(t)[0].id, people: [person(60, 'Ana')], more: false });
+    await flush();
+    const refused = t.client.readDirectory();
+    t.sock().hub({ type: 'people_page', id: reads(t)[1].id, people: [person(62, 'Cy')], more: true });
+    await flush();
+    t.sock().hub({ type: 'refused', id: reads(t)[2].id, reason: 'denied' });
+    expect(await refused).toBe(null);
+    const late = t.client.readDirectory();
+    t.timeouts.at(-1)?.fn();
+    expect(await late).toBe(null);
+    expect(t.client.directory()?.map((p) => p.name)).toEqual(['Ana']);
+  });
+
+  test('person_write creates without a personId and updates with one; unlink forgets the directory', async () => {
+    const t = setup();
+    connect(t, ['directory']);
+    t.sock().hub({ type: 'people_page', id: reads(t)[0].id, people: [person(60, 'Ana')], more: false });
+    await flush();
+    const created = t.client.sendPersonWrite(null, { name: 'Bo', title: 'CFO' });
+    expect(t.sock().sent.find((f) => f.id === created)).toEqual({ type: 'person_write', id: created, fields: { name: 'Bo', title: 'CFO' } });
+    const updated = t.client.sendPersonWrite(uuid(60), { title: 'CTO' });
+    expect(t.sock().sent.find((f) => f.id === updated)).toEqual({ type: 'person_write', id: updated, personId: uuid(60), fields: { title: 'CTO' } });
+    t.sock().drop(4410);
+    expect(t.client.directory()).toBe(null);
   });
 });

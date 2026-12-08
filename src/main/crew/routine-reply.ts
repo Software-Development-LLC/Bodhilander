@@ -10,12 +10,14 @@ import { derivedUuid } from './hub-client';
 import { MAX_TEXT, type SendFrame } from './protocol';
 import { cutText, type Unstamped } from './protocol-parse';
 import type { HoldNoticeResult } from './run/loop';
+import { isCheckInJob } from './schedule/check-ins';
 import { isTainted } from './taint';
+import { turnInbound } from './run/owner-turn';
 
 const HEADING_CHARS = 80;
 
 export interface ReplyHub {
-  sendReply(jobId: string, text: string): boolean;
+  sendReply(jobId: string, text: string, tainted: boolean): boolean;
   sendMessage(jobId: string, send: Unstamped<SendFrame>): boolean;
   owner(): { name: string; upn: string } | null;
 }
@@ -48,7 +50,10 @@ export const undeliveredHeading = (meantFor: string): string => `Reply meant for
 function meantFor(db: Database.Database, replyId: string): string {
   const job = db.prepare(`SELECT kind, scope, requested_by, text FROM crew_job WHERE id = ?`).get(replyId) as { kind: string; scope: string; requested_by: string; text: string } | undefined;
   if (!job) return 'a conversation this machine no longer has';
-  if (job.kind === 'routine') return `you, from ${routineHeading(job.text)}`;
+  if (job.kind === 'routine') {
+    if (isCheckInJob(db, replyId)) return 'you, from a check-in';
+    return turnInbound(db, replyId).inboundId ? 'the conversation that asked for the build' : `you, from ${routineHeading(job.text)}`;
+  }
   return job.requested_by ? `the ${job.scope} conversation with ${job.requested_by}` : `the ${job.scope} conversation`;
 }
 
@@ -85,32 +90,47 @@ export function deliverReply(db: Database.Database, hub: ReplyHub, replyId: stri
     return replyToOwner(db, hub, { replyId, runJobId, hireId: job.hire_id }, text, runTainted(db, job.hire_id, runJobId));
   }
   if (!job) {
-    if (hub.sendReply(replyId, text)) return true;
+    const hireId = runHire();
+    if (hub.sendReply(replyId, text, hireId === undefined || runTainted(db, hireId, runJobId))) return true;
     log.warn(`[Crew] the reply from job ${runJobId} was meant for job ${replyId}, which this machine no longer has; it is not sent`);
-    writeAudit(db, runHire() ?? null, 'reply-dropped', { jobId: runJobId, replyTo: replyId });
+    writeAudit(db, hireId ?? null, 'reply-dropped', { jobId: runJobId, replyTo: replyId });
     return false;
   }
   const ids = { replyId, runJobId, hireId: job.hire_id };
   if (job.kind !== 'routine') {
-    if (hub.sendReply(replyId, text)) return true;
+    const tainted = runTainted(db, job.hire_id, runJobId);
+    if (hub.sendReply(replyId, text, tainted)) return true;
     if (alreadyQueued(db, replyId)) return false;
-    return replyToOwner(db, hub, ids, text, runTainted(db, job.hire_id, runJobId));
+    return replyToOwner(db, hub, ids, text, tainted);
+  }
+  return replyFromRoutine(db, hub, ids, job.text, text);
+}
+
+/** A routine's text goes to the owner, headed by it; a turn given a conversation answers into that instead. */
+function replyFromRoutine(db: Database.Database, hub: ReplyHub, ids: ReplyIds, task: string, text: string): boolean {
+  const { replyId, runJobId, hireId } = ids;
+  const tainted = runTainted(db, hireId, runJobId);
+  const asked = turnInbound(db, replyId).inboundId;
+  if (asked) {
+    if (hub.sendMessage(replyId, { id: derivedUuid(`turn-reply:${runJobId}`), text, tainted, inboundId: asked })) return true;
+    if (alreadyQueued(db, replyId)) return false;
+    return replyToOwner(db, hub, ids, text, tainted);
   }
   const upn = hub.owner()?.upn;
   if (!upn) {
     log.warn(`[Crew] routine job ${replyId} finished, but the owner's UPN is not known yet; its text is not sent`);
-    writeAudit(db, job.hire_id, 'routine-reply-dropped', { jobId: replyId });
+    writeAudit(db, hireId, 'routine-reply-dropped', { jobId: replyId });
     return false;
   }
   const send: Unstamped<SendFrame> = {
     id: derivedUuid(`routine-reply:${runJobId}`),
-    text: withHeading(routineHeading(job.text), text),
-    tainted: runTainted(db, job.hire_id, runJobId),
+    text: isCheckInJob(db, replyId) ? cutText(text, MAX_TEXT) : withHeading(routineHeading(task), text),
+    tainted,
     recipient: upn,
   };
   if (hub.sendMessage(replyId, send)) return true;
   if (alreadyQueued(db, replyId)) return false;
-  return replyToOwner(db, hub, ids, send.text, send.tainted);
+  return replyToOwner(db, hub, ids, send.text, tainted);
 }
 
 type HeldJob = { kind: string; text: string; scope: string; from_hire_id: string | null; ask_id: string | null };
@@ -129,6 +149,7 @@ export function deliverHoldNotice(db: Database.Database, hub: ReplyHub, targetId
   let send: Unstamped<SendFrame>;
   if (job && ownersOwnMessage(job)) send = { id, text, tainted: false, inboundId: targetId };
   else if (job?.kind === 'routine') {
+    if (isCheckInJob(db, targetId)) return 'not-applicable';
     const upn = hub.owner()?.upn;
     if (!upn) return 'retry';
     send = { id, text: withHeading(routineHeading(job.text), text), tainted: false, recipient: upn };

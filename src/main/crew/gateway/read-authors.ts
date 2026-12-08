@@ -30,6 +30,12 @@ export type BotsAllowed = 'any' | 'templated' | 'none';
  */
 export const CREW_APP_SLUG = 'bodhi-crew';
 export const CREW_APP_LOGINS = new Set([`${CREW_APP_SLUG}[bot]`, `app/${CREW_APP_SLUG}`]);
+/** Our own review bots, trusted like an org member though their comments can quote the code they analysed; they never start a clean CI run. */
+export const REVIEW_APP_SLUGS = new Set(['bodhi-sonarqube']);
+const REVIEW_APP_LOGINS = new Set([...REVIEW_APP_SLUGS].flatMap((slug) => [`${slug}[bot]`, `app/${slug}`]));
+const WRITER_LOGINS = new Set([...CREW_APP_LOGINS, ...REVIEW_APP_LOGINS]);
+const WRITER_SLUGS = new Set([CREW_APP_SLUG, ...REVIEW_APP_SLUGS]);
+const CREW_SLUGS = new Set([CREW_APP_SLUG]);
 
 const REPO_PATH = String.raw`^\/?repos\/([^/?#]+\/[^/?#]+)\/`;
 const PATH_END = String.raw`\/?(?:[?#].*)?$`;
@@ -269,17 +275,17 @@ function jsonValues(text: string): unknown[] | null {
   return out.length > 0 ? out : null;
 }
 
-/** An actor flagged as a bot that is not the Crew App. A bot with no login is never trusted. */
-function untrustedBot(actor: Record<string, unknown>): boolean {
+/** An actor flagged as a bot that is not one of `trusted`. A bot with no login is never trusted. */
+function untrustedBot(actor: Record<string, unknown>, trusted: ReadonlySet<string> = WRITER_LOGINS): boolean {
   const login = typeof actor.login === 'string' ? actor.login.toLowerCase() : null;
   const bot = actor.type === 'Bot' || actor.is_bot === true || (login !== null && (login.endsWith('[bot]') || login.startsWith('app/')));
-  return bot && (login === null || !CREW_APP_LOGINS.has(login));
+  return bot && (login === null || !trusted.has(login));
 }
 
 /** A person's text posted through another app, such as an issue tracker sync, is that app's text. */
-function viaOtherApp(o: Record<string, unknown>): boolean {
+function viaOtherApp(o: Record<string, unknown>, trusted: ReadonlySet<string> = WRITER_SLUGS): boolean {
   const app = o.performed_via_github_app as { slug?: unknown } | null | undefined;
-  return !!app && app.slug !== CREW_APP_SLUG;
+  return !!app && !trusted.has(app.slug as string);
 }
 
 const isCommit = (o: Record<string, unknown>): boolean => typeof o.sha === 'string' && typeof o.commit === 'object' && o.commit !== null;
@@ -296,6 +302,7 @@ function holds(value: unknown, found: (o: Record<string, unknown>) => boolean): 
 }
 
 const holdsBot = (value: unknown): boolean => holds(value, (o) => untrustedBot(o) || viaOtherApp(o));
+const holdsNonCrewBot = (value: unknown): boolean => holds(value, (o) => untrustedBot(o, CREW_APP_LOGINS) || viaOtherApp(o, CREW_SLUGS));
 
 /** Why a REST answer may hold outside text; with `ownCommits`, its commits were pushed to this repo, so only a writer made them. */
 export function restVerdict(stdout: string, ownCommits = false): 'unreadable' | 'bot' | 'unnamed-author' | 'unlinked-commit' | null {
@@ -311,7 +318,7 @@ type Run = { actor?: unknown; triggering_actor?: unknown; head_repository?: { fu
 /** A workflow run is clean only if this repo's own code ran and a named person or the Crew App started it. */
 function runVerdict(run: unknown, repo: string): string | null {
   if (run === null || typeof run !== 'object' || Array.isArray(run)) return 'unreadable';
-  if (holdsBot(run)) return 'bot';
+  if (holdsNonCrewBot(run)) return 'bot';
   const r = run as Run;
   if (r.actor === null || r.triggering_actor === null) return 'unnamed-author';
   const head = r.head_repository?.full_name;
@@ -412,7 +419,7 @@ export function pullHead(stdout: string, repo: string): { sha: string } | { why:
   if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha)) return { why: 'unreadable' };
   const author = pull?.user;
   if (typeof (author as { login?: unknown } | null | undefined)?.login !== 'string') return { why: 'unnamed-author' };
-  if (untrustedBot(author as Record<string, unknown>)) return { why: 'bot' };
+  if (untrustedBot(author as Record<string, unknown>, CREW_APP_LOGINS)) return { why: 'bot' };
   const head = pull?.head?.repo?.full_name;
   return typeof head === 'string' && head.toLowerCase() === repo ? { sha } : { why: 'outside-run' };
 }

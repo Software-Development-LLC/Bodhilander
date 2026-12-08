@@ -32,13 +32,17 @@ const features: string[] = [];
 const cardsSent: Record<string, unknown>[] = [];
 const messagesSent: Record<string, unknown>[] = [];
 const tokenAsks: { id: string; repos: string[]; extra: unknown }[] = [];
+const boardAsks: unknown[][] = [];
 const hub = Object.assign(new EventEmitter(), {
   canStart: () => true, sendReply: () => true, sendUsage: () => true, sendAudit: () => 'a',
   has: (f: string) => features.includes(f),
   products: () => null,
+  directory: () => null,
+  owner: () => null,
   sendCard: (_jobId: string, raise: Record<string, unknown>) => (cardsSent.push(raise), true),
   sendMessage: (_jobId: string, send: Record<string, unknown>) => (messagesSent.push(send), true),
   sendTokenRequest: (_jobId: string, id: string, _by: string, repos: string[], _access: string, _tainted: boolean, extra: unknown) => (tokenAsks.push({ id, repos, extra }), true),
+  requestBoard: async (...a: unknown[]) => (boardAsks.push(a), { state: 'no-answer' }),
   getStatus: () => 'online',
   sendEdit: (edit: Record<string, unknown>) => {
     edits.push(edit);
@@ -200,11 +204,20 @@ describe('the work tools as the main process wires them', () => {
       expect(outside.content[0].text).toBe(`${ORG}/other is not one of your repos.`);
     }));
 
+  test("a run's gateway asks the live Hub for board pages under the run's job", () =>
+    withCrew(async () => {
+      await engineer('job-w5');
+      const gw = (servicesDeps as Record<string, unknown>).gateway as { deps: { requestBoard?: (...a: unknown[]) => Promise<unknown> } };
+      const request = { op: 'item-list', board: 16 };
+      expect(await gw.deps.requestBoard?.('job-w5', 'owner-1', false, request)).toEqual({ state: 'no-answer' });
+      expect(boardAsks).toEqual([[{ jobId: 'job-w5' }, 'owner-1', false, request]]);
+    }));
+
   test("a run's gateway gets the role's writes and the hire's branch prefix; a build gets its own clones and handbook", () =>
     withCrew(async () => {
       await engineer('job-w4');
       const deps = servicesDeps as Record<string, (...a: string[]) => unknown>;
-      expect(deps.github(HIRE)).toEqual({ products: [], access: 'write', roleWrites: { deploys: true }, branchPrefix: 'crew/ann-lee-11111111/' });
+      expect(deps.github(HIRE)).toEqual({ products: [], boards: [], access: 'write', roleWrites: { deploys: true }, branchPrefix: 'crew/ann-lee-11111111/' });
       expect(deps.buildClones(HIRE, BUILD)).toBe(path.join(hirePaths(userData, HIRE).root, 'builds', BUILD, 'repos'));
       expect(deps.buildRepo(BUILD)).toBeNull();
       raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by) VALUES (?, ?, ?, 12, 'owner-1')`).run(BUILD, HIRE, `${ORG}/app`);
@@ -212,6 +225,8 @@ describe('the work tools as the main process wires them', () => {
       const handbook = crewPrepareDeps({} as never).buildHandbook?.(HIRE, BUILD) ?? '';
       expect(handbook).toStartWith(`# Build of ${ORG}/app#12`);
       expect(handbook).toContain('crew/ann-lee-11111111/12-<slug>');
+      expect(handbook).toContain('/bodhi:team-up');
+      expect(crewPrepareDeps({} as never).buildPlugin).toBeFunction();
       const md = crewPrepareDeps({} as never).handbook(HIRE);
       expect(md).toContain('`start_build`');
       expect(md).toContain('`crew/ann-lee-11111111/<issue>-<slug>`');

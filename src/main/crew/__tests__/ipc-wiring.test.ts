@@ -38,9 +38,10 @@ mock.module('../crew-token', () => ({
     }
   },
 }));
+let runtimeNow: unknown = null;
 mock.module('../crew-main', () => ({
   crewHomeDeps: () => null,
-  crewRuntime: () => null,
+  crewRuntime: () => runtimeNow,
   crewWindowsLoggedIn: () => async (id: string) => (wslAsked.push(id), true),
   crewWindowsIdentity: () => wslIdentity,
 }));
@@ -65,7 +66,7 @@ const hub = Object.assign(new EventEmitter(), {
 });
 mock.module('../hub-service', () => ({ getCrewHub: () => hub, newLinkFlow: () => null }));
 
-const { wireCrewIpc } = await import('../ipc-wiring');
+const { wireCrewIpc, ownerIdIn, personWriteAnswer } = await import('../ipc-wiring');
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 const chatEvents: unknown[] = [];
 wireCrewIpc((channel, fn) => void handlers.set(channel, fn), () => {}, (event) => chatEvents.push(event));
@@ -115,15 +116,34 @@ describe('the Crew IPC wiring', () => {
     expect(await call('crew:setDailyCap', hireId, 1000)).toEqual({ ok: true });
     expect(await call('crew:setJobDescription', hireId, 'Keep Dependabot green.')).toEqual({ ok: true });
     expect(await call('crew:setName', hireId, ' Dave ')).toEqual({ ok: true });
+    raw.query(`UPDATE crew_hire_cache SET data = json_set(data, '$.title', '') WHERE hire_id = ?`).run(hireId);
+    expect(await call('crew:setTitle', hireId, 'Fresh triage')).toEqual({ ok: true });
     expect(sent.map((e) => [e.epoch, e.fields])).toEqual([
       [null, { leadHireId: lead }],
       [null, { dailyTokenCap: 1000 }],
       [null, { jobDescription: 'Keep Dependabot green.' }],
       [null, { name: 'Dave' }],
+      [null, { title: 'Fresh triage' }],
     ]);
     sent.length = 0;
     await call('crew:letGo', hireId);
     expect(sent.map((e) => [e.op, e.epoch])).toEqual([['delete', null]]);
+    sent.length = 0;
+    raw.query(`UPDATE crew_hire_cache SET data = json_set(data, '$.state', 'let_go') WHERE hire_id = ?`).run(hireId);
+    await call('crew:rehire', hireId);
+    expect(sent).toEqual([{ op: 'rehire', kind: 'hire', objectId: hireId, epoch: null, fields: {} }]);
+  });
+
+  test('the Bodhi API toggle sends the state it was switched to, off as well as on', async () => {
+    const hireId = '88888888-8888-4888-8888-888888888888';
+    raw.query(`INSERT OR IGNORE INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, '{"name":"Eve","state":"active","bodhiApi":true}')`).run(hireId);
+    sent.length = 0;
+    expect(await call('crew:setBodhiApi', hireId, false)).toEqual({ ok: true });
+    expect(await call('crew:setBodhiApi', hireId, true)).toEqual({ ok: true });
+    expect(sent.map((e) => [e.objectId, e.epoch, e.fields])).toEqual([
+      [hireId, null, { bodhiApi: false }],
+      [hireId, null, { bodhiApi: true }],
+    ]);
   });
 
   test('a rename or job description the Hub refuses says why, in plain words when it is a name already taken', async () => {
@@ -139,6 +159,21 @@ describe('the Crew IPC wiring', () => {
     } finally {
       editAnswer = { result: 'applied', objectId: 'made-1' };
     }
+  });
+
+  test('a stopped run is discarded only while the runtime can tell its sender; resume needs no runtime', () => {
+    const job = (n: number) => `5555555${n}-5555-4555-8555-555555555555`;
+    for (const n of [1, 2, 3]) raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, state, resume_ask) VALUES (?, 'h1', 1, 'owner', 'p', 'parked', 1)`).run(job(n));
+    const state = (n: number) => (raw.query(`SELECT state FROM crew_job WHERE id = ?`).get(job(n)) as { state: string }).state;
+    expect(call('crew:decideInterrupted', job(1), false)).toBe(false);
+    expect(state(1)).toBe('parked');
+    expect(call('crew:decideInterrupted', job(2), true)).toBe(true);
+    const replies: [string, string][] = [];
+    runtimeNow = { reply: (id: string, text: string) => (replies.push([id, text]), true), loop: { tick: async () => {} } };
+    expect(call('crew:decideInterrupted', job(3), false)).toBe(true);
+    runtimeNow = null;
+    expect(replies.map(([id]) => id)).toEqual([job(3)]);
+    expect([state(1), state(2), state(3)]).toEqual(['parked', 'queued', 'dropped']);
   });
 
   test('registers no repo picker channel', () => {
@@ -186,5 +221,34 @@ describe('the Crew IPC wiring', () => {
       { id: 'a1', label: 'Work', needs: null },
       { id: 'a2', label: 'Personal', needs: 'sign-in' },
     ]);
+  });
+});
+
+describe("the owner's directory entry", () => {
+  const people = [{ id: 'p1', upn: 'Ann@X.com' }, { id: 'p2', upn: null }];
+  test('is theirs by upn, ignoring case, else the one their hires name', () => {
+    expect(ownerIdIn(people, 'ann@x.com', ['p2'])).toBe('p1');
+    expect(ownerIdIn(people, 'bo@x.com', ['p9', 'p2'])).toBe('p2');
+    expect(ownerIdIn(people, null, ['p9'])).toBe(null);
+  });
+});
+
+describe("the answer to a person's write", () => {
+  const hub = () => new EventEmitter() as unknown as Parameters<typeof personWriteAnswer>[0];
+  test('a refused frame is a refusal, not silence', async () => {
+    const h = hub();
+    const answer = personWriteAnswer(h, 'w1', 5_000);
+    (h as unknown as EventEmitter).emit('refused', { type: 'refused', id: 'other', reason: 'denied' });
+    (h as unknown as EventEmitter).emit('refused', { type: 'refused', id: 'w1', reason: 'rate-limited' });
+    expect(await answer).toEqual({ ok: false, error: "Crew Hub refused the person's details (rate-limited)." });
+    expect((h as unknown as EventEmitter).listenerCount('refused') + (h as unknown as EventEmitter).listenerCount('edit-result')).toBe(0);
+  });
+
+  test('an applied edit_result is ok, and no answer says so', async () => {
+    const h = hub();
+    const answer = personWriteAnswer(h, 'w2', 5_000);
+    (h as unknown as EventEmitter).emit('edit-result', { type: 'edit_result', id: 'w2', result: 'applied' });
+    expect(await answer).toEqual({ ok: true });
+    expect(await personWriteAnswer(hub(), 'w3', 5)).toEqual({ ok: false, error: "Crew Hub hasn't answered yet; the change may still apply." });
   });
 });

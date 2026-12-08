@@ -18,12 +18,13 @@ import { runArgs, wslRunEnv } from './run/env';
 import type { CrewJob, Prepared } from './run/loop';
 import { crewMcpServers } from './run/mcp-config';
 import { wslSweepSteering } from './run/steering-sweep';
-import { chooseSession, hireGitconfig, HOLD_MISSING, HOLD_SETUP, HOLD_SIGNED_OUT, hireAccountRef, SETUP_REASONS, setupHold } from './run/prepare';
+import { chooseSession, hireGitconfig, HOLD_MISSING, HOLD_SETUP, HOLD_SIGNED_OUT, hireAccountRef, runKnowledge, SETUP_REASONS, setupHold } from './run/prepare';
 import { buildWslRunSettings, settingsForRun, WSL_BIN_DIR, WSL_CREW_DIR, WSL_HIRES_DIR, WSL_HOME_ROOT, WSL_NODE_DIR, wslHirePaths } from './run/sandbox-settings';
 import { cwdFor, type HirePaths } from './run/scope';
 import { bundlePath } from './tools/server';
 import { makeWslTmpDir, newRunToken, removeWslTmpDir, runDirName, SocketRootError, type DistroSh, type TmpRecords } from './run/sockets';
-import { CREW_HOME, type WslExec } from './wsl';
+import { asCrew, CREW_HOME, type WslExec } from './wsl';
+import { KNOWLEDGE_DIR, knowledgeEntries, WSL_KNOWLEDGE_UNPACK, type KnowledgeSnapshot } from './knowledge';
 import { RUN_GIT } from './gateway/git-relay';
 import { AgentVersionError, startAgent, wslLaunch, type AgentChild, type AgentSession } from './wsl-agent';
 import { CLAUDE_BIN, writeIntoDistro } from './wsl-setup';
@@ -80,9 +81,12 @@ export interface WslRunDeps {
   /** The agent's stdio closed mid-run: the run is interrupted and its job re-queued. */
   onLost(hireId: string): void;
   /** These two throw SteeringUnavailable when the Hub's steering for the hire has not synced. */
-  handbook(hireId: string): string;
+  handbook(hireId: string, knowledge?: KnowledgeSnapshot[]): string;
   skills(hireId: string): SkillFile[];
+  /** The hire's product snapshots for this run, refreshed from the Hub when due. */
+  knowledge?(job: CrewJob): Promise<KnowledgeSnapshot[]>;
   timeZone(hireId: string): string | null;
+  speaker?(job: CrewJob): string | null;
   model?(hireId: string): string | undefined;
   allowedDomains?(): string[];
   now?(): number;
@@ -184,7 +188,8 @@ export class WslRuns {
     const { job, threadKey, runId, accountId, token, broker, open, now } = b;
     const d = this.deps;
     const paths = wslHirePaths(job.hireId);
-    const handbook = d.handbook(job.hireId);
+    const knowledge = await runKnowledge(d, job);
+    const handbook = d.handbook(job.hireId, knowledge);
     const skills = d.skills(job.hireId).map((f) => ({ target: skillTarget(paths, f), content: f.content }));
     const records: TmpRecords = {
       add: (name) => {
@@ -239,6 +244,7 @@ export class WslRuns {
     if (regen.code !== 0) throw new SocketRootError({ type: 'hire-folder', uid: null, mode: null });
     if (remake) clearCloneTaint(d.db, job.hireId);
     await this.write(posix.join(cwd, 'CLAUDE.md'), handbook, '0644');
+    await this.writeKnowledge(paths.run, posix.join(cwd, KNOWLEDGE_DIR), knowledge);
     await this.write(gitConfig, hireGitconfig(d.db, job.hireId), '0644');
     for (const s of skills) await this.write(s.target, s.content, '0644');
 
@@ -263,7 +269,7 @@ export class WslRuns {
     const mcpServers = crewMcpServers({ execPath: WSL_NODE, script: WSL_MCP_RELAY, socket: started.served.sockets.mcp, tokenFile: mcpTokenPath });
     await this.write(mcpConfigPath, JSON.stringify({ mcpServers }), '0600');
 
-    const { sessionId, input } = chooseSession(d.db, job, threadKey, now, d.timeZone(job.hireId), accountId);
+    const { sessionId, input } = chooseSession(d.db, job, threadKey, now, d.timeZone(job.hireId), accountId, d.speaker?.(job) ?? null);
     const gh = started.served.sockets.gh;
     return wslLaunch({
       command: CLAUDE_BIN,
@@ -291,6 +297,14 @@ export class WslRuns {
   /** The login fallback's credentials live in the account's dir inside BodhiCrew. */
   private loggedIn(accountId: string): Promise<boolean> {
     return wslLoggedIn(this.deps.sh, accountId);
+  }
+
+  /** One exec for the whole snapshot: the folder replaced, every file read-only. */
+  private async writeKnowledge(run: string, dest: string, knowledge: KnowledgeSnapshot[]): Promise<void> {
+    const script = posix.join(run, 'knowledge-unpack.js');
+    await this.write(script, WSL_KNOWLEDGE_UNPACK, '0600');
+    const r = await this.deps.exec(asCrew('sh', '-c', `${WSL_NODE} ${q(script)} ${q(dest)}`), { input: JSON.stringify(knowledgeEntries(knowledge)) });
+    if (r.code !== 0) throw new Error(`could not write ${dest} in BodhiCrew`);
   }
 
   private async write(dest: string, body: string, mode: string): Promise<void> {

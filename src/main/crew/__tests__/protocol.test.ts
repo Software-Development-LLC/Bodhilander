@@ -2,6 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+  BOARD_ITEM_TYPES,
+  BOARD_OPS,
   ERROR_REASONS,
   HUB_FRAME_TYPES,
   LINK_ERRORS,
@@ -12,6 +14,7 @@ import {
   CREW_TOOL_NAMES,
   HUB_FEATURES,
   NEEDS_YOU_CHOICES,
+  PERMISSION_CHOICES,
   PROTOCOL_VERSION,
   ROLE_GITHUB_ACCESS,
   GITHUB_ACCESS,
@@ -64,26 +67,30 @@ describe('the copied protocol', () => {
     expect([...MACHINE_FRAME_TYPES]).toEqual([
       'auth', 'ack', 'heartbeat', 'reply', 'typing', 'lease_revoked', 'file', 'send', 'card_raise', 'usage_record',
       'usage_read', 'sync_pull', 'edit', 'note_write', 'routine_fired', 'token_request', 'audit', 'unlink',
-      'artifact_request', 'chat_read', 'chat_send', 'card_answer', 'repos_read',
+      'artifact_request', 'chat_read', 'chat_send', 'card_answer', 'repos_read', 'knowledge_read', 'people_read', 'person_write', 'board_request',
     ]);
     expect([...HUB_FRAME_TYPES]).toEqual([
       'challenge', 'welcome', 'deliver', 'ack', 'renew', 'refused', 'lease_revoke', 'error', 'change',
-      'sync_page', 'edit_result', 'card_decision', 'usage', 'token', 'artifact', 'chat_page', 'chat_message', 'chat_card', 'repos_page',
+      'sync_page', 'edit_result', 'card_decision', 'usage', 'token', 'artifact', 'chat_page', 'chat_message', 'chat_card', 'repos_page', 'knowledge_page', 'people_page', 'board_page',
     ]);
+    expect([...BOARD_OPS]).toEqual(['view', 'field-list', 'item-list', 'item-add', 'item-edit', 'issue-field-set']);
+    expect([...BOARD_ITEM_TYPES]).toEqual(['Issue', 'PullRequest']);
     expect([...REFUSED_REASONS]).toEqual(['stale-epoch', 'not-home', 'unknown', 'wrong-hire', 'closed', 'scope', 'paused', 'malformed', 'rate-limited', 'denied']);
     expect([...ERROR_REASONS]).toEqual(['protocol-version', 'bad-auth', 'pending', 'unlinked', 'auth-timeout', 'replaced']);
     expect([...LINK_ERRORS]).toEqual(['bad-request', 'bad-signature', 'clock-skew', 'replayed', 'already-linked']);
   });
 
   test('the people, grant, needs-you, build and check-log additions match the contract', () => {
-    expect([...HUB_FEATURES]).toEqual(['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy', 'chat', 'repo-list', 'job-description', 'tainted-upkeep']);
+    expect([...HUB_FEATURES]).toEqual(['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy', 'chat', 'repo-list', 'job-description', 'tainted-upkeep', 'knowledge', 'boards', 'directory', 'permission-choices']);
+    expect([...PERMISSION_CHOICES]).toEqual(['once', 'chat', 'always', 'reply']);
     expect([...CHAT_FROM]).toEqual(['owner', 'hire']);
     expect([...CHAT_VIA]).toEqual(['teams', 'bodhilander']);
     expect([...MACHINE_CARD_KINDS]).toEqual(['permission', 'skill_change', 'note_patch', 'move', 'grant', 'needs_you', 'build', 'deploy']);
     expect([...NEEDS_YOU_CHOICES]).toEqual(['done', 'cant', 'reply']);
     expect(CREW_TOOL_NAMES).toContain('raise_needs_you');
-    expect(CREW_TOOL_NAMES.at(-1)).toBe('request_deploy');
-    expect(CREW_TOOL_NAMES).toHaveLength(14);
+    expect(CREW_TOOL_NAMES.at(-2)).toBe('request_deploy');
+    expect(CREW_TOOL_NAMES.at(-1)).toBe('note_list');
+    expect(CREW_TOOL_NAMES).toHaveLength(15);
   });
 
   test('the deploy and role-level additions match amendment 1', () => {
@@ -198,6 +205,18 @@ describe('parseHubFrame', () => {
     expect(parsed.ok).toBe(true);
   });
 
+  test('reads a knowledge_page and refuses one whose files or keys are malformed', () => {
+    const page = { type: 'knowledge_page', id: uuid(1), hireId: uuid(2), product: 'care', ref: 'abc', files: [{ path: 'README.md', text: '', truncated: false }], more: false };
+    expect(parseHubFrame(JSON.stringify(page)).ok).toBe(true);
+    for (const over of [
+      { id: 'x' }, { hireId: 'x' }, { product: '' }, { ref: '' }, { more: 'no' }, { files: 'x' },
+      { files: [{ path: '', text: 't', truncated: false }] }, { files: [{ path: 'a.md', text: 1, truncated: false }] },
+      { files: [{ path: 'a.md', text: 't' }] }, { files: [null] },
+    ]) {
+      expect(parseHubFrame(JSON.stringify({ ...page, ...over }))).toEqual({ ok: false, problem: 'bad-shape', type: 'knowledge_page' });
+    }
+  });
+
   test('refuses, never coerces, a deliver with a bad field', () => {
     for (const over of [
       { scope: 'everyone' },
@@ -225,6 +244,8 @@ describe('parseHubFrame', () => {
     const decision = { type: 'card_decision', id: uuid(1), hireId: HIRE, epoch: 2, raiseId: uuid(2), decision: 'approved', decidedBy: 'p' };
     expect(parseHubFrame(JSON.stringify(decision)).ok).toBe(true);
     expect(parseHubFrame(JSON.stringify({ ...decision, decision: 'maybe' }))).toEqual({ ok: false, problem: 'bad-shape', type: 'card_decision' });
+    for (const choice of ['once', 'chat', 'always', 'reply', 'done', 'cant']) expect(parseHubFrame(JSON.stringify({ ...decision, choice })).ok).toBe(true);
+    expect(parseHubFrame(JSON.stringify({ ...decision, choice: 'forever' })).ok).toBe(false);
     expect(parseHubFrame(JSON.stringify({ type: 'token', id: uuid(1), token: 't', expiresAt: 5, repos: ['o/r'] })).ok).toBe(true);
     expect(parseHubFrame(JSON.stringify({ type: 'token', id: uuid(1), token: '', expiresAt: 5, repos: [] })).ok).toBe(false);
     const usage = { type: 'usage', id: uuid(1), hireId: HIRE, since: 1, inputTokens: 1, outputTokens: 2, cacheCreationTokens: 3, records: 1 };
@@ -396,5 +417,95 @@ describe('chat frames', () => {
     expect(refused({ type: 'card_answer', id: uuid(1), cardId: uuid(2), decision: 'approved', personId: PERSON })).toThrow(/malformed/);
     expect(refused({ type: 'card_answer', id: uuid(1), cardId: uuid(2), decision: 'yes' })).toThrow(/malformed/);
     expect(refused({ type: 'card_answer', id: uuid(1), cardId: uuid(2), decision: 'approved', text: 'x'.repeat(4001) })).toThrow(/malformed/);
+  });
+});
+
+describe('advertisedFeatures', () => {
+  test('echoes the features this machine uses, boards among them, and drops the rest', async () => {
+    const { advertisedFeatures } = await import('../hub-client');
+    expect(advertisedFeatures(['chat', 'boards', 'unknown'])).toEqual(['chat', 'boards']);
+    expect(advertisedFeatures('chat')).toEqual([]);
+  });
+});
+
+describe('directory frames', () => {
+  const person = {
+    id: uuid(7), name: 'Ana Lima', upn: null, githubLogin: 'ana', aliases: ['Ana'], title: 'CTO', about: '', responsibilities: '',
+    workingHours: { days: [1, 2, 3, 4, 5], start: '09:00', end: '17:00' }, timezone: 'America/New_York', managerId: null,
+  };
+
+  test('a people_page parses with its people, and refuses any bad person', () => {
+    const page = { type: 'people_page', id: uuid(1), people: [person], more: false };
+    expect(parseHubFrame(JSON.stringify(page)).ok).toBe(true);
+    for (const bad of [{ managerId: 'x' }, { upn: '' }, { workingHours: { days: [7], start: '09:00', end: '17:00' } }, { workingHours: { days: [1], start: '9:00', end: '17:00' } }, { name: '' }, { aliases: [''] }]) {
+      expect(parseHubFrame(JSON.stringify({ ...page, people: [{ ...person, ...bad }] })).ok).toBe(false);
+    }
+    expect(parseHubFrame(JSON.stringify({ ...page, more: undefined })).ok).toBe(false);
+  });
+
+  test('people_read is org-wide: no hire, no epoch', () => {
+    expect(() => assertSendable({ type: 'people_read', id: uuid(1) })).not.toThrow();
+    expect(() => assertSendable({ type: 'people_read', id: uuid(1), after: uuid(2) })).not.toThrow();
+    expect(() => assertSendable({ type: 'people_read', id: uuid(1), hireId: uuid(2) } as unknown as MachineFrame)).toThrow(/malformed/);
+  });
+
+  test('person_write carries one person by id or none, never a hire or an epoch; the Hub checks the fields', () => {
+    expect(() => assertSendable({ type: 'person_write', id: uuid(1), fields: { name: 'Ana' } })).not.toThrow();
+    expect(() => assertSendable({ type: 'person_write', id: uuid(1), personId: uuid(2), fields: { title: 'CTO', managerId: null, workingHours: null, email: 'ana@bodhi.com' } })).not.toThrow();
+    for (const bad of [{ hireId: uuid(3) }, { epoch: 1 }, { personId: 'bob' }, { fields: 'x' }]) {
+      expect(() => assertSendable({ type: 'person_write', id: uuid(1), personId: uuid(2), fields: { name: 'Ana' }, ...bad } as unknown as MachineFrame)).toThrow(/malformed/);
+    }
+  });
+});
+
+describe('board frames', () => {
+  const ORG_REPO = 'software-development-llc/bodhi-care';
+  const item = { id: 'PVTI_1', type: 'Issue', repo: ORG_REPO, number: 1, title: 't', state: 'OPEN', url: `https://github.com/${ORG_REPO}/issues/1`, createdAt: '2026-01-01T00:00:00Z', fields: { Status: 'Todo', Estimate: 3, 'Build By': null } };
+  const page = { type: 'board_page', id: uuid(1), hireId: HIRE, op: 'item-list', board: 16, items: [item], more: false, withheld: 0, outside: false };
+  const request = { type: 'board_request', id: uuid(1), hireId: HIRE, epoch: 2, requestedBy: PERSON, tainted: false };
+
+  test('a board_page reads Issues and pull requests; a DraftIssue, a mismatched answer or a malformed item is refused', () => {
+    expect(parseHubFrame(JSON.stringify(page)).ok).toBe(true);
+    expect(parseHubFrame(JSON.stringify({ ...page, items: [{ ...item, type: 'PullRequest' }], more: true, cursor: 'c1' })).ok).toBe(true);
+    expect(parseHubFrame(JSON.stringify({ ...page, items: [{ ...item, createdAt: '2026-01-01T00:00:00.123+02:00' }] })).ok).toBe(true);
+    expect(parseHubFrame(JSON.stringify({ ...page, op: 'item-add', items: undefined, item })).ok).toBe(true);
+    for (const over of [
+      { items: [{ ...item, type: 'DraftIssue' }] }, { items: [{ ...item, repo: 'other/x y' }] }, { items: [{ ...item, number: 0 }] }, { items: [{ ...item, createdAt: 1767225600000 }] }, { items: [{ ...item, createdAt: 'yesterday' }] }, { items: [{ ...item, createdAt: '2026-13-45T00:00:00Z' }] }, { items: [{ ...item, fields: { a: {} } }] },
+      { op: 'view' }, { item }, { op: 'item-add' }, { board: 0 }, { hireId: 'x' }, { withheld: -1 }, { outside: 'no' },
+    ]) {
+      expect(parseHubFrame(JSON.stringify({ ...page, ...over }))).toEqual({ ok: false, problem: 'bad-shape', type: 'board_page' });
+    }
+  });
+
+  test('issue-field-set takes repo, issue, issueFieldId and value, and its page carries issueFields and no board', () => {
+    const set = { ...request, op: 'issue-field-set', repo: ORG_REPO, issue: 7, issueFieldId: 19848835, value: 'High' };
+    expect(() => assertSendable(set as MachineFrame)).not.toThrow();
+    expect(() => assertSendable({ ...set, value: 3 } as MachineFrame)).not.toThrow();
+    for (const bad of [{ value: undefined }, { issue: 0 }, { issueFieldId: 'Priority' }, { repo: 'x' }, { board: 16 }, { field_id: 1 }, { value: {} }]) {
+      expect(() => assertSendable({ ...set, ...bad } as MachineFrame)).toThrow(/malformed/);
+    }
+    const answer = { type: 'board_page', id: uuid(1), hireId: HIRE, op: 'issue-field-set', issueFields: { Priority: 'High', Estimate: null }, outside: false };
+    expect(parseHubFrame(JSON.stringify(answer)).ok).toBe(true);
+    for (const over of [{ board: 16 }, { issueFields: undefined, item }, { issueFields: { a: {} } }, { op: 'item-edit' }]) {
+      expect(parseHubFrame(JSON.stringify({ ...answer, ...over }))).toEqual({ ok: false, problem: 'bad-shape', type: 'board_page' });
+    }
+    expect(parseHubFrame(JSON.stringify({ ...page, board: undefined }))).toEqual({ ok: false, problem: 'bad-shape', type: 'board_page' });
+  });
+
+  test('a board_request carries exactly the keys its op takes, and no token', () => {
+    expect(() => assertSendable({ type: 'board_request', id: uuid(1), hireId: HIRE, epoch: 2, requestedBy: PERSON, op: 'view', board: 16 } as MachineFrame)).not.toThrow();
+    const good = [
+      { op: 'view', board: 16 }, { op: 'field-list', board: 16 }, { op: 'item-list', board: 16, after: 'c1' },
+      { op: 'item-add', board: 16, url: `https://github.com/${ORG_REPO}/issues/1` },
+      { op: 'item-edit', projectId: 'PVT_a', itemId: 'PVTI_1', fieldId: 'PVTF_1', text: 'x' }, { op: 'item-edit', projectId: 'PVT_a', itemId: 'PVTI_1', fieldId: 'PVTF_1', clear: true },
+    ];
+    for (const keys of good) expect(() => assertSendable({ ...request, ...keys } as MachineFrame)).not.toThrow();
+    for (const keys of [
+      { op: 'item-list' }, { op: 'item-add', board: 16 }, { op: 'view', board: 16, url: 'https://github.com/a/b/issues/1' }, { op: 'list', board: 16 },
+      { op: 'item-edit', projectId: 'PVT_a', itemId: 'PVTI_1', fieldId: 'PVTF_1' }, { op: 'item-edit', projectId: 'PVT_a', itemId: 'PVTI_1', fieldId: 'PVTF_1', text: 'x', number: 1 },
+      { op: 'view', board: 16, token: 'ghs_x' }, { op: 'view', board: 16, boardsToken: 'ghs_x' },
+    ]) {
+      expect(() => assertSendable({ ...request, ...keys } as MachineFrame)).toThrow(/malformed/);
+    }
   });
 });

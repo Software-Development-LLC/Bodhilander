@@ -13,13 +13,15 @@ const { prepareRun, HOLD_MISSING, HOLD_SIGNED_OUT, HOLD_SETUP, CLONES_REMADE, SE
 const { CrewSignIn } = await import('../../crew-token');
 const { SocketRootError } = await import('../sockets');
 const { ServicesNotReady } = await import('../services');
-const { markTainted, isTainted, clonesTainted } = await import('../../taint');
+const { markTainted, markApiTainted, isTainted, clonesTainted, writeTainted } = await import('../../taint');
 const { Holds } = await import('../../holds');
 const { hirePaths } = await import('../scope');
 const { HireDayUsage } = await import('../hire-usage');
 const { SteeringUnavailable } = await import('../../handbook');
+const { addChatRule, rulesInForce } = await import('../../approve/rules');
 import type { AccountUsage, ClaudeAccount } from '../../../../shared/types';
 import type { CrewJob, PreparedRun } from '../loop';
+import { KNOWLEDGE_MARKER } from '../../knowledge';
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 
 // Runs inside WSL2 on Windows, never natively, so native Windows CI skips it.
@@ -34,14 +36,14 @@ const job = (over: Partial<CrewJob> = {}): CrewJob => ({
   id: uuid(1), hireId: HIRE, kind: 'message', epoch: 1, scope: 'owner', requestedBy: PERSON, sender: 'B', text: 'do the thing', attempts: 1, ...over,
 });
 
-function setup(opts: { ships?: boolean; loggedIn?: boolean; ref?: unknown; services?: 'root' | 'not-ready'; dailyTokenCap?: number; hub?: (hireId: string, epoch: number, since: number) => Promise<number | null> } = {}) {
+function setup(opts: { ships?: boolean; loggedIn?: boolean; ref?: unknown; services?: 'root' | 'not-ready'; dailyTokenCap?: number; bodhiApi?: boolean; hub?: (hireId: string, epoch: number, since: number) => Promise<number | null> } = {}) {
   const { raw, db } = crewDb();
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-prep-'));
   dirs.push(userData);
   raw.query(`INSERT INTO claude_accounts (id, label, config_dir, email) VALUES ('a1', 'Work Max', '/acct/a1', 'b@x.com')`).run();
   identities['/acct/a1'] = { accountUuid: 'u-a1', email: 'b@x.com' };
   const ref = opts.ref === undefined ? { accountUuid: 'u-a1', email: 'b@x.com', label: 'Work Max' } : opts.ref;
-  raw.query(`INSERT INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(HIRE, JSON.stringify({ accountRef: ref, dailyTokenCap: opts.dailyTokenCap ?? null }));
+  raw.query(`INSERT INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(HIRE, JSON.stringify({ accountRef: ref, dailyTokenCap: opts.dailyTokenCap ?? null, ...(opts.bodhiApi === undefined ? {} : { bodhiApi: opts.bodhiApi }) }));
   const cipher = { isEncryptionAvailable: () => true, encryptString: (p: string) => Buffer.from(p), decryptString: (b: Buffer) => b.toString() };
   const signIn = new CrewSignIn(db, cipher, opts.ships ?? false);
   const accounts = [{ id: 'a1', label: 'Work Max', configDir: '/acct/a1', email: 'b@x.com' } as ClaudeAccount];
@@ -124,6 +126,23 @@ describe('preparing a run', () => {
     expect(s.sandbox.filesystem.allowWrite).toContain(path.join(t.root, 'repos'));
   });
 
+  test('a chat run of an opted-in hire may reach the Bodhi API and nothing else on the network; a build does not get it', async () => {
+    const t = setup({ bodhiApi: true });
+    const p = (await prepareRun(t.deps, job(), 'chat:owner', 'run-1')) as PreparedRun;
+    const s = JSON.parse(fs.readFileSync(p.args[p.args.indexOf('--settings') + 1], 'utf8'));
+    expect(s.sandbox.network.allowedDomains).toEqual(['api.gobodhi.com']);
+  });
+
+  for (const bodhiApi of [undefined, false]) {
+    test(`a hire not opted in to the Bodhi API has no network and its run is untainted (${String(bodhiApi)})`, async () => {
+      const t = setup({ bodhiApi });
+      const p = (await prepareRun(t.deps, job(), 'chat:owner', 'run-1')) as PreparedRun;
+      const s = JSON.parse(fs.readFileSync(p.args[p.args.indexOf('--settings') + 1], 'utf8'));
+      expect(s.sandbox.network.allowedDomains).toEqual([]);
+      expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
+    });
+  }
+
   test("the broker is handed the run's writable roots exactly as its settings file writes them", async () => {
     const t = setup();
     const handed: unknown[] = [];
@@ -151,15 +170,21 @@ describe('preparing a run', () => {
   });
 
   posixOnly("a build works in its own folder, with its own handbook, settings and clones, and writes nowhere else", async () => {
-    const t = setup();
+    const t = setup({ bodhiApi: true });
     const build = { ...job({ kind: 'build', id: uuid(9) }) };
     const asked: string[] = [];
-    const deps = { ...t.deps, buildHandbook: (_h: string, id: string) => (asked.push(id), '# Build\n') };
+    const copied: [string, string][] = [];
+    const deps = { ...t.deps, buildHandbook: (_h: string, id: string) => (asked.push(id), '# Build\n'), buildPlugin: (config: string, dest: string) => void copied.push([config, dest]) };
     const p = (await prepareRun(deps, build, `build:${uuid(9)}`, 'run-1')) as PreparedRun;
     const dir = path.join(t.root, 'builds', uuid(9));
-    expect(p.cwd).toBe(dir);
+    const bodhiRoot = path.join(dir, 'repos', 'software-development-llc');
+    expect(p.cwd).toBe(path.join(bodhiRoot, 'bodhi-code'));
+    expect(p.env.BODHI_ROOT).toBe(bodhiRoot);
+    expect(copied).toEqual([['/acct/a1', path.join(t.root, 'plugin')]]);
+    expect(p.args.slice(p.args.indexOf('--plugin-dir'), p.args.indexOf('--plugin-dir') + 2)).toEqual(['--plugin-dir', path.join(t.root, 'plugin')]);
     expect(asked).toEqual([uuid(9)]);
-    expect(fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8')).toBe('# Build\n');
+    expect(fs.readFileSync(path.join(p.cwd, 'CLAUDE.md'), 'utf8')).toBe('# Build\n');
+    expect(fs.existsSync(path.join(dir, 'CLAUDE.md'))).toBe(false);
     expect(fs.existsSync(path.join(dir, 'repos'))).toBe(true);
     const settingsFile = p.args[p.args.indexOf('--settings') + 1];
     expect(settingsFile).toBe(path.join(t.root, 'run', `settings-build-${uuid(9)}.json`));
@@ -168,6 +193,62 @@ describe('preparing a run', () => {
     expect(s.sandbox.filesystem.allowWrite).toEqual([dir, path.join(t.root, 'git-drop')]);
     expect(s.sandbox.filesystem.denyWrite).toEqual(expect.arrayContaining([path.join(dir, 'CLAUDE.md'), path.join(dir, '.claude')]));
     expect(s.sandbox.network.allowedDomains).toContain('registry.npmjs.org');
+    expect(s.sandbox.network.allowedDomains).not.toContain('api.gobodhi.com');
+    expect(s.enabledPlugins).toEqual({});
+    expect(isTainted(t.db, HIRE, `build:${uuid(9)}`)).toBe(false);
+  });
+
+  posixOnly("the hire's product snapshots go read-only into the cwd's knowledge/ and the handbook that lists them; a build gets none", async () => {
+    const t = setup();
+    const snaps = [{ product: 'care', ref: 'r', checkedAt: 0, files: [{ path: 'Roadmap/x.md', text: '# X', truncated: false }] }];
+    const given: unknown[] = [];
+    const asked: string[] = [];
+    const deps = {
+      ...t.deps,
+      knowledge: async (j: CrewJob) => (asked.push(j.kind), snaps),
+      handbook: (_h: string, k?: unknown) => (given.push(k), '# Role\n'),
+      buildHandbook: () => '# Build\n',
+    };
+    await prepareRun(deps, job(), 'chat:owner', 'run-1');
+    const file = path.join(t.root, 'owner', 'knowledge', 'care', 'Roadmap', 'x.md');
+    expect(fs.readFileSync(file, 'utf8')).toBe('# X');
+    expect(fs.statSync(file).mode & 0o222).toBe(0);
+    expect(given).toEqual([snaps]);
+    await prepareRun(deps, job({ kind: 'build', id: uuid(9) }), `build:${uuid(9)}`, 'run-2');
+    expect(asked).toEqual(['message']);
+    expect(fs.existsSync(path.join(t.root, 'builds', uuid(9), 'knowledge'))).toBe(false);
+  });
+
+  posixOnly('a knowledge read that throws never holds the run, and leaves no stale copy behind', async () => {
+    const t = setup();
+    fs.mkdirSync(path.join(t.root, 'owner', 'knowledge', 'care'), { recursive: true });
+    fs.writeFileSync(path.join(t.root, 'owner', 'knowledge', KNOWLEDGE_MARKER), '');
+    fs.writeFileSync(path.join(t.root, 'owner', 'knowledge', 'care', 'old.md'), 'old');
+    const deps = { ...t.deps, knowledge: async () => { throw new Error('hub gone'); } };
+    const p = (await prepareRun(deps, job(), 'chat:owner', 'run-1')) as PreparedRun;
+    expect(p.cwd).toBe(path.join(t.root, 'owner'));
+    expect(fs.existsSync(path.join(t.root, 'owner', 'knowledge'))).toBe(false);
+  });
+
+  posixOnly('a chat run copies no plugin and gets no BODHI_ROOT or --plugin-dir', async () => {
+    const t = setup();
+    const copied: string[] = [];
+    const p = (await prepareRun({ ...t.deps, buildPlugin: (_c: string, dest: string) => void copied.push(dest) }, job(), 'chat:owner', 'run-1')) as PreparedRun;
+    expect(copied).toEqual([]);
+    expect(p.env.BODHI_ROOT).toBeUndefined();
+    expect(p.args).not.toContain('--plugin-dir');
+    expect(JSON.parse(fs.readFileSync(p.args[p.args.indexOf('--settings') + 1], 'utf8'))).not.toHaveProperty('enabledPlugins');
+  });
+
+  posixOnly('a build whose account has no bodhi plugin is held for setup, and so is one on a machine that cannot copy it', async () => {
+    const t = setup();
+    const { PluginUnavailable } = await import('../plugin-copy');
+    const base = { ...t.deps, buildHandbook: () => '# Build\n' };
+    const missing = { ...base, buildPlugin: () => { throw new PluginUnavailable('no bodhi plugin is installed under /acct/a1/plugins/cache/bodhi-marketplace/bodhi'); } };
+    expect(await prepareRun(missing, job({ kind: 'build', id: uuid(9) }), `build:${uuid(9)}`, 'run-1')).toMatchObject({ hold: HOLD_SETUP, reason: SETUP_REASONS.plugin, detail: expect.stringContaining('/acct/a1') });
+    expect(await prepareRun(base, job({ kind: 'build', id: uuid(9) }), `build:${uuid(9)}`, 'run-2')).toMatchObject({ hold: HOLD_SETUP, reason: SETUP_REASONS.plugin });
+    const broken = { ...base, buildPlugin: () => { throw new Error('disk full'); } };
+    await expect(prepareRun(broken, job({ kind: 'build', id: uuid(9) }), `build:${uuid(9)}`, 'run-3')).rejects.toThrow('disk full');
   });
 
   test('a build with no build handbook is held for setup', async () => {
@@ -240,6 +321,19 @@ describe('preparing a run', () => {
     const p = (await prepareRun(t.deps, job({ text: 'next day' }), 'chat:owner', 'run-4')) as PreparedRun;
     expect(p.input).not.toContain('push this patch to X');
     expect(p.input).not.toContain('tainted reply');
+  });
+
+  test('Allow for this chat rules last as long as the thread session: a fresh session drops them, a resumed one keeps them', async () => {
+    const t = setup();
+    addChatRule(t.db, HIRE, 'chat:owner', 'Bash(ls src)');
+    addChatRule(t.db, HIRE, 'chat:other', 'Bash(ls lib)');
+    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 's-1', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
+    await prepareRun(t.deps, job({ text: 'same day' }), 'chat:owner', 'run-1');
+    expect(rulesInForce(t.db, HIRE, 'chat:owner', 'owner')).toEqual(['Bash(ls src)']);
+    t.raw.query(`UPDATE crew_thread SET updated_at = '2026-11-26 11:00:00' WHERE thread_key = 'chat:owner'`).run();
+    await prepareRun(t.deps, job({ text: 'next day' }), 'chat:owner', 'run-2');
+    expect(rulesInForce(t.db, HIRE, 'chat:owner', 'owner')).toEqual([]);
+    expect(rulesInForce(t.db, HIRE, 'chat:other', 'owner')).toEqual(['Bash(ls lib)']);
   });
 
   test('a run that holds after the clones were re-made leaves the notice for the next session', async () => {
@@ -339,6 +433,17 @@ describe('preparing a run', () => {
     expect(fs.readFileSync(path.join(owner, 'CLAUDE.md'), 'utf8')).toBe('# Role\n');
   });
 
+  test("the speaker's line heads the message, on a resumed session as on a fresh one", async () => {
+    const t = setup();
+    const deps = { ...t.deps, speaker: () => 'Bea (CTO) messaged you; your reply goes to them.' };
+    const fresh = (await prepareRun(deps, job(), 'chat:owner', 'run-1')) as PreparedRun;
+    expect(fresh.input).toBe('Bea (CTO) messaged you; your reply goes to them.\n\ndo the thing');
+    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 'old', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
+    const resumed = (await prepareRun(deps, job(), 'chat:owner', 'run-2')) as PreparedRun;
+    expect(resumed.sessionId).toBe('old');
+    expect(resumed.input).toBe('Bea (CTO) messaged you; your reply goes to them.\n\ndo the thing');
+  });
+
   test('an untainted thread on the same day resumes its session', async () => {
     const t = setup();
     t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 'old', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
@@ -370,6 +475,77 @@ describe('a job another hire sent', () => {
     const t = setup();
     await prepareRun(t.deps, job({ fromHireId: 'h2', tainted: false }), 'chat:owner:hire:h2', uuid(9));
     expect(isTainted(t.db, HIRE, 'chat:owner:hire:h2')).toBe(false);
+  });
+});
+
+describe('a run of a hire opted in to the Bodhi API', () => {
+  test('taints its thread, yet the next run keeps the session and the clones', async () => {
+    const t = setup({ bodhiApi: true });
+    const repos = hirePaths(t.deps.userData, HIRE).repos;
+    fs.mkdirSync(path.join(repos, 'app'), { recursive: true });
+    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 'old', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
+    expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-1')) as PreparedRun).sessionId).toBe('old');
+    expect(t.raw.query(`SELECT source FROM crew_taint WHERE thread_key = 'chat:owner'`).all()).toEqual([{ source: 'gobodhi-api' }]);
+    expect(clonesTainted(t.db, HIRE)).toBe(false);
+    const next = (await prepareRun(t.deps, job(), 'chat:owner', 'run-2')) as PreparedRun;
+    expect(next.sessionId).toBe('old');
+    expect(next.input).not.toContain(CLONES_REMADE);
+    expect(fs.existsSync(path.join(repos, 'app'))).toBe(true);
+    expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
+  });
+
+  test('once access is turned off, the next run starts a fresh session and the thread is clean again', async () => {
+    const t = setup({ bodhiApi: true });
+    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 'old', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
+    expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-1')) as PreparedRun).sessionId).toBe('old');
+    t.raw.query(`UPDATE crew_hire_cache SET data = json_set(data, '$.bodhiApi', json('false')) WHERE hire_id = ?`).run(HIRE);
+    expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-2')) as PreparedRun).sessionId).toBeNull();
+    expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
+  });
+
+  test('once access is turned off, the clones that API-reaching session wrote to are re-made before the clean run', async () => {
+    const t = setup({ bodhiApi: true });
+    await prepareRun(t.deps, job(), 'chat:owner', 'run-1');
+    const repos = hirePaths(t.deps.userData, HIRE).repos;
+    fs.mkdirSync(path.join(repos, 'app'), { recursive: true });
+    t.raw.query(`UPDATE crew_hire_cache SET data = json_set(data, '$.bodhiApi', json('false')) WHERE hire_id = ?`).run(HIRE);
+    const next = (await prepareRun(t.deps, job(), 'chat:owner', 'run-2')) as PreparedRun;
+    expect(fs.existsSync(path.join(repos, 'app'))).toBe(false);
+    expect(next.input).toContain(CLONES_REMADE);
+    expect(writeTainted(t.db, HIRE, 'chat:owner')).toBe(false);
+  });
+
+  test('once access is turned off, a run on another thread also finds the clones re-made', async () => {
+    const t = setup({ bodhiApi: true });
+    await prepareRun(t.deps, job(), 'chat:owner', 'run-1');
+    const repos = hirePaths(t.deps.userData, HIRE).repos;
+    fs.mkdirSync(path.join(repos, 'app'), { recursive: true });
+    t.raw.query(`UPDATE crew_hire_cache SET data = json_set(data, '$.bodhiApi', json('false')) WHERE hire_id = ?`).run(HIRE);
+    const other = (await prepareRun(t.deps, job(), 'check-in:owner', 'run-2')) as PreparedRun;
+    expect(fs.existsSync(path.join(repos, 'app'))).toBe(false);
+    expect(other.input).toContain(CLONES_REMADE);
+    expect(writeTainted(t.db, HIRE, 'check-in:owner')).toBe(false);
+    expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
+    fs.mkdirSync(path.join(repos, 'app'), { recursive: true });
+    const again = (await prepareRun(t.deps, job(), 'chat:owner', 'run-3')) as PreparedRun;
+    expect(again.sessionId).toBeNull();
+    expect(fs.existsSync(path.join(repos, 'app'))).toBe(true);
+  });
+
+  test('does not hide an earlier taint, which still resets the session', async () => {
+    const t = setup({ bodhiApi: true });
+    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 'old', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
+    await prepareRun(t.deps, job(), 'chat:owner', 'run-1');
+    markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
+    markApiTainted(t.db, HIRE, 'chat:owner');
+    expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-2')) as PreparedRun).sessionId).toBeNull();
+  });
+
+  test('a card resuming the session leaves the clones unmarked', async () => {
+    const t = setup({ bodhiApi: true });
+    await prepareRun(t.deps, job(), 'chat:owner', 'run-1');
+    await prepareRun(t.deps, job({ kind: 'card' }), 'chat:owner', 'run-2');
+    expect(clonesTainted(t.db, HIRE)).toBe(false);
   });
 });
 

@@ -82,6 +82,15 @@ describe('build lifecycle', () => {
     expect(s.sends).toHaveLength(1);
   });
 
+  test("an ended build's PRs are followed for reviews and merges", () => {
+    const s = setup();
+    buildStarted(s.db, s.hub, s.job, 1000);
+    buildEnded(s.db, s.hub, s.job, 'done', 'Done: https://github.com/Software-Development-LLC/app/pull/40', 5000);
+    expect(s.raw.query(`SELECT repo, number, hire_id, build_id, issue, followed_at, closed_at FROM crew_build_pr`).all()).toEqual([
+      { repo: ORG_REPO, number: 40, hire_id: HIRE, build_id: BUILD, issue: 12, followed_at: 5000, closed_at: null },
+    ]);
+  });
+
   test('with no asking conversation the report goes to the owner, carrying the build thread taint', () => {
     const s = setup({ inbound: null });
     buildStarted(s.db, s.hub, s.job, 1000);

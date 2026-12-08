@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import { Group, Session, SessionEvent, SessionStats, GlobalStats, ClaudeAccount, AccountSwitchResult, AccountFailoverEvent, AccountUsageMap, LiveAccountBinding, LiveAccountBindings, ProviderStatus, ProviderInstallHint, ArenaRun, ArenaUpdate, KeyVaultStatus, RelayStatus, RelayShare, RelayResizeRequest, PortableExportResult, PortableImportResult, HandoffOfferState, HandoffPrepareResult, ArrivalReport, AccountRemovalCost, RunInboxRow, RunActiveRow, BoardResult, ConfigResult, RunPermissionRequest, RunArmResult, RunPrepareResult, RunCrossRepoPrepareResult, SeamManifest, ClaudeDesktopStatus, ClaudeDesktopActionResult, CrewStatus, CrewHireSummary, CrewHireDetail, CrewHireUsage, CrewCardList, CrewLinkView, CrewEditResult, CrewRoutineInput, CrewSignInStarted, CrewRole, CrewHireInput, CrewHireResult, CrewProduct, CrewHireAccount, CrewOfficeEmployees, CrewOfficeImportResult, CrewSavedCopy, CrewWindowsSignInResult, CrewWindowsState, CrewWindowsProgress, CrewWindowsSetupResult, CrewWindowsRepairResult, CrewChatPage, CrewChatResult, CrewCardAnswerInput, CrewChatEvent } from '../shared/types';
+import { Group, Session, SessionEvent, SessionStats, GlobalStats, ClaudeAccount, AccountSwitchResult, AccountFailoverEvent, AccountUsageMap, LiveAccountBinding, LiveAccountBindings, ProviderStatus, ProviderInstallHint, ArenaRun, ArenaUpdate, KeyVaultStatus, RelayStatus, RelayShare, RelayResizeRequest, PortableExportResult, PortableImportResult, HandoffOfferState, HandoffPrepareResult, ArrivalReport, AccountRemovalCost, RunInboxRow, RunActiveRow, BoardResult, ConfigResult, RunPermissionRequest, RunArmResult, RunPrepareResult, RunCrossRepoPrepareResult, SeamManifest, ClaudeDesktopStatus, ClaudeDesktopActionResult, CrewStatus, CrewHireSummary, CrewHireDetail, CrewHireUsage, CrewCardList, CrewLinkView, CrewEditResult, CrewRoutineInput, CrewSignInStarted, CrewRole, CrewHireInput, CrewHireResult, CrewProduct, CrewHireAccount, CrewOfficeEmployees, CrewOfficeImportResult, CrewSavedCopy, CrewWindowsSignInResult, CrewWindowsState, CrewWindowsProgress, CrewWindowsSetupResult, CrewWindowsRepairResult, CrewChatPage, CrewChatResult, CrewCardAnswerInput, CrewChatEvent, CrewPeople, CrewPersonInput, CrewInterruptedRun } from '../shared/types';
 
 // Get homedir from environment since os module isn't available in sandbox
 const homedir = process.env.HOME || process.env.USERPROFILE || '/';
@@ -429,12 +429,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
   crewSetDailyCap: (hireId: string, cap: number | null): Promise<CrewEditResult> => ipcRenderer.invoke('crew:setDailyCap', hireId, cap),
   crewSetName: (hireId: string, name: string): Promise<CrewEditResult> => ipcRenderer.invoke('crew:setName', hireId, name),
   crewSetJobDescription: (hireId: string, text: string): Promise<CrewEditResult> => ipcRenderer.invoke('crew:setJobDescription', hireId, text),
+  crewSetTitle: (hireId: string, title: string): Promise<CrewEditResult> => ipcRenderer.invoke('crew:setTitle', hireId, title),
+  crewSetBodhiApi: (hireId: string, on: boolean): Promise<CrewEditResult> => ipcRenderer.invoke('crew:setBodhiApi', hireId, on),
   crewSetRepos: (hireId: string, repos: string[]): Promise<CrewEditResult> => ipcRenderer.invoke('crew:setRepos', hireId, repos),
   crewSetProducts: (hireId: string, products: string[]): Promise<CrewEditResult> => ipcRenderer.invoke('crew:setProducts', hireId, products),
   crewSetLead: (hireId: string, leadHireId: string | null): Promise<CrewEditResult> => ipcRenderer.invoke('crew:setLead', hireId, leadHireId),
   crewListProducts: (): Promise<CrewProduct[] | null> => ipcRenderer.invoke('crew:listProducts'),
+  crewSetManager: (hireId: string, personId: string | null): Promise<CrewEditResult> => ipcRenderer.invoke('crew:setManager', hireId, personId),
+  crewListPeople: (): Promise<CrewPeople> => ipcRenderer.invoke('crew:listPeople'),
+  crewWritePerson: (personId: string | null, input: CrewPersonInput): Promise<CrewEditResult> => ipcRenderer.invoke('crew:writePerson', personId, input),
   crewChangeAccount: (hireId: string, accountId: string): Promise<CrewEditResult> => ipcRenderer.invoke('crew:changeAccount', hireId, accountId),
   crewLetGo: (hireId: string): Promise<CrewEditResult> => ipcRenderer.invoke('crew:letGo', hireId),
+  crewRehire: (hireId: string): Promise<CrewEditResult> => ipcRenderer.invoke('crew:rehire', hireId),
   crewOfficeEmployees: (): Promise<CrewOfficeEmployees> => ipcRenderer.invoke('crew:officeEmployees'),
   crewMakeHome: (hireId: string): Promise<CrewEditResult> => ipcRenderer.invoke('crew:makeHome', hireId),
   crewUnlink: (): Promise<CrewEditResult> => ipcRenderer.invoke('crew:unlink'),
@@ -443,6 +449,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   crewCreateRoutine: (hireId: string, input: CrewRoutineInput): Promise<CrewEditResult> => ipcRenderer.invoke('crew:createRoutine', hireId, input),
   crewUpdateRoutine: (hireId: string, routineId: string, input: CrewRoutineInput): Promise<CrewEditResult> => ipcRenderer.invoke('crew:updateRoutine', hireId, routineId, input),
   crewDeleteRoutine: (hireId: string, routineId: string): Promise<CrewEditResult> => ipcRenderer.invoke('crew:deleteRoutine', hireId, routineId),
+  crewRemoveAllowRule: (hireId: string, rule: string): Promise<CrewEditResult> => ipcRenderer.invoke('crew:removeAllowRule', hireId, rule),
   crewListRoles: (): Promise<CrewRole[]> => ipcRenderer.invoke('crew:listRoles'),
   crewCreateHire: (input: CrewHireInput): Promise<CrewHireResult> => ipcRenderer.invoke('crew:createHire', input),
   crewHireAccounts: (): Promise<CrewHireAccount[]> => ipcRenderer.invoke('crew:hireAccounts'),
@@ -454,6 +461,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   crewListCards: (): Promise<CrewCardList> => ipcRenderer.invoke('crew:listCards'),
   crewOpenCard: (raiseId: string): Promise<boolean> => ipcRenderer.invoke('crew:openCard', raiseId),
+  crewListInterrupted: (): Promise<CrewInterruptedRun[] | null> => ipcRenderer.invoke('crew:listInterrupted'),
+  crewDecideInterrupted: (jobId: string, resume: boolean): Promise<boolean> => ipcRenderer.invoke('crew:decideInterrupted', jobId, resume),
   crewBeginLink: (): Promise<CrewLinkView> => ipcRenderer.invoke('crew:beginLink'),
   crewConfirmLinkOwner: (isMe: boolean): Promise<boolean> => ipcRenderer.invoke('crew:confirmLinkOwner', isMe),
   onCrewChanged: (callback: () => void) => {

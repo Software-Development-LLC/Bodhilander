@@ -12,14 +12,16 @@ import type { Duplex } from 'stream';
 import type Database from 'better-sqlite3';
 import log from 'electron-log';
 import { writeAudit } from '../audit';
-import { GH_WRITE_DETAIL_KEYS, GH_WRITE_DETAIL_MAX, MAX_TOKEN_REPOS, REPO_LIST_WAIT_MS, type GithubAccess, type ReposPageFrame, type RoleGithubAccess, type TokenFrame } from '../protocol';
+import type { BoardAnswer, BoardRequestKeys } from '../hub-client';
+import { BOARD_ITEM_TYPES, GH_WRITE_DETAIL_KEYS, GH_WRITE_DETAIL_MAX, MAX_TOKEN_REPOS, REPO_LIST_WAIT_MS, type BoardItem, type BoardPageFrame, type GithubAccess, type ReposPageFrame, type RoleGithubAccess, type TokenFrame } from '../protocol';
 import { tokenMatches } from '../run/sockets';
 import { isTainted, markClonesTainted, markTainted, wrapUntrusted, writeTainted } from '../taint';
-import { argumentRepo, CREW_ORG, defaultRepo, endpointRepo, flagName, flagValues, inScope, positionals, REPO_FLAGS, scopeOf, targetsOf, type RepoScope } from './argv';
+import { argumentRepo, CREW_ORG, defaultRepo, endpointRepo, flagName, flagValues, hasFlag, inScope, positionals, REPO_FLAGS, scopeOf, targetsOf, type RepoScope } from './argv';
+import { isBoardCommand, notYourBoard, planBoard, type BoardPlan } from './board-plan';
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
 import { authorCheck, checkRunsVerdict, ciRunVerdict, headRunsVerdict, jobRunId, listVerdict, postedCalls, postedVerdict, pullHead, reshapes, restVerdict, runCalls, statusesVerdict, type AuthorCheck } from './read-authors';
 import { cleanNames, listPlan, renderList, type ListPlan } from './repo-list';
-import { ISSUES_ONLY, planUpkeep, planWrite, TAINTED_WRITE_MESSAGE, UPKEEP_ONLY, upkeepPublicRepo, type RoleWrites, type WritePlan } from './write-plan';
+import { HUMAN_FIELDS, ISSUES_ONLY, planUpkeep, planWrite, TAINTED_WRITE_MESSAGE, UPKEEP_ONLY, upkeepPublicRepo, type IssueFieldValue, type RoleWrites, type WritePlan } from './write-plan';
 
 export const TOKEN_REUSE_MS = 5 * 60_000;
 export const VISIBILITY_REUSE_MS = 60_000;
@@ -197,6 +199,8 @@ export interface GatewayRun {
   clonesRoot?: string;
   /** Every pushed branch must start with this. */
   branchPrefix?: string;
+  /** The hire's product boards; board commands reach these and nothing else. */
+  boards?: number[];
   token: string;
 }
 
@@ -221,7 +225,10 @@ export interface GhResult {
 export interface GatewayDeps {
   db: Database.Database;
   requestToken(jobId: string, id: string, requestedBy: string, repos: string[], access: GithubAccess, tainted: boolean, extra?: TokenExtra): boolean;
-  run(args: string[], env: Record<string, string>): Promise<GhResult>;
+  /** An untainted read request stamped with the hire's epoch, for work the machine does with no job running. */
+  requestHireToken?(hireId: string, epoch: number, id: string, requestedBy: string, repos: string[]): boolean;
+  /** `input` is gh's stdin, for the one write that reads `--input -`. */
+  run(args: string[], env: Record<string, string>, input?: string): Promise<GhResult>;
   /** Ships an audit event to the Hub. */
   sendAudit?(event: string, detail: Record<string, unknown>, hireId: string): void;
   git?: GitDeps;
@@ -237,6 +244,8 @@ export interface GatewayDeps {
   listWaitMs?: number;
   /** Whether the connected Hub mints issue-upkeep tokens for a run that read outside content. */
   taintedUpkeep?(): boolean;
+  /** A board read or write the Hub does for the job's hire; unavailable when the Hub did not echo `boards`. */
+  requestBoard?(jobId: string, requestedBy: string, tainted: boolean, request: BoardRequestKeys): Promise<BoardAnswer>;
 }
 
 interface Cached {
@@ -267,11 +276,51 @@ const runScope = (run: GatewayRun): RepoScope => ({ repos: run.repos.map((r) => 
 const refusedResult = (why: string): GhResult => ({ code: 1, stdout: '', stderr: `${why}\n` });
 /** The answer to the hire's own write is wrapped like any GitHub text, but does not taint the thread. */
 const wrapped = (result: GhResult): GhResult => ({ ...result, stdout: wrapUntrusted('github', result.stdout), stderr: result.stderr && wrapUntrusted('github', result.stderr) });
+const LOG_FLAGS = ['--log', '--log-failed'];
+export const BOARDS_TAINTED = "This run read outside content, so it can't reach project boards for the rest of this session.";
+export const ISSUES_ROLE_NO_PR = 'An issues role adds issues to a board, not pull requests.';
+export const NO_BOARDS_HUB = "Crew Hub doesn't reach project boards for this machine yet.";
+export const NO_BOARD_ANSWER = 'No answer from Crew Hub about the board; try again.';
+export const offBoardAnswer = (board: number | undefined): string => `${notYourBoard(String(board ?? 'unknown'))} Crew Hub answered for it anyway, so tell your owner before editing anything else.`;
+/** item-list pages asked for one command at most. */
+export const MAX_BOARD_PAGES = 20;
 const GIT_NETWORK = new Set(['push', 'fetch', 'pull']);
 const OWN_VISIBILITY = new Set(['private', 'internal']);
 const REPO_INFO_JQ = '{owner: .owner.login, visibility: .visibility}';
 
 const LOOKUP_FAILED = 'lookup-failed';
+/** Board writes are for a role that writes, and an issues role adds no pull requests. */
+function boardRoleRefusal(run: GatewayRun, plan: Extract<BoardPlan, { kind: 'write' | 'edit' }>): string | null {
+  if (run.access !== 'write' && run.access !== 'issues') return WRITE_MESSAGE;
+  return run.access === 'issues' && plan.kind === 'write' && /\/pull\/\d+$/i.test(plan.request.url) ? ISSUES_ROLE_NO_PR : null;
+}
+
+type BoardRefusal = Extract<BoardAnswer, { state: 'refused' }>;
+const issueFieldSet = (plan: { repo: string; issue: number }, v: IssueFieldValue): BoardRequestKeys => ({ op: 'issue-field-set', repo: plan.repo, issue: plan.issue, ...v });
+
+/** The Hub's why when it denies a protected board or issue field. */
+const PROTECTED_DENIAL = /protected|Approved for Development|Build By/i;
+const hubTainted = (r: BoardRefusal): boolean => r.reason === 'denied' && (r.why ?? '').startsWith('tainted');
+
+/** What the hire is told for a Hub refusal of a board request, and the audit reason for a write. */
+function boardRefusal(r: BoardRefusal, write: boolean, edit: boolean): { reason: string; why: string } {
+  if (hubTainted(r)) return { reason: 'tainted', why: write ? TAINTED_WRITE_MESSAGE : BOARDS_TAINTED };
+  if (r.reason === 'denied' && edit && PROTECTED_DENIAL.test(r.why ?? '')) return { reason: 'human field', why: HUMAN_FIELDS };
+  return { reason: r.reason, why: r.why?.length ? r.why : `Crew Hub refused the board request (${r.reason}).` };
+}
+
+/** gh's item-list JSON key for a field: its name with the first letter lowercased. */
+const fieldKey = (name: string): string => name.charAt(0).toLowerCase() + name.slice(1);
+
+/** One item as gh prints it, from the Hub's typed item and nothing else it carried. */
+function ghItem(item: BoardItem): Record<string, unknown> {
+  const fields = Object.fromEntries(Object.entries(item.fields).filter(([, v]) => v !== null).map(([k, v]) => [fieldKey(k), v]));
+  const content = { type: item.type, number: item.number, repository: item.repo.toLowerCase(), url: item.url, title: item.title };
+  return { ...fields, id: item.id, title: item.title, content };
+}
+
+const isShownItem = (item: BoardItem): boolean => (BOARD_ITEM_TYPES as readonly string[]).includes(item.type);
+
 const TAINTED_PREFIX = 'tainted:';
 const taintRefusal = (why: string | undefined): string => (why?.startsWith(TAINTED_PREFIX) ? why : 'tainted');
 const hubTaintRefusal = (why: string): string =>
@@ -297,6 +346,15 @@ const trustMirror = (mirror: string): string[] => ['-c', `safe.directory=${mirro
 
 /** The Hub refuses an empty or over-long detail value, so run-controlled text is cut to fit. */
 const wireText = (v: unknown): unknown => (typeof v === 'string' ? v.slice(0, GH_WRITE_DETAIL_MAX) || '-' : v);
+
+/** The Hub's pages as gh's --format json prints them. */
+function renderBoard(pages: BoardPageFrame[], limit: number): unknown {
+  const first = pages[0];
+  if (first.op === 'view') return first.project ?? {};
+  if (first.op === 'field-list') return { fields: (first.fields ?? []).slice(0, limit) };
+  const items = pages.flatMap((p) => p.items ?? []).filter(isShownItem).slice(0, limit);
+  return { items: items.map(ghItem) };
+}
 
 /** At most `free` tasks run at once; the rest wait their turn in order. */
 export class Slots {
@@ -414,6 +472,10 @@ export class GithubGateway {
 
   /** One token request to the Hub and its answer, or null when none came in time. */
   private mint(run: GatewayRun, repos: string[], access: GithubAccess, tainted: boolean, extra: TokenExtra | undefined): Promise<GrantAnswer> {
+    return this.awaitGrant(tainted, (id) => this.deps.requestToken(run.jobId, id, run.requestedBy, repos, access, tainted, extra));
+  }
+
+  private awaitGrant(tainted: boolean, send: (id: string) => boolean): Promise<GrantAnswer> {
     const id = this.newId();
     return new Promise<GrantAnswer>((resolve) => {
       const timer = setTimeout(() => {
@@ -421,8 +483,16 @@ export class GithubGateway {
         resolve(null);
       }, this.deps.tokenWaitMs ?? TOKEN_WAIT_MS);
       this.pending.set(id, { resolve, timer, tainted });
-      if (!this.deps.requestToken(run.jobId, id, run.requestedBy, repos, access, tainted, extra)) this.onRefused(id);
+      if (!send(id)) this.onRefused(id);
     });
+  }
+
+  /** A read grant for the hire under `epoch`, with no job behind it, never cached; null unless the Hub granted a read. */
+  async hireGrant(hireId: string, epoch: number, requestedBy: string, repos: string[]): Promise<Grant | null> {
+    const ask = this.deps.requestHireToken;
+    if (!ask) return null;
+    const grant = await this.awaitGrant(false, (id) => ask(hireId, epoch, id, requestedBy, repos));
+    return grant && 'token' in grant && grant.access === 'read' ? grant : null;
   }
 
   /** The repos the hire may list, shared by every listing of the same hire and requester while one is waiting. */
@@ -635,16 +705,16 @@ export class GithubGateway {
     return wrapped(result);
   }
 
-  private async runGh(args: string[], token: string): Promise<GhResult> {
+  private async runGh(args: string[], token: string, input?: string): Promise<GhResult> {
     const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-gh-'));
     try {
-      return await this.deps.run(args, { GH_TOKEN: token, GH_CONFIG_DIR: configDir, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' });
+      return await this.deps.run(args, { GH_TOKEN: token, GH_CONFIG_DIR: configDir, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' }, input);
     } finally {
       fs.rmSync(configDir, { recursive: true, force: true });
     }
   }
 
-  async handle(run: GatewayRun, request: { token?: unknown; args?: unknown; git?: unknown; cwd?: unknown; bundle?: unknown }): Promise<GhResult> {
+  async handle(run: GatewayRun, request: { token?: unknown; args?: unknown; git?: unknown; cwd?: unknown; bundle?: unknown; input?: unknown }): Promise<GhResult> {
     try {
       return await this.answer(run, request);
     } catch (err) {
@@ -653,7 +723,7 @@ export class GithubGateway {
     }
   }
 
-  private async answer(run: GatewayRun, request: { token?: unknown; args?: unknown; git?: unknown; cwd?: unknown; bundle?: unknown }): Promise<GhResult> {
+  private async answer(run: GatewayRun, request: { token?: unknown; args?: unknown; git?: unknown; cwd?: unknown; bundle?: unknown; input?: unknown }): Promise<GhResult> {
     if (typeof request.token !== 'string' || !tokenMatches(request.token, run.token)) {
       writeAudit(this.deps.db, run.hireId, 'gateway-refused', { jobId: run.jobId, reason: 'token' });
       return { code: 1, stdout: '', stderr: 'refused\n' };
@@ -663,14 +733,16 @@ export class GithubGateway {
     if (git !== null) return this.handleGit(run, git, typeof request.cwd === 'string' ? request.cwd : '', typeof request.bundle === 'string' ? request.bundle : undefined);
     const args = strings(request.args) ?? [];
     if (args[0] === 'repo' && args[1] === 'clone') return this.handleClone(run, args.slice(2));
+    if (isBoardCommand(args)) return this.handleBoard(run, args);
     const listing = listPlan(args);
     if (listing) return this.handleList(run, listing);
     const scope = runScope(run);
     const plan = planGh(args, scope);
-    if (plan.kind === 'write') return this.handleWrite(run, args, scope);
+    if (plan.kind === 'write') return this.handleWrite(run, args, scope, request.input);
     if (plan.kind === 'refused') return refusedResult(plan.why);
     const targets = targetsOf(plan.args);
     if (targets.length === 0 || targets.length > MAX_TOKEN_REPOS) return refusedResult(`Name up to ${MAX_TOKEN_REPOS} repos.`);
+    if (args[0] === 'run' && args[1] === 'view' && hasFlag(args, LOG_FLAGS)) return this.handleRunLog(run, plan.args, targets);
     const grant = await this.grantFor(run, targets, 'read');
     if (grant === null || 'refused' in grant) return refusedResult('No GitHub read access for this request right now.');
     const granted = grantedPlan(args, plan, targets, grant.repos);
@@ -679,7 +751,77 @@ export class GithubGateway {
     return this.untrusted(run, await this.runGh(granted.args, grant.token), repos, grant.token, () => this.readVerdict(granted.args, repos, grant.token));
   }
 
-  private async handleWrite(run: GatewayRun, args: string[], scope: RepoScope): Promise<GhResult> {
+  private askBoard(run: GatewayRun, tainted: boolean, request: BoardRequestKeys): Promise<BoardAnswer> {
+    const ask = this.deps.requestBoard;
+    return ask ? ask(run.jobId, run.requestedBy, tainted, request).catch(() => ({ state: 'no-answer' as const })) : Promise.resolve({ state: 'unavailable' });
+  }
+
+  private async handleBoard(run: GatewayRun, args: string[]): Promise<GhResult> {
+    const plan = planBoard(args, run.boards ?? [], runScope(run));
+    if (plan.kind === 'refused') return refusedResult(plan.why);
+    if (plan.kind === 'read') return this.readBoard(run, plan);
+    const detail = { command: plan.command, ...(plan.kind === 'write' ? { repo: plan.repo, board: plan.board } : {}) };
+    const refuse = (reason: string, why: string): GhResult => {
+      this.audit(run, 'gh.write-refused', { ...detail, reason });
+      return refusedResult(why);
+    };
+    const role = boardRoleRefusal(run, plan);
+    if (role) return refuse('role', role);
+    const tainted = this.writeTainted(run);
+    if (tainted) return refuse('tainted', TAINTED_WRITE_MESSAGE);
+    const answer = await this.askBoard(run, tainted, plan.request);
+    if (answer.state === 'unavailable') return refuse('no boards proxy', NO_BOARDS_HUB);
+    if (answer.state === 'no-answer') return refuse('no answer', NO_BOARD_ANSWER);
+    if (answer.state === 'refused') {
+      const r = boardRefusal(answer, true, plan.kind === 'edit');
+      return refuse(r.reason, r.why);
+    }
+    const item = answer.frame.item;
+    if (!item || !isShownItem(item)) return refuse('no item', NO_BOARD_ANSWER);
+    if (answer.frame.outside) markTainted(this.deps.db, run.hireId, run.threadKey, 'github:board-items');
+    const offBoard = answer.frame.board === undefined || !(run.boards ?? []).includes(answer.frame.board);
+    this.audit(run, 'gh.write', { ...detail, repo: item.repo.toLowerCase(), board: answer.frame.board, ...(offBoard ? { offBoard: true } : {}) });
+    if (offBoard) return refusedResult(offBoardAnswer(answer.frame.board));
+    const said = plan.kind === 'write' ? `Added ${item.url} to board ${answer.frame.board} as item ${item.id}.` : `Edited item ${item.id} on board ${answer.frame.board}.`;
+    return wrapped({ code: 0, stdout: `${said}\n`, stderr: '' });
+  }
+
+  /** A board's own fields are the org's; its items carry their issues' text. The Hub says when any is outside. */
+  private async readBoard(run: GatewayRun, plan: Extract<BoardPlan, { kind: 'read' }>): Promise<GhResult> {
+    if (isTainted(this.deps.db, run.hireId, run.threadKey)) return refusedResult(BOARDS_TAINTED);
+    const items = plan.request.op === 'item-list';
+    const failed = (why: string): GhResult => {
+      if (items) markTainted(this.deps.db, run.hireId, run.threadKey, 'github:board-read-failed');
+      return refusedResult(why);
+    };
+    const pages: BoardPageFrame[] = [];
+    let after: string | undefined;
+    let shown = 0;
+    for (let n = 0; n < MAX_BOARD_PAGES; n += 1) {
+      const answer = await this.askBoard(run, false, { ...plan.request, ...(after === undefined ? {} : { after }) });
+      if (answer.state === 'unavailable') return refusedResult(NO_BOARDS_HUB);
+      if (answer.state === 'no-answer') return failed(NO_BOARD_ANSWER);
+      if (answer.state === 'refused') return failed(boardRefusal(answer, false, false).why);
+      pages.push(answer.frame);
+      shown += (answer.frame.items ?? []).filter(isShownItem).length;
+      if (!items || !answer.frame.more || !answer.frame.cursor || shown >= plan.limit) break;
+      after = answer.frame.cursor;
+    }
+    if (pages.some((p) => p.outside)) markTainted(this.deps.db, run.hireId, run.threadKey, 'github:board-items');
+    const withheld = pages.reduce((sum, p) => sum + (p.withheld ?? 0), 0);
+    if (withheld > 0) writeAudit(this.deps.db, run.hireId, 'board-items-withheld', { jobId: run.jobId, board: plan.request.board, withheld });
+    return wrapped({ code: 0, stdout: `${JSON.stringify(renderBoard(pages, plan.limit))}\n`, stderr: '' });
+  }
+
+  /** A run's log needs Actions: read, so it goes under the logs token and is judged like read_check_log. */
+  private async handleRunLog(run: GatewayRun, args: string[], targets: string[]): Promise<GhResult> {
+    if (targets.length !== 1) return refusedResult('Name one repo with -R.');
+    const token = await this.logsToken(run, targets[0]);
+    if (typeof token !== 'string') return refusedResult(token?.why ?? `No access to ${targets[0]}'s Actions logs right now.`);
+    return this.untrusted(run, await this.runGh(args, token), targets, token, () => this.readVerdict(args, targets, token));
+  }
+
+  private async handleWrite(run: GatewayRun, args: string[], scope: RepoScope, input?: unknown): Promise<GhResult> {
     const command = args.slice(0, 2).join(' ');
     if (run.access !== 'write' && run.access !== 'issues') {
       this.audit(run, 'gh.write-refused', { command, reason: 'role' });
@@ -690,16 +832,21 @@ export class GithubGateway {
       this.audit(run, 'gh.write-refused', { command, reason: 'tainted' });
       return refusedResult(TAINTED_WRITE_MESSAGE);
     }
-    const plan = tainted ? planUpkeep(args, scope) : planWrite(args, scope, { ...run.roleWrites, level: run.access });
+    const plan = tainted ? planUpkeep(args, scope) : planWrite(args, scope, { ...run.roleWrites, level: run.access }, input);
     if (plan.kind === 'refused') {
       this.audit(run, 'gh.write-refused', { command: plan.command, reason: tainted ? 'tainted' : plan.why, ...(tainted ? { why: plan.why } : {}) });
       return refusedResult(plan.why);
     }
+    if (plan.kind === 'issue-fields') return this.setIssueFields(run, plan);
     const detail = { repo: plan.repo, command: plan.command, ...(plan.pr === undefined ? {} : { pr: plan.pr }), ...(tainted ? { tainted } : {}) };
     if (plan.privateOnly && !plan.repo.startsWith(`${CREW_ORG}/`)) {
       this.audit(run, 'gh.write-refused', { ...detail, reason: 'public repo', why: 'outside-org' });
       return refusedResult(upkeepPublicRepo(plan.repo, 'outside-org'));
     }
+    return this.writeWithToken(run, plan, detail);
+  }
+
+  private async writeWithToken(run: GatewayRun, plan: Extract<WritePlan, { kind: 'write' }>, detail: Record<string, unknown>): Promise<GhResult> {
     const token = await this.writeToken(run, plan.repo);
     if (typeof token !== 'string') {
       this.audit(run, 'gh.write-refused', { ...detail, ...(token.taint ? { reason: 'tainted', why: token.taint } : { reason: 'no write grant' }) });
@@ -711,6 +858,49 @@ export class GithubGateway {
       if (err instanceof GhMissingError) this.audit(run, 'gh.write-refused', { ...detail, reason: 'gh missing' });
       throw err;
     }
+  }
+
+  /** Issue fields are written by the Hub, one field per request; the hire is shown the values it read back. */
+  private async setIssueFields(run: GatewayRun, plan: Extract<WritePlan, { kind: 'issue-fields' }>): Promise<GhResult> {
+    const pr = plan.issuePath === undefined ? null : await this.issueFieldsOnPr(run, plan, plan.issuePath);
+    if (pr) return pr;
+    let read: Record<string, string | number | null> = {};
+    const applied: number[] = [];
+    for (const { issueFieldId, value } of plan.values) {
+      const detail = { repo: plan.repo, command: plan.command, issue: plan.issue, issueFieldId };
+      const refuse = (reason: string, why: string): GhResult => {
+        this.audit(run, 'gh.write-refused', { ...detail, reason });
+        if (applied.length === 0) return refusedResult(why);
+        return refusedResult(`${why}\nField ids ${applied.join(', ')} were already set; the issue's fields now read ${JSON.stringify(read)}.`);
+      };
+      const tainted = this.writeTainted(run);
+      if (tainted) return refuse('tainted', TAINTED_WRITE_MESSAGE);
+      const answer = await this.askBoard(run, tainted, issueFieldSet(plan, { issueFieldId, value }));
+      if (answer.state === 'unavailable') return refuse('no boards proxy', NO_BOARDS_HUB);
+      if (answer.state === 'no-answer') return refuse('no answer', NO_BOARD_ANSWER);
+      if (answer.state === 'refused') {
+        const r = boardRefusal(answer, true, true);
+        return refuse(r.reason, r.why);
+      }
+      if (answer.frame.outside) markTainted(this.deps.db, run.hireId, run.threadKey, 'github:board-items');
+      this.audit(run, 'gh.write', detail);
+      applied.push(issueFieldId);
+      read = answer.frame.issueFields ?? read;
+    }
+    return wrapped({ code: 0, stdout: `${JSON.stringify(read)}\n`, stderr: '' });
+  }
+
+  /** An issues role sets fields on issues only; the Hub does not tell an issue from a pull request. */
+  private async issueFieldsOnPr(run: GatewayRun, plan: Extract<WritePlan, { kind: 'issue-fields' }>, path: string): Promise<GhResult | null> {
+    const detail = { repo: plan.repo, command: plan.command, issue: plan.issue };
+    if (this.writeTainted(run)) {
+      this.audit(run, 'gh.write-refused', { ...detail, reason: 'tainted' });
+      return refusedResult(TAINTED_WRITE_MESSAGE);
+    }
+    const grant = await this.grantFor(run, [plan.repo], 'read');
+    if (grant !== null && 'token' in grant && grant.repos.includes(plan.repo) && (await this.notPullRequest(plan.repo, path, grant.token))) return null;
+    this.audit(run, 'gh.write-refused', { ...detail, reason: 'pull request' });
+    return refusedResult(ISSUES_ONLY);
   }
 
   private async runWrite(run: GatewayRun, plan: Extract<WritePlan, { kind: 'write' }>, detail: Record<string, unknown>, token: string): Promise<GhResult> {
@@ -728,7 +918,7 @@ export class GithubGateway {
       this.audit(run, 'gh.write-refused', { ...detail, reason: 'tainted' });
       return refusedResult(TAINTED_WRITE_MESSAGE);
     }
-    const result = await this.runGh(plan.args, token);
+    const result = await this.runGh(plan.args, token, plan.input);
     this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });
     if (plan.args[0] !== 'api') return wrapped(result);
     const unfiltered = !reshapes(plan.args);
@@ -877,9 +1067,9 @@ export class GithubGateway {
 }
 
 export function runGh(ghPath: string, pathEnv: string): GatewayDeps['run'] {
-  return (args, env) =>
+  return (args, env, input) =>
     new Promise((resolve, reject) => {
-      execFile(ghPath, args, { env: { ...env, PATH: pathEnv }, cwd: env.GH_CONFIG_DIR || undefined, maxBuffer: MAX_OUTPUT_BYTES, timeout: 60_000 }, (err, stdout, stderr) => {
+      const child = execFile(ghPath, args, { env: { ...env, PATH: pathEnv }, cwd: env.GH_CONFIG_DIR || undefined, maxBuffer: MAX_OUTPUT_BYTES, timeout: 60_000 }, (err, stdout, stderr) => {
         const exit = (err as { code?: unknown } | null)?.code;
         if (typeof exit === 'string' && SPAWN_ERRORS.has(exit)) {
           if (missingLogged !== ghPath) log.error(`[Crew] the GitHub gateway could not start gh at ${ghPath} (${exit}); hires' GitHub commands fail until gh is installed or BODHI_GH names it`);
@@ -892,5 +1082,7 @@ export function runGh(ghPath: string, pathEnv: string): GatewayDeps['run'] {
         if (err) code = typeof exit === 'number' ? exit : 1;
         resolve({ code, stdout: String(stdout), stderr: String(stderr) });
       });
+      child.stdin?.on('error', () => undefined);
+      child.stdin?.end(input ?? '');
     });
 }

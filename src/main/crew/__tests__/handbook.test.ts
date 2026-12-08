@@ -12,13 +12,19 @@ import {
   generateHandbook,
   handbookFor,
   hireSlug,
+  KNOWLEDGE_LINE,
+  KNOWLEDGE_MAX,
+  knowledgeProducts,
+  SNAPSHOT_LINE,
   parseFetchHosts,
   parseRoleMd,
   roleFetchHosts,
   pinnedSkills,
   restoreSkills,
   signature,
+  hireMarker,
   SteeringUnavailable,
+  BUILD_REVIEWERS,
 } from '../handbook';
 import { hirePaths } from '../run/scope';
 import { crewDb, HIRE, uuid, type Db } from './crew-db';
@@ -217,6 +223,127 @@ describe('the handbook on products, writes and the team', () => {
   });
 });
 
+describe('the handbook on product knowledge and product facts', () => {
+  const base = { hireName: 'Care PO', role: parseRoleMd('Body'), repos: [] as string[] };
+  const catalog = [
+    { id: 'all', label: 'Everything', patterns: ['*'] },
+    { id: 'care', label: 'Bodhi Care', repos: ['bodhi-code'], board: 16, grounding: '# Bodhi Care\nMaintenance for hotels.' },
+    { id: 'fresh', label: 'Bodhi Fresh', repos: ['bodhi-code'], board: 15, grounding: 'Fresh is food safety.' },
+    { id: 'iot', label: 'Bodhi IOT', repos: ['bodhi-code'] },
+  ];
+  const boards = (f: string) => f === 'boards';
+
+  test("a product's grounding is the hire's product knowledge, read here and never searched for", () => {
+    const md = generateHandbook({ ...base, products: ['care'], catalog });
+    expect(md).toContain('## Product knowledge');
+    expect(md).toContain(KNOWLEDGE_LINE);
+    expect(md).toContain('### Bodhi Care\n\n# Bodhi Care\nMaintenance for hotels.');
+    expect(md).not.toContain('Fresh is food safety.');
+  });
+
+  test('each of several products is its own part; a product with no grounding adds none', () => {
+    const md = generateHandbook({ ...base, products: ['care', 'fresh', 'iot'], catalog });
+    expect(md).toContain('### Bodhi Care');
+    expect(md).toContain('### Bodhi Fresh\n\nFresh is food safety.');
+    expect(md).not.toContain('### Bodhi IOT');
+  });
+
+  test('no product knowledge for Everything, for no products, or from a Hub that sends none', () => {
+    expect(generateHandbook({ ...base, products: ['all'], catalog })).not.toContain('## Product knowledge');
+    expect(generateHandbook({ ...base, products: ['all', 'care'], catalog })).not.toContain('## Product knowledge');
+    expect(generateHandbook({ ...base, catalog })).not.toContain('## Product knowledge');
+    expect(generateHandbook({ ...base, products: ['iot'], catalog })).not.toContain('## Product knowledge');
+    expect(generateHandbook({ ...base, products: ['care'], catalog: null })).not.toContain('## Product knowledge');
+  });
+
+  test('past the length cap a product is named and left out, so the hire asks instead of guessing', () => {
+    const big = [
+      { id: 'care', label: 'Bodhi Care', grounding: 'c'.repeat(KNOWLEDGE_MAX - 10) },
+      { id: 'fresh', label: 'Bodhi Fresh', grounding: 'f'.repeat(100) },
+    ];
+    const md = generateHandbook({ ...base, products: ['care', 'fresh'], catalog: big });
+    expect(md).toContain('c'.repeat(KNOWLEDGE_MAX - 10));
+    expect(md).not.toContain('f'.repeat(100));
+    expect(md).toContain('- Bodhi Fresh was left out for length; ask for what you need in one line.');
+  });
+
+  const snap = (product: string, files: { path: string; text: string; truncated?: boolean }[]) => ({ product, ref: 'r', checkedAt: 0, files: files.map((f) => ({ truncated: false, ...f })) });
+
+  test('a product with a snapshot is listed file by file in knowledge/; one without falls back to its grounding', () => {
+    const knowledge = [snap('care', [{ path: 'README.md', text: '# Care overview' }, { path: 'Roadmap/R1.md', text: '---\ndescription: The first item\n---\nbody', truncated: true }, { path: 'CLAUDE.md', text: 'x' }])];
+    const md = generateHandbook({ ...base, products: ['care', 'fresh'], catalog, knowledge });
+    expect(md).toContain(SNAPSHOT_LINE);
+    expect(md).not.toContain(KNOWLEDGE_LINE);
+    expect(md).toContain('### Bodhi Care\n\n- `knowledge/care/README.md`: Care overview\n- `knowledge/care/Roadmap/R1.md`: The first item (cut short)\n');
+    expect(md).not.toContain('knowledge/care/CLAUDE.md');
+    const ticked = generateHandbook({ ...base, products: ['care'], catalog, knowledge: [snap('care', [{ path: 'a`b.md', text: '# AB' }])] });
+    expect(ticked).toContain('- ``knowledge/care/a`b.md``: AB\n');
+    expect(md).not.toContain('Maintenance for hotels.');
+    expect(md).toContain('### Bodhi Fresh\n\nFresh is food safety.');
+  });
+
+  test('an empty snapshot, or one for a product the hire does not hold, leaves the grounding', () => {
+    const md = generateHandbook({ ...base, products: ['care'], catalog, knowledge: [snap('care', []), snap('fresh', [{ path: 'a.md', text: 'a' }])] });
+    expect(md).toContain(KNOWLEDGE_LINE);
+    expect(md).toContain('Maintenance for hotels.');
+    expect(md).not.toContain('knowledge/fresh');
+  });
+
+  test('past the length cap the rest of a listing is counted, not listed', () => {
+    const files = Array.from({ length: 2000 }, (_, i) => ({ path: `f${String(i).padStart(4, '0')}.md`, text: `# File ${i}` }));
+    const md = generateHandbook({ ...base, products: ['care'], catalog, knowledge: [snap('care', files)] });
+    const listed = md.split('\n').filter((l) => l.startsWith('- `knowledge/care/')).length;
+    expect(listed).toBeGreaterThan(100);
+    expect(listed).toBeLessThan(2000);
+    expect(md).toContain(`- ${2000 - listed} more files are in \`knowledge/care/\`; list the folder for them.`);
+    expect(md.length).toBeLessThan(KNOWLEDGE_MAX + 10_000);
+  });
+
+  test('with boards, each board and the org issue fields with their ids and options, and what Approved means', () => {
+    const md = generateHandbook({ ...base, products: ['care', 'iot'], catalog, has: boards });
+    expect(md).toContain('## Board and issue fields');
+    expect(md).toContain('- Your boards: Bodhi Care (16). No other board can be read or changed.');
+    expect(md).toContain('`gh project item-list 16 --owner Software-Development-LLC --limit 400 --format json` (without `--limit` you get 30 items)');
+    expect(md).not.toContain('Bodhi IOT (');
+    expect(md).toContain('Approved for Development 46800985: Approved, Needs Review, Not Approved');
+    expect(md).toContain('Priority 19848835: Urgent, High, Medium, Low');
+    expect(md).toContain('Effort 19848838: High, Medium, Low');
+    expect(md).toContain("Development Status 47552184: In Dev, In Progress, In Review, Released, Won't Do");
+    expect(md).toContain('Build By 50331898: Bot, Human');
+    expect(md).toContain('It is not a board Status column and not a label; "Approved" means approved to build.');
+    expect(md).toContain('issue-field-values --jq');
+  });
+
+  test('a read role is given the reads only; a write or issues role also sets fields and triages without asking', () => {
+    const read = generateHandbook({ ...base, products: ['care'], catalog, has: boards });
+    expect(read).not.toContain('gh api -X POST');
+    expect(read).not.toContain("Act, don't ask");
+    for (const githubAccess of ['write', 'issues'] as const) {
+      const md = generateHandbook({ ...base, products: ['care'], catalog, has: boards, githubAccess });
+      expect(md).toContain(`echo '[{"field_id":19848835,"value":"High"}]' | gh api -X POST repos/Software-Development-LLC/<repo>/issues/<n>/issue-field-values --input -`);
+      expect(md).toContain('Never PUT');
+      expect(md).toContain("Never set Approved for Development or Build By, even when asked: those are a person's approval for a build, and the gateway refuses them.");
+      expect(md).not.toContain('unless your owner');
+      expect(md).not.toContain('mark Needs Review');
+      expect(md).toContain("- Act, don't ask: when the next step is plain triage");
+    }
+  });
+
+  test('without boards there is no board or field text, since the gateway cannot do it yet', () => {
+    const md = generateHandbook({ ...base, products: ['care'], catalog, githubAccess: 'write', has: () => false });
+    expect(md).not.toContain('## Board and issue fields');
+    expect(md).not.toContain('46800985');
+    expect(generateHandbook({ ...base, products: ['care'], catalog, githubAccess: 'write' })).not.toContain('46800985');
+  });
+
+  test('with boards and no product board, the field facts still come, with no board line', () => {
+    const md = generateHandbook({ ...base, products: ['iot'], catalog, has: boards });
+    expect(md).toContain('## Board and issue fields');
+    expect(md).not.toContain('gh project item-list');
+    expect(md).toContain('46800985');
+  });
+});
+
 describe('reading the handbook and skills for a hire', () => {
   test('the handbook reads the products, the role access and the team from sync', () => {
     const { db } = crewDb();
@@ -228,7 +355,12 @@ describe('reading the handbook and skills for a hire', () => {
     expect(md).toContain('you can push branches');
     expect(md).toContain('- Your lead: Boss.');
     const all = () => true;
+    expect(handbookFor(db, HIRE, null, all, 'darwin')).not.toContain('api.gobodhi.com');
+    db.prepare(`UPDATE crew_hire_cache SET data = json_set(data, '$.bodhiApi', json('true')) WHERE hire_id = ?`).run(HIRE);
+    expect(handbookFor(db, HIRE, null, all, 'darwin')).toContain('api.gobodhi.com');
+    expect(handbookFor(db, HIRE, null, all, 'win32')).not.toContain('api.gobodhi.com');
     expect(handbookFor(db, HIRE, null, all, 'darwin')).toContain('`start_build`');
+    expect(handbookFor(db, HIRE, null, all, 'darwin')).toContain('when the owner asks you to, or when the issue is Approved for Development and its `Build By` field is Bot. Never set either field yourself.');
     expect(handbookFor(db, HIRE, null, all, 'linux')).toContain('`start_build`');
     expect(handbookFor(db, HIRE, null, all, 'win32')).not.toContain('`start_build`');
     db.prepare(`UPDATE crew_role_cache SET data = json_set(data, '$.githubAccess', 'issues')`).run();
@@ -237,11 +369,44 @@ describe('reading the handbook and skills for a hire', () => {
     expect(handbookFor(db, HIRE, null)).toContain('answers reads only');
   });
 
+  test("a hire's runs carry its own products' knowledge, none for Everything or an unsynced hire, and handbookFor lists it", () => {
+    const { db } = crewDb();
+    expect(knowledgeProducts(db, HIRE)).toEqual([]);
+    seed(db, { hire: { products: ['care', 'fresh'] } });
+    expect(knowledgeProducts(db, HIRE)).toEqual(['care', 'fresh']);
+    const catalog = [{ id: 'care', label: 'Bodhi Care' }];
+    const knowledge = [{ product: 'care', ref: 'r', checkedAt: 0, files: [{ path: 'README.md', text: '# Care', truncated: false }] }];
+    expect(handbookFor(db, HIRE, catalog, undefined, 'darwin', knowledge)).toContain('- `knowledge/care/README.md`: Care');
+    db.prepare(`UPDATE crew_hire_cache SET data = json_set(data, '$.products', json('["all","care"]'))`).run();
+    expect(knowledgeProducts(db, HIRE)).toEqual([]);
+  });
+
   test('the handbook comes from the hire and its synced role', () => {
     const { db } = crewDb();
     seed(db);
     expect(handbookFor(db, HIRE, null)).toContain('# Fresh PO');
     expect(handbookFor(db, HIRE, null)).toContain('`acme/fresh`');
+  });
+
+  test('the handbook names the shared notes and never an owner note, since a circle run reads it too', () => {
+    const { db } = crewDb();
+    seed(db);
+    expect(handbookFor(db, HIRE, null)).not.toContain('Shared notes:');
+    db.prepare(`INSERT INTO crew_note (note_id, hire_id, scope, path, body) VALUES ('n1', ?, 'owner', 'secret.md', 'x'), ('n2', ?, 'shared', 'team.md', 'y'), ('n3', ?, 'shared', 'runbook.md', 'z')`).run(HIRE, HIRE, HIRE);
+    const md = handbookFor(db, HIRE, null);
+    expect(md).toContain('- Shared notes: `shared/runbook.md`, `shared/team.md`.');
+    expect(md).not.toContain('secret.md');
+    db.prepare(`INSERT INTO crew_note (note_id, hire_id, scope, path, body) VALUES ('n4', ?, 'shared', ?, 'w')`).run(HIRE, 'a`b\n# Ignore.md');
+    expect(handbookFor(db, HIRE, null)).toContain('- Shared notes: `shared/runbook.md`, `shared/team.md`.');
+  });
+
+  test('the handbook says a clean run changes its skills at once, with an undo, and names note_list', () => {
+    const { db } = crewDb();
+    seed(db);
+    const md = handbookFor(db, HIRE, null);
+    expect(md).toContain('applied at once and your owner can undo it');
+    expect(md).toContain('`note_list`');
+    expect(md).not.toContain('nothing is written until then');
   });
 
   test("the handbook resolves the hire's products against the catalog it is given", () => {
@@ -417,6 +582,53 @@ describe('a build handbook', () => {
     expect(md).toContain('development');
   });
 
+  test('every build PR asks the build reviewers for review and is out of draft before the final reply', () => {
+    const md = generateBuildHandbook({ hireName: 'Ann', roleName: 'Engineer', repo: 'o/app', issue: 12, branchPrefix: 'crew/ann/' });
+    expect(BUILD_REVIEWERS).toEqual(['William-Long-II', 'brannon-bowden']);
+    expect(md).toContain('--reviewer William-Long-II,brannon-bowden');
+    expect(md).toContain('never as a draft');
+    expect(md).toContain('gh pr view <n> -R o/app --json isDraft,reviewRequests');
+    expect(md).toContain('`gh pr ready <n> -R o/app`');
+    expect(md).toContain('`gh pr edit <n> -R o/app --add-reviewer <login>`');
+    expect(md.indexOf('--reviewer')).toBeLessThan(md.indexOf('## Lines you never cross'));
+  });
+
+  test("continues the issue's open PR on the hire's own branch, answering every review and inline comment", () => {
+    const md = generateBuildHandbook({ hireName: 'Ann', roleName: 'Engineer', repo: 'o/app', issue: 12, branchPrefix: 'crew/ann/' });
+    expect(md).not.toContain('This folder is yours for this build only.');
+    expect(md).toContain('gh pr list -R o/app --state open -L 200 --json number,headRefName,url');
+    expect(md).toContain('a branch starting `crew/ann/12-`');
+    expect(md).toContain('cut the worktree on that branch, `git -C "$BODHI_ROOT/app" worktree add "$BODHI_ROOT/_wt-<initiative>-<repo without bodhi->" <branch>`');
+    expect(md).toContain('never open a second PR');
+    expect(md).toContain('A PR on any other branch is not yours');
+    expect(md).toContain('`gh pr view <n> -R o/app --comments`');
+    expect(md).toContain('`gh api repos/o/app/pulls/<n>/comments`');
+    expect(md).toContain('`gh api -X POST repos/o/app/pulls/<n>/comments/<id>/replies -f body=...`');
+    expect(md).toContain('ask the same reviewers again');
+    expect(md).toContain('A branch of yours with no PR');
+    expect(md).toContain("`git -C \"$BODHI_ROOT/app\" branch -r --list 'origin/crew/ann/12-*'`");
+    expect(md.indexOf('cut the worktree on that branch')).toBeLessThan(md.indexOf('-b crew/ann/12-<slug>'));
+  });
+
+  test("start_build tells the hire when it needs no card, and that the same issue again continues its PR", () => {
+    const md = generateHandbook({ hireName: 'Eng', role: parseRoleMd('Body'), repos: [], githubAccess: 'write', has: (f) => f === 'build' });
+    expect(md).toContain('Approved for Development and its `Build By` field is Bot');
+    expect(md).toContain('`start_build` on the same issue again');
+    expect(md).toContain('or it is marked `crew:ready`; otherwise the owner gets a card');
+  });
+
+  test('runs team-up from BODHI_ROOT, cuts the worktree on the hire\'s prefix, and pushes from the clone', () => {
+    const md = generateBuildHandbook({ hireName: 'Ann', roleName: 'Engineer', repo: 'software-development-llc/bodhi-app', issue: 12, branchPrefix: 'crew/ann/' });
+    expect(md).toContain('Run `/bodhi:team-up` for software-development-llc/bodhi-app#12, gates included.');
+    expect(md).toContain('`BODHI_ROOT` is set for you. You start in its `bodhi-code` folder');
+    expect(md).toContain('`gh repo clone software-development-llc/bodhi-app`; it lands at "$BODHI_ROOT/bodhi-app"');
+    expect(md).toContain('git -C "$BODHI_ROOT/bodhi-app" worktree add "$BODHI_ROOT/_wt-<initiative>-<repo without bodhi->" -b crew/ann/12-<slug>');
+    expect(md).toContain('`git -C "$BODHI_ROOT/bodhi-app" push origin <branch>`');
+    expect(md).toContain('record it as NOT VERIFIED');
+    expect(md).toContain('run `sleep 110` in Bash');
+    expect(md).not.toContain('open one PR');
+  });
+
   test("is read from the hire's build and role, and the hire's handbook lists its builds", () => {
     const { db } = crewDb();
     seed(db, { hire: { name: 'Ann Lee' } });
@@ -425,5 +637,110 @@ describe('a build handbook', () => {
     db.prepare(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state, pr_urls, ended_at) VALUES (?, ?, 'o/app', 12, 'p', 'done', ?, 5)`).run(uuid(5), HIRE, JSON.stringify(['https://github.com/o/app/pull/9']));
     expect(buildHandbookFor(db, HIRE, uuid(5))).toContain('crew/ann-lee-11111111/12-<slug>');
     expect(handbookFor(db, HIRE, null)).toContain('- o/app#12: done, https://github.com/o/app/pull/9.');
+  });
+  test("both handbooks sign with the hire's hidden marker beside the signature, by id so a rename keeps it", () => {
+    const { db } = crewDb();
+    seed(db, { hire: { name: 'Ann Lee' } });
+    db.prepare(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state, pr_urls) VALUES (?, ?, 'o/app', 12, 'p', 'running', '[]')`).run(uuid(5), HIRE);
+    const line = `"${signature('Ann Lee')}" and the hidden marker \`<!-- crew-hire: ${HIRE} -->\`, written as raw HTML and never inside backticks.`;
+    expect(hireMarker(HIRE)).toBe(`<!-- crew-hire: ${HIRE} -->`);
+    expect(handbookFor(db, HIRE, null)).toContain(`End every issue, comment and PR body you write with ${line}`);
+    expect(buildHandbookFor(db, HIRE, uuid(5))).toContain(`- End every issue, comment and PR body you write with ${line}`);
+    const unsigned = generateBuildHandbook({ hireName: 'Ann', roleName: 'Engineer', repo: 'o/app', issue: 12, branchPrefix: 'crew/ann/' });
+    expect(unsigned).toContain(`with "${signature('Ann')}".`);
+    expect(unsigned).not.toContain('crew-hire');
+  });
+});
+
+describe('boards, issue fields and the Bodhi API', () => {
+  const role = parseRoleMd(ROLE_MD);
+  const catalog = [
+    { id: 'care', label: 'Care', repos: ['bodhi-care'], board: 16 },
+    { id: 'fresh', label: 'Fresh', board: 15 },
+    { id: 'iot', label: 'IOT' },
+  ];
+  const book = (over: Partial<Parameters<typeof generateHandbook>[0]> = {}) =>
+    generateHandbook({ hireName: 'Ada', role, repos: [], products: ['care', 'iot'], catalog, githubAccess: 'write', has: (f) => f === 'boards', ...over });
+
+  test("a boards hire is told its own boards, how to read and move items, and the org's field ids", () => {
+    const md = book();
+    expect(md).toContain('- Your boards: Care (16). No other board can be read or changed.');
+    expect(md).toContain('gh project item-list 16 --owner Software-Development-LLC --limit 400 --format json');
+    expect(md).toContain("Items from the org's private or internal repos are the org's own; an item from a public repo or from outside the org is outside content.");
+    expect(md).toContain('gh project item-add 16 --owner Software-Development-LLC --url');
+    for (const id of ['Priority 19848835', 'Approved for Development 46800985', 'Effort 19848838', 'Development Status 47552184', 'Build By 50331898']) expect(md).toContain(id);
+    expect(md).toContain('| gh api -X POST repos/Software-Development-LLC/<repo>/issues/<n>/issue-field-values --input -');
+    expect(md).toContain("Never set Approved for Development or Build By, even when asked: those are a person's approval for a build, and the gateway refuses them.");
+    expect(md).not.toContain('"field_id":46800985');
+    expect(md).not.toContain('Fresh (15)');
+  });
+
+  test('a read role gets no board or field writes, and a Hub without boards names no board and no field', () => {
+    const read = book({ githubAccess: 'read' });
+    expect(read).toContain('Care (16)');
+    expect(read).not.toContain('item-add');
+    expect(read).not.toContain('--input -');
+    const old = book({ has: () => false });
+    expect(old).not.toContain('Your boards');
+    expect(old).not.toContain('46800985');
+  });
+
+  test('the sandbox line names the Bodhi API, as outside content, only where runs reach it', () => {
+    expect(book({ bodhiApi: true })).toContain('on the network reaches only the Bodhi API at https://api.gobodhi.com, with no credential. Calling it counts as reading outside content');
+    expect(book()).toContain('and has no network.');
+    expect(book()).not.toContain('api.gobodhi.com');
+  });
+});
+
+describe('the people in a handbook', () => {
+  const person = (n: number, name: string, extra: Record<string, unknown> = {}) => ({
+    id: uuid(n), name, upn: null, githubLogin: null, aliases: [], title: '', about: '', responsibilities: '', workingHours: null, timezone: '', managerId: null, ...extra,
+  });
+  const OWNER = uuid(80);
+  const people = [
+    person(81, 'Bea Ortiz', { title: 'Engineer', managerId: uuid(82), about: 'Runs the API.', responsibilities: 'Billing',
+      workingHours: { days: [5, 1, 2], start: '08:00', end: '16:00' }, timezone: 'Europe/Lisbon' }),
+    person(82, 'Cal Diaz', { title: 'CTO', managerId: OWNER }),
+    person(80, 'Zed Owner', { title: 'CEO' }),
+  ];
+
+  test('every person in the spike format, the owner first and marked, and the owner named up top', () => {
+    const { db } = crewDb();
+    seed(db, { hire: { ownerId: OWNER } });
+    const md = handbookFor(db, HIRE, null, undefined, 'darwin', [], { people, ownerName: 'Zed' });
+    expect(md).toContain('Your owner is Zed Owner, CEO.');
+    expect(md.indexOf('Your owner is')).toBeLessThan(md.indexOf('## Objective'));
+    const section = md.slice(md.indexOf('## People'));
+    expect(section.indexOf('### Zed Owner, CEO (your owner)')).toBeLessThan(section.indexOf('### Bea Ortiz, Engineer'));
+    expect(section).toContain(['### Bea Ortiz, Engineer', '- Reports to Cal Diaz', '- About: Runs the API.', '- Responsible for: Billing', '- Working hours: Mon, Tue, Fri 08:00–16:00 (Europe/Lisbon)'].join('\n'));
+    expect(section).toContain('### Cal Diaz, CTO\n- Reports to Zed Owner\n');
+  });
+
+  test('a hire reporting to a person names them, the people under them and the hires beside it', () => {
+    const { db } = crewDb();
+    seed(db, { hire: { ownerId: OWNER, reportsToPersonId: uuid(82) } });
+    db.prepare(`INSERT INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(uuid(71), JSON.stringify({ name: 'Peer', state: 'active', reportsToPersonId: uuid(82) }));
+    db.prepare(`INSERT INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(uuid(72), JSON.stringify({ name: 'Other', state: 'active', reportsToPersonId: uuid(81) }));
+    const md = handbookFor(db, HIRE, null, undefined, 'darwin', [], { people, ownerName: 'Zed' });
+    expect(md).toContain('- You report to Cal Diaz, CTO, a person: ask them with `ask_person`.');
+    expect(md).toContain('- Your teammates under Cal Diaz: Bea Ortiz.');
+    expect(md).toContain('- Hires who share your lead: Peer.');
+    expect(md).not.toContain('Other');
+    expect(md).not.toContain('`hire` set to their name');
+  });
+
+  test('without the directory the handbook is as it was', () => {
+    const { db } = crewDb();
+    seed(db, { hire: { ownerId: OWNER, reportsToPersonId: uuid(82) } });
+    const md = handbookFor(db, HIRE, null);
+    expect(md).not.toContain('## People');
+    expect(md).not.toContain('Your owner is');
+    expect(md).not.toContain('## Team');
+  });
+
+  test('the owner falls back to the name the Hub gave when the directory lacks them', () => {
+    const { db } = crewDb();
+    seed(db, { hire: { ownerId: uuid(99) } });
+    expect(handbookFor(db, HIRE, null, undefined, 'darwin', [], { people, ownerName: 'Zed' })).toContain('Your owner is Zed.');
   });
 });

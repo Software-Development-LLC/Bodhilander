@@ -68,6 +68,27 @@ describe('deliverReply', () => {
     expect(t.sends).toEqual([]);
   });
 
+  test("a reply carries its run's taint: clean when the run's thread is clean, tainted when it is not or no run is on record", () => {
+    const t = setup(OWNER);
+    const taints: boolean[] = [];
+    const hub = { ...t.hub, sendReply: (_id: string, _text: string, tainted: boolean) => (taints.push(tainted), true) };
+    t.db.prepare(`INSERT INTO crew_run (id, job_id, hire_id, thread_key) VALUES ('r2', ?, ?, 'chat:owner')`).run(uuid(2), HIRE);
+    expect(deliverReply(t.db, hub, uuid(2), uuid(2), 'ok')).toBe(true);
+    markTainted(t.db, HIRE, 'chat:owner', 'github:outside-org');
+    expect(deliverReply(t.db, hub, uuid(2), uuid(2), 'ok')).toBe(true);
+    expect(deliverReply(t.db, hub, uuid(9), uuid(9), 'ok')).toBe(true);
+    expect(taints).toEqual([false, true, true]);
+  });
+
+  test('a turn given the conversation that asked for its build is answered there, unheaded', () => {
+    const t = setup(OWNER);
+    t.db.prepare(`INSERT INTO crew_turn_inbound (job_id, inbound_id) VALUES (?, ?)`).run(uuid(1), uuid(30));
+    const sent: [string, { recipient?: string; inboundId?: string; text: string }][] = [];
+    const hub = { ...t.hub, sendMessage: (id: string, send: { recipient?: string; inboundId?: string; text: string }) => (sent.push([id, send]), true) };
+    expect(deliverReply(t.db, hub, uuid(1), uuid(1), 'It merged.')).toBe(true);
+    expect(sent).toEqual([[uuid(1), { id: derivedUuid(`turn-reply:${uuid(1)}`), text: 'It merged.', tainted: true, inboundId: uuid(30) }]]);
+  });
+
   test('an answer to an ask is a send into the asking conversation under its own id, since the asking run already replied', () => {
     const t = setup({ name: 'Owner', upn: 'owner@bodhi.test' });
     const sent: unknown[] = [];
@@ -200,6 +221,34 @@ describe('deliverReply', () => {
       expect(t.replies).toEqual([]);
       expect(t.audits()).toEqual([{ event: 'routine-reply-dropped', hire_id: HIRE, detail: JSON.stringify({ jobId: uuid(1) }) }]);
     }
+  });
+});
+
+describe('a check-in or wrap-up', () => {
+  const checkIn = (db: Parameters<typeof deliverReply>[0]) =>
+    db.prepare(`INSERT INTO crew_check_in (job_id, hire_id, kind, at, shift_date) VALUES (?, ?, 'check-in', 1, '2026-12-07')`).run(uuid(1), HIRE);
+
+  test("answers the owner as the hire would in chat, with no routine heading, cut to one message", () => {
+    const t = setup(OWNER);
+    checkIn(t.db);
+    const hub = fencedHub(t.db, OWNER);
+    expect(deliverReply(t.db, hub, uuid(1), uuid(1), "I'm free. Want me to take #12 next?")).toBe(true);
+    expect(hub.sent).toEqual([[uuid(1), expect.objectContaining({ recipient: OWNER.upn, text: "I'm free. Want me to take #12 next?" })]]);
+    expect(deliverReply(t.db, hub, uuid(1), uuid(1), 'x'.repeat(MAX_TEXT + 10))).toBe(true);
+    expect(hub.sent[1][1].text.length).toBeLessThanOrEqual(MAX_TEXT);
+  });
+
+  test('is never told the owner about as held, and is named as a check-in when its reply goes astray', () => {
+    const t = setup(OWNER);
+    checkIn(t.db);
+    const hub = fencedHub(t.db, OWNER);
+    expect(deliverHoldNotice(t.db, hub, uuid(1), 'held')).toBe('not-applicable');
+    expect(hub.sent).toEqual([]);
+    fenceAt(t.db, 2);
+    answerJob(t.db, 2);
+    const fenced = fencedHub(t.db, OWNER);
+    expect(deliverReply(t.db, fenced, uuid(1), uuid(3), 'hi')).toBe(true);
+    expect(fenced.sent.at(-1)?.[1].text).toBe(`${undeliveredHeading('you, from a check-in')}\n\nhi`);
   });
 });
 

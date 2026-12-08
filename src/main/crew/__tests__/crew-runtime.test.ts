@@ -15,6 +15,9 @@ import type { CrewJob, Prepared, RunChild } from '../run/loop';
 import { initializeCrewTables } from '../crew-tables-sql';
 import { RunSlots } from '../run/slots';
 import { SCHEDULE_TICK_MS } from '../schedule/scheduler';
+import { AUTO_BUILD_EVERY_MS } from '../run/auto-build';
+import { PR_FOLLOW_EVERY_MS, followBuildPrs } from '../run/build-prs';
+import type { GithubReads } from '../run/github-reads';
 import { BUILD_TOKEN_WINDOW_MS } from '../protocol';
 import { HELD_TOO_LONG_TEXT } from '../run/build';
 import { markTainted } from '../taint';
@@ -154,6 +157,14 @@ describe('crew runtime', () => {
     rt.stop();
   });
 
+  test("the runtime's reply goes to the job's conversation on the Hub", () => {
+    const t = setup();
+    t.job(1);
+    expect(t.rt.reply(uuid(1), 'cancelled')).toBe(true);
+    expect(t.hub.replies).toEqual([[uuid(1), 'cancelled']]);
+    t.rt.stop();
+  });
+
   test("a move card's decision goes to the owner, not the approval broker", () => {
     const t = setup();
     t.rt.stop();
@@ -187,6 +198,110 @@ describe('crew runtime', () => {
     expect(t.children).toHaveLength(1);
     rt.stop();
     expect(timer?.live).toBe(false);
+  });
+
+  function autonomous(o: { features?: string[]; platform?: NodeJS.Platform } = {}) {
+    const t = setup();
+    t.rt.stop();
+    t.db.prepare(`INSERT INTO crew_hire_cache (hire_id, rev, epoch, data) VALUES (?, 1, 1, ?)`).run(HIRE, JSON.stringify({ homeMachineId: MACHINE, state: 'active', ownerId: PERSON }));
+    const asked: string[] = [];
+    const reads: GithubReads = {
+      pr: async () => (asked.push('pr'), { closed: true, merged: true, author: null, headSha: null, reviews: [] }),
+      checksGreen: async () => true,
+      issueFields: async () => [{ name: 'Build By', option: 'Bot' }, { name: 'Approved for Development', option: 'Approved' }],
+    };
+    const features = new Set(o.features ?? ['boards', 'build']);
+    const hub = { routinesHeldForSkew: () => false, clockSkewMs: () => 0, canStart: () => true, knownEpoch: () => 1, sendRoutineFired: () => true };
+    const rt = startCrewRuntime({
+      ...t.deps,
+      schedule: { hub, machineId: () => MACHINE, tellOwner: () => {} },
+      autonomy: {
+        reads,
+        tokens: {
+          repo: async () => 'repo-tok',
+          board: async (_hireId: string, board: number) => {
+            asked.push('board');
+            const item = { id: 'PVTI_5', type: 'Issue' as const, repo: 'software-development-llc/app', number: 5, title: 't', state: 'OPEN', url: 'https://github.com/software-development-llc/app/issues/5', createdAt: '2026-01-01T00:00:00Z', fields: {} };
+            return { state: 'page' as const, frame: { type: 'board_page' as const, id: uuid(90), hireId: HIRE, op: 'item-list' as const, board, items: [item], more: false, withheld: 0, outside: false } };
+          },
+        },
+        has: (f) => features.has(f),
+        catalog: () => [{ id: 'care', label: 'Care', repos: ['app'], board: 16 }],
+        hireGithub: () => ({ access: 'write', repos: [], products: ['care'] }),
+        platform: o.platform ?? 'darwin',
+      },
+    });
+    const timer = (ms: number) => t.timers.find((x) => x.ms === ms && x.live);
+    return { t, rt, asked, timer };
+  }
+
+  test("the PR follower polls on its timer and gives a merged PR's news to the hire as a turn", async () => {
+    const { t, rt, asked, timer } = autonomous();
+    followBuildPrs(t.db, { id: uuid(60), hire_id: HIRE, repo: 'software-development-llc/app', issue: 5 }, ['https://github.com/software-development-llc/app/pull/8'], 1);
+    timer(PR_FOLLOW_EVERY_MS)?.fn();
+    await flush();
+    await flush();
+    expect(asked).toEqual(['pr']);
+    const turn = t.raw.query(`SELECT kind, scope, text FROM crew_job WHERE hire_id = ?`).get(HIRE) as { kind: string; scope: string; text: string };
+    expect(turn).toMatchObject({ kind: 'routine', scope: 'owner' });
+    expect(turn.text).toContain('was merged');
+    rt.stop();
+    expect(timer(PR_FOLLOW_EVERY_MS)).toBeUndefined();
+    expect(timer(AUTO_BUILD_EVERY_MS)).toBeUndefined();
+  });
+
+  test('a follow-up of a build asked for in a conversation is queued to answer there', async () => {
+    const { t, rt, timer } = autonomous();
+    t.raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state, parent_inbound) VALUES (?, ?, 'software-development-llc/app', 5, ?, 'done', ?)`).run(uuid(60), HIRE, PERSON, uuid(61));
+    followBuildPrs(t.db, { id: uuid(60), hire_id: HIRE, repo: 'software-development-llc/app', issue: 5 }, ['https://github.com/software-development-llc/app/pull/8'], 1);
+    timer(PR_FOLLOW_EVERY_MS)?.fn();
+    await flush();
+    await flush();
+    const turn = t.raw.query(`SELECT j.id, t.inbound_id FROM crew_job j JOIN crew_turn_inbound t ON t.job_id = j.id WHERE j.hire_id = ?`).get(HIRE) as { id: string; inbound_id: string };
+    expect(turn.inbound_id).toBe(uuid(61));
+    rt.stop();
+  });
+
+  test('automatic builds poll on their timer and hand an approved Bot issue to the hire', async () => {
+    const { t, rt, asked, timer } = autonomous();
+    timer(AUTO_BUILD_EVERY_MS)?.fn();
+    await flush();
+    await flush();
+    expect(asked).toEqual(['board']);
+    expect(t.raw.query(`SELECT repo, issue FROM crew_auto_build`).all()).toEqual([{ repo: 'software-development-llc/app', issue: 5 }]);
+    rt.stop();
+  });
+
+  test('without boards from the Hub, or on Windows for builds, nothing is read', async () => {
+    const off = autonomous({ features: ['build'] });
+    followBuildPrs(off.t.db, { id: uuid(60), hire_id: HIRE, repo: 'software-development-llc/app', issue: 5 }, ['https://github.com/software-development-llc/app/pull/8'], 1);
+    off.timer(PR_FOLLOW_EVERY_MS)?.fn();
+    off.timer(AUTO_BUILD_EVERY_MS)?.fn();
+    await flush();
+    expect(off.asked).toEqual([]);
+    off.rt.stop();
+    const win = autonomous({ platform: 'win32' });
+    win.timer(AUTO_BUILD_EVERY_MS)?.fn();
+    await flush();
+    expect(win.asked).toEqual([]);
+    win.rt.stop();
+  });
+
+  test('an idle hire checks in on the schedule timer once a directory is given, and not without one', async () => {
+    const t = setup();
+    t.rt.stop();
+    t.db.prepare(`INSERT INTO crew_hire_cache (hire_id, rev, epoch, data) VALUES (?, 1, 1, ?)`).run(HIRE, JSON.stringify({ homeMachineId: MACHINE, state: 'active', ownerId: PERSON, ownerTimezone: 'UTC', products: ['fresh'] }));
+    const hub = { routinesHeldForSkew: () => false, clockSkewMs: () => 0, canStart: () => true, knownEpoch: () => 1, sendRoutineFired: () => true };
+    const allDay = { workingHours: { days: [0, 1, 2, 3, 4, 5, 6], start: '00:00', end: '23:59' }, timezone: 'UTC' };
+    for (const directory of [undefined, () => allDay]) {
+      const rt = startCrewRuntime({ ...t.deps, schedule: { hub, machineId: () => MACHINE, tellOwner: () => {}, ...(directory ? { directory } : {}) } });
+      t.timers.find((x) => x.ms === SCHEDULE_TICK_MS && x.live)?.fn();
+      await flush();
+      rt.stop();
+    }
+    const rows = t.db.prepare(`SELECT kind FROM crew_check_in`).all();
+    expect(rows).toEqual([{ kind: 'check-in' }]);
+    expect(t.children).toHaveLength(1);
   });
 
   test("a replaced runtime's run still holds its hire and slot, and its end lets the new runtime start the next job", async () => {

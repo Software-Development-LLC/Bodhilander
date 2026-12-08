@@ -53,6 +53,16 @@ describe('WSL2 run settings', () => {
     expect(s.network).not.toHaveProperty('allowUnixSockets');
   });
 
+  test("each cwd's knowledge/ is read with the cwd and never written", () => {
+    for (const scope of ['owner', 'circle'] as const) {
+      const s = buildWslRunSettings(input({ scope }));
+      const k = `${H}/${scope}/knowledge`;
+      expect(s.sandbox.filesystem.allowRead.some((r) => isUnder(k, r))).toBe(true);
+      expect(s.sandbox.filesystem.denyWrite).toEqual(expect.arrayContaining([`${H}/owner/knowledge`, `${H}/circle/knowledge`]));
+      expect(s.permissions.deny).toEqual(expect.arrayContaining([`Write(/${k}/**)`, `Edit(/${k}/**)`]));
+    }
+  });
+
   test('a circle run reads and writes circle/ only', () => {
     const fs = buildWslRunSettings(input({ scope: 'circle' })).sandbox.filesystem;
     expect(fs.allowWrite).toEqual([`${H}/circle`, '/tmp/crt-1000/0123456789abcdef0123456789abcdef']);
@@ -127,7 +137,7 @@ describe('WSL2 per-level file-tool denies', () => {
 });
 
 describe('what a WSL2 run may do without a card', () => {
-  const crewTools = CREW_TOOL_NAMES.map((t) => `mcp__crew_tools__${t}`);
+  const crewTools = [...CREW_TOOL_NAMES.map((t) => `mcp__crew_tools__${t}`), 'mcp__crew_approve__request_approval'];
   const skillReads = ['Read', 'Glob', 'Grep'].flatMap((t) => [`${t}(/${H}/skills)`, `${t}(/${H}/skills/**)`]);
   const readDenyCovers = (deny: string[], p: string) =>
     deny.some((r) => {

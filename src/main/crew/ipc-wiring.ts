@@ -2,7 +2,7 @@
 import { randomUUID } from 'crypto';
 import { app, safeStorage, shell } from 'electron';
 import log from 'electron-log';
-import type { CrewCardList, CrewChatEvent, CrewEditResult, CrewHireAccount, CrewHireInput, CrewHireResult, CrewLinkView, CrewOfficeImportResult } from '../../shared/types';
+import type { CrewCardList, CrewChatEvent, CrewEditResult, CrewHireAccount, CrewHireInput, CrewHireResult, CrewLinkView, CrewOfficeImportResult, CrewPeople, CrewInterruptedRun } from '../../shared/types';
 import { getDatabase } from '../database';
 import { getAllAccounts } from '../repositories/accounts';
 import { getPreference } from '../repositories/preferences';
@@ -19,10 +19,11 @@ import { accountsToCheck, createHire, HIRE_ANSWER_MS, hireAccounts, loginEvidenc
 import { crewStatusFrom, KEYCHAIN_NEEDED, linkViewFrom, registerCrewIpc } from './ipc';
 import { registerCrewChatIpc, watchChat } from './chat';
 import { isUuidV4 } from './protocol-parse';
-import { LET_GO_ANSWER_MS, letGoHire as letGo, moveHireAside } from './let-go';
-import type { EditResultFrame, UsageFrame } from './protocol';
+import { LET_GO_ANSWER_MS, letGoHire as letGo, moveHireAside, rehireHire as rehire, restoreHireFolder } from './let-go';
+import type { EditResultFrame, PersonFields, RefusedFrame, UsageFrame } from './protocol';
 import { findOfficeData, importFromOffice, officeEmployees, type EditOutcome } from './import-office';
 import { cachedNote, parseNotePath } from './notes';
+import { decideInterrupted, listInterrupted } from './run/interrupted';
 import { editRefusalText } from './edit-refusal';
 import { hirePaths } from './run/scope';
 import { hireTimeZone } from './holds';
@@ -43,6 +44,15 @@ export function hubCards(): CrewCardList {
   }
 }
 
+export function interruptedRunsHere(): CrewInterruptedRun[] | null {
+  try {
+    return listInterrupted(getDatabase());
+  } catch (err) {
+    log.warn('[Crew] could not read interrupted runs', err);
+    return null;
+  }
+}
+
 /** Cards are decided in Teams, and there is no deep link to one: open Teams itself. */
 export function openHubCard(_raiseId: string): boolean {
   shell.openExternal('msteams:/').catch(() => shell.openExternal('https://teams.microsoft.com/').catch((err) => log.warn('[Crew] could not open Teams', err)));
@@ -57,7 +67,7 @@ function onLateEditResult(hub: HubClient, id: string, handle: (frame: EditResult
     try {
       handle(frame);
     } catch (err) {
-      log.warn('[Crew] could not finish a late let go', err);
+      log.warn('[Crew] could not finish a late edit', err);
     }
   };
   hub.on('edit-result', onResult);
@@ -153,7 +163,63 @@ async function answeredHireEdit(hireId: string, fields: Record<string, unknown>,
 
 export const renameHire = (hireId: string, name: string): Promise<CrewEditResult> => answeredHireEdit(hireId, { name }, 'name');
 
+/** The owner's directory entry: theirs by upn, else the one every hire names as its owner. */
+export function ownerIdIn(people: { id: string; upn: string | null }[], ownerUpn: string | null, hireOwnerIds: string[]): string | null {
+  const byUpn = ownerUpn ? people.find((p) => p.upn?.toLowerCase() === ownerUpn.toLowerCase()) : undefined;
+  return byUpn?.id ?? hireOwnerIds.find((id) => people.some((p) => p.id === id)) ?? null;
+}
+
+async function readPeople(): Promise<CrewPeople> {
+  const hub = getCrewHub();
+  if (!hub?.has('directory') && !hub?.directory()) return null;
+  const people = (await hub.readDirectory()) ?? hub.directory();
+  if (!people) return null;
+  const owners = (getDatabase().prepare(`SELECT json_extract(data, '$.ownerId') AS owner FROM crew_hire_cache WHERE rev > 0`).all() as { owner: unknown }[])
+    .map((r) => r.owner)
+    .filter((o): o is string => typeof o === 'string');
+  return { people: people.map((p) => ({ ...p, timezone: p.timezone ?? '' })), ownerId: ownerIdIn(people, hub.owner()?.upn ?? null, owners) };
+}
+
+/** The Hub answers person_write with edit_result, or with refused when the frame itself is turned away. */
+export function personWriteAnswer(hub: Pick<HubClient, 'on' | 'off'>, id: string, timeoutMs: number): Promise<CrewEditResult> {
+  return new Promise((resolve) => {
+    const done = (result: CrewEditResult) => {
+      clearTimeout(timer);
+      hub.off('edit-result', onResult);
+      hub.off('refused', onRefused);
+      resolve(result);
+    };
+    const onResult = (frame: EditResultFrame) => {
+      if (frame.id !== id) return;
+      done(frame.result === 'applied' ? { ok: true } : { ok: false, error: editRefusalText(frame, "Crew Hub refused the person's details.") });
+    };
+    const onRefused = (frame: RefusedFrame) => frame.id === id && done({ ok: false, error: `Crew Hub refused the person's details (${frame.reason}).` });
+    const timer = setTimeout(() => done({ ok: false, error: "Crew Hub hasn't answered yet; the change may still apply." }), timeoutMs);
+    hub.on('edit-result', onResult);
+    hub.on('refused', onRefused);
+  });
+}
+
+async function writePerson(personId: string | null, fields: PersonFields): Promise<CrewEditResult> {
+  const hub = getCrewHub();
+  if (!hub || hub.getStatus() !== 'online') return { ok: false, error: 'Crew is offline; try again once it reconnects.' };
+  let id: string | null;
+  try {
+    id = hub.sendPersonWrite(personId, fields);
+  } catch (err) {
+    log.warn('[Crew] could not send a directory edit', err);
+    return { ok: false, error: "The person's details couldn't be sent." };
+  }
+  if (!id) return { ok: false, error: 'Crew Hub needs an update before people can be edited here.' };
+  const answer = await personWriteAnswer(hub, id, HIRE_ANSWER_MS);
+  if (answer.ok) await hub.readDirectory().catch((err) => log.warn('[Crew] could not re-read the directory after a write', err));
+  return answer;
+}
+
 export const describeHire = (hireId: string, text: string): Promise<CrewEditResult> => answeredHireEdit(hireId, { jobDescription: text }, 'job description');
+
+export const titleHire = (hireId: string, title: string): Promise<CrewEditResult> => answeredHireEdit(hireId, { title }, 'title');
+export const allowBodhiApi = (hireId: string, on: boolean): Promise<CrewEditResult> => answeredHireEdit(hireId, { bodhiApi: on }, 'Bodhi API access');
 
 export async function pinSkillBundle(hireId: string, bundleId: string): Promise<CrewEditResult> {
   const hub = getCrewHub();
@@ -209,12 +275,27 @@ export async function letGoHire(hireId: string): Promise<CrewEditResult> {
   );
 }
 
+export async function rehireHire(hireId: string): Promise<CrewEditResult> {
+  const hub = getCrewHub();
+  if (!hub) return { ok: false, error: "Crew isn't running on this machine." };
+  return rehire(
+    {
+      online: () => hub.getStatus() === 'online',
+      sendRehire: (id) => hub.sendEdit({ op: 'rehire', kind: 'hire', objectId: id, epoch: null, fields: {} }),
+      editResult: (id) => editResultFrom(hub, id, HIRE_ANSWER_MS),
+      onLateResult: (id, handle) => onLateEditResult(hub, id, handle),
+      restore: (id) => restoreHireFolder(app.getPath('userData'), id),
+    },
+    hireId,
+  );
+}
+
 async function routineForPanel(req: RoutineRequest): Promise<CrewEditResult> {
   const result = await routineHere(req);
   return result.ok ? { ok: true } : { ok: false, error: result.error };
 }
 
-const CHANGE_EVENTS = ['status', 'synced', 'job', 'renewed', 'epoch', 'revoked', 'edit-result', 'lapsed', 'welcome'] as const;
+const CHANGE_EVENTS = ['status', 'synced', 'job', 'renewed', 'epoch', 'revoked', 'edit-result', 'lapsed', 'welcome', 'directory'] as const;
 
 const ACCOUNT_REFUSALS: Record<string, string> = {
   'unknown-account': "That account hasn't signed in, so Crew can't name it.",
@@ -252,7 +333,7 @@ export function wireCrewIpc(
     status: () => {
       const client = hub();
       const status = crewStatusFrom(client?.getStatus() ?? null, client?.owner() ?? null, !!getPreference(MACHINE_ID_PREF));
-      return { ...status, chat: client?.chatReady() ?? false };
+      return { ...status, chat: client?.chatReady() ?? false, directory: client?.has('directory') ?? false };
     },
     online: () => hub()?.getStatus() === 'online',
     epochOf: (hireId) => hub()?.fence.known(hireId) ?? null,
@@ -283,6 +364,19 @@ export function wireCrewIpc(
     },
     cards: hubCards,
     openCard: openHubCard,
+    interruptedRuns: interruptedRunsHere,
+    decideInterrupted: (jobId, resume) => {
+      try {
+        const runtime = crewRuntime();
+        if (!runtime && !resume) return false;
+        const decided = decideInterrupted(getDatabase(), jobId, resume, (id, text) => runtime?.reply(id, text) ?? false);
+        if (decided && resume) runtime?.loop.tick().catch((err) => log.warn('[Crew] could not start a resumed run', err));
+        return decided;
+      } catch (err) {
+        log.warn('[Crew] could not decide an interrupted run', err);
+        return false;
+      }
+    },
     letGo: letGoHire,
     hireAccounts: hireAccountsHere,
     createHire: async (input) => {
@@ -322,8 +416,13 @@ export function wireCrewIpc(
     deleteRoutine: (hireId, routineId) => routineForPanel({ op: 'delete', hireId, routineId }).finally(notify),
     products: () => hub()?.products() ?? null,
     jobDescriptions: () => hub()?.has('job-description') ?? false,
+    people: readPeople,
+    writePerson,
     renameHire: (hireId, name) => renameHire(hireId, name).finally(notify),
     describeHire: (hireId, text) => describeHire(hireId, text).finally(notify),
+    titleHire: (hireId, title) => titleHire(hireId, title).finally(notify),
+    allowBodhiApi: (hireId, on) => allowBodhiApi(hireId, on).finally(notify),
+    rehire: (hireId) => rehireHire(hireId).finally(notify),
     defaultTimezone: (hireId) => hireTimeZone(cachedHire(getDatabase(), hireId)),
     confirmLinkOwner: (isMe) => {
       const confirmed = link?.confirmOwner(isMe) ?? false;

@@ -18,7 +18,9 @@ import { startCrewRuntime, type CrewRuntime } from './crew-runtime';
 import { hostGit } from './gateway/git-exec';
 import { wslGit } from './gateway/wsl-git';
 import { GithubGateway, runGh, WINDOWS_PUSH_MESSAGE, type GatewayRun } from './gateway/github-gateway';
-import { branchPrefixFor, buildHandbookFor, handbookFor, pinnedSkills, restoreSkills, roleFetchHosts } from './handbook';
+import { productBoards } from './gateway/board-plan';
+import { branchPrefixFor, buildHandbookFor, handbookFor, knowledgeProducts, pinnedSkills, restoreSkills, roleFetchHosts } from './handbook';
+import { KnowledgeCache, type KnowledgeSnapshot } from './knowledge';
 import { readCheckLog } from './gateway/check-log';
 import { markTainted } from './taint';
 import { inScope } from './gateway/argv';
@@ -28,14 +30,19 @@ import { MACHINE_ID_PREF, type HubClient } from './hub-client';
 import { getCrewHub, setCrewHubReplaced, setCrewInterrupt, startCrewHub, stopCrewHub } from './hub-service';
 import type { RefusedFrame, ReposPageFrame, TokenFrame } from './protocol';
 import { roleLevel } from './protocol-parse';
+import { hoursLookup, speakerFor } from './people';
 import type { CrewJob, Prepared } from './run/loop';
 import { sweepLetGo } from './let-go';
 import { cachedHire, type HomeDeps } from './home';
 import { signedInHere } from './hire';
 import { McpHost, hostSocketPath } from './mcp/host';
+import { githubReads } from './run/github-reads';
+import { autonomyTokens, type AutonomyTokens } from './run/autonomy-token';
+import { hireRunsHere, type TurnHub } from './run/owner-turn';
 import { resolveAccountRef } from './account-ref';
 import { HireDayUsage } from './run/hire-usage';
 import { hireAccountRef, prepareRun, type PrepareDeps } from './run/prepare';
+import { copyBodhiPlugin } from './run/plugin-copy';
 import { sendFileAccess } from './run/sandbox-settings';
 import { absoluteBin } from './run/claude-bin';
 import { buildPaths, hirePaths, sweepBuildDirs } from './run/scope';
@@ -55,6 +62,17 @@ import { takeLeftoverRuns, type LeftoverRun } from './wsl-reap';
 
 let runtime: CrewRuntime | null = null;
 let runtimeHub: HubClient | null = null;
+let knowledgeCache: KnowledgeCache | null = null;
+
+/** The hire's own products' snapshots, each re-read from the Hub only when its check is due. */
+function hireKnowledge(job: CrewJob): Promise<KnowledgeSnapshot[]> {
+  knowledgeCache ??= new KnowledgeCache(path.join(app.getPath('userData'), 'crew-knowledge'));
+  const cache = knowledgeCache;
+  const read = (product: string, after?: string) => runtimeHub?.knowledgeRead(job.hireId, job.epoch, product, after) ?? Promise.resolve(null);
+  return cache.current(knowledgeProducts(getDatabase(), job.hireId), read);
+}
+
+const directoryOf = (hub: HubClient | null) => ({ people: hub?.directory() ?? null, ownerName: hub?.owner()?.name ?? null });
 let host: McpHost | null = null;
 let gateway: GithubGateway | null = null;
 let services: RunServiceManager | null = null;
@@ -101,6 +119,16 @@ export function forwardRefused(gw: Pick<GithubGateway, 'onRefused'>, frame: Refu
   gw.onRefused(frame.id, frame.why, frame.reason);
 }
 
+/** The gateway's job-free read token request, sent on whichever Hub is live. */
+export function hireTokenRequester(hub: () => Pick<HubClient, 'sendHireTokenRequest'> | null): NonNullable<ConstructorParameters<typeof GithubGateway>[0]['requestHireToken']> {
+  return (hireId, epoch, id, requestedBy, repos) => hub()?.sendHireTokenRequest(hireId, epoch, id, requestedBy, repos) ?? false;
+}
+
+/** The gateway's board request, sent on whichever Hub is live under the job's stamp. */
+export function boardRequester(hub: () => Pick<HubClient, 'requestBoard'> | null): NonNullable<ConstructorParameters<typeof GithubGateway>[0]['requestBoard']> {
+  return (jobId, requestedBy, tainted, request) => hub()?.requestBoard({ jobId }, requestedBy, tainted, request) ?? Promise.resolve({ state: 'unavailable' });
+}
+
 /** The gateway's token request, sent on whichever Hub is live, carrying the thread's taint as given. */
 export function tokenRequester(hub: () => Pick<HubClient, 'sendTokenRequest'> | null): ConstructorParameters<typeof GithubGateway>[0]['requestToken'] {
   return (jobId, id, requestedBy, repos, access, tainted, extra) => hub()?.sendTokenRequest(jobId, id, requestedBy, repos, access, tainted, extra) ?? false;
@@ -116,7 +144,7 @@ function hireRepos(hireId: string): string[] {
   }
 }
 
-export type HireGithub = Required<Pick<GatewayRun, 'products' | 'access' | 'roleWrites' | 'branchPrefix'>>;
+export type HireGithub = Required<Pick<GatewayRun, 'products' | 'access' | 'roleWrites' | 'branchPrefix' | 'boards'>>;
 
 /** What a hire's role may do on GitHub, the products it covers and its branch prefix, from the cached hire and role. */
 export function hireGithub(hireId: string): HireGithub {
@@ -132,18 +160,30 @@ export function hireGithub(hireId: string): HireGithub {
   const roleId = typeof hire.roleId === 'string' ? hire.roleId : '';
   const role = parse((db.prepare(`SELECT data FROM crew_role_cache WHERE role_id = ?`).get(roleId) as { data: string } | undefined)?.data);
   const products = Array.isArray(hire.products) ? hire.products.filter((p): p is string => typeof p === 'string') : [];
+  const boards = productBoards(products, runtimeHub?.products() ?? null);
   return {
     products,
+    boards: boards.map((b) => b.board),
     access: roleLevel(role.githubAccess),
     roleWrites: { deploys: role.deploys === true },
     branchPrefix: branchPrefixFor(db, hireId),
   };
 }
 
+/** Tokens for machine-side polling, asked for under the hire's epoch while it is at home here. */
+export function autonomyToken(db: ReturnType<typeof getDatabase>, hub: TurnHub & Pick<HubClient, 'requestBoard'>, machineId: () => string | null, gw: () => Pick<GithubGateway, 'hireGrant'> | null): AutonomyTokens {
+  return autonomyTokens({
+    db,
+    epoch: (hireId) => hireRunsHere(db, hub, machineId(), hireId),
+    grant: async (hireId, epoch, requestedBy, repos) => (await gw()?.hireGrant(hireId, epoch, requestedBy, repos)) ?? null,
+    requestBoard: (hireId, epoch, requestedBy, request) => hub.requestBoard({ hireId, epoch }, requestedBy, false, request),
+  });
+}
+
 function gatewayRunGh(): ReturnType<typeof runGh> {
-  return (args, env) => {
+  return (args, env, input) => {
     const gh = ghCommand(ghPath(), process.env.PATH, crewResourcePaths().shimDir, process.platform);
-    return runGh(gh.bin, gh.path)(args, env);
+    return runGh(gh.bin, gh.path)(args, env, input);
   };
 }
 
@@ -154,8 +194,10 @@ function ensureServices(): RunServiceManager {
   gateway ??= new GithubGateway({
     db,
     requestToken: tokenRequester(() => runtimeHub),
+    requestHireToken: hireTokenRequester(() => runtimeHub),
     requestRepos: (jobId, id, requestedBy) => runtimeHub?.sendReposRead(jobId, id, requestedBy) ?? false,
     listsRepos: () => runtimeHub?.has('repo-list') ?? false,
+    requestBoard: boardRequester(() => runtimeHub),
     run: gatewayRunGh(),
     git: process.platform === 'win32' ? wslGit(realWslExec()) : hostGit(app.getPath('userData'), runGit(process.env.PATH, [crewResourcePaths().shimDir, os.homedir()])),
     pushOff: process.platform === 'win32' ? WINDOWS_PUSH_MESSAGE : undefined,
@@ -280,9 +322,11 @@ function ensureWindowsCrew(signIn: CrewSignIn): WindowsCrew | null {
     repos: hireRepos,
     github: hireGithub,
     onLost: (hireId) => runtime?.interrupt(hireId, { builds: true }),
-    handbook: (hireId) => handbookFor(db, hireId, runtimeHub?.products() ?? null, (f) => runtimeHub?.has(f) ?? false),
+    handbook: (hireId, knowledge) => handbookFor(db, hireId, runtimeHub?.products() ?? null, (f) => runtimeHub?.has(f) ?? false, process.platform, knowledge, directoryOf(runtimeHub)),
+    knowledge: hireKnowledge,
     skills: (hireId) => pinnedSkills(db, hireId),
     timeZone: (hireId) => hireTimeZone(cachedHire(db, hireId)),
+    speaker: (job) => speakerFor(job, runtimeHub?.directory() ?? null, cachedHire(db, job.hireId)?.ownerId ?? null),
     audit: (event, detail) => writeAudit(db, null, event, detail),
     openExternal: (url) => void shell.openExternal(url),
     belongsTo: (accountId, _token, accountUuid) => {
@@ -338,8 +382,13 @@ export function crewPrepareDeps(signIn: CrewSignIn): PrepareDeps {
     claudePath: runClaude(),
     env: process.env,
     timeZone: (hireId) => hireTimeZone(cachedHire(getDatabase(), hireId)),
-    handbook: (hireId) => handbookFor(getDatabase(), hireId, runtimeHub?.products() ?? null, (f) => runtimeHub?.has(f) ?? false),
+    speaker: (job) => speakerFor(job, runtimeHub?.directory() ?? null, cachedHire(getDatabase(), job.hireId)?.ownerId ?? null),
+    handbook: (hireId, knowledge) => handbookFor(getDatabase(), hireId, runtimeHub?.products() ?? null, (f) => runtimeHub?.has(f) ?? false, process.platform, knowledge, directoryOf(runtimeHub)),
+    knowledge: hireKnowledge,
     buildHandbook: (hireId, buildId) => buildHandbookFor(getDatabase(), hireId, buildId),
+    buildPlugin: (configDir, dest) => {
+      log.info(`[Crew] build plugin: bodhi ${copyBodhiPlugin(configDir, dest)}`);
+    },
     restoreSkills: (paths, hireId) => restoreSkills(paths, pinnedSkills(getDatabase(), hireId)),
     holds,
     usage: getUsage,
@@ -402,8 +451,19 @@ function attach(hub: HubClient): CrewRuntime {
       hub,
       machineId: () => getPreference(MACHINE_ID_PREF),
       tellOwner: tellOwnerHere,
+      directory: hoursLookup(() => hub.directory()),
     },
     home: crewHomeDeps(hub, signIn),
+    autonomy: {
+      reads: githubReads(),
+      tokens: autonomyToken(db, hub, () => getPreference(MACHINE_ID_PREF), () => {
+        ensureServices();
+        return gateway;
+      }),
+      has: (feature) => hub.has(feature),
+      catalog: () => hub.products(),
+      hireGithub: (hireId) => ({ ...hireGithub(hireId), repos: hireRepos(hireId) }),
+    },
     buildDirs: {
       remove: (hireId, buildId) => fs.rmSync(buildPaths(hirePaths(app.getPath('userData'), hireId), buildId).dir, { recursive: true, force: true }),
       sweep: (live) => {

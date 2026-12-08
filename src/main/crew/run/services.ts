@@ -36,7 +36,7 @@ export interface RunServicesDeps {
   tools(job: CrewJob, threadKey: string): McpServerHandler;
   gateway: GithubGateway;
   repos(hireId: string): string[];
-  github?(hireId: string): Pick<GatewayRun, 'products' | 'access' | 'roleWrites' | 'branchPrefix'>;
+  github?(hireId: string): Pick<GatewayRun, 'products' | 'access' | 'roleWrites' | 'branchPrefix' | 'boards'>;
   /** A build's own clones folder. */
   buildClones?(hireId: string, buildId: string): string;
   /** The one repo a build works in; its gateway reaches no other. */
@@ -128,9 +128,9 @@ export class RunServiceManager {
   }
 
   /** A build reaches its own repo only, never the hire's other repos or the org a products hire may name. */
-  private gatewayScope(job: CrewJob): Pick<GatewayRun, 'repos' | 'products' | 'access' | 'roleWrites' | 'branchPrefix' | 'buildId' | 'clonesRoot'> {
-    const { products, ...github } = this.deps.github?.(job.hireId) ?? {};
-    if (job.kind !== 'build') return { repos: this.deps.repos(job.hireId), ...github, ...(products === undefined ? {} : { products }) };
+  private gatewayScope(job: CrewJob): Pick<GatewayRun, 'repos' | 'products' | 'access' | 'roleWrites' | 'branchPrefix' | 'buildId' | 'clonesRoot' | 'boards'> {
+    const { products, boards, ...github } = this.deps.github?.(job.hireId) ?? {};
+    if (job.kind !== 'build') return { repos: this.deps.repos(job.hireId), ...github, ...(products === undefined ? {} : { products }), ...(boards ? { boards } : {}) };
     const repo = this.deps.buildRepo?.(job.id) ?? null;
     return { repos: repo ? [repo] : [], ...github, buildId: job.id, ...(this.deps.buildClones ? { clonesRoot: this.deps.buildClones(job.hireId, job.id) } : {}) };
   }

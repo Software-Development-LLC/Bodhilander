@@ -14,17 +14,23 @@ import type { CrewSignIn, Reminder } from './crew-token';
 import type { Holds } from './holds';
 import type { UsageInput } from './hub-client';
 import { hireBody, isMoveRaisedHere, moveDecided, type HomeDeps } from './home';
-import type { CardDecisionFrame, CardRaiseFrame, EditResultFrame, SendFrame } from './protocol';
 import type { Unstamped } from './protocol-parse';
 import { deliverHoldNotice, deliverReply, isRoutineJob } from './routine-reply';
-import { HOLD_STATES } from './protocol';
+import { HOLD_STATES, type CardDecisionFrame, type CardRaiseFrame, type EditResultFrame, type HubFeature, type Product, type SendFrame } from './protocol';
 import { BUILD_DEADLINE_MS, ERROR_REPLY, RunLoop, spawnRun, type CrewJob, type Prepared, type RunChild, type PreparedRun, type RunFilter } from './run/loop';
 import { RunSlots } from './run/slots';
+import { CheckInScheduler } from './schedule/check-ins';
 import { RoutineScheduler, SCHEDULE_TICK_MS, type SchedulerHub } from './schedule/scheduler';
+import type { DirectoryLookup } from './schedule/working-hours';
 import type { EditInput } from './sync';
 import { mergeRunObservation, usageRecordFor } from './usage-report';
 import { answerThreadKey, askAnswered } from './asks';
 import { buildEnded, buildLive, buildStarted, expireHeldBuilds, expireParkedBuilds, expireStaleBuilds, reportCutOffBuilds } from './run/build';
+import { AUTO_BUILD_EVERY_MS, AutoBuilder, autoHires } from './run/auto-build';
+import { BuildPrFollower, PR_FOLLOW_EVERY_MS } from './run/build-prs';
+import type { AutonomyTokens } from './run/autonomy-token';
+import type { GithubReads } from './run/github-reads';
+import { hireRunsHere, queueOwnerTurn, turnInbound } from './run/owner-turn';
 
 export const REMINDER_CHECK_MS = 60 * 60_000;
 /** Just over the Hub's 3 s floor per conversation, so network jitter never makes it drop one. */
@@ -32,7 +38,7 @@ export const TYPING_EVERY_MS = 3_500;
 
 export interface CrewHubPort extends Pick<EventEmitter, 'on' | 'off'> {
   canStart(hireId: string, epoch: number): boolean;
-  sendReply(jobId: string, text: string): boolean;
+  sendReply(jobId: string, text: string, tainted: boolean): boolean;
   sendUsage(jobId: string, usage: UsageInput): boolean;
   sendAudit(event: string, detail: Record<string, unknown>, hireId?: string): string;
   sendEdit(input: EditInput): string;
@@ -40,6 +46,7 @@ export interface CrewHubPort extends Pick<EventEmitter, 'on' | 'off'> {
   sendTyping(jobId: string): boolean;
   sendMessage(jobId: string, send: Unstamped<SendFrame>): boolean;
   owner(): { name: string; upn: string } | null;
+  has?(feature: HubFeature): boolean;
 }
 
 export interface CrewRuntimeDeps {
@@ -66,9 +73,18 @@ export interface CrewRuntimeDeps {
   setInterval?(fn: () => void, ms: number): unknown;
   clearInterval?(handle: unknown): void;
   /** Routines fire only where this is given: the Hub client, this machine's id, and a way to tell the owner. */
-  schedule?: { hub: SchedulerHub; machineId(): string | null; tellOwner(text: string): void };
+  schedule?: { hub: SchedulerHub; machineId(): string | null; tellOwner(text: string): void; directory?: DirectoryLookup };
   /** Tells the owner how a move card raised here was decided. */
   home?: HomeDeps;
+  /** The PR follower and automatic builds; they run only where `schedule` is given too. */
+  autonomy?: {
+    reads: GithubReads;
+    tokens: AutonomyTokens;
+    has(feature: HubFeature): boolean;
+    catalog(): Product[] | null;
+    hireGithub(hireId: string): { access: string; repos: string[]; products: string[] };
+    platform?: NodeJS.Platform;
+  };
   /** Build folders: one removed as its build ends, and the rest swept against the builds still live. */
   buildDirs?: { remove(hireId: string, buildId: string): void; sweep(live: (buildId: string) => boolean): void };
 }
@@ -82,9 +98,13 @@ export interface CrewRuntime {
   stopHire(hireId: string, graceMs?: number): Promise<void>;
   checkReminders(): number;
   scheduler: RoutineScheduler | null;
+  follower: BuildPrFollower | null;
+  autoBuilder: AutoBuilder | null;
   stop(): void;
   /** The app is quitting: running jobs get their attempt back, then the runtime stops. */
   quit(): void;
+  /** Queues text as the job's reply, routed as a run's reply would be. */
+  reply(jobId: string, text: string): boolean;
 }
 
 export const STOP_GRACE_MS = 10_000;
@@ -114,10 +134,7 @@ export function replyForCrashCapped(db: Database.Database, reply: (jobId: string
 export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
   const now = deps.now ?? Date.now;
   const accountOf = (id: string) => deps.accounts().find((a) => a.id === id) ?? null;
-  const inboundOf = (jobId: string): { inboundId?: string } => {
-    const row = deps.db.prepare(`SELECT kind FROM crew_job WHERE id = ?`).get(jobId) as { kind: string } | undefined;
-    return row?.kind === 'message' ? { inboundId: jobId } : {};
-  };
+  const inboundOf = (jobId: string): { inboundId?: string } => turnInbound(deps.db, jobId);
   let loop: RunLoop | null = null;
   const setInt = deps.setInterval ?? ((fn: () => void, ms: number) => setInterval(fn, ms));
   const clearInt = deps.clearInterval ?? ((h: unknown) => clearInterval(h as NodeJS.Timeout));
@@ -142,7 +159,12 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
       loop?.park(jobId);
     },
     holdMs: deps.cardHoldMs,
+    choices: () => deps.hub.has?.('permission-choices') === true,
   });
+  const reply = (jobId: string, text: string): boolean => {
+    const asked = askAnswered(deps.db, jobId);
+    return deliverReply(deps.db, deps.hub, broker.replyIdOf(asked?.jobId ?? jobId), jobId, text, asked !== null);
+  };
   loop = new RunLoop({
     db: deps.db,
     slots: deps.slots ?? new RunSlots(deps.maxRuns),
@@ -154,10 +176,7 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
       return asked ? answerThreadKey(asked) : null;
     },
     spawn: deps.spawn ?? spawnRun,
-    reply: (jobId, text) => {
-      const asked = askAnswered(deps.db, jobId);
-      return deliverReply(deps.db, deps.hub, broker.replyIdOf(asked?.jobId ?? jobId), jobId, text, asked !== null);
-    },
+    reply,
     holdNotice: (job, text) => {
       const asked = askAnswered(deps.db, job.id);
       return deliverHoldNotice(deps.db, deps.hub, broker.replyIdOf(asked?.jobId ?? job.id), text);
@@ -274,7 +293,10 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
   ];
   const schedule = deps.schedule;
   const scheduler = schedule
-    ? new RoutineScheduler({ db: deps.db, hub: schedule.hub, machineId: schedule.machineId, tellOwner: schedule.tellOwner, queued: () => void tick(), now })
+    ? new RoutineScheduler({ db: deps.db, hub: schedule.hub, machineId: schedule.machineId, tellOwner: schedule.tellOwner, directory: schedule.directory, queued: () => void tick(), now })
+    : null;
+  const checkIns = schedule
+    ? new CheckInScheduler({ db: deps.db, hub: schedule.hub, machineId: schedule.machineId, directory: schedule.directory, queued: () => void tick(), now })
     : null;
   const replyOwed = () =>
     guard('replying for crash-capped jobs', () =>
@@ -284,9 +306,44 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
         (jobId) => !isRoutineJob(deps.db, broker.replyIdOf(jobId)) || !!deps.hub.owner()?.upn,
       ),
     );
-  const fireRoutines = () => guard('firing routines', () => scheduler?.tick());
+  const fireRoutines = () => {
+    guard('firing routines', () => scheduler?.tick());
+    guard('checking in', () => checkIns?.tick());
+  };
   if (scheduler) listeners.push(['renewed', fireRoutines]);
   const scheduleTimer = scheduler ? setInt(fireRoutines, SCHEDULE_TICK_MS) : null;
+  const auto = schedule && deps.autonomy ? { ...deps.autonomy, schedule } : null;
+  const queueTurn = (hireId: string, key: string, text: string, inboundId: string | null = null): string | null => {
+    if (!schedule) return null;
+    const id = queueOwnerTurn(deps.db, schedule.hub, schedule.machineId(), hireId, key, text, inboundId);
+    if (id) void tick();
+    return id;
+  };
+  const autonomyOn = (): boolean => !!auto && auto.has('boards') && auto.has('build');
+  const runsHere = (hireId: string): boolean => !!auto && hireRunsHere(deps.db, auto.schedule.hub, auto.schedule.machineId(), hireId) !== null;
+  const follower = auto
+    ? new BuildPrFollower({ db: deps.db, reads: auto.reads, enabled: autonomyOn, runsHere, token: auto.tokens.repo, queue: (hireId, key, text, inboundId) => queueTurn(hireId, key, text, inboundId) !== null, now })
+    : null;
+  const autoBuilder = auto
+    ? new AutoBuilder({
+        db: deps.db,
+        reads: auto.reads,
+        enabled: () => autonomyOn() && (auto.platform ?? process.platform) !== 'win32',
+        hires: () => autoHires(deps.db, auto.catalog(), auto.hireGithub, runsHere),
+        token: auto.tokens.repo,
+        board: auto.tokens.board,
+        queue: queueTurn,
+        now,
+      })
+    : null;
+  const pollFollower = (): void => {
+    follower?.poll().catch((err) => log.error('[Crew] following build PRs failed', err));
+  };
+  const pollAutoBuilds = (): void => {
+    autoBuilder?.poll().catch((err) => log.error('[Crew] automatic builds failed', err));
+  };
+  const followTimer = follower ? setInt(pollFollower, PR_FOLLOW_EVERY_MS) : null;
+  const autoBuildTimer = autoBuilder ? setInt(pollAutoBuilds, AUTO_BUILD_EVERY_MS) : null;
   for (const [event, fn] of listeners) deps.hub.on(event, fn);
   settle();
   replyOwed();
@@ -299,6 +356,8 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
   const stop = () => {
     clearInt(reminderTimer);
     if (scheduleTimer !== null) clearInt(scheduleTimer);
+    if (followTimer !== null) clearInt(followTimer);
+    if (autoBuildTimer !== null) clearInt(autoBuildTimer);
     for (const [event, fn] of listeners) deps.hub.off(event, fn);
     for (const jobId of [...typingTimers.keys()]) stopTyping(jobId);
     runLoop.stop();
@@ -322,11 +381,14 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
     },
     checkReminders,
     scheduler,
+    follower,
+    autoBuilder,
     stop,
     quit: () => {
       runLoop.stop();
       runLoop.returnAttempts();
       stop();
     },
+    reply,
   };
 }

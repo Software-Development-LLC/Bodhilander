@@ -3,10 +3,11 @@
  * permission rules that hold the file tools, which run outside it.
  */
 import * as path from 'path';
+import { KNOWLEDGE_DIR } from '../knowledge';
 import { CREW_TOOL_NAMES, type RunScope } from '../protocol';
 import { trimTrailingSlashes } from '../protocol-parse';
-import { TOOLS_SERVER } from './mcp-config';
-import { cwdFor, type HirePaths } from './scope';
+import { APPROVE_SERVER, TOOLS_SERVER } from './mcp-config';
+import { cwdFor, pluginDir, type HirePaths } from './scope';
 
 export interface SandboxInput {
   paths: HirePaths;
@@ -37,8 +38,8 @@ export interface SandboxInput {
    * listed under the path's own spelling, finds nothing, and the run is refused.
    */
   foldCase?: boolean;
-  /** A build run: it reads and writes its own folder only, and reaches the package registries. */
-  build?: { dir: string };
+  /** A build run: it reads and writes its own folder only, and reaches the package registries. `cwd` is under `dir`. */
+  build?: { dir: string; cwd?: string };
 }
 
 export interface RunSettings {
@@ -53,6 +54,7 @@ export interface RunSettings {
     filesystem: { allowWrite: string[]; allowRead: string[]; denyRead: string[]; denyWrite: string[] };
     network: { allowedDomains: string[]; allowUnixSockets: string[]; allowLocalBinding?: true };
   };
+  enabledPlugins?: Record<string, boolean>;
 }
 
 /**
@@ -68,8 +70,8 @@ export const FORCE_PUSH_RULES: readonly string[] = [
   'Bash(git push --force:*)', 'Bash(git push -f:*)', 'Bash(git push --force-with-lease:*)',
   'Bash(git push * --force*)', 'Bash(git push * -f)', 'Bash(git push * -f *)', 'Bash(git push * +*)', 'Bash(git push +*)',
 ];
-/** Tools a build may use to split its work, which a chat run would raise a card for. */
-export const BUILD_TOOLS: readonly string[] = ['Agent', 'Task', 'TodoWrite'];
+/** Tools team-up needs to split a build's work, which a chat run would raise a card for. */
+export const BUILD_TOOLS: readonly string[] = ['Agent', 'Task', 'TodoWrite', 'Skill', 'Workflow'];
 
 // Credential stores under home that no run may read, whoever asked for it.
 const HOME_SECRETS = [
@@ -99,9 +101,9 @@ const writeRules = (p: string): string[] => FILE_WRITERS.flatMap((t) => [`${t}($
 /** The Crew tools that check scope, taint and recipients themselves, so they need no permission card. */
 export const SELF_CHECKED_TOOLS = CREW_TOOL_NAMES;
 
-/** The self-checked Crew tools, and the file tools' reads of the hire's skills. */
+/** The self-checked Crew tools, request_approval (it only records words), and the file tools' reads of the hire's skills. */
 export function runAllow(skills: string): string[] {
-  return [...SELF_CHECKED_TOOLS.map((t) => `mcp__${TOOLS_SERVER}__${t}`), ...readRules(skills)];
+  return [...SELF_CHECKED_TOOLS.map((t) => `mcp__${TOOLS_SERVER}__${t}`), `mcp__${APPROVE_SERVER}__request_approval`, ...readRules(skills)];
 }
 
 export const isUnder = (p: string, root: string): boolean => p === root || p.startsWith(root.endsWith('/') ? root : `${root}/`);
@@ -127,7 +129,22 @@ export function projectsEntry(configDir: string, cwd: string): string {
 
 /** The paths no run may write, because they configure the next run. */
 export function steeringPaths(paths: HirePaths): string[] {
-  return [paths.root, paths.owner, paths.circle].flatMap((dir) => [path.join(dir, '.claude'), path.join(dir, 'CLAUDE.md')]).concat(paths.skills, paths.run, paths.shell, paths.ghConfig, paths.git, paths.mirrors);
+  return [paths.root, paths.owner, paths.circle].flatMap((dir) => [path.join(dir, '.claude'), path.join(dir, 'CLAUDE.md')])
+    .concat(knowledgeDirs(paths, path.join), paths.skills, paths.run, paths.shell, paths.ghConfig, paths.git, paths.mirrors, pluginDir(paths));
+}
+
+/** The run's product knowledge, one per cwd: read with the cwd, never written. */
+export function knowledgeDirs(paths: Pick<HirePaths, 'owner' | 'circle'>, join: (...p: string[]) => string): string[] {
+  return [join(paths.owner, KNOWLEDGE_DIR), join(paths.circle, KNOWLEDGE_DIR)];
+}
+
+/** Claude Code reads CLAUDE.md and .claude/ in the cwd and every folder above it, so each level inside the build folder is steering. */
+export function buildSteeringPaths(build: { dir: string; cwd?: string }): string[] {
+  const cwd = build.cwd ?? build.dir;
+  if (!isUnder(cwd, build.dir)) throw new Error(`the build's cwd must be inside its folder: ${cwd}`);
+  const levels = [build.dir];
+  for (const step of path.relative(build.dir, cwd).split(path.sep).filter(Boolean)) levels.push(path.join(levels[levels.length - 1], step));
+  return levels.flatMap((dir) => [path.join(dir, '.claude'), path.join(dir, 'CLAUDE.md')]);
 }
 
 function assertAbsolute(label: string, p: string): void {
@@ -160,7 +177,8 @@ function scopeRoots(input: SandboxInput): string[] {
 
 /** What send_file may read for this run: the scope's roots, from the scope's cwd, minus every named deny. */
 export function sendFileAccess(input: SandboxInput): { cwd: string; roots: string[]; denied(resolved: string): boolean } {
-  return { cwd: input.build?.dir ?? cwdFor(input.paths, input.scope), roots: scopeRoots(input), denied: (p) => namedDenyCovers(input, p) };
+  const build = input.build;
+  return { cwd: build ? (build.cwd ?? build.dir) : cwdFor(input.paths, input.scope), roots: scopeRoots(input), denied: (p) => namedDenyCovers(input, p) };
 }
 
 /** What Bash may read under the default deny: the scope's roots, the hire's own run inputs, and the app and `claude` where a deny covers them. */
@@ -168,7 +186,8 @@ export function macAllowRead(input: SandboxInput): string[] {
   const { paths } = input;
   const reopen = (input.reopen ?? []).filter((p) => MAC_DEFAULT_DENY.some((d) => isUnder(p, d)));
   const mirrors = input.scope === 'circle' ? [] : [paths.mirrors];
-  return [...new Set([...scopeRoots(input), paths.skills, paths.shell, paths.ghConfig, paths.git, ...mirrors, ...reopen])];
+  const plugin = input.build ? [pluginDir(paths)] : [];
+  return [...new Set([...scopeRoots(input), paths.skills, paths.shell, paths.ghConfig, paths.git, ...mirrors, ...plugin, ...reopen])];
 }
 
 /** From /Users down to `<userData>/crew`, every entry but the next step toward the hire is denied to the file tools. */
@@ -212,7 +231,7 @@ export function buildRunSettings(input: SandboxInput): RunSettings {
   const scoped = scope === 'circle' ? [paths.owner, projectsEntry(input.configDir, paths.owner)] : [];
   const build = input.build;
   if (build && !isUnder(build.dir, path.join(paths.root, 'builds'))) throw new Error(`the build folder must be under the hire's builds folder: ${build.dir}`);
-  const buildSteering = build ? [path.join(build.dir, '.claude'), path.join(build.dir, 'CLAUDE.md')] : [];
+  const buildSteering = build ? buildSteeringPaths(build) : [];
   const denyWrite = [...new Set([...accounts, ...otherHires, input.socketRoot, ...steeringPaths(paths), ...buildSteering, ...scoped])];
   const levels = levelDenies(input);
   const fileReadDenies = withSpellings([...named, ...levels.denies, ...MAC_DEFAULT_DENY.filter((d) => !MAC_USERS_SPELLINGS.includes(d)), paths.run, paths.drop, ...ownerOnly], levels.folds);
@@ -352,7 +371,8 @@ export function buildWslRunSettings(input: WslSandboxInput): WslRunSettings {
   const drop = input.scope === 'circle' ? [] : [paths.drop];
   const mirrors = input.scope === 'circle' ? [] : [paths.mirrors];
   const allowRead = [...scoped, ...drop, paths.skills, paths.shell, paths.ghConfig, paths.git, ...mirrors, WSL_NODE_DIR, WSL_BIN_DIR, input.runDir];
-  const steering = [paths.root, paths.owner, paths.circle].flatMap((d) => [posix.join(d, '.claude'), posix.join(d, 'CLAUDE.md')]).concat(paths.skills, paths.run, paths.shell, paths.ghConfig, paths.git, paths.mirrors);
+  const steering = [paths.root, paths.owner, paths.circle].flatMap((d) => [posix.join(d, '.claude'), posix.join(d, 'CLAUDE.md')])
+    .concat(knowledgeDirs(paths, posix.join), paths.skills, paths.run, paths.shell, paths.ghConfig, paths.git, paths.mirrors);
   const denyWrite = [...new Set(['/mnt', '/run/WSL', '/init', WSL_NODE_DIR, WSL_BIN_DIR, sockRoot, ...accounts, ...steering])];
   const fileDenies = [...new Set([...wslLevelDenies(paths.root, input.levels), '/mnt', ...WSL_HIDDEN, sockRoot, ...accounts, ...(input.scope === 'circle' ? [paths.owner, paths.mirrors, paths.repos] : []), paths.run, paths.drop])];
   return {

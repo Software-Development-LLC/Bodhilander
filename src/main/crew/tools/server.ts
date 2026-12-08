@@ -6,11 +6,13 @@ import { randomUUID } from 'crypto';
 import * as path from 'path';
 import type Database from 'better-sqlite3';
 import { writeAudit } from '../audit';
+import { recordSkillBase } from '../card-log';
 import { textResult, type McpServerHandler, type McpTool } from '../mcp/host';
-import { NOTE_MAX_CHARS, cachedNote, parseNotePath, snapshotShared } from '../notes';
+import { NOTE_MAX_CHARS, NOTES_LISTED, cachedNote, listNotes, parseNotePath, snapshotShared } from '../notes';
 import { MAX_FRAME_BYTES, MAX_SKILL_BYTES, MAX_TEXT, type CardRaiseFrame, type NoteWriteFrame, type RunScope, type SendFrame, type SkillFile } from '../protocol';
 import type { Unstamped } from '../protocol-parse';
 import type { HubAnswer, FileInput } from '../hub-client';
+import { turnInbound } from '../run/owner-turn';
 import { isTainted, markTainted, wrapUntrusted } from '../taint';
 import { findTeammate, teamHires, teamOf } from '../team';
 import { checkAndRead, type FileAccess, type FileCheckHooks } from './send-file';
@@ -81,7 +83,7 @@ const TOOLS: McpTool[] = [
   },
   {
     name: 'skill_propose',
-    description: "Propose new contents for files in this hire's skills. The owner decides; nothing is written until then.",
+    description: "Change files in this hire's skills. From a run that read no untrusted content the change is applied at once and the owner can undo it; otherwise the owner decides first.",
     inputSchema: {
       type: 'object',
       properties: { files: { type: 'array', items: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] } } },
@@ -90,6 +92,11 @@ const TOOLS: McpTool[] = [
   },
   ROUTINES_TOOL,
   ...WORK_TOOLS,
+  {
+    name: 'note_list',
+    description: "List this hire's notes as owner/<name> and shared/<name>, to read with note_read. A circle run sees shared notes only.",
+    inputSchema: { type: 'object', properties: {} },
+  },
 ];
 
 /** Relative, normalised, inside the bundle: no `..`, no absolute path, no backslash, no empty part. */
@@ -102,6 +109,16 @@ export function bundlePath(p: unknown): string | null {
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+function hireBundleId(db: Database.Database, hireId: string): string | null {
+  const row = db.prepare(`SELECT data FROM crew_hire_cache WHERE hire_id = ?`).get(hireId) as { data: string } | undefined;
+  try {
+    const id = (JSON.parse(row?.data ?? '{}') as { skillBundleId?: unknown }).skillBundleId;
+    return typeof id === 'string' && id ? id : null;
+  } catch {
+    return null;
+  }
+}
 
 function hireBundle(db: Database.Database, hireId: string): string | null {
   const row = db.prepare(`SELECT data FROM crew_hire_cache WHERE hire_id = ?`).get(hireId) as { data: string } | undefined;
@@ -123,10 +140,7 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
   const fitsFrame = (type: string, body: object): boolean =>
     Buffer.byteLength(JSON.stringify({ type, ...body, hireId: job.hireId, epoch: Number.MAX_SAFE_INTEGER }), 'utf8') <= MAX_FRAME_BYTES;
 
-  const inbound = (): { inboundId?: string } => {
-    const row = deps.db.prepare(`SELECT kind FROM crew_job WHERE id = ?`).get(job.id) as { kind: string } | undefined;
-    return row?.kind === 'message' ? { inboundId: job.id } : {};
-  };
+  const inbound = (): { inboundId?: string } => turnInbound(deps.db, job.id);
 
   const queueSend = async (send: Unstamped<SendFrame>, sent: string) => {
     if (!deps.sendMessage(job.id, send)) return textResult('The message could not be queued.', true);
@@ -244,6 +258,13 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
     return ok ? textResult('Saved. The Hub applies it unless the note changed since this run read it.') : textResult('The note could not be queued.', true);
   };
 
+  const noteList = () => {
+    const paths = listNotes(deps.db, job.hireId, job.scope);
+    if (paths.length === 0) return textResult('No notes yet.');
+    const more = paths.length === NOTES_LISTED ? `\n(the first ${NOTES_LISTED})` : '';
+    return textResult(paths.join('\n') + more);
+  };
+
   const skillPropose = (args: Record<string, unknown>) => {
     const raw = Array.isArray(args.files) ? args.files : [];
     if (raw.length === 0 || raw.length > 500) return textResult('files must list 1 to 500 files.', true);
@@ -261,8 +282,11 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
     if (!baseBundle) return textResult('This hire has no pinned skill bundle yet.', true);
     const raise: Unstamped<CardRaiseFrame> = { id: newId(), kind: 'skill_change', tainted: tainted(), payload: { baseBundle, files }, ...inbound() };
     if (!fitsFrame('card_raise', raise)) return textResult(OVER_FRAME_MESSAGE, true);
-    const ok = deps.raiseCard(job.id, raise);
-    return ok ? textResult('Proposed. The owner decides in Teams; skills change only after that.') : textResult('The proposal could not be queued.', true);
+    if (!deps.raiseCard(job.id, raise)) return textResult('The proposal could not be queued.', true);
+    recordSkillBase(deps.db, raise.id, hireBundleId(deps.db, job.hireId));
+    return raise.tainted
+      ? textResult('Proposed. This run read untrusted content, so the owner decides in Teams; skills change only after that.')
+      : textResult('Sent. The Hub applies it unless your skills changed meanwhile, and the owner can undo it. Your skills folder shows it from the next run.');
   };
 
   return {
@@ -273,6 +297,7 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
       if (name === 'web_fetch') return webFetch(args);
       if (name === 'note_read') return noteRead(args);
       if (name === 'note_write') return noteWrite(args);
+      if (name === 'note_list') return noteList();
       if (name === 'skill_propose') return skillPropose(args);
       if (name === 'routines') return routines(args);
       return (await work(name, args)) ?? textResult(`No tool named ${name}.`, true);

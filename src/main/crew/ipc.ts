@@ -8,6 +8,7 @@ import log from 'electron-log';
 import type {
   ClaudeAccount,
   CrewCardList,
+  CrewInterruptedRun,
   CrewEditResult,
   CrewHireActivity,
   CrewHireAccount,
@@ -24,13 +25,16 @@ import type {
   CrewOfficeEmployees,
   CrewOfficeImportResult,
   CrewProduct,
+  CrewPeople,
 } from '../../shared/types';
 import type { ClaudeAccountRef } from './account-ref';
 import type { HubStatus } from './hub-client';
 import type { LinkResult, LinkView } from './hub-link';
-import { MAX_JOB_DESCRIPTION, type UsageFrame } from './protocol';
+import { MAX_JOB_DESCRIPTION, MAX_TITLE, type PersonFields, type UsageFrame } from './protocol';
 import { hireName, MAX_HIRE_REPOS, productsProblem } from './hire';
 import { leadChoices, onTeam, teamHires, teamOf, type TeamHire } from './team';
+import { allowRules, removeAllowRule } from './approve/rules';
+import { changedFields, managerCycle, personFieldsFrom } from './people';
 
 export const USAGE_WINDOW_MS = 7 * 24 * 3_600_000;
 
@@ -141,6 +145,7 @@ function summaryOf(
     accountLabel: account?.label ?? ref?.label ?? null,
     leadHireId: liveLead(team, body),
     canLead: leadChoices(team, null).some((h) => h.hireId === row.hire_id),
+    ...('reportsToPersonId' in body ? { reportsToPersonId: typeof body.reportsToPersonId === 'string' ? body.reportsToPersonId : null } : {}),
   };
   return { summary, account, ref };
 }
@@ -160,7 +165,7 @@ export function readHires(db: Database.Database, machineId: string | null, resol
     const body = parse(row.data);
     if (!body) continue;
     const { summary } = summaryOf(row, body, machineId, running, resolveAccount, team);
-    if (summary.activity !== 'let-go') hires.push(summary);
+    hires.push(summary);
   }
   return hires.sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -180,6 +185,7 @@ function routinesOf(db: Database.Database, hireId: string): CrewRoutine[] {
         timezone: str(body.timezone),
         prompt: str(body.prompt),
         lastFired: typeof body.lastFired === 'number' ? body.lastFired : null,
+        ...(typeof body.businessHoursOnly === 'boolean' ? { businessHoursOnly: body.businessHoursOnly } : {}),
       },
     ];
   });
@@ -208,6 +214,7 @@ export function readHire(db: Database.Database, hireId: string, machineId: strin
     leadChoices: leadChoices(team, hireId).map((h) => ({ hireId: h.hireId, name: h.name })),
     reports: teamOf(team, hireId).filter((m) => m.relation === 'report').map((m) => ({ hireId: m.hireId, name: m.name })),
     routines: routinesOf(db, hireId),
+    allowRules: allowRules(db, hireId),
     dailyTokenCap: typeof body.dailyTokenCap === 'number' ? body.dailyTokenCap : null,
     skillBundleId: str(body.skillBundleId),
     skillBundleHash: str(body.skillBundleHash),
@@ -215,6 +222,8 @@ export function readHire(db: Database.Database, hireId: string, machineId: strin
     accountId: account?.id ?? null,
     accountEmail: ref?.email ?? null,
     jobDescription: str(body.jobDescription),
+    title: typeof body.title === 'string' ? body.title : null,
+    bodhiApi: typeof body.bodhiApi === 'boolean' ? body.bodhiApi : null,
   };
 }
 
@@ -274,7 +283,12 @@ export interface CrewIpcDeps extends UsageReadPort {
   changeAccount(hireId: string, accountId: string): CrewEditResult;
   cards(): CrewCardList;
   openCard(raiseId: string): boolean;
+  /** null when this machine cannot read them. */
+  interruptedRuns(): CrewInterruptedRun[] | null;
+  decideInterrupted(jobId: string, resume: boolean): boolean;
   letGo(hireId: string): Promise<CrewEditResult>;
+  /** Asks the Hub to bring a let-go hire back and waits for its answer. */
+  rehire(hireId: string): Promise<CrewEditResult>;
   createHire(input: CrewHireInput): Promise<CrewHireResult>;
   hireAccounts(): Promise<CrewHireAccount[]>;
   beginLink(): Promise<CrewLinkView>;
@@ -297,6 +311,13 @@ export interface CrewIpcDeps extends UsageReadPort {
   describeHire(hireId: string, text: string): Promise<CrewEditResult>;
   /** Whether the connected Hub stores a hire's job description. */
   jobDescriptions(): boolean;
+  /** The org directory, read fresh when the Hub can answer, else as last read. */
+  people(): Promise<CrewPeople>;
+  /** Adds (personId null) or edits a directory entry and waits for the Hub's answer. */
+  writePerson(personId: string | null, fields: PersonFields): Promise<CrewEditResult>;
+  /** Sets the hire's title and waits for the Hub's answer. */
+  titleHire(hireId: string, title: string): Promise<CrewEditResult>;
+  allowBodhiApi(hireId: string, on: boolean): Promise<CrewEditResult>;
   now(): number;
 }
 
@@ -340,6 +361,24 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
     return deps.describeHire(hireId, text);
   });
 
+  deps.handle('crew:setTitle', (hireId, raw) => {
+    const hire = typeof hireId === 'string' ? readHire(deps.db(), hireId, deps.machineId(), deps.resolveAccount) : null;
+    if (!hire) return refuse('This hire has not synced to this machine yet.');
+    if (hire.title === null) return refuse('Crew Hub needs an update before titles can change.');
+    const title = typeof raw === 'string' ? raw.trim() : null;
+    if (title === null || /[\p{Cc}\p{Cf}]/u.test(title)) return refuse('A title is one line of plain text.');
+    if (title.length > MAX_TITLE) return refuse(`A title holds at most ${MAX_TITLE} characters.`);
+    return deps.titleHire(hireId as string, title);
+  });
+
+  deps.handle('crew:setBodhiApi', (hireId, on) => {
+    const hire = typeof hireId === 'string' ? readHire(deps.db(), hireId, deps.machineId(), deps.resolveAccount) : null;
+    if (!hire) return refuse('This hire has not synced to this machine yet.');
+    if (hire.bodhiApi === null) return refuse('Crew Hub needs an update before Bodhi API access can change.');
+    if (typeof on !== 'boolean') return refuse('Bodhi API access is on or off.');
+    return deps.allowBodhiApi(hireId as string, on);
+  });
+
   deps.handle('crew:setRepos', (hireId, repos) => {
     if (!known(hireId)) return refuse('This hire has not synced to this machine yet.');
     if (!Array.isArray(repos) || !repos.every((r) => typeof r === 'string' && r.trim() !== '')) return refuse('Each repo needs a name.');
@@ -368,7 +407,33 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
     if (leadHireId !== null && !(typeof leadHireId === 'string' && leadChoices(teamHires(deps.db()), hireId).some((h) => h.hireId === leadHireId))) {
       return refuse('Pick a lead from the list.');
     }
-    return edit(hireId, { leadHireId });
+    const clearsPerson = leadHireId !== null && 'reportsToPersonId' in (parse(hireRows(deps.db(), hireId)[0].data) ?? {});
+    return edit(hireId, clearsPerson ? { leadHireId, reportsToPersonId: null } : { leadHireId });
+  });
+
+  deps.handle('crew:setManager', async (hireId, personId) => {
+    if (!known(hireId)) return refuse('This hire has not synced to this machine yet.');
+    if (!('reportsToPersonId' in (parse(hireRows(deps.db(), hireId)[0].data) ?? {}))) return refuse('Crew Hub needs an update before a hire can report to a person.');
+    if (personId !== null) {
+      const directory = await deps.people();
+      if (typeof personId !== 'string' || !directory?.people.some((p) => p.id === personId)) return refuse('Pick a person from the list.');
+    }
+    return edit(hireId, personId === null ? { reportsToPersonId: null } : { reportsToPersonId: personId, leadHireId: null });
+  });
+
+  deps.handle('crew:listPeople', () => deps.people());
+  deps.handle('crew:writePerson', async (personId, input) => {
+    if (personId !== null && typeof personId !== 'string') return refuse('Pick a person from the list.');
+    const read = personFieldsFrom(input, personId);
+    if ('error' in read) return refuse(read.error);
+    const directory = await deps.people();
+    if (!directory) return refuse('Crew Hub needs an update before people can be edited here.');
+    if (personId !== null && !directory.people.some((p) => p.id === personId)) return refuse('That person is no longer in the directory.');
+    const managerId = read.fields.managerId ?? null;
+    if (managerId !== null && !directory.people.some((p) => p.id === managerId)) return refuse('Pick a manager from the list.');
+    if (personId !== null && managerId !== null && managerCycle(directory.people, personId, managerId)) return refuse('That manager would put this person under themselves.');
+    const current = personId === null ? undefined : directory.people.find((p) => p.id === personId);
+    return deps.writePerson(personId, current ? changedFields(read.fields, current) : read.fields);
   });
 
   deps.handle('crew:changeAccount', (hireId, accountId) => {
@@ -378,6 +443,13 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
   });
 
   deps.handle('crew:letGo', (hireId) => (known(hireId) ? deps.letGo(hireId) : Promise.resolve(refuse('This hire has not synced to this machine yet.'))));
+  deps.handle('crew:rehire', (hireId) => {
+    const hire = typeof hireId === 'string' ? readHire(deps.db(), hireId, deps.machineId(), deps.resolveAccount) : null;
+    if (!hire) return refuse('This hire has not synced to this machine yet.');
+    if (hire.activity !== 'let-go') return refuse('Only a hire that was let go can be rehired.');
+    if (hire.title === null) return refuse('Crew Hub needs an update before a hire can be rehired.');
+    return deps.rehire(hireId as string);
+  });
   deps.handle('crew:listRoles', () => readRoles(deps.db()));
   deps.handle('crew:hireAccounts', () => deps.hireAccounts());
   deps.handle('crew:createHire', (input) => {
@@ -387,6 +459,8 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
   });
   deps.handle('crew:listCards', () => deps.cards());
   deps.handle('crew:openCard', (raiseId) => typeof raiseId === 'string' && deps.openCard(raiseId));
+  deps.handle('crew:listInterrupted', () => deps.interruptedRuns());
+  deps.handle('crew:decideInterrupted', (jobId, resume) => typeof jobId === 'string' && typeof resume === 'boolean' && deps.decideInterrupted(jobId, resume));
   deps.handle('crew:beginLink', () => deps.beginLink());
   deps.handle('crew:confirmLinkOwner', (isMe) => deps.confirmLinkOwner(isMe === true));
   deps.handle('crew:officeEmployees', () => deps.officeEmployees());
@@ -406,6 +480,10 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
   deps.handle('crew:deleteRoutine', async (hireId, routineId): Promise<CrewEditResult> =>
     known(hireId) && typeof routineId === 'string' ? deps.deleteRoutine(hireId, routineId) : refuse('That routine is not on this machine.'),
   );
+  deps.handle('crew:removeAllowRule', async (hireId, rule): Promise<CrewEditResult> => {
+    if (!known(hireId) || typeof rule !== 'string' || !removeAllowRule(deps.db(), hireId, rule)) return refuse('That rule is not on this machine.');
+    return { ok: true };
+  });
   deps.handle('crew:importFromOffice', async (hireId, handle): Promise<CrewOfficeImportResult> => {
     if (!known(hireId)) return refuse('This hire has not synced to this machine yet.');
     if (typeof handle !== 'string' || !(deps.officeEmployees() ?? []).includes(handle)) return refuse('That Office employee is not on this machine.');

@@ -12,16 +12,21 @@ import { resolveAccountRef, type ClaudeAccountRef } from '../account-ref';
 import type { CrewSignIn } from '../crew-token';
 import { holdState, type Holds } from '../holds';
 import { SteeringUnavailable } from '../handbook';
+import { KNOWLEDGE_DIR, writeKnowledge, type KnowledgeSnapshot } from '../knowledge';
 import { writeAudit } from '../audit';
-import { clearCloneTaint, cloneRemakeDue, consumeTaint, isTainted, markTainted, takeRemadeNotice } from '../taint';
+import { clearChatRules } from '../approve/rules';
+import { apiTaintedThreads, clearCloneTaint, cloneRemakeDue, consumeTaint, markApiTainted, markClonesTainted, markTainted, sessionTainted, takeRemadeNotice } from '../taint';
 import { runArgs, runEnv } from './env';
 import type { CrewJob, Prepared } from './loop';
 import { buildRunSettings, settingsForRun, type SandboxInput } from './sandbox-settings';
 import { ServicesNotReady, type RunServices } from './services';
 import { SocketRootError } from './sockets';
-import { buildPaths, cwdFor, hirePaths, settingsPathFor, underTempDir, type HirePaths } from './scope';
+import { installedPluginsOff, PluginUnavailable } from './plugin-copy';
+import { buildPaths, cwdFor, hirePaths, pluginDir, settingsPathFor, underTempDir, type BuildPaths, type HirePaths } from './scope';
 import type { HireDayUsage } from './hire-usage';
 import { freshReason, freshSessionInput, type Turn } from './sessions';
+import { BODHI_API_DOMAIN, hireUsesBodhiApi } from './bodhi-api';
+import { resumeInput } from './interrupted';
 import { sweepSteering } from './steering-sweep';
 
 export const HOLD_MISSING = 'held:missing';
@@ -34,6 +39,7 @@ export const SETUP_REASONS = {
   services: "the Crew tools host on this machine isn't running",
   repair: 'Crew setup on this machine needs repair',
   temp: 'my folder on this machine is inside a temporary folder',
+  plugin: "the bodhi plugin isn't installed for my Claude account on this machine, so a build can't run team-up",
 } as const;
 
 /** A setup hold for a known failure, or null when the error is not one setup can clear. */
@@ -42,6 +48,7 @@ export function setupHold(err: unknown): { hold: string; reason: string; detail:
   if (err instanceof SteeringUnavailable) reason = SETUP_REASONS.steering;
   else if (err instanceof ServicesNotReady) reason = SETUP_REASONS.services;
   else if (err instanceof SocketRootError) reason = SETUP_REASONS.repair;
+  else if (err instanceof PluginUnavailable) reason = SETUP_REASONS.plugin;
   return reason ? { hold: HOLD_SETUP, reason, detail: (err as Error).message } : null;
 }
 
@@ -55,10 +62,16 @@ export interface PrepareDeps {
   claudePath: string;
   env: Record<string, string | undefined>;
   timeZone(hireId: string): string | null;
+  /** Who wrote a message job, as a line above its text; null leaves the text alone. */
+  speaker?(job: CrewJob): string | null;
   /** The role's handbook for CLAUDE.md; throws SteeringUnavailable when the role has not synced. */
-  handbook(hireId: string): string;
+  handbook(hireId: string, knowledge?: KnowledgeSnapshot[]): string;
+  /** The hire's product snapshots for this run, refreshed from the Hub when due; never throws. */
+  knowledge?(job: CrewJob): Promise<KnowledgeSnapshot[]>;
   /** A build run's CLAUDE.md; throws SteeringUnavailable when it cannot be written. */
   buildHandbook?(hireId: string, buildId: string): string;
+  /** Copies the account's bodhi plugin to `dest` for a build; throws PluginUnavailable when none is installed. */
+  buildPlugin?(configDir: string, dest: string): void;
   holds: Holds;
   usage(accountId: string): AccountUsage | null;
   accountCap(accountId: string): CrewAccountCap;
@@ -148,24 +161,47 @@ export function hireGitconfig(db: Database.Database, hireId: string): string {
 }
 const gitConfigPath = (paths: HirePaths): string => path.join(paths.git, 'gitconfig');
 
-function regenerate(paths: HirePaths, cwd: string, readHandbook: () => string, gitconfig: string, restoreSkills?: (p: HirePaths) => void, extraDirs: string[] = []): void {
+function regenerate(paths: HirePaths, cwd: string, readHandbook: () => string, gitconfig: string, restoreSkills?: (p: HirePaths) => void, extraDirs: string[] = [], knowledge?: KnowledgeSnapshot[]): void {
   const handbook = readHandbook();
   for (const dir of [paths.owner, paths.circle, paths.run, paths.ghConfig, paths.shell, paths.git, paths.repos, paths.mirrors, paths.drop, ...extraDirs]) fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(gitConfigPath(paths), gitconfig);
   sweepSteering(cwd);
   fs.writeFileSync(path.join(cwd, 'CLAUDE.md'), handbook);
+  if (knowledge) writeKnowledge(path.join(cwd, KNOWLEDGE_DIR), knowledge);
   restoreSkills?.(paths);
 }
 
-/** The setup hold when the Hub's steering for the hire has not synced; any other failure throws. */
-function steer(deps: PrepareDeps, hireId: string, paths: HirePaths, cwd: string, build: { id: string; repos: string } | null): Held | null {
-  const restore = deps.restoreSkills;
-  const handbook = build ? () => buildHandbookOf(deps, hireId, build.id) : () => deps.handbook(hireId);
+/** A failed read leaves the run on its grounding text; product knowledge never holds a run. */
+export async function runKnowledge(deps: Pick<PrepareDeps, 'knowledge'>, job: CrewJob): Promise<KnowledgeSnapshot[]> {
   try {
-    regenerate(paths, cwd, handbook, hireGitconfig(deps.db, hireId), restore && ((p) => restore(p, hireId)), build ? [build.repos] : []);
+    return (await deps.knowledge?.(job)) ?? [];
+  } catch {
+    return [];
+  }
+}
+
+/** The setup hold when the Hub's steering for the hire has not synced; any other failure throws. */
+function steer(deps: PrepareDeps, hireId: string, paths: HirePaths, cwd: string, build: RunBuild | null, knowledge: KnowledgeSnapshot[]): Held | null {
+  const restore = deps.restoreSkills;
+  const handbook = build ? () => buildHandbookOf(deps, hireId, build.id) : () => deps.handbook(hireId, knowledge);
+  try {
+    regenerate(paths, cwd, handbook, hireGitconfig(deps.db, hireId), restore && ((p) => restore(p, hireId)), build ? [build.repos, build.cwd] : [], build ? undefined : knowledge);
     return null;
   } catch (err) {
     if (err instanceof SteeringUnavailable) return setupHold(err);
+    throw err;
+  }
+}
+
+/** A build runs team-up from a fresh copy of the plugin its account has installed. */
+function copyPlugin(deps: PrepareDeps, paths: HirePaths, configDir: string): Held | null {
+  try {
+    if (!deps.buildPlugin) throw new PluginUnavailable('this machine cannot copy the bodhi plugin');
+    deps.buildPlugin(configDir, pluginDir(paths));
+    return null;
+  } catch (err) {
+    const held = setupHold(err);
+    if (held) return held;
     throw err;
   }
 }
@@ -203,8 +239,17 @@ export function remakeTaintedClones(db: Database.Database, job: CrewJob, threadK
 }
 
 /** The thread's session resumed, or a fresh one carrying the last turns when it can't be. A card decision resumes a tainted session, mark and all. */
-export function chooseSession(db: Database.Database, job: CrewJob, threadKey: string, now: number, timeZone: string | null, accountId: string): { sessionId: string | null; input: string } {
-  const chosen = pickSession(db, job, threadKey, now, timeZone, accountId);
+export function chooseSession(
+  db: Database.Database,
+  job: CrewJob,
+  threadKey: string,
+  now: number,
+  timeZone: string | null,
+  accountId: string,
+  speaker: string | null = null,
+): { sessionId: string | null; input: string } {
+  const text = job.resumeLead ? resumeInput(job.resumeLead, job.text) : job.text;
+  const chosen = pickSession(db, { ...job, text: speaker ? `${speaker}\n\n${text}` : text }, threadKey, now, timeZone, accountId);
   if (job.tainted) markTainted(db, job.hireId, threadKey, job.askId ? 'ask' : `hire:${job.fromHireId ?? 'unknown'}`);
   return takeRemadeNotice(db, job.hireId) ? { ...chosen, input: `${CLONES_REMADE}\n\n${chosen.input}` } : chosen;
 }
@@ -222,7 +267,7 @@ function pickSession(db: Database.Database, job: CrewJob, threadKey: string, now
       sessionId: thread?.session_id ?? null,
       contextTokens: null,
       lastRunAt: Number.isNaN(lastRunAt) ? null : lastRunAt,
-      tainted: job.kind !== 'card' && isTainted(db, job.hireId, threadKey),
+      tainted: job.kind !== 'card' && sessionTainted(db, job.hireId, threadKey),
       moved: false,
       otherAccount: !!thread?.account_id && thread.account_id !== accountId,
     },
@@ -230,6 +275,7 @@ function pickSession(db: Database.Database, job: CrewJob, threadKey: string, now
     timeZone,
   );
   if (!reason) return { sessionId: thread?.session_id ?? null, input: job.text };
+  clearChatRules(db, job.hireId, threadKey);
   if (reason === 'tainted') forgetTaintedSession(db, job.hireId, threadKey);
   if (reason === 'other-account') writeAudit(db, job.hireId, 'session-other-account', { threadKey, sessionAccountId: thread?.account_id, runAccountId: accountId });
   return { sessionId: null, input: freshSessionInput(reason, lastTurns(db, job.hireId, threadKey), job.text) };
@@ -275,6 +321,8 @@ async function startServices(deps: PrepareDeps, job: CrewJob, threadKey: string,
   }
 }
 
+type RunBuild = BuildPaths & { id: string };
+
 function clonesFor(build: { repos: string } | null, paths: HirePaths, scope: CrewJob['scope']): string[] {
   if (build) return [build.repos];
   return scope === 'owner' ? [paths.repos] : [];
@@ -284,21 +332,23 @@ interface RunFilesInput {
   job: CrewJob;
   runId: string;
   paths: HirePaths;
-  build: { id: string; dir: string; repos: string } | null;
+  build: RunBuild | null;
   services: RunServices;
   configDir: string;
+  bodhiApi: boolean;
 }
 
 /** The run's sandbox settings and MCP config, each written owner-only, named per scope or per build. */
-function writeRunFiles(deps: PrepareDeps, { job, runId, paths, build, services, configDir }: RunFilesInput) {
+function writeRunFiles(deps: PrepareDeps, { job, runId, paths, build, services, configDir, bodhiApi }: RunFilesInput) {
   const fileTag = build ? `build-${build.id}` : job.scope;
   const settingsPath = build ? path.join(paths.run, `settings-${fileTag}.json`) : settingsPathFor(paths, job.scope);
   const base = deps.sandbox(paths, job, configDir);
   const sandbox: SandboxInput = {
-    ...base, clones: clonesFor(build, paths, job.scope), sockets: [...base.sockets, ...services.sockets], paths, scope: job.scope, configDir, userData: deps.userData, home: deps.home,
-    ...(build ? { build: { dir: build.dir } } : {}),
+    ...base, allowedDomains: bodhiApi ? [...base.allowedDomains, BODHI_API_DOMAIN] : base.allowedDomains, clones: clonesFor(build, paths, job.scope), sockets: [...base.sockets, ...services.sockets], paths, scope: job.scope, configDir, userData: deps.userData, home: deps.home,
+    ...(build ? { build: { dir: build.dir, cwd: build.cwd } } : {}),
   };
   const settings = settingsForRun({ hireId: job.hireId, runId }, () => buildRunSettings(sandbox));
+  if (build) settings.enabledPlugins = installedPluginsOff(configDir);
   fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2), { mode: 0o600 });
   services.setWritable?.({ allow: settings.sandbox.filesystem.allowWrite, deny: settings.sandbox.filesystem.denyWrite });
   const mcpConfigPath = path.join(paths.run, `mcp-${fileTag}.json`);
@@ -322,19 +372,26 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
   const started = await startServices(deps, job, threadKey, runId);
   if ('hold' in started) return started;
   const { services } = started;
-  const build = job.kind === 'build' ? { id: job.id, ...buildPaths(paths, job.id) } : null;
+  const build: RunBuild | null = job.kind === 'build' ? { id: job.id, ...buildPaths(paths, job.id) } : null;
+  const bodhiApi = !build && hireUsesBodhiApi(deps.db, job.hireId);
+  for (const apiThread of !bodhiApi && !build ? apiTaintedThreads(deps.db, job.hireId) : []) {
+    markClonesTainted(deps.db, job.hireId, apiThread);
+    forgetTaintedSession(deps.db, job.hireId, apiThread);
+  }
   if (!build) remakeTaintedClones(deps.db, job, threadKey, paths.repos, now);
-  const cwd = build?.dir ?? cwdFor(paths, job.scope);
-  const unsteered = steer(deps, job.hireId, paths, cwd, build);
+  const cwd = build?.cwd ?? cwdFor(paths, job.scope);
+  const knowledge = build ? [] : await runKnowledge(deps, job);
+  const unsteered = steer(deps, job.hireId, paths, cwd, build, knowledge) ?? (build ? copyPlugin(deps, paths, account.configDir) : null);
   if (unsteered) return unsteered;
-  const { settings, settingsPath, mcpConfigPath } = writeRunFiles(deps, { job, runId, paths, build, services, configDir: account.configDir });
+  const { settings, settingsPath, mcpConfigPath } = writeRunFiles(deps, { job, runId, paths, build, services, configDir: account.configDir, bodhiApi });
 
-  const { sessionId, input } = chooseSession(deps.db, job, threadKey, now, deps.timeZone(job.hireId), account.id);
+  const { sessionId, input } = chooseSession(deps.db, job, threadKey, now, deps.timeZone(job.hireId), account.id, deps.speaker?.(job) ?? null);
+  if (bodhiApi) markApiTainted(deps.db, job.hireId, threadKey);
   return {
     command: deps.claudePath,
-    args: runArgs({ sessionId, settingsPath, mcpConfigPath, model: deps.model?.(job.hireId) }),
+    args: runArgs({ sessionId, settingsPath, mcpConfigPath, model: deps.model?.(job.hireId), ...(build ? { pluginDir: pluginDir(paths) } : {}) }),
     cwd,
-    env: runEnv(deps.env, { configDir: account.configDir, ghConfigDir: paths.ghConfig, shellDir: paths.shell, tokenOnFd: token !== null, pathFirst: services.pathFirst, extra: services.env, home: deps.home, reopened: settings.sandbox.filesystem.allowRead, gitConfig: gitConfigPath(paths) }),
+    env: runEnv(deps.env, { configDir: account.configDir, ghConfigDir: paths.ghConfig, shellDir: paths.shell, tokenOnFd: token !== null, pathFirst: services.pathFirst, extra: build ? { ...services.env, BODHI_ROOT: build.bodhiRoot } : services.env, home: deps.home, reopened: settings.sandbox.filesystem.allowRead, gitConfig: gitConfigPath(paths) }),
     input,
     accountId: account.id,
     sessionId,

@@ -71,6 +71,9 @@ export const CREW_TABLES_SQL = `
       from_hire_id TEXT DEFAULT NULL,
       tainted INTEGER NOT NULL DEFAULT 0,
       ask_id TEXT DEFAULT NULL,
+      wrote INTEGER NOT NULL DEFAULT 0,
+      resume_lead TEXT DEFAULT NULL,
+      resume_ask INTEGER NOT NULL DEFAULT 0,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP,
       updated_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
@@ -184,7 +187,8 @@ export const CREW_TABLES_SQL = `
       raised_at INTEGER NOT NULL,
       acked INTEGER NOT NULL DEFAULT 0,
       decision TEXT DEFAULT NULL CHECK (decision IN ('approved', 'denied')),
-      decided_by TEXT DEFAULT NULL
+      decided_by TEXT DEFAULT NULL,
+      undo_bundle_id TEXT DEFAULT NULL
     );
 
     -- A build an approved build card started; id is that card's raise id. parent_* is the chat that asked.
@@ -210,6 +214,41 @@ export const CREW_TABLES_SQL = `
     );
     CREATE INDEX IF NOT EXISTS idx_crew_build_hire_state ON crew_build(hire_id, state);
 
+    -- A PR a build opened, followed until it is merged or closed.
+    CREATE TABLE IF NOT EXISTS crew_build_pr (
+      repo TEXT NOT NULL,
+      number INTEGER NOT NULL,
+      hire_id TEXT NOT NULL,
+      build_id TEXT NOT NULL,
+      issue INTEGER NOT NULL,
+      followed_at INTEGER NOT NULL,
+      closed_at INTEGER DEFAULT NULL,
+      PRIMARY KEY (repo, number)
+    );
+    -- The reviews on a followed PR its hire has been told of.
+    CREATE TABLE IF NOT EXISTS crew_build_pr_review (
+      repo TEXT NOT NULL,
+      number INTEGER NOT NULL,
+      review_id INTEGER NOT NULL,
+      PRIMARY KEY (repo, number, review_id)
+    );
+
+    -- The conversation a turn the machine queued is answered in, when it is not the owner directly.
+    CREATE TABLE IF NOT EXISTS crew_turn_inbound (
+      job_id TEXT PRIMARY KEY,
+      inbound_id TEXT NOT NULL
+    );
+
+    -- An issue the automatic builder handed to a hire; it is never handed over again.
+    CREATE TABLE IF NOT EXISTS crew_auto_build (
+      repo TEXT NOT NULL,
+      issue INTEGER NOT NULL,
+      hire_id TEXT NOT NULL,
+      job_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (repo, issue)
+    );
+
     -- A question this machine sent; id is the send's id, which the answer carries as askId.
     CREATE TABLE IF NOT EXISTS crew_ask (
       id TEXT PRIMARY KEY,
@@ -223,9 +262,38 @@ export const CREW_TABLES_SQL = `
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
+    -- A check-in or end-of-shift wrap-up this machine queued; shift_date is the owner's local date.
+    CREATE TABLE IF NOT EXISTS crew_check_in (
+      job_id TEXT PRIMARY KEY,
+      hire_id TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('check-in', 'wrap-up')),
+      at INTEGER NOT NULL,
+      shift_date TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_crew_check_in_hire ON crew_check_in(hire_id, kind, at);
+
     CREATE TABLE IF NOT EXISTS crew_sync_state (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
+    );
+
+    -- Always allow rules the owner chose on permission cards, each held for the run scope it was chosen in. Kept on this machine, never synced.
+    CREATE TABLE IF NOT EXISTS crew_allow_rule (
+      hire_id TEXT NOT NULL,
+      scope TEXT NOT NULL DEFAULT 'owner',
+      rule TEXT NOT NULL,
+      raise_id TEXT DEFAULT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (hire_id, scope, rule)
+    );
+
+    -- Allow for this chat: a rule held for one thread of one hire.
+    CREATE TABLE IF NOT EXISTS crew_chat_rule (
+      hire_id TEXT NOT NULL,
+      thread_key TEXT NOT NULL,
+      rule TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (hire_id, thread_key, rule)
     );
 `;
 
@@ -256,7 +324,14 @@ export function initializeCrewTables(database: Database.Database): void {
   addColumn('crew_ask', 'question', "question TEXT NOT NULL DEFAULT ''");
   addColumn('crew_build', 'report_owed', 'report_owed INTEGER NOT NULL DEFAULT 0');
   addColumn('crew_build', 'approved_at', 'approved_at INTEGER DEFAULT NULL');
+  addColumn('crew_card', 'rule', 'rule TEXT DEFAULT NULL');
+  addColumn('crew_card', 'chat_rule', 'chat_rule TEXT DEFAULT NULL');
+  addColumn('crew_card_log', 'undo_bundle_id', 'undo_bundle_id TEXT DEFAULT NULL');
+  addColumn('crew_job', 'wrote', 'wrote INTEGER NOT NULL DEFAULT 0');
+  addColumn('crew_job', 'resume_lead', 'resume_lead TEXT DEFAULT NULL');
+  addColumn('crew_job', 'resume_ask', 'resume_ask INTEGER NOT NULL DEFAULT 0');
   rebuildJobKinds(database);
+  rebuildAllowRuleScope(database);
 
   // A job left running by a quit or crash was interrupted: one waiting on a card parks, so the decision resumes it.
   // The rest run again. A crash's attempt counts, so a job that crashes the app stops at the limit and owes
@@ -283,8 +358,25 @@ export function initializeCrewTables(database: Database.Database): void {
       database.prepare(`UPDATE crew_job SET state = 'dead', reply_owed = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(job.id);
       database.prepare(`INSERT INTO crew_audit (hire_id, event, detail) VALUES (?, 'job-crash-limit', ?)`).run(job.hire_id, JSON.stringify({ jobId: job.id, attempts: job.attempts }));
     }
+    // A chat run that changed something waits for the owner to resume or discard it; one that only read runs again, told why.
+    database.prepare(`UPDATE crew_job SET state = 'parked', resume_ask = 1, updated_at = CURRENT_TIMESTAMP WHERE state = 'running' AND kind = 'message' AND wrote = 1`).run();
+    database.prepare(`UPDATE crew_job SET resume_lead = 'restart' WHERE state = 'running' AND kind = 'message'`).run();
     database.prepare(`UPDATE crew_job SET state = 'queued', updated_at = CURRENT_TIMESTAMP WHERE state = 'running'`).run();
     database.prepare(`UPDATE crew_job SET quit_clean = 0 WHERE quit_clean = 1`).run();
+  })();
+}
+
+// An older crew_allow_rule has no scope in its key; its rules were chosen before scopes were kept and hold for owner runs only.
+function rebuildAllowRuleScope(database: Database.Database): void {
+  const cols = database.prepare(`PRAGMA table_info(crew_allow_rule)`).all() as { name: string }[];
+  if (cols.some((c) => c.name === 'scope')) return;
+  const create = /CREATE TABLE IF NOT EXISTS crew_allow_rule \(([\s\S]*?)\n {4}\);/.exec(CREW_TABLES_SQL)?.[1];
+  if (!create) throw new Error('crew_allow_rule is missing from CREW_TABLES_SQL');
+  database.transaction(() => {
+    database.exec(`CREATE TABLE crew_allow_rule_next (${create})`);
+    database.exec(`INSERT INTO crew_allow_rule_next (hire_id, scope, rule, raise_id, created_at) SELECT hire_id, 'owner', rule, raise_id, created_at FROM crew_allow_rule`);
+    database.exec(`DROP TABLE crew_allow_rule`);
+    database.exec(`ALTER TABLE crew_allow_rule_next RENAME TO crew_allow_rule`);
   })();
 }
 

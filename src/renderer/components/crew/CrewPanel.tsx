@@ -75,6 +75,7 @@ export interface CrewPanelProps extends CrewLinkProps {
   selectedHireId: string | null;
   onSelectHire: (hireId: string) => void;
   onOpenCards: () => void;
+  onOpenPeople?: () => void;
   onHire?: () => void;
   unlink?: () => Promise<CrewEditResult>;
 }
@@ -131,9 +132,23 @@ export function teamOrder(hires: CrewHireSummary[]): { hire: CrewHireSummary; de
 }
 
 /** The sidebar's Crew section: whether Crew can be reached, and each hire with its state. */
-export const CrewPanel: React.FC<CrewPanelProps> = ({ status, hires, error, selectedHireId, onSelectHire, onOpenCards, onHire, beginLink, confirmLinkOwner, unlink }) => {
+const HireButton: React.FC<{ hire: CrewHireSummary; selectedHireId: string | null; onSelectHire(hireId: string): void }> = ({ hire: h, selectedHireId, onSelectHire }) => (
+  <button
+    type="button"
+    className={`crew-hire crew-hire--${h.activity}${h.hireId === selectedHireId ? ' crew-hire--selected' : ''}`}
+    aria-current={h.hireId === selectedHireId ? 'true' : undefined}
+    onClick={() => onSelectHire(h.hireId)}
+  >
+    <span className="crew-hire__name">{h.name}</span>
+    <span className="crew-hire__state">{activityText(h)}</span>
+  </button>
+);
+
+export const CrewPanel: React.FC<CrewPanelProps> = ({ status, hires, error, selectedHireId, onSelectHire, onOpenCards, onOpenPeople, onHire, beginLink, confirmLinkOwner, unlink }) => {
   const notice = status ? availabilityText(status.availability) : null;
   const online = status?.availability === 'online';
+  const team = (hires ?? []).filter((h) => h.activity !== 'let-go');
+  const gone = (hires ?? []).filter((h) => h.activity === 'let-go');
 
   return (
     <section className="crew-panel" aria-labelledby="crew-panel-title">
@@ -142,6 +157,11 @@ export const CrewPanel: React.FC<CrewPanelProps> = ({ status, hires, error, sele
         {online && onHire && (
           <button type="button" className="crew-panel__cards" onClick={onHire}>
             Hire
+          </button>
+        )}
+        {online && status?.directory && onOpenPeople && (
+          <button type="button" className="crew-panel__cards" onClick={onOpenPeople}>
+            People
           </button>
         )}
         <button type="button" className="crew-panel__cards" onClick={onOpenCards}>
@@ -160,24 +180,28 @@ export const CrewPanel: React.FC<CrewPanelProps> = ({ status, hires, error, sele
       )}
       {status && LINKABLE.has(status.availability) && <CrewLink beginLink={beginLink} confirmLinkOwner={confirmLinkOwner} />}
       {online && unlink && <CrewUnlink unlink={unlink} />}
-      {hires && hires.length > 0 && (
+      {team.length > 0 && (
         <ul className="crew-panel__hires">
-          {teamOrder(hires).map(({ hire: h, depth }) => (
+          {teamOrder(team).map(({ hire: h, depth }) => (
             <li key={h.hireId} className={depth > 0 ? `crew-team--depth-${Math.min(depth, 2)}` : undefined}>
-              <button
-                type="button"
-                className={`crew-hire crew-hire--${h.activity}${h.hireId === selectedHireId ? ' crew-hire--selected' : ''}`}
-                aria-current={h.hireId === selectedHireId ? 'true' : undefined}
-                onClick={() => onSelectHire(h.hireId)}
-              >
-                <span className="crew-hire__name">{h.name}</span>
-                <span className="crew-hire__state">{activityText(h)}</span>
-              </button>
+              <HireButton hire={h} selectedHireId={selectedHireId} onSelectHire={onSelectHire} />
             </li>
           ))}
         </ul>
       )}
-      {online && hires?.length === 0 && <p className="crew-panel__empty">No hires yet</p>}
+      {online && hires && team.length === 0 && <p className="crew-panel__empty">No hires yet</p>}
+      {gone.length > 0 && (
+        <>
+          <p className="crew-panel__empty">Former hires</p>
+          <ul className="crew-panel__hires">
+            {gone.map((h) => (
+              <li key={h.hireId}>
+                <HireButton hire={h} selectedHireId={selectedHireId} onSelectHire={onSelectHire} />
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </section>
   );
 };

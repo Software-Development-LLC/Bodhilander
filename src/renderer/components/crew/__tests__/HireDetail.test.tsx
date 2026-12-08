@@ -19,6 +19,7 @@ const detail = (over: Partial<CrewHireDetail> = {}): CrewHireDetail => ({
   accountLabel: 'Work',
   repos: ['acme/bodhi-fresh', 'acme/bodhi-care'],
   routines: [{ routineId: 'r1', cron: '0 9 * * 1-5', timezone: 'America/Chicago', prompt: 'Morning standup', lastFired: null }],
+  allowRules: ['Bash(gh pr view:*)', 'Read(//Users/a/notes.md)'],
   dailyTokenCap: null,
   skillBundleId: 'bundle-1',
   skillBundleHash: 'abcdef0123456789',
@@ -31,6 +32,8 @@ const detail = (over: Partial<CrewHireDetail> = {}): CrewHireDetail => ({
   leadChoices: [{ hireId: 'lead-1', name: 'Care Lead' }],
   reports: [],
   jobDescription: '',
+  title: '',
+  bodhiApi: null,
   ...over,
 });
 
@@ -69,6 +72,8 @@ function api(over: Partial<HireDetailApi> = {}): HireDetailApi & { edits: unknow
     setDailyCap: async (...args) => (edits.push(['cap', ...args]), ok()),
     setName: async (...args) => (edits.push(['name', ...args]), ok()),
     setJobDescription: async (...args) => (edits.push(['job', ...args]), ok()),
+    setTitle: async (...args) => (edits.push(['title', ...args]), ok()),
+    setBodhiApi: async (...args) => (edits.push(['bodhiApi', ...args]), ok()),
     pinSkillBundle: async (...args) => (edits.push(['pin', ...args]), ok()),
     setRepos: async (...args) => (edits.push(['repos', ...args]), ok()),
     setProducts: async (...args) => (edits.push(['products', ...args]), ok()),
@@ -76,6 +81,7 @@ function api(over: Partial<HireDetailApi> = {}): HireDetailApi & { edits: unknow
     listProducts: async () => catalog,
     changeAccount: async (...args) => (edits.push(['account', ...args]), ok()),
     letGo: async (...args) => (edits.push(['letGo', ...args]), ok()),
+    rehire: async (...args) => (edits.push(['rehire', ...args]), ok()),
     signInAgain: async (...args) => (edits.push(['signIn', ...args]), ok()),
     onSignInStarted: () => () => {},
     closeSignIn: async (...args) => void edits.push(['closeSignIn', ...args]),
@@ -85,6 +91,7 @@ function api(over: Partial<HireDetailApi> = {}): HireDetailApi & { edits: unknow
     createRoutine: async (...args) => (edits.push(['routine-create', ...args]), ok()),
     updateRoutine: async (...args) => (edits.push(['routine-update', ...args]), ok()),
     deleteRoutine: async (...args) => (edits.push(['routine-delete', ...args]), ok()),
+    removeAllowRule: async (...args) => (edits.push(['rule-remove', ...args]), ok()),
     ...over,
   };
 }
@@ -281,6 +288,25 @@ describe('the rest of the hire page', () => {
     expect(name.value).toBe('Typing a name');
   });
 
+  test('the title is edited under the name and saved trimmed; a hire whose body has no title shows no editor', async () => {
+    const a = api({ getHire: async () => detail({ title: 'Product Owner' }) });
+    const { unmount } = render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
+    const box = (await screen.findByLabelText('Title')) as HTMLInputElement;
+    expect(box.value).toBe('Product Owner');
+    expect(box.maxLength).toBe(100);
+    expect(screen.getByLabelText('Name').compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const save = screen.getByRole('button', { name: 'Save title' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.change(box, { target: { value: ' Product Owner, Bodhi Fresh ' } });
+    fireEvent.click(save);
+    await screen.findByText('Title saved.');
+    expect(a.edits).toEqual([['title', 'h1', 'Product Owner, Bodhi Fresh']]);
+    unmount();
+    render(<HireDetail hireId="h1" api={api({ getHire: async () => detail({ title: null }) })} now={() => NOW} />);
+    await screen.findByLabelText('Name');
+    expect(screen.queryByLabelText('Title')).toBeNull();
+  });
+
   test('a Hub that cannot store a job description shows no editor', async () => {
     render(<HireDetail hireId="h1" api={api({ getHire: async () => detail({ jobDescription: null }) })} now={() => NOW} />);
     await screen.findByLabelText('Name');
@@ -293,6 +319,40 @@ describe('the rest of the hire page', () => {
     const hint = screen.getByText('Removes this hire for good.');
     expect(hint.nextElementSibling).toBe(button);
     expect(button.closest('section')?.nextElementSibling).toBeNull();
+  });
+
+  test('Bodhi API access is a checkbox that sends the edit, shown only when the Hub sends the flag', async () => {
+    const a = api({ getHire: async () => detail({ bodhiApi: false }) });
+    const { unmount } = render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
+    const box = (await screen.findByLabelText('Bodhi API access')) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    fireEvent.click(box);
+    await screen.findByText('Bodhi API access on.');
+    expect(a.edits).toEqual([['bodhiApi', 'h1', true]]);
+    unmount();
+    render(<HireDetail hireId="h1" api={api({ getHire: async () => detail({ bodhiApi: null }) })} now={() => NOW} />);
+    await screen.findByLabelText('Name');
+    expect(screen.queryByLabelText('Bodhi API access')).toBeNull();
+  });
+
+  test('a let-go hire offers Rehire in place of let go, and only from a Hub whose hire bodies carry a title', async () => {
+    const a = api({ getHire: async () => detail({ activity: 'let-go', state: 'let_go', title: '' }) });
+    const { unmount } = render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Rehire Fresh PO' }));
+    await screen.findByText('Rehired Fresh PO. It is being set up in Teams again.');
+    expect(a.edits).toEqual([['rehire', 'h1']]);
+    expect(screen.queryByRole('button', { name: 'Let go…' })).toBeNull();
+    unmount();
+    render(<HireDetail hireId="h1" api={api({ getHire: async () => detail({ activity: 'let-go', state: 'let_go', title: null }) })} now={() => NOW} />);
+    await screen.findByLabelText('Name');
+    expect(screen.queryByRole('button', { name: /^Rehire/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Let go…' })).toBeNull();
+  });
+
+  test('a hire that is not let go offers no Rehire', async () => {
+    render(<HireDetail hireId="h1" api={api()} now={() => NOW} />);
+    await screen.findByRole('button', { name: 'Let go…' });
+    expect(screen.queryByRole('button', { name: /^Rehire/ })).toBeNull();
   });
 
   test('let go asks first, and a refusal is shown', async () => {
@@ -492,6 +552,30 @@ describe("the hire's routines", () => {
     await waitFor(() => expect(a.edits[1]).toEqual(['routine-delete', 'h1', 'r1']));
   });
 
+  test('a Hub that synced the business-hours flag gets a box for it on edit and on add, and the list says so', async () => {
+    const synced = [{ routineId: 'r1', cron: '0 9 * * 1-5', timezone: 'America/Chicago', prompt: 'Morning standup', lastFired: null, businessHoursOnly: true }];
+    const a = api({ getHire: async () => detail({ routines: synced }) });
+    render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
+    expect((await screen.findByText(/business hours only/)).textContent).toContain('0 9 * * 1-5 (America/Chicago) · business hours only');
+    fireEvent.click(screen.getByLabelText('Edit routine Morning standup'));
+    const hours = screen.getByRole('checkbox', { name: 'Business hours only' }) as HTMLInputElement;
+    expect(hours.checked).toBe(true);
+    fireEvent.click(hours);
+    fireEvent.click(screen.getByText('Save routine'));
+    await waitFor(() => expect(a.edits[0]).toEqual(['routine-update', 'h1', 'r1', { prompt: 'Morning standup', cron: '0 9 * * 1-5', timezone: 'America/Chicago', businessHoursOnly: false }]));
+    fireEvent.click(await screen.findByText('Add routine'));
+    expect((screen.getByRole('checkbox', { name: 'Business hours only' }) as HTMLInputElement).checked).toBe(false);
+  });
+
+  test('a routine synced without the flag gets no box, so an older Hub is never sent it', async () => {
+    render(<HireDetail hireId="h1" api={api()} now={() => NOW} />);
+    fireEvent.click(await screen.findByLabelText('Edit routine Morning standup'));
+    expect(screen.queryByRole('checkbox', { name: 'Business hours only' })).toBeNull();
+    fireEvent.click(screen.getByText('Cancel'));
+    fireEvent.click(screen.getByText('Add routine'));
+    expect(screen.queryByRole('checkbox', { name: 'Business hours only' })).toBeNull();
+  });
+
   test('a conflict or a refusal shows inline and keeps the form open', async () => {
     const conflict = 'This routine changed somewhere else since it was shown. It has been refreshed; make the change again.';
     const a = api({ updateRoutine: async () => ({ ok: false, error: conflict }), deleteRoutine: async () => ({ ok: false, error: 'Crew refused the routine (unknown).' }) });
@@ -502,6 +586,25 @@ describe("the hire's routines", () => {
     fireEvent.click(screen.getByText('Save routine'));
     await waitFor(() => expect(screen.getAllByRole('alert').map((e) => e.textContent)).toContain(conflict));
     expect(screen.getByRole('group', { name: 'Edit routine Morning standup' })).toBeTruthy();
+  });
+});
+
+describe("the hire's Always allow rules", () => {
+  test('lists each rule with a Remove button that removes that rule', async () => {
+    const a = api();
+    render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
+    expect((await screen.findByText('Bash(gh pr view:*)')).tagName).toBe('CODE');
+    fireEvent.click(screen.getByLabelText('Remove Read(//Users/a/notes.md)'));
+    await waitFor(() => expect(a.edits.filter((e) => e[0] === 'rule-remove')).toEqual([['rule-remove', 'h1', 'Read(//Users/a/notes.md)']]));
+  });
+
+  test('a refusal shows on its row, and a hire with no rules says how one is added', async () => {
+    render(<HireDetail hireId="h1" api={api({ removeAllowRule: async () => ({ ok: false, error: 'That rule is not on this machine.' }) })} now={() => NOW} />);
+    fireEvent.click(await screen.findByLabelText('Remove Bash(gh pr view:*)'));
+    expect((await screen.findByRole('alert')).textContent).toBe('That rule is not on this machine.');
+    cleanup();
+    render(<HireDetail hireId="h1" api={api({ getHire: async () => detail({ allowRules: [] }) })} now={() => NOW} />);
+    expect(await screen.findByText(/No Always allow rules/)).toBeTruthy();
   });
 });
 
@@ -532,7 +635,7 @@ describe("the hire's products and lead", () => {
     render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
     const select = (await screen.findByRole('combobox', { name: 'Reports to' })) as HTMLSelectElement;
     expect([...select.options].map((o) => o.textContent)).toEqual(['No one', 'Care Lead']);
-    fireEvent.change(select, { target: { value: 'lead-1' } });
+    fireEvent.change(select, { target: { value: 'hire:lead-1' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save lead' }));
     await waitFor(() => expect(a.edits).toContainEqual(['lead', 'h1', 'lead-1']));
     expect(screen.getByRole('list', { name: 'Reports' }).textContent).toBe('Care Helper');
@@ -558,8 +661,8 @@ describe("the hire's products and lead", () => {
   }
 
   test('a lead picked the moment the picker appears is kept', async () => {
-    await pickOnArrival((select) => fireEvent.change(select, { target: { value: 'lead-1' } }));
-    expect((screen.getByRole('combobox', { name: 'Reports to' }) as HTMLSelectElement).value).toBe('lead-1');
+    await pickOnArrival((select) => fireEvent.change(select, { target: { value: 'hire:lead-1' } }));
+    expect((screen.getByRole('combobox', { name: 'Reports to' }) as HTMLSelectElement).value).toBe('hire:lead-1');
     expect((screen.getByRole('button', { name: 'Save lead' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
@@ -567,6 +670,47 @@ describe("the hire's products and lead", () => {
     await pickOnArrival(() => fireEvent.click(box('Fresh')));
     expect(box('Fresh').checked).toBe(true);
     expect(box('Care').checked).toBe(true);
+  });
+
+  const ada = { id: 'p-ada', name: 'Ada Ops', title: 'Head of Ops', githubLogin: null, aliases: [], about: '', responsibilities: '', workingHours: null, timezone: '', managerId: null };
+
+  test('a hire whose body carries a person manager can report to a person from the directory', async () => {
+    const a = api({ getHire: async () => detail({ reportsToPersonId: null }), listPeople: async () => [ada], setManager: async (...args) => (a.edits.push(['manager', ...args]), { ok: true }) });
+    render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
+    await screen.findByRole('option', { name: 'Ada Ops, Head of Ops' });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Reports to' }), { target: { value: 'person:p-ada' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save lead' }));
+    await waitFor(() => expect(a.edits).toContainEqual(['manager', 'h1', 'p-ada']));
+    expect(a.edits.some((e) => e[0] === 'lead')).toBe(false);
+  });
+
+  test('a Hub whose hires carry no person manager offers no people', async () => {
+    render(<HireDetail hireId="h1" api={api({ listPeople: async () => [ada], setManager: async () => ({ ok: true }) })} now={() => NOW} />);
+    const select = (await screen.findByRole('combobox', { name: 'Reports to' })) as HTMLSelectElement;
+    await act(async () => {});
+    expect([...select.options].map((o) => o.textContent)).toEqual(['No one', 'Care Lead']);
+  });
+
+  test('a hire under a person shows them selected, and No one clears the person', async () => {
+    const a = api({ getHire: async () => detail({ reportsToPersonId: 'p-ada' }), listPeople: async () => [ada], setManager: async (...args) => (a.edits.push(['manager', ...args]), { ok: true }) });
+    render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
+    await screen.findByRole('option', { name: 'Ada Ops, Head of Ops' });
+    const select = screen.getByRole('combobox', { name: 'Reports to' }) as HTMLSelectElement;
+    expect(select.value).toBe('person:p-ada');
+    fireEvent.change(select, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save lead' }));
+    await waitFor(() => expect(a.edits).toContainEqual(['manager', 'h1', null]));
+  });
+
+  test('a person manager stays selected when the directory cannot be read', async () => {
+    render(<HireDetail hireId="h1" api={api({ getHire: async () => detail({ reportsToPersonId: 'p-ada' }), listPeople: async () => null, setManager: async () => ({ ok: true }) })} now={() => NOW} />);
+    const select = (await screen.findByRole('combobox', { name: 'Reports to' })) as HTMLSelectElement;
+    expect(select.value).toBe('person:p-ada');
+  });
+
+  test('read only, a person manager is shown by name', async () => {
+    render(<HireDetail hireId="h1" api={api({ listProducts: async () => null, listPeople: async () => [ada], getHire: async () => detail({ reportsToPersonId: 'p-ada' }) })} now={() => NOW} />);
+    await screen.findByText('Ada Ops');
   });
 
   test('with no catalog from the Hub both are read only', async () => {

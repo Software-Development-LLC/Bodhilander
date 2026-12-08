@@ -3,6 +3,8 @@
  * or mistyped field drops the whole frame rather than defaulting it.
  */
 import {
+  BOARD_ITEM_TYPES,
+  BOARD_OPS,
   CARD_DECISIONS,
   CHAT_FROM,
   CHAT_VIA,
@@ -13,6 +15,7 @@ import {
   MAX_FRAME_BYTES,
   MAX_TEXT,
   NEEDS_YOU_CHOICES,
+  PERMISSION_CHOICES,
   REFUSED_REASONS,
   SYNC_KINDS,
   parseMachineFrame,
@@ -105,6 +108,82 @@ function isChatCard(v: unknown): boolean {
   );
 }
 
+const HH_MM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const isNullOr = (check: (v: unknown) => boolean) => (v: unknown): boolean => v === null || check(v);
+
+function isWorkingHours(v: unknown): boolean {
+  return (
+    isObj(v) &&
+    Array.isArray(v.days) &&
+    v.days.every((d) => Number.isInteger(d) && (d as number) >= 0 && (d as number) <= 6) &&
+    isStr(v.start) && HH_MM.test(v.start) &&
+    isStr(v.end) && HH_MM.test(v.end)
+  );
+}
+
+export function isDirectoryPerson(v: unknown): boolean {
+  return (
+    isObj(v) &&
+    isUuidV4(v.id) &&
+    isNonEmpty(v.name) &&
+    isNullOr(isNonEmpty)(v.upn) &&
+    isNullOr(isNonEmpty)(v.githubLogin) &&
+    Array.isArray(v.aliases) && v.aliases.every(isNonEmpty) &&
+    isStr(v.title) &&
+    isStr(v.about) &&
+    isStr(v.responsibilities) &&
+    isNullOr(isWorkingHours)(v.workingHours) &&
+    isNullOr(isStr)(v.timezone) &&
+    isNullOr(isUuidV4)(v.managerId)
+  );
+}
+
+const isBoardNumber = (v: unknown): v is number => isInt(v) && v > 0;
+const isOption = (v: unknown): boolean => isObj(v) && isNonEmpty(v.id) && isStr(v.name);
+const isIsoTime = (v: unknown): boolean => isStr(v) && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(v) && Number.isFinite(Date.parse(v));
+const isFieldValue = (v: unknown): boolean => v === null || isStr(v) || (typeof v === 'number' && Number.isFinite(v));
+
+/** A draft, a redacted item or any type outside BOARD_ITEM_TYPES fails the whole page. */
+export function isBoardItem(v: unknown): boolean {
+  return (
+    isObj(v) &&
+    isNonEmpty(v.id) &&
+    isIn(BOARD_ITEM_TYPES)(v.type) &&
+    isStr(v.repo) && /^[a-z0-9-]{1,39}\/[a-z0-9_.-]{1,100}$/i.test(v.repo) &&
+    isInt(v.number) && v.number > 0 &&
+    isStr(v.title) &&
+    isStr(v.state) &&
+    isStr(v.url) &&
+    isIsoTime(v.createdAt) &&
+    isObj(v.fields) && Object.values(v.fields).every(isFieldValue)
+  );
+}
+
+function isBoardField(v: unknown): boolean {
+  return (
+    isObj(v) && isNonEmpty(v.id) && isStr(v.name) && isStr(v.type) &&
+    (v.options === undefined || (Array.isArray(v.options) && v.options.every(isOption))) &&
+    (v.iterations === undefined || (Array.isArray(v.iterations) && v.iterations.every(isOption)))
+  );
+}
+
+const isBoardProject = (v: unknown): boolean =>
+  isObj(v) && isNonEmpty(v.id) && isBoardNumber(v.number) && isStr(v.title) && isStr(v.url) && isStr(v.shortDescription) && typeof v.closed === 'boolean';
+
+/** Exactly the answer its op asks for. */
+function isBoardAnswer(f: Obj): boolean {
+  const present = ['project', 'fields', 'items', 'item', 'issueFields'].filter((k) => f[k] !== undefined);
+  if (present.length !== 1) return false;
+  const want = { view: 'project', 'field-list': 'fields', 'item-list': 'items', 'item-add': 'item', 'item-edit': 'item', 'issue-field-set': 'issueFields' }[f.op as string];
+  if (want === 'issueFields') return f.board === undefined && isObj(f.issueFields) && Object.values(f.issueFields).every(isFieldValue);
+  if (!isBoardNumber(f.board)) return false;
+  if (present[0] !== want) return false;
+  if (f.project !== undefined && !isBoardProject(f.project)) return false;
+  if (f.fields !== undefined && !(Array.isArray(f.fields) && f.fields.every(isBoardField))) return false;
+  if (f.items !== undefined && !(Array.isArray(f.items) && f.items.every(isBoardItem))) return false;
+  return f.item === undefined || isBoardItem(f.item);
+}
+
 const SHAPES: Partial<Record<HubFrameType, (f: Obj) => boolean>> = {
   challenge: (f) => isInt(f.version) && isNonEmpty(f.nonce) && isEpoch(f.hubTime),
   welcome: (f) => isUuidV4(f.machineId) && isEpoch(f.hubTime) && isStr(f.ownerName) && isStr(f.ownerUpn),
@@ -138,7 +217,7 @@ const SHAPES: Partial<Record<HubFrameType, (f: Obj) => boolean>> = {
   artifact: (f) => isUuidV4(f.id) && isNonEmpty(f.name) && isNonEmpty(f.url) && isEpoch(f.expiresAt),
   card_decision: (f) =>
     isUuidV4(f.id) && isUuidV4(f.hireId) && isEpoch(f.epoch) && isUuidV4(f.raiseId) && (f.decision === 'approved' || f.decision === 'denied') && isNonEmpty(f.decidedBy) &&
-    (f.choice === undefined || (NEEDS_YOU_CHOICES as readonly unknown[]).includes(f.choice)) &&
+    (f.choice === undefined || ([...NEEDS_YOU_CHOICES, ...PERMISSION_CHOICES] as readonly unknown[]).includes(f.choice)) &&
     (f.text === undefined || (isStr(f.text) && f.text.length <= MAX_TEXT)),
   token: (f) => isUuidV4(f.id) && isNonEmpty(f.token) && isEpoch(f.expiresAt) && Array.isArray(f.repos) && f.repos.every(isNonEmpty),
   usage: (f) =>
@@ -154,6 +233,16 @@ const SHAPES: Partial<Record<HubFrameType, (f: Obj) => boolean>> = {
   chat_message: (f) => isUuidV4(f.hireId) && isChatMessage(f.message),
   chat_card: (f) => isUuidV4(f.hireId) && isChatCard(f.card),
   repos_page: (f) => isUuidV4(f.id) && isUuidV4(f.hireId) && Array.isArray(f.repos) && f.repos.every(isNonEmpty),
+  knowledge_page: (f) =>
+    isUuidV4(f.id) && isUuidV4(f.hireId) && isNonEmpty(f.product) && isNonEmpty(f.ref) && typeof f.more === 'boolean' &&
+    Array.isArray(f.files) && f.files.every((x) => isObj(x) && isNonEmpty(x.path) && typeof x.text === 'string' && typeof x.truncated === 'boolean'),
+  people_page: (f) => isUuidV4(f.id) && Array.isArray(f.people) && f.people.every(isDirectoryPerson) && typeof f.more === 'boolean',
+  board_page: (f) =>
+    isUuidV4(f.id) && isUuidV4(f.hireId) && isIn(BOARD_OPS)(f.op) && isBoardAnswer(f) &&
+    (f.more === undefined || typeof f.more === 'boolean') &&
+    (f.cursor === undefined || isNonEmpty(f.cursor)) &&
+    (f.withheld === undefined || isEpoch(f.withheld)) &&
+    (f.outside === undefined || typeof f.outside === 'boolean'),
 };
 
 /**

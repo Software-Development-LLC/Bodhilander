@@ -12,6 +12,7 @@ import { BUILD_TOKEN_WINDOW_MS, MAX_TEXT, type SendFrame } from '../protocol';
 import type { Unstamped } from '../protocol-parse';
 import { undeliveredHeading, withHeading } from '../routine-reply';
 import { isTainted } from '../taint';
+import { followBuildPrs } from './build-prs';
 import type { BuildEnd, CrewJob } from './loop';
 
 const PR_URL = new RegExp(`https://github\\.com/${CREW_ORG}/([A-Za-z0-9._-]+)/pull/(\\d+)`, 'gi');
@@ -112,6 +113,7 @@ export function buildEnded(db: Database.Database, hub: BuildHub, job: CrewJob, s
   if (!build || (build.state !== 'running' && build.state !== 'queued')) return false;
   const prs = prUrlsIn(text);
   db.prepare(`UPDATE crew_build SET state = ?, pr_urls = ?, ended_at = ? WHERE id = ?`).run(state, JSON.stringify(prs), now, build.id);
+  followBuildPrs(db, build, prs, now);
   return reportEnd(db, hub, build, state, prs, text, build.id);
 }
 

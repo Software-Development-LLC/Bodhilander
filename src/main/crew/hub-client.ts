@@ -50,6 +50,15 @@ import {
   type SyncRef,
   type TokenRequestFrame,
   type ReposReadFrame,
+  type KnowledgePageFrame,
+  type KnowledgeReadFrame,
+  type BoardPageFrame,
+  type BoardRequestFrame,
+  type DirectoryPerson,
+  type PeoplePageFrame,
+  type PeopleReadFrame,
+  type PersonFields,
+  type PersonWriteFrame,
   type GithubAccess,
   type TypingFrame,
   type ArtifactRequestFrame,
@@ -61,6 +70,12 @@ import {
   type UsageRecordFrame,
   type WelcomeFrame,
 } from './protocol';
+
+/** A board_request's own keys: everything but its address and the run's taint. */
+export type BoardRequestKeys = Omit<BoardRequestFrame, 'type' | 'id' | 'hireId' | 'epoch' | 'requestedBy' | 'tainted'>;
+/** Who a board_request is for: a job's hire at its stamp, or a hire at `epoch` with no job behind it. */
+export type BoardAsker = { jobId: string } | { hireId: string; epoch: number };
+export type BoardAnswer = { state: 'page'; frame: BoardPageFrame } | { state: 'refused'; reason: string; why?: string } | { state: 'no-answer' } | { state: 'unavailable' };
 
 export type UsageInput = Omit<UsageRecordFrame, 'type' | 'id' | 'hireId' | 'epoch'>;
 
@@ -79,6 +94,9 @@ export const CHAT_ANSWER_WAIT_MS = 10_000;
 const chatOutcome = (answer: LiveAnswer): string => (answer.state === 'refused' ? `refused: ${answer.reason}` : answer.state);
 export const FILE_ANSWER_WAIT_MS = 120_000;
 export const SEND_ANSWER_WAIT_MS = 10_000;
+export const PEOPLE_ANSWER_WAIT_MS = 10_000;
+/** Pages one directory read may take before it stops: far above any org this serves. */
+export const MAX_PEOPLE_PAGES = 50;
 /** How often a paced file send looks again while the socket still holds the last chunk. */
 export const FILE_PACE_MS = 10;
 
@@ -115,14 +133,19 @@ const SCOPE_KEYS = ['repos', 'patterns', 'exclude'] as const;
 const NAME = /^[\w.*-]{1,100}$/;
 const isNames = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === 'string' && NAME.test(s));
 
+/** The most of one product's grounding a handbook carries. */
+export const GROUNDING_MAX = 12_000;
+
 function catalogEntry(p: Product): Product {
   const entry: Product = { id: p.id, label: p.label };
   for (const key of SCOPE_KEYS) {
     const names = p[key];
     if (isNames(names)) entry[key] = [...names];
   }
+  if (typeof p.grounding === 'string' && p.grounding.trim() !== '') entry.grounding = p.grounding.slice(0, GROUNDING_MAX);
   // Patterns without the exclusions that narrow them would claim more than the Hub grants.
   if (p.exclude !== undefined && !entry.exclude) delete entry.patterns;
+  if (typeof p.board === 'number' && Number.isSafeInteger(p.board) && p.board > 0) entry.board = p.board;
   return entry;
 }
 
@@ -178,6 +201,8 @@ export const BACKOFF_CAP_MS = 30_000;
 export const BACKOFF_PENDING_CAP_MS = 3000;
 export const SKEW_LIMIT_MS = 2 * 60_000;
 export const USAGE_READ_TIMEOUT_MS = 10_000;
+export const KNOWLEDGE_READ_TIMEOUT_MS = 90_000;
+export const BOARD_WAIT_MS = 30_000;
 /** Heartbeats left unrenewed before the socket is treated as dead: the Hub's own offline window. */
 export const MISSED_RENEWS_LIMIT = OFFLINE_AFTER_MS / HEARTBEAT_MS;
 
@@ -244,6 +269,8 @@ export class HubClient extends EventEmitter {
   readonly sync: CrewSync;
   private readonly clocks: Clocks;
   private readonly usageWaiters = new Map<string, (frame: UsageFrame | null) => void>();
+  private readonly knowledgeWaiters = new Map<string, (frame: KnowledgePageFrame | null) => void>();
+  private readonly boardWaiters = new Map<string, (answer: BoardAnswer) => void>();
   private readonly timers: Timers;
   private readonly random: () => number;
   private readonly hubHost: string;
@@ -274,6 +301,8 @@ export class HubClient extends EventEmitter {
   private filePump: unknown = null;
   private readonly answerWaiters = new Map<string, (answer: HubAnswer) => void>();
   private readonly chatWaiters = new Map<string, ChatWaiter>();
+  private readonly peopleWaiters = new Map<string, (frame: PeoplePageFrame | null) => void>();
+  private people: DirectoryPerson[] | null = null;
 
   constructor(private readonly deps: HubClientDeps) {
     super();
@@ -357,6 +386,9 @@ export class HubClient extends EventEmitter {
     this.phase = 'challenge';
     this.features = [];
     for (const settle of [...this.usageWaiters.values()]) settle(null);
+    for (const settle of [...this.knowledgeWaiters.values()]) settle(null);
+    for (const settle of [...this.boardWaiters.values()]) settle({ state: 'no-answer' });
+    for (const settle of [...this.peopleWaiters.values()]) settle(null);
     for (const waiter of [...this.chatWaiters.values()]) waiter.settle({ state: 'no-answer' });
     this.lease.onConnectionClosed();
     this.outbox.onConnectionClosed();
@@ -544,6 +576,15 @@ export class HubClient extends EventEmitter {
       case 'repos_page':
         this.emit('repos-page', frame);
         return;
+      case 'knowledge_page':
+        this.knowledgeWaiters.get(frame.id)?.(frame);
+        return;
+      case 'people_page':
+        this.peopleWaiters.get(frame.id)?.(frame);
+        return;
+      case 'board_page':
+        this.boardWaiters.get(frame.id)?.({ state: 'page', frame });
+        return;
       case 'chat_page':
         return this.onChatPage(frame);
       case 'chat_message':
@@ -598,6 +639,7 @@ export class HubClient extends EventEmitter {
     this.guarded('drain', () => this.outbox.drain(this.sender, this.clocks.wall()));
     this.guarded('pull', () => this.sendPull(this.sync.onConnect(this.clocks.wall())));
     this.guarded('heartbeat', () => this.heartbeat());
+    if (this.has('directory')) this.readDirectory().catch((err) => log.warn('[Crew] could not read the directory', err));
     this.heartbeatTimer = this.timers.setInterval(() => this.guarded('heartbeat', () => this.heartbeat()), HEARTBEAT_MS);
   }
 
@@ -707,12 +749,18 @@ export class HubClient extends EventEmitter {
   private onRefused(frame: RefusedFrame): void {
     const chat = this.chatWaiters.get(frame.id);
     const result = this.outbox.onRefused(frame.id, frame.reason);
-    if (chat && !result && !this.answerWaiters.has(frame.id) && !this.usageWaiters.has(frame.id)) {
+    if (chat && !result && !this.waitsFor(frame.id)) {
       return chat.settle({ state: 'refused', reason: frame.reason, ...(frame.why ? { why: frame.why } : {}) });
     }
     this.answerWaiters.get(frame.id)?.({ state: 'refused', reason: frame.reason, ...(frame.why ? { why: frame.why } : {}) });
     const usageWaiter = this.usageWaiters.get(frame.id);
     if (usageWaiter) return usageWaiter(null);
+    const knowledgeWaiter = this.knowledgeWaiters.get(frame.id);
+    if (knowledgeWaiter) return knowledgeWaiter(null);
+    const peopleWaiter = this.peopleWaiters.get(frame.id);
+    if (peopleWaiter) return peopleWaiter(null);
+    const boardWaiter = this.boardWaiters.get(frame.id);
+    if (boardWaiter) return boardWaiter({ state: 'refused', reason: frame.reason, ...(frame.why ? { why: frame.why } : {}) });
     if (!result) {
       this.emit('refused', frame);
       return;
@@ -754,11 +802,11 @@ export class HubClient extends EventEmitter {
     this.audit('hire-let-go', { hireId });
   }
 
-  /** Queue a run's reply, cut to MAX_TEXT and stamped with its job's epoch. False when fenced or already queued. */
-  sendReply(jobId: string, text: string): boolean {
+  /** Queue a run's reply, cut to MAX_TEXT, stamped with its job's epoch and carrying the run's taint. False when fenced or already queued. */
+  sendReply(jobId: string, text: string, tainted: boolean): boolean {
     const stamp = this.fence.stampFor(jobId);
     if (!stamp) return false;
-    const frame: ReplyFrame = { type: 'reply', id: jobId, hireId: stamp.hireId, epoch: stamp.epoch, text: cutText(text) };
+    const frame: ReplyFrame = { type: 'reply', id: jobId, hireId: stamp.hireId, epoch: stamp.epoch, text: cutText(text), tainted };
     return this.queue(frame, { hireId: stamp.hireId, epoch: stamp.epoch, jobId });
   }
 
@@ -926,6 +974,14 @@ export class HubClient extends EventEmitter {
     return true;
   }
 
+  /** A read token for machine-side work, stamped with the hire's epoch rather than a job's. Live only. */
+  sendHireTokenRequest(hireId: string, epoch: number, id: string, requestedBy: string, repos: string[]): boolean {
+    const known = this.fence.known(hireId);
+    if (this.phase !== 'open' || (known !== null && epoch < known)) return false;
+    this.send({ type: 'token_request', id, hireId, epoch, requestedBy, repos, ...(this.features.includes('token-taint') ? { tainted: false } : {}) });
+    return true;
+  }
+
   /** Ask which repos a job's hire may list; answered as a `repos-page` or `refused` event with this id. Live only. */
   sendReposRead(jobId: string, id: string, requestedBy: string): boolean {
     const stamp = this.fence.stampFor(jobId);
@@ -933,6 +989,36 @@ export class HubClient extends EventEmitter {
     const frame: ReposReadFrame = { type: 'repos_read', id, hireId: stamp.hireId, epoch: stamp.epoch, requestedBy };
     this.send(frame);
     return true;
+  }
+
+  /** The hire and epoch a board_request goes under, or null when it may not go. */
+  private boardStamp(who: BoardAsker): { hireId: string; epoch: number } | null {
+    if ('jobId' in who) return this.fence.stampFor(who.jobId);
+    const known = this.fence.known(who.hireId);
+    return known !== null && who.epoch < known ? null : who;
+  }
+
+  /** A board read or write done by the Hub, live only and only with `boards`; answered by board_page or refused. */
+  requestBoard(who: BoardAsker, requestedBy: string, tainted: boolean, request: BoardRequestKeys, waitMs = BOARD_WAIT_MS): Promise<BoardAnswer> {
+    const stamp = this.boardStamp(who);
+    if (!stamp || this.phase !== 'open' || !this.has('boards')) return Promise.resolve({ state: 'unavailable' });
+    const id = this.newId();
+    return new Promise((resolve) => {
+      const timer = this.timers.setTimeout(() => settle({ state: 'no-answer' }), waitMs);
+      const settle = (answer: BoardAnswer) => {
+        this.boardWaiters.delete(id);
+        this.timers.clearTimeout(timer);
+        resolve(answer);
+      };
+      this.boardWaiters.set(id, settle);
+      const frame: BoardRequestFrame = { type: 'board_request', id, hireId: stamp.hireId, epoch: stamp.epoch, requestedBy, tainted, ...request };
+      try {
+        this.send(frame);
+      } catch (err) {
+        log.warn('[Crew] refused to send a board_request frame', err);
+        settle({ state: 'unavailable' });
+      }
+    });
   }
 
   /** The typing indicator in a message job's conversation: live only, never queued, never answered. */
@@ -969,6 +1055,27 @@ export class HubClient extends EventEmitter {
     });
   }
 
+  /** One page of a product's knowledge for a hire, live only and only with `knowledge`. Null when unsent, refused, closed or unanswered. */
+  knowledgeRead(hireId: string, epoch: number, product: string, after?: string, timeoutMs = KNOWLEDGE_READ_TIMEOUT_MS): Promise<KnowledgePageFrame | null> {
+    if (this.phase !== 'open' || !this.has('knowledge')) return Promise.resolve(null);
+    const id = this.newId();
+    return new Promise((resolve) => {
+      const timer = this.timers.setTimeout(() => settle(null), timeoutMs);
+      const settle = (frame: KnowledgePageFrame | null) => {
+        this.knowledgeWaiters.delete(id);
+        this.timers.clearTimeout(timer);
+        resolve(frame);
+      };
+      this.knowledgeWaiters.set(id, settle);
+      const frame: KnowledgeReadFrame = { type: 'knowledge_read', id, hireId, epoch, product, ...(after === undefined ? {} : { after }) };
+      try {
+        this.send(frame);
+      } catch {
+        settle(null);
+      }
+    });
+  }
+
   /** Chat frames go only to a Hub whose challenge advertised `chat`: an older one counts them as bad frames and closes. */
   chatReady(): boolean {
     return this.phase === 'open' && this.has('chat');
@@ -999,8 +1106,64 @@ export class HubClient extends EventEmitter {
     });
   }
 
+  private waitsFor(id: string): boolean {
+    return this.answerWaiters.has(id) || this.usageWaiters.has(id) || this.knowledgeWaiters.has(id) || this.peopleWaiters.has(id) || this.boardWaiters.has(id);
+  }
+
   private idHeld(id: string): boolean {
-    return this.answerWaiters.has(id) || this.usageWaiters.has(id) || this.outbox.frameOf(id) !== null;
+    return this.waitsFor(id) || this.outbox.frameOf(id) !== null;
+  }
+
+  /** The org directory as last read whole; null before the first read, or from a Hub without `directory`. */
+  directory(): DirectoryPerson[] | null {
+    return this.people;
+  }
+
+  private peoplePage(after: string | undefined, waitMs: number): Promise<PeoplePageFrame | null> {
+    const id = this.newId();
+    return new Promise((resolve) => {
+      const timer = this.timers.setTimeout(() => settle(null), waitMs);
+      const settle = (frame: PeoplePageFrame | null) => {
+        this.peopleWaiters.delete(id);
+        this.timers.clearTimeout(timer);
+        resolve(frame);
+      };
+      this.peopleWaiters.set(id, settle);
+      const frame: PeopleReadFrame = { type: 'people_read', id, ...(after === undefined ? {} : { after }) };
+      try {
+        this.send(frame);
+      } catch {
+        settle(null);
+      }
+    });
+  }
+
+  /** Read the whole directory a page at a time; a partial read keeps the last whole one. Live only. */
+  async readDirectory(waitMs = PEOPLE_ANSWER_WAIT_MS): Promise<DirectoryPerson[] | null> {
+    if (this.phase !== 'open' || !this.has('directory')) return null;
+    const people: DirectoryPerson[] = [];
+    let after: string | undefined;
+    for (let page = 0; page < MAX_PEOPLE_PAGES; page += 1) {
+      const frame = await this.peoplePage(after, waitMs);
+      if (!frame) return null;
+      people.push(...frame.people);
+      if (!frame.more || frame.people.length === 0) {
+        this.people = people;
+        this.emit('directory', people);
+        return people;
+      }
+      after = frame.people.at(-1)?.id;
+    }
+    log.warn(`[Crew] the directory ran past ${MAX_PEOPLE_PAGES} pages; keeping the last whole read`);
+    return null;
+  }
+
+  /** Send an owner's directory edit; the answer is an `edit-result` event with the returned id. Null when not sent. */
+  sendPersonWrite(personId: string | null, fields: PersonFields): string | null {
+    if (this.phase !== 'open' || !this.has('directory')) return null;
+    const frame: PersonWriteFrame = { type: 'person_write', id: this.newId(), ...(personId === null ? {} : { personId }), fields };
+    this.send(frame);
+    return frame.id;
   }
 
   /** One page of the owner's conversation with a hire, the newest unless `before` names the oldest message held. */
@@ -1096,6 +1259,7 @@ export class HubClient extends EventEmitter {
       writeAudit(db, null, 'unlinked', {});
     })();
     this.sync.forget();
+    this.people = null;
     this.deps.forgetMachineId();
     this.stopReconnecting('unlinked');
   }

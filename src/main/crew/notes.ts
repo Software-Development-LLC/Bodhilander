@@ -4,9 +4,10 @@
  * were when it started, as the base of any note_patch card it raises.
  */
 import type Database from 'better-sqlite3';
-import type { EditResultFrame, NoteScope, NoteWriteFrame } from './protocol';
+import type { EditResultFrame, NoteScope, NoteWriteFrame, RunScope } from './protocol';
 
 export const NOTE_MAX_CHARS = 100_000;
+export const NOTES_LISTED = 200;
 
 export interface NotePath {
   scope: NoteScope;
@@ -32,6 +33,14 @@ export function cachedNote(db: Database.Database, hireId: string, where: NotePat
     | { rev: number; body: string }
     | undefined;
   return row ? { rev: row.rev, content: row.body } : null;
+}
+
+/** The notes a run of this scope may read, as `owner/<path>` or `shared/<path>`; a circle run sees shared ones only. */
+export function listNotes(db: Database.Database, hireId: string, scope: RunScope | 'shared'): string[] {
+  const rows = db
+    .prepare(`SELECT scope, path FROM crew_note WHERE hire_id = ? AND (scope = 'shared' OR ? = 'owner') ORDER BY scope, path LIMIT ?`)
+    .all(hireId, scope, NOTES_LISTED) as { scope: NoteScope; path: string }[];
+  return rows.map((r) => `${r.scope}/${r.path}`);
 }
 
 export function snapshotShared(db: Database.Database, hireId: string): Map<string, CachedNote> {

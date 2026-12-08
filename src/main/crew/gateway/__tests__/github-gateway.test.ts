@@ -5,6 +5,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { GatewayDeps, GatewayRun } from '../github-gateway';
+import type { BoardAnswer, BoardRequestKeys } from '../../hub-client';
+import type { BoardItem, BoardPageFrame, TokenFrame } from '../../protocol';
 import type { GitDeps } from '../git-relay';
 import { hostGit } from '../git-exec';
 import { hirePaths } from '../../run/scope';
@@ -14,10 +16,11 @@ import { spawnSync } from 'node:child_process';
 const warned: unknown[][] = [];
 const errored: unknown[][] = [];
 mock.module('electron-log', () => ({ default: { warn: (...a: unknown[]) => warned.push(a), info: () => {}, error: (...a: unknown[]) => errored.push(a), debug: () => {} } }));
-const { GithubGateway, GH_MISSING_MESSAGE, GH_UNSTARTABLE_MESSAGE, GhMissingError, runGh, ITEM_CHECK_CONCURRENCY, Slots, TAINTED_WRITE_MESSAGE, TOKEN_REUSE_MS, VISIBILITY_REUSE_MS, FAILED_LOOKUP_REUSE_MS, WINDOWS_PUSH_MESSAGE, WRITE_MESSAGE, planGh } = await import('../github-gateway');
+const { BOARDS_TAINTED, offBoardAnswer, ISSUES_ROLE_NO_PR, NO_BOARD_ANSWER, NO_BOARDS_HUB, GithubGateway, GH_MISSING_MESSAGE, GH_UNSTARTABLE_MESSAGE, GhMissingError, runGh, ITEM_CHECK_CONCURRENCY, Slots, TAINTED_WRITE_MESSAGE, TOKEN_REUSE_MS, VISIBILITY_REUSE_MS, FAILED_LOOKUP_REUSE_MS, WINDOWS_PUSH_MESSAGE, WRITE_MESSAGE, planGh } = await import('../github-gateway');
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { clearCloneTaint, clonesTainted, isTainted, markTainted, wrapUntrusted } from '../../taint';
-import { ISSUES_ONLY, NO_WORKFLOWS, UPKEEP_ONLY, upkeepPublicRepo } from '../write-plan';
+import { HUMAN_FIELDS, ISSUES_ONLY, NO_WORKFLOWS, UPKEEP_ONLY, upkeepPublicRepo } from '../write-plan';
+import { NO_GRAPHQL } from '../board-plan';
 
 // Runs inside WSL2 on Windows, never natively, so native Windows CI skips it.
 const posixOnly = test.skipIf(process.platform === 'win32');
@@ -165,16 +168,17 @@ function setup(answer: 'token' | 'none' = 'token', repos: string[] = REPOS, gran
   const ran: [string[], Record<string, string>][] = [];
   const shipped: [string, Record<string, unknown>, string][] = [];
   const meta = new Map<string, { code: number; stdout: string; stderr: string }>();
-  const hub: { upkeep: boolean; refuse?: string } = { upkeep: false };
+  const hub: { upkeep: boolean; refuse?: string; readOnly?: boolean; refuseAll?: string } = { upkeep: false };
   const gw: GithubGateway = new GithubGateway({
     db,
     requestToken: (jobId, id, requestedBy, repos, access, tainted, extra) => {
       requests.push([jobId, id, requestedBy, repos, access, tainted]);
       extras.push(extra);
       const n = requests.length;
-      if (answer === 'token' && access === 'write' && tainted && hub.refuse) queueMicrotask(() => gw.onRefused(id, hub.refuse, 'denied'));
+      if (hub.refuseAll) queueMicrotask(() => gw.onRefused(id, hub.refuseAll));
+      else if (answer === 'token' && access === 'write' && tainted && hub.refuse) queueMicrotask(() => gw.onRefused(id, hub.refuse, 'denied'));
       else if (answer === 'token' && access === 'write' && tainted && !hub.upkeep) queueMicrotask(() => gw.onRefused(id, 'tainted'));
-      else if (answer === 'token') queueMicrotask(() => gw.onToken({ type: 'token', id, token: `tok-${n}`, expiresAt: 0, repos: grant(repos), ...(access === 'write' ? { access } : {}) }));
+      else if (answer === 'token') queueMicrotask(() => gw.onToken({ type: 'token', id, token: `tok-${n}`, expiresAt: 0, repos: grant(repos), ...(access === 'write' && !hub.readOnly ? { access } : {}) }));
       return true;
     },
     sendAudit: (event, detail, hireId) => shipped.push([event, detail, hireId]),
@@ -311,6 +315,49 @@ describe('GithubGateway', () => {
     const answer = await runToEnd([path.join(SHIM_DIR, 'gh'), 'pr', 'create'], { env });
     t.gw.close(uuid(1));
     expect(answer).toEqual({ status: 1, stdout: '', stderr: `${WRITE_MESSAGE}\n` });
+  }, 30_000);
+
+  posixOnly('the shim sends a piped --input - body that arrives after it starts, whole, even on a non-blocking stdin', async () => {
+    const dir = fs.mkdtempSync('/tmp/crg-');
+    dirs.push(dir);
+    const sock = path.join(dir, 'gh.sock');
+    const sent: string[] = [];
+    const server = net.createServer((c) => {
+      let line = '';
+      c.on('data', (d) => {
+        line += String(d);
+        if (!line.includes('\n')) return;
+        sent.push(line);
+        c.end(JSON.stringify({ code: 0, stdout: 'ok\n', stderr: '' }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(sock, resolve));
+    const env = { PATH: process.env.PATH ?? '', CREW_NODE: 'node', CREW_GH_SHIM_JS: path.join(SHIM_DIR, 'gh-shim.js'), CREW_GH_SOCKET: sock, CREW_GH_TOKEN: 'a'.repeat(64) };
+    const body = JSON.stringify({ issue_field_values: [{ field_id: 1, value: 'x'.repeat(65_000) }] });
+    fs.writeFileSync(path.join(dir, 'body.json'), body);
+    fs.writeFileSync(path.join(dir, 'nonblocking.js'), 'void process.stdin;');
+    const piped = `{ sleep 0.3; head -c 100 body.json; sleep 0.3; tail -c +101 body.json; } | "${path.join(SHIM_DIR, 'gh')}" api -X POST repos/acme/app/issues/7/issue-field-values --input -`;
+    for (const extra of [{}, { NODE_OPTIONS: `--require ${path.join(dir, 'nonblocking.js')}` }]) {
+      expect(await runToEnd(['sh', '-c', piped], { cwd: dir, env: { ...env, ...extra } })).toEqual({ status: 0, stdout: 'ok\n', stderr: '' });
+    }
+    server.close();
+    expect(sent.map((l) => (JSON.parse(l) as { input?: string }).input)).toEqual([body, body]);
+  }, 30_000);
+
+  posixOnly('the shim refuses a --input - body over 64 KiB, or a stdin that never ends, and sends nothing', async () => {
+    const dir = fs.mkdtempSync('/tmp/crg-');
+    dirs.push(dir);
+    const sock = path.join(dir, 'gh.sock');
+    const sent: string[] = [];
+    const server = net.createServer((c) => c.on('data', (d) => sent.push(String(d))));
+    await new Promise<void>((resolve) => server.listen(sock, resolve));
+    const env = { PATH: process.env.PATH ?? '', CREW_NODE: 'node', CREW_GH_SHIM_JS: path.join(SHIM_DIR, 'gh-shim.js'), CREW_GH_SOCKET: sock, CREW_GH_TOKEN: 'a'.repeat(64), CREW_GH_INPUT_MS: '400' };
+    fs.writeFileSync(path.join(dir, 'big.json'), 'x'.repeat(65_537));
+    const gh = `"${path.join(SHIM_DIR, 'gh')}" api -X POST repos/acme/app/issues/7/issue-field-values --input -`;
+    expect(await runToEnd(['sh', '-c', `cat big.json | ${gh}`], { cwd: dir, env })).toEqual({ status: 1, stdout: '', stderr: 'gh: --input - is over 64 KiB\n' });
+    expect(await runToEnd(['sh', '-c', `sleep 2 | ${gh}`], { cwd: dir, env })).toEqual({ status: 1, stdout: '', stderr: 'gh: --input - did not end in time\n' });
+    server.close();
+    expect(sent).toEqual([]);
   }, 30_000);
 
   posixOnly("the shim names why it could not reach the gateway, so a removed socket reads apart from a refused one", async () => {
@@ -458,6 +505,108 @@ describe('GithubGateway', () => {
       expect(rows.map((r) => JSON.parse(r.detail).reason)).toEqual(['gh missing']);
     });
 
+    test('a GraphQL read that is not about boards is refused with what to use instead, and runs nothing', async () => {
+      const t = setup('token', ['acme/app']);
+      const args = ['api', 'graphql', '-f', 'query={ repository(owner: "acme", name: "app") { issues(first: 5) { nodes { title } } } }'];
+      expect(await t.gw.handle(writer(t), { token: T, args })).toEqual({ code: 1, stdout: '', stderr: `${NO_GRAPHQL}\n` });
+      expect([t.ran, t.requests]).toEqual([[], []]);
+    });
+
+    describe('issue fields, set by the Hub', () => {
+      const FV = ['api', '-X', 'POST', 'repos/acme/app/issues/7/issue-field-values', '--input', '-'];
+      const fieldPage = (issueFields: Record<string, string | number | null>, outside = false): BoardAnswer => ({
+        state: 'page', frame: { type: 'board_page', id: uuid(500), hireId: HIRE, op: 'issue-field-set', issueFields, outside },
+      });
+      function fields(answers: BoardAnswer[] = [], wired = true) {
+        const t = setup('token', ['acme/app']);
+        const asked: [string, string, boolean, BoardRequestKeys][] = [];
+        const gw = t.gw;
+        // Wired into the same gateway, so a token the Hub mints reaches the one that asked for it.
+        if (wired) (gw as unknown as { deps: GatewayDeps }).deps.requestBoard = async (jobId, by, tainted, request) => (asked.push([jobId, by, tainted, request]), answers.shift() ?? { state: 'unavailable' as const });
+        const audits = (event: string) => (t.raw.query(`SELECT detail FROM crew_audit WHERE event = ?`).all(event) as { detail: string }[]).map((r) => JSON.parse(r.detail) as Record<string, unknown>);
+        return { ...t, gw, asked, audits };
+      }
+
+      test('setting Priority sends one issue-field-set board_request per field, runs no gh and mints no token, and shows the fields read back', async () => {
+        const t = fields([fieldPage({ Priority: 'High', Estimate: null }), fieldPage({ Priority: 'High', Estimate: 3 })]);
+        const out = await t.gw.handle(writer(t), { token: T, args: FV, input: '[{"field_id": 19848835, "value": "High"}, {"field_id": 7, "value": 3}]' });
+        expect(out.code).toBe(0);
+        expect(out.stdout).toContain('{"Priority":"High","Estimate":3}');
+        expect(t.asked).toEqual([
+          [uuid(1), PERSON, false, { op: 'issue-field-set', repo: 'acme/app', issue: 7, issueFieldId: 19848835, value: 'High' }],
+          [uuid(1), PERSON, false, { op: 'issue-field-set', repo: 'acme/app', issue: 7, issueFieldId: 7, value: 3 }],
+        ]);
+        expect([t.ran, t.requests]).toEqual([[], []]);
+        expect(t.audits('gh.write').map((d) => [d.repo, d.issue, d.issueFieldId])).toEqual([['acme/app', 7, 19848835], ['acme/app', 7, 7]]);
+      });
+
+      test("a Hub scope refusal reaches the hire with the Hub's why, audited gh.write-refused", async () => {
+        const why = 'Ann cannot write acme/app.';
+        const t = fields([{ state: 'refused', reason: 'scope', why }]);
+        expect(await t.gw.handle(writer(t), { token: T, args: FV, input: '[{"field_id": 19848835, "value": "High"}]' })).toEqual({ code: 1, stdout: '', stderr: `${why}\n` });
+        expect(t.audits('gh.write-refused').map((d) => [d.command, d.reason])).toEqual([['api POST issues/N/issue-field-values', 'scope']]);
+        expect(t.ran).toEqual([]);
+      });
+
+      test('a Hub denial of a protected field is HUMAN_FIELDS; the local refusal still stops one before anything is sent', async () => {
+        const t = fields([{ state: 'refused', reason: 'denied', why: 'protected field' }]);
+        expect((await t.gw.handle(writer(t), { token: T, args: FV, input: '[{"field_id": 9, "value": "Bot"}]' })).stderr).toBe(`${HUMAN_FIELDS}\n`);
+        expect(t.audits('gh.write-refused').map((d) => d.reason)).toEqual(['human field']);
+        const local = fields();
+        expect((await local.gw.handle(writer(local), { token: T, args: FV, input: '[{"field_id": 46800985, "value": "Approved"}]' })).stderr).toBe(`${HUMAN_FIELDS}\n`);
+        expect((await local.gw.handle(writer(local), { token: T, args: FV, input: '[{"field_id": 1, "value": "x", "extra": 1}]' })).code).toBe(1);
+        expect(local.asked).toEqual([]);
+      });
+
+      test('a tainted run sends nothing; without boards echoed, or nothing wired, the write is refused locally', async () => {
+        const tainted = fields([fieldPage({})]);
+        markTainted(tainted.db, HIRE, 'chat:owner', 'github:outside-org');
+        expect((await tainted.gw.handle(writer(tainted), { token: T, args: FV, input: '[{"field_id": 19848835, "value": "High"}]' })).code).toBe(1);
+        expect(tainted.asked).toEqual([]);
+        for (const t of [fields([{ state: 'unavailable' }]), fields([], false)]) {
+          expect((await t.gw.handle(writer(t), { token: T, args: FV, input: '[{"field_id": 19848835, "value": "High"}]' })).stderr).toBe(`${NO_BOARDS_HUB}\n`);
+          expect([t.ran, t.requests]).toEqual([[], []]);
+        }
+      });
+
+      test('a refusal after a field was set says which ones were set, with the fields read back', async () => {
+        const t = fields([fieldPage({ Priority: 'High' }), { state: 'no-answer' }]);
+        const out = await t.gw.handle(writer(t), { token: T, args: FV, input: '[{"field_id": 19848835, "value": "High"}, {"field_id": 7, "value": 3}]' });
+        expect(out).toEqual({ code: 1, stdout: '', stderr: `${NO_BOARD_ANSWER}\nField ids 19848835 were already set; the issue's fields now read {"Priority":"High"}.\n` });
+      });
+
+      test('a first field answered outside stops the second: it is not sent untainted', async () => {
+        const t = fields([fieldPage({ Priority: 'High' }, true), { state: 'refused', reason: 'denied', why: 'tainted' }]);
+        const out = await t.gw.handle(writer(t), { token: T, args: FV, input: '[{"field_id": 19848835, "value": "High"}, {"field_id": 7, "value": 3}]' });
+        expect(out.code).toBe(1);
+        expect(out.stderr).toStartWith(TAINTED_WRITE_MESSAGE);
+        expect(t.asked.map(([, , tainted, r]) => [r.issueFieldId, tainted])).toEqual([[19848835, false]]);
+      });
+
+      test('an issues role setting fields on a pull-request number is refused with ISSUES_ONLY and nothing reaches the Hub', async () => {
+        const answer = (url: string, pr = false) => ({ code: 0, stdout: JSON.stringify({ html_url: url, ...(pr ? { pull_request: {} } : {}) }), stderr: '' });
+        const input = '[{"field_id": 19848835, "value": "High"}]';
+        for (const read of [answer('https://github.com/acme/app/pull/7', true), { code: 1, stdout: '', stderr: 'HTTP 404' }]) {
+          const t = fields([fieldPage({ Priority: 'High' })]);
+          t.meta.set('repos/acme/app/issues/7', read);
+          expect((await t.gw.handle(writer(t, { access: 'issues' }), { token: T, args: FV, input })).stderr).toBe(`${ISSUES_ONLY}\n`);
+          expect(t.asked).toEqual([]);
+          expect(t.audits('gh.write-refused').map((d) => d.reason)).toEqual(['pull request']);
+        }
+        const ok = fields([fieldPage({ Priority: 'High' })]);
+        ok.meta.set('repos/acme/app/issues/7', answer('https://github.com/acme/app/issues/7'));
+        expect((await ok.gw.handle(writer(ok, { access: 'issues' }), { token: T, args: FV, input })).code).toBe(0);
+        expect(ok.requests.map(([, , , repos, access]) => [repos, access])).toEqual([[['acme/app'], 'read']]);
+        expect(ok.asked).toHaveLength(1);
+      });
+
+      test("the Hub's outside taints the thread", async () => {
+        const t = fields([fieldPage({ Priority: 'High' }, true)]);
+        expect((await t.gw.handle(writer(t), { token: T, args: FV, input: '[{"field_id": 19848835, "value": "High"}]' })).code).toBe(0);
+        expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
+      });
+    });
+
     test('a build write asks for its token with the build id; a chat write does not', async () => {
       const t = setup('token', ['acme/app']);
       await t.gw.handle(writer(t, { buildId: uuid(9) }), { token: T, args: ['issue', 'comment', '5', '-b', 'hi', '-R', 'acme/app'] });
@@ -533,6 +682,26 @@ describe('GithubGateway', () => {
       expect(await t.gw.tokenFor(t.run(), ['acme/app'])).toBe('tok-2');
       expect(await t.gw.logsToken(t.run(), 'acme/app')).toBe('tok-1');
       expect(t.extras).toEqual([{ logs: true }, undefined]);
+    });
+
+    test('gh run view --log and --log-failed run under a logs token, wrapped; a plain run view does not', async () => {
+      const t = setup('token', ['acme/app']);
+      for (const flag of ['--log', '--log-failed']) {
+        const out = await t.gw.handle(t.run(), { token: T, args: ['run', 'view', '12', flag] });
+        expect(out.stdout).toBe(wrapUntrusted('github', 'out\n'));
+      }
+      await t.gw.handle(t.run(), { token: T, args: ['run', 'view', '12'] });
+      expect(t.extras).toEqual([{ logs: true }, undefined]);
+      const logRuns = t.ran.filter(([a]) => a[0] === 'run' && a.some((x) => x.startsWith('--log')));
+      expect(logRuns.map(([, env]) => env.GH_TOKEN)).toEqual(['tok-1', 'tok-1']);
+      expect(t.ran.find(([a]) => a[0] === 'run' && !a.some((x) => x.startsWith('--log')))?.[1].GH_TOKEN).toBe('tok-2');
+      const refused = setup('none', ['acme/app']);
+      const asked = refused.gw.handle(refused.run(), { token: T, args: ['run', 'view', '12', '--log'] });
+      await Promise.resolve();
+      await Promise.resolve();
+      refused.gw.onRefused(uuid(301), 'The Crew GitHub App does not have Actions: read', 'scope');
+      expect((await asked).stderr).toBe('The Crew GitHub App does not have Actions: read\n');
+      expect(refused.ran).toEqual([]);
     });
 
     test("a refused logs token carries the Hub's reason", async () => {
@@ -1953,6 +2122,221 @@ describe('GithubGateway', () => {
   });
 });
 
+describe('boards', () => {
+  const T = 'a'.repeat(64);
+  const OWN = 'software-development-llc/bodhi-care';
+  const ORG_FLAG = ['--owner', 'Software-Development-LLC'];
+  const LIST = ['project', 'item-list', '16', ...ORG_FLAG, '--format', 'json'];
+  const ADD = ['project', 'item-add', '16', ...ORG_FLAG, '--url', `https://github.com/${OWN}/issues/7`];
+  const EDIT = ['project', 'item-edit', '--project-id', 'PVT_kw1', '--id', 'PVTI_lq1', '--field-id', 'PVTSSF_f1', '--single-select-option-id', '98236657'];
+  const item = (n: number, o: Partial<BoardItem> = {}): BoardItem => ({
+    id: `PVTI_${n}`, type: 'Issue', repo: OWN, number: n, title: `issue ${n}`, state: 'OPEN', url: `https://github.com/${OWN}/issues/${n}`, createdAt: '2026-01-01T00:00:00Z', fields: { Status: 'Todo', 'Build By': null }, ...o,
+  });
+  const page = (o: Partial<BoardPageFrame>): BoardPageFrame => ({ type: 'board_page', id: uuid(500), hireId: HIRE, op: 'item-list', board: 16, ...o });
+  type Answer = BoardAnswer | ((request: BoardRequestKeys) => BoardAnswer);
+
+  function board(access: GatewayRun['access'] = 'write', answers: Answer[] = [], wired = true) {
+    const t = setup('token', [OWN]);
+    const asked: [string, string, boolean, BoardRequestKeys][] = [];
+    const deps: GatewayDeps = {
+      ...(t.gw as unknown as { deps: GatewayDeps }).deps,
+      ...(wired
+        ? {
+            requestBoard: async (jobId: string, requestedBy: string, tainted: boolean, request: BoardRequestKeys) => {
+              asked.push([jobId, requestedBy, tainted, request]);
+              const next = answers.shift() ?? { state: 'unavailable' };
+              return typeof next === 'function' ? next(request) : next;
+            },
+          }
+        : {}),
+    };
+    const gw = new GithubGateway(deps);
+    const br: GatewayRun = { ...t.run(), access, boards: [16] };
+    const audits = (event: string) => (t.raw.query(`SELECT detail FROM crew_audit WHERE event = ?`).all(event) as { detail: string }[]).map((r) => JSON.parse(r.detail) as Record<string, unknown>);
+    const taints = () => (t.raw.query(`SELECT source FROM crew_taint WHERE thread_key = 'chat:owner'`).all() as { source: string }[]).map((r) => r.source);
+    return { ...t, gw, br, asked, audits, taints };
+  }
+
+  test('a read asks the Hub with typed keys under the run, runs no gh and mints no token, and renders gh-shaped JSON', async () => {
+    const project = { id: 'PVT_kw1', number: 16, title: 'Care', url: 'https://github.com/orgs/x/projects/16', shortDescription: '', closed: false };
+    const t = board('read', [{ state: 'page', frame: page({ op: 'view', project }) }, { state: 'page', frame: page({ op: 'field-list', fields: [{ id: 'PVTSSF_f1', name: 'Status', type: 'ProjectV2SingleSelectField', options: [{ id: 'opt_1', name: 'Todo' }] }] }) }]);
+    const view = await t.gw.handle(t.br, { token: T, args: ['project', 'view', '16', ...ORG_FLAG, '--format', 'json'] });
+    expect(view).toEqual({ code: 0, stdout: wrapUntrusted('github', `${JSON.stringify(project)}\n`), stderr: '' });
+    const fields = await t.gw.handle(t.br, { token: T, args: ['project', 'field-list', '16', ...ORG_FLAG] });
+    expect(JSON.parse(fields.stdout.slice(fields.stdout.indexOf('{"'), fields.stdout.lastIndexOf('}') + 1)).fields[0].options).toEqual([{ id: 'opt_1', name: 'Todo' }]);
+    expect(t.asked).toEqual([[uuid(1), PERSON, false, { op: 'view', board: 16 }], [uuid(1), PERSON, false, { op: 'field-list', board: 16 }]]);
+    expect([t.ran, t.requests]).toEqual([[], []]);
+    expect(t.taints()).toEqual([]);
+  });
+
+  test('item-list pages with the cursor up to --limit, shows Issues and pull requests only, and records what the Hub withheld', async () => {
+    const draft = { ...item(3), type: 'DraftIssue' } as unknown as BoardItem;
+    const t = board('read', [
+      { state: 'page', frame: page({ items: [item(1), draft], more: true, cursor: 'c1', withheld: 2, outside: false }) },
+      { state: 'page', frame: page({ items: [item(2, { type: 'PullRequest' }), item(4)], more: true, cursor: 'c2', withheld: 0, outside: false }) },
+    ]);
+    const out = await t.gw.handle(t.br, { token: T, args: [...LIST, '--limit', '3'] });
+    expect(t.asked.map(([, , , r]) => r)).toEqual([{ op: 'item-list', board: 16 }, { op: 'item-list', board: 16, after: 'c1' }]);
+    expect(out.stdout).not.toContain('DraftIssue');
+    const shown = JSON.parse(out.stdout.slice(out.stdout.indexOf('{"items"'), out.stdout.lastIndexOf('}') + 1)) as { items: Record<string, unknown>[] };
+    expect(shown.items.map((i) => i.id)).toEqual(['PVTI_1', 'PVTI_2', 'PVTI_4']);
+    expect(shown.items[0]).toEqual({ status: 'Todo', id: 'PVTI_1', title: 'issue 1', content: { type: 'Issue', number: 1, repository: OWN, url: `https://github.com/${OWN}/issues/1`, title: 'issue 1' } });
+    expect(t.audits('board-items-withheld')).toEqual([{ jobId: uuid(1), board: 16, withheld: 2 }]);
+    expect(t.taints()).toEqual([]);
+  });
+
+  test("the Hub's outside taints the thread with github:board-items", async () => {
+    const t = board('read', [{ state: 'page', frame: page({ items: [item(1, { type: 'PullRequest' })], outside: true, withheld: 0 }) }]);
+    expect((await t.gw.handle(t.br, { token: T, args: LIST })).code).toBe(0);
+    expect(t.taints()).toEqual(['github:board-items']);
+  });
+
+  test('a refused or timed-out item-list taints with github:board-read-failed and tells the Hub why', async () => {
+    const refused = board('read', [{ state: 'refused', reason: 'scope', why: "The owner can't read that board." }]);
+    expect((await refused.gw.handle(refused.br, { token: T, args: LIST })).stderr).toBe("The owner can't read that board.\n");
+    expect(refused.taints()).toEqual(['github:board-read-failed']);
+    const late = board('read', [{ state: 'no-answer' }]);
+    expect((await late.gw.handle(late.br, { token: T, args: LIST })).stderr).toBe(`${NO_BOARD_ANSWER}\n`);
+    expect(late.taints()).toEqual(['github:board-read-failed']);
+  });
+
+  test("without `boards` echoed, or with nothing wired, no board request goes and the hire is told; nothing taints", async () => {
+    for (const t of [board('write', [{ state: 'unavailable' }]), board('write', [], false)]) {
+      expect((await t.gw.handle(t.br, { token: T, args: LIST })).stderr).toBe(`${NO_BOARDS_HUB}\n`);
+      expect((await t.gw.handle(t.br, { token: T, args: ADD })).stderr).toBe(`${NO_BOARDS_HUB}\n`);
+      expect([t.taints(), t.ran, t.requests]).toEqual([[], [], []]);
+    }
+  });
+
+  test('a tainted run sends no board_request: a read gets BOARDS_TAINTED and a write TAINTED_WRITE_MESSAGE', async () => {
+    const t = board('write');
+    markTainted(t.db, HIRE, 'chat:owner', 'github:outside-org');
+    expect((await t.gw.handle(t.br, { token: T, args: LIST })).stderr).toBe(`${BOARDS_TAINTED}\n`);
+    expect((await t.gw.handle(t.br, { token: T, args: ADD })).stderr).toBe(`${TAINTED_WRITE_MESSAGE}\n`);
+    expect((await t.gw.handle(t.br, { token: T, args: EDIT })).stderr).toBe(`${TAINTED_WRITE_MESSAGE}\n`);
+    expect(t.asked).toEqual([]);
+    expect(t.audits('gh.write-refused').map((d) => d.reason)).toEqual(['tainted', 'tainted']);
+  });
+
+  test('item-add from a write role asks the Hub, is audited as a write on the item repo, and runs no gh', async () => {
+    const t = board('write', [{ state: 'page', frame: page({ op: 'item-add', item: item(7) }) }]);
+    const out = await t.gw.handle(t.br, { token: T, args: ADD });
+    expect(out.code).toBe(0);
+    expect(out.stdout).toContain('PVTI_7');
+    expect(t.asked).toEqual([[uuid(1), PERSON, false, { op: 'item-add', board: 16, url: `https://github.com/${OWN}/issues/7` }]]);
+    expect(t.audits('gh.write')).toEqual([{ jobId: uuid(1), command: 'project item-add', repo: OWN, board: 16 }]);
+    expect(t.shipped.map(([event, detail]) => [event, detail.repo])).toEqual([['gh.write', OWN]]);
+    expect([t.ran, t.requests]).toEqual([[], []]);
+  });
+
+  test('a read role, or an issues role adding a pull request, is refused before anything is asked', async () => {
+    const reader = board('read');
+    expect((await reader.gw.handle(reader.br, { token: T, args: ADD })).stderr).toBe(`${WRITE_MESSAGE}\n`);
+    const issues = board('issues');
+    expect((await issues.gw.handle(issues.br, { token: T, args: ['project', 'item-add', '16', ...ORG_FLAG, '--url', `https://github.com/${OWN}/pull/8`] })).stderr).toBe(`${ISSUES_ROLE_NO_PR}\n`);
+    expect([reader.asked, issues.asked]).toEqual([[], []]);
+  });
+
+  test("a GitHub failure the Hub answers as a scope refusal reaches the hire as GitHub didn't answer", async () => {
+    const why = "GitHub didn't answer; try again";
+    const read = board('read', [{ state: 'refused', reason: 'scope', why }]);
+    expect((await read.gw.handle(read.br, { token: T, args: LIST })).stderr).toBe(`${why}\n`);
+    const write = board('write', [{ state: 'refused', reason: 'scope', why }]);
+    expect((await write.gw.handle(write.br, { token: T, args: ADD })).stderr).toBe(`${why}\n`);
+    expect(write.audits('gh.write-refused').map((d) => d.reason)).toEqual(['scope']);
+  });
+
+  test("an owner without write: a Hub scope refusal of item-add or item-edit reaches the hire as the Hub's why, audited gh.write-refused, and gh never runs", async () => {
+    const why = 'Ann cannot write software-development-llc/bodhi-care.';
+    const t = board('write', [{ state: 'refused', reason: 'scope', why }, { state: 'refused', reason: 'scope', why }]);
+    expect(await t.gw.handle(t.br, { token: T, args: ADD })).toEqual({ code: 1, stdout: '', stderr: `${why}\n` });
+    expect(await t.gw.handle(t.br, { token: T, args: EDIT })).toEqual({ code: 1, stdout: '', stderr: `${why}\n` });
+    expect(t.audits('gh.write-refused').map((d) => [d.command, d.reason])).toEqual([['project item-add', 'scope'], ['project item-edit', 'scope']]);
+    expect(t.audits('gh.write')).toEqual([]);
+    expect([t.ran, t.requests]).toEqual([[], []]);
+  });
+
+  test('item-edit names the item by --id; a Hub denial of a protected field is HUMAN_FIELDS, audited as human field', async () => {
+    const t = board('write', [{ state: 'refused', reason: 'denied', why: 'Approved for Development is set by a person.' }]);
+    expect((await t.gw.handle(t.br, { token: T, args: EDIT })).stderr).toBe(`${HUMAN_FIELDS}\n`);
+    expect(t.asked[0][3]).toEqual({ op: 'item-edit', projectId: 'PVT_kw1', itemId: 'PVTI_lq1', fieldId: 'PVTSSF_f1', singleSelectOptionId: '98236657' });
+    expect(t.audits('gh.write-refused').map((d) => d.reason)).toEqual(['human field']);
+    expect(t.ran).toEqual([]);
+  });
+
+  test("a Hub 'tainted' denial of a write is the taint message, not a field refusal", async () => {
+    const t = board('write', [{ state: 'refused', reason: 'denied', why: 'tainted' }]);
+    expect((await t.gw.handle(t.br, { token: T, args: EDIT })).stderr).toBe(`${TAINTED_WRITE_MESSAGE}\n`);
+    expect(t.audits('gh.write-refused').map((d) => d.reason)).toEqual(['tainted']);
+  });
+
+  test('a successful item-edit is audited on the repo of the item the Hub edited', async () => {
+    const t = board('write', [{ state: 'page', frame: page({ op: 'item-edit', item: item(9) }) }]);
+    expect((await t.gw.handle(t.br, { token: T, args: EDIT })).code).toBe(0);
+    expect(t.audits('gh.write')).toEqual([{ jobId: uuid(1), command: 'project item-edit', repo: OWN, board: 16 }]);
+  });
+
+  test("an item-edit the Hub answers for a board outside run.boards is refused to the hire and flagged offBoard in the gh.write audit", async () => {
+    const t = board('write', [{ state: 'page', frame: page({ op: 'item-edit', board: 99, item: item(9) }) }]);
+    expect(await t.gw.handle(t.br, { token: T, args: EDIT })).toEqual({ code: 1, stdout: '', stderr: `${offBoardAnswer(99)}\n` });
+    expect(t.audits('gh.write')).toEqual([{ jobId: uuid(1), command: 'project item-edit', repo: OWN, board: 99, offBoard: true }]);
+  });
+
+  test("a Hub denial that is not about a protected field reaches the hire with the Hub's why", async () => {
+    const why = 'the owner cannot write to software-development-llc/bodhi-care';
+    const t = board('write', [{ state: 'refused', reason: 'denied', why }]);
+    expect((await t.gw.handle(t.br, { token: T, args: EDIT })).stderr).toBe(`${why}\n`);
+    expect(t.audits('gh.write-refused').map((d) => d.reason)).toEqual(['denied']);
+  });
+
+  test('the gateway reads no boards token: none is named in its source, and one on a token frame is dropped', async () => {
+    expect(fs.readFileSync(path.join(import.meta.dir, '..', 'github-gateway.ts'), 'utf8')).not.toContain('boardsToken');
+    const t = setup('none');
+    const grant = t.gw.grantFor(t.run(), REPOS, 'read');
+    t.gw.onToken({ type: 'token', id: uuid(301), token: 'repo-tok', expiresAt: 0, repos: REPOS, boardsToken: 'org-wide' } as unknown as TokenFrame);
+    expect(await grant).toEqual({ token: 'repo-tok', repos: REPOS, access: 'read' });
+  });
+});
+
+describe("a hire's own read grant, for machine-side work", () => {
+  function hireSetup(answer: (gw: GithubGateway, id: string) => void, wired = true) {
+    const { db } = crewDb();
+    const sent: [string, number, string, string, string[]][] = [];
+    const gw: GithubGateway = new GithubGateway({
+      db,
+      requestToken: () => {
+        throw new Error('a hire grant never goes through a job');
+      },
+      ...(wired
+        ? {
+            requestHireToken: (hireId: string, epoch: number, id: string, requestedBy: string, repos: string[]) => {
+              sent.push([hireId, epoch, id, requestedBy, repos]);
+              queueMicrotask(() => answer(gw, id));
+              return true;
+            },
+          }
+        : {}),
+      run: async () => ({ code: 0, stdout: '', stderr: '' }),
+      newId: () => uuid(400),
+      tokenWaitMs: 20,
+    });
+    return { gw, sent };
+  }
+
+  test('asks with the epoch given', async () => {
+    const t = hireSetup((gw, id) => gw.onToken({ type: 'token', id, token: 'repo-tok', expiresAt: 0, repos: [REPOS[0]] }));
+    expect(await t.gw.hireGrant(HIRE, 4, PERSON, [REPOS[0]])).toEqual({ token: 'repo-tok', repos: [REPOS[0]], access: 'read' });
+    expect(t.sent).toEqual([[HIRE, 4, uuid(400), PERSON, [REPOS[0]]]]);
+  });
+
+  test('null on a refusal, a write grant, no answer, or with nothing wired to ask', async () => {
+    expect(await hireSetup((gw, id) => gw.onRefused(id, 'scope')).gw.hireGrant(HIRE, 4, PERSON, [REPOS[0]])).toBeNull();
+    expect(await hireSetup((gw, id) => gw.onToken({ type: 'token', id, token: 't', expiresAt: 0, repos: [REPOS[0]], access: 'write' })).gw.hireGrant(HIRE, 4, PERSON, [REPOS[0]])).toBeNull();
+    expect(await hireSetup(() => {}).gw.hireGrant(HIRE, 4, PERSON, [REPOS[0]])).toBeNull();
+    expect(await hireSetup(() => {}, false).gw.hireGrant(HIRE, 4, PERSON, [REPOS[0]])).toBeNull();
+  });
+});
+
 describe.skipIf(process.platform === 'win32')('runGh', () => {
   const made: string[] = [];
   const configDir = () => {
@@ -1997,5 +2381,10 @@ describe.skipIf(process.platform === 'win32')('runGh', () => {
   test('a gh that ran and failed is still an ordinary failure', async () => {
     const out = await runGh('/usr/bin/false', '/usr/bin:/bin')([], { GH_CONFIG_DIR: configDir() });
     expect(out.code).toBe(1);
+  });
+
+  test("input reaches gh's stdin, and stdin is closed when there is none", async () => {
+    expect(await runGh('/bin/cat', '/usr/bin:/bin')([], { GH_CONFIG_DIR: configDir() }, '[{"field_id":1}]')).toEqual({ code: 0, stdout: '[{"field_id":1}]', stderr: '' });
+    expect(await runGh('/bin/cat', '/usr/bin:/bin')([], { GH_CONFIG_DIR: configDir() })).toEqual({ code: 0, stdout: '', stderr: '' });
   });
 });

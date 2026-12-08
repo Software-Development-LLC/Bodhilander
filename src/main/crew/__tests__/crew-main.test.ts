@@ -14,7 +14,7 @@ mock.module('electron', () => ({
   safeStorage: { isEncryptionAvailable: () => false, encryptString: () => Buffer.alloc(0), decryptString: () => '' },
   shell: { openExternal: async () => {} },
 }));
-const { crewDb, HIRE, PERSON, uuid } = await import('./crew-db');
+const { crewDb, HIRE, MACHINE, PERSON, uuid } = await import('./crew-db');
 const { db, raw } = crewDb();
 mock.module('../../database', () => ({ getDatabase: () => db }));
 mock.module('../../repositories/accounts', () => ({ getAllAccounts: () => [] }));
@@ -72,7 +72,17 @@ mock.module('../gateway/github-gateway', () => ({
   runGh: (bin: string, pathEnv: string) => (ghStarted.push([bin, pathEnv]), async () => ({ code: 0, stdout: '', stderr: '' })),
 }));
 
-const { startCrew, stopCrew, tokenRequester, forwardRefused, hireGithub, crewPrepareDeps } = await import('../crew-main');
+const realRuntime = { ...(await import('../crew-runtime')) };
+type RuntimeDeps = Parameters<typeof realRuntime.startCrewRuntime>[0];
+const runtimeDeps: RuntimeDeps[] = [];
+mock.module('../crew-runtime', () => ({
+  ...realRuntime,
+  startCrewRuntime: (deps: RuntimeDeps) => (runtimeDeps.push(deps), realRuntime.startCrewRuntime(deps)),
+}));
+
+const { startCrew, stopCrew, tokenRequester, hireTokenRequester, autonomyToken, forwardRefused, hireGithub, crewPrepareDeps } = await import('../crew-main');
+const { runKnowledge } = await import('../run/prepare');
+const { KNOWLEDGE_DIR, writeKnowledge } = await import('../knowledge');
 
 async function onPlatform(platform: NodeJS.Platform, fn: () => Promise<void>): Promise<void> {
   const real = Object.getOwnPropertyDescriptor(process, 'platform');
@@ -159,6 +169,52 @@ describe('Crew in the main process', () => {
   }));
 });
 
+describe("a run's product knowledge", () => {
+  test("reads the hire's products through the running Hub and lands read-only in the run's knowledge folder", async () => {
+    stopCrew();
+    userData = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-ud-'));
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-cwd-'));
+    const asked: unknown[][] = [];
+    hub = Object.assign(fakeHub(), {
+      knowledgeRead: async (hireId: string, epoch: number, product: string, after?: string) => {
+        asked.push([hireId, epoch, product, after]);
+        return { type: 'knowledge_page', id: 'k1', hireId, product, ref: 'r1', files: [{ path: 'overview.md', text: 'Care tracks residents.', truncated: false }], more: false };
+      },
+    });
+    raw.query(`INSERT OR REPLACE INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(HIRE, JSON.stringify({ name: 'Ann Lee', products: ['care'] }));
+    startCrew();
+    try {
+      const snaps = await runKnowledge(crewPrepareDeps({} as never), { hireId: HIRE, epoch: 3 } as never);
+      writeKnowledge(path.join(cwd, KNOWLEDGE_DIR), snaps);
+      expect(asked).toEqual([[HIRE, 3, 'care', undefined]]);
+      expect(fs.readFileSync(path.join(cwd, KNOWLEDGE_DIR, 'care', 'overview.md'), 'utf8')).toContain('Care tracks residents.');
+    } finally {
+      stopCrew();
+      fs.rmSync(cwd, { recursive: true, force: true });
+      fs.rmSync(userData, { recursive: true, force: true });
+      userData = '/nonexistent/userData';
+    }
+  });
+});
+
+describe("the scheduler's working hours", () => {
+  test('come from the running Hub directory, read when asked', () => onPlatform('linux', async () => {
+    const hours = { days: [1, 2, 3, 4, 5], start: '09:00', end: '17:00' };
+    let people = [{ id: PERSON, workingHours: hours, timezone: 'America/Chicago' }];
+    hub = Object.assign(fakeHub(), { directory: () => people });
+    startCrew();
+    try {
+      const lookup = runtimeDeps.at(-1)!.schedule!.directory!;
+      expect(lookup(PERSON)).toEqual({ workingHours: hours, timezone: 'America/Chicago' });
+      expect(lookup('someone-else')).toBeUndefined();
+      people = [];
+      expect(lookup(PERSON)).toBeUndefined();
+    } finally {
+      stopCrew();
+    }
+  }));
+});
+
 describe('the gateway token request', () => {
   test('carries the thread taint to the Hub as given, and is false with no Hub', () => {
     const sent: unknown[][] = [];
@@ -168,6 +224,33 @@ describe('the gateway token request', () => {
     expect(request('j', 'i2', 'p', ['o/r'], 'write', false)).toBe(true);
     expect(sent).toEqual([['j', 'i', 'p', ['o/r'], 'write', true], ['j', 'i2', 'p', ['o/r'], 'write', false]]);
     expect(tokenRequester(() => null)('j', 'i', 'p', [], 'read', true)).toBe(false);
+  });
+});
+
+describe('machine-side tokens', () => {
+  test('a hire token request reaches the Hub as given, and is false with no Hub', () => {
+    const sent: unknown[][] = [];
+    const live = { sendHireTokenRequest: (...a: unknown[]) => (sent.push(a), true) };
+    expect(hireTokenRequester(() => live as never)(HIRE, 3, 'i', 'p', ['o/r'])).toBe(true);
+    expect(sent).toEqual([[HIRE, 3, 'i', 'p', ['o/r']]]);
+    expect(hireTokenRequester(() => null)(HIRE, 3, 'i', 'p', ['o/r'])).toBe(false);
+  });
+
+  test('need no job: after a restart they are asked for under the epoch of a hire at home here, for its owner', async () => {
+    const hireId = uuid(77);
+    raw.query(`INSERT OR REPLACE INTO crew_hire_cache (hire_id, rev, epoch, data) VALUES (?, 1, 3, ?)`).run(hireId, JSON.stringify({ state: 'active', homeMachineId: MACHINE, ownerId: PERSON, epoch: 3 }));
+    expect(raw.query(`SELECT COUNT(*) AS n FROM crew_job WHERE hire_id = ?`).get(hireId)).toEqual({ n: 0 });
+    const asked: unknown[][] = [];
+    const gw = { hireGrant: async (...a: unknown[]) => (asked.push(a), { token: 'repo-tok', repos: ['o/r'], access: 'read' as const }) };
+    const boards: unknown[][] = [];
+    const hub = { canStart: () => true, knownEpoch: () => 3, requestBoard: async (...a: unknown[]) => (boards.push(a), { state: 'no-answer' as const }) };
+    const tokens = autonomyToken(db, hub, () => MACHINE, () => gw);
+    expect(await tokens.repo(hireId, ['o/r'])).toBe('repo-tok');
+    expect(await tokens.board(hireId, 16, 'c1')).toEqual({ state: 'no-answer' });
+    expect(asked).toEqual([[hireId, 3, PERSON, ['o/r']]]);
+    expect(boards).toEqual([[{ hireId, epoch: 3 }, PERSON, false, { op: 'item-list', board: 16, after: 'c1' }]]);
+    expect(await autonomyToken(db, hub, () => uuid(9), () => gw).repo(hireId, ['o/r'])).toBeNull();
+    expect(await autonomyToken(db, hub, () => MACHINE, () => null).repo(hireId, ['o/r'])).toBeNull();
   });
 });
 
@@ -232,6 +315,25 @@ describe("the gateway's tainted upkeep", () => {
       advertised = true;
       stopCrew();
       expect(upkeep()).toBe(false);
+    } finally {
+      stopCrew();
+      fs.rmSync(userData, { recursive: true, force: true });
+      userData = '/nonexistent/userData';
+    }
+  }));
+});
+
+describe("the gateway's machine-side token requests", () => {
+  test.skipIf(process.platform === 'win32')('reach the running Hub stamped with the epoch given', () => onPlatform('darwin', async () => {
+    stopCrew();
+    userData = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-ud-'));
+    const sent: unknown[][] = [];
+    hub = Object.assign(fakeHub(), { has: () => false, sendHireTokenRequest: (...a: unknown[]) => (sent.push(a), true) });
+    startCrew();
+    try {
+      await crewPrepareDeps({} as never).services({ id: uuid(9), hireId: HIRE } as never, 't', 'r').catch(() => null);
+      expect(gateways.at(-1)!.requestHireToken!(HIRE, 3, 'i', PERSON, ['o/r'])).toBe(true);
+      expect(sent).toEqual([[HIRE, 3, 'i', PERSON, ['o/r']]]);
     } finally {
       stopCrew();
       fs.rmSync(userData, { recursive: true, force: true });
