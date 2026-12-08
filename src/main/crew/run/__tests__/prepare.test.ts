@@ -168,7 +168,7 @@ describe('preparing a run', () => {
   });
 
   posixOnly("a build works in its own folder, with its own handbook, settings and clones, and writes nowhere else", async () => {
-    const t = setup();
+    const t = setup({ bodhiApi: true });
     const build = { ...job({ kind: 'build', id: uuid(9) }) };
     const asked: string[] = [];
     const deps = { ...t.deps, buildHandbook: (_h: string, id: string) => (asked.push(id), '# Build\n') };

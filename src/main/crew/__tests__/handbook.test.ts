@@ -228,6 +228,10 @@ describe('reading the handbook and skills for a hire', () => {
     expect(md).toContain('you can push branches');
     expect(md).toContain('- Your lead: Boss.');
     const all = () => true;
+    expect(handbookFor(db, HIRE, null, all, 'darwin')).not.toContain('api.gobodhi.com');
+    db.prepare(`UPDATE crew_hire_cache SET data = json_set(data, '$.bodhiApi', json('true')) WHERE hire_id = ?`).run(HIRE);
+    expect(handbookFor(db, HIRE, null, all, 'darwin')).toContain('api.gobodhi.com');
+    expect(handbookFor(db, HIRE, null, all, 'win32')).not.toContain('api.gobodhi.com');
     expect(handbookFor(db, HIRE, null, all, 'darwin')).toContain('`start_build`');
     expect(handbookFor(db, HIRE, null, all, 'linux')).toContain('`start_build`');
     expect(handbookFor(db, HIRE, null, all, 'win32')).not.toContain('`start_build`');
