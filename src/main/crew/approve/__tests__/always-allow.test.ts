@@ -33,7 +33,8 @@ describe('alwaysAllowRule', () => {
 describe('chatRule and matching', () => {
   test('the chat rule is the Always rule where one exists, else the exact command', () => {
     expect(rule(chatRule('gh pr view 3'))).toBe('Bash(gh pr view:*)');
-    expect(rule(chatRule('make  build fast'))).toBe('Bash(make build fast)');
+    expect(rule(chatRule(' make build fast '))).toBe('Bash(make build fast)');
+    expect(rule(chatRule('echo "a  b"'))).toBe('Bash(echo "a  b")');
     expect(rule(chatRule('bash -c x'))).toBe('runner');
     expect(rule(chatRule('rm -rf x'))).toBe('Bash(rm -rf x)');
     expect(rule(chatRule('curl https://x'))).toBe('Bash(curl https://x)');
@@ -42,7 +43,9 @@ describe('chatRule and matching', () => {
 
   test('an exact chat rule covers that command and nothing longer or different', () => {
     expect(covers('Bash(make build fast)', 'make build fast')).toBe(true);
-    expect(covers('Bash(make build fast)', ' make  build   fast ')).toBe(true);
+    expect(covers('Bash(make build fast)', ' make build fast ')).toBe(true);
+    expect(covers('Bash(make build fast)', 'make  build fast')).toBe(false);
+    expect(covers('Bash(echo "a b")', 'echo "a     b"')).toBe(false);
     expect(covers('Bash(make build fast)', 'make build fast x')).toBe(false);
     expect(covers('Bash(make build fast)', 'make build')).toBe(false);
     expect(covers('Bash(make build)', 'make build; rm -rf x')).toBe(false);
@@ -63,14 +66,22 @@ describe('chatRule and matching', () => {
     expect(rule(chatRule('gh --version'))).toBe('bare-program');
   });
 
-  test('npm and yarn rules keep to read verbs, and a covered command may not carry a flag that writes or runs', () => {
+  test('npm rules keep to read verbs, yarn gets none, and a covered command may not carry a flag that writes or runs', () => {
     expect(rule(alwaysAllowRule(bash('npm ls --depth 0')))).toBe('Bash(npm ls:*)');
-    for (const c of ['npm audit fix --force', 'yarn audit', 'npm install x']) {
+    for (const c of ['npm audit fix --force', 'yarn why x', 'yarn info x', 'npm install x']) {
       expect(rule(alwaysAllowRule(bash(c)))).toBe('not-listed');
     }
     expect(covers('Bash(gh run view:*)', 'gh run view 1 --output=/tmp/x')).toBe(false);
     expect(covers('Bash(npm ls:*)', 'npm ls -O x')).toBe(false);
     expect(covers('Bash(npm ls:*)', 'npm ls -a x')).toBe(true);
+  });
+
+  test('a covered command may not carry a flag that loads config, which can name a program to run', () => {
+    for (const c of ['kubectl get pods --kubeconfig=/tmp/k.yaml', 'kubectl get pods --kubeconfig /tmp/k.yaml', 'kubectl get pods --context x', 'kubectl get pods --cluster x', 'kubectl get pods --user x']) {
+      expect(covers('Bash(kubectl get:*)', c)).toBe(false);
+    }
+    for (const c of ['npm ls --userconfig /tmp/r', 'npm ls --globalconfig=/tmp/r', 'npm ls --cwd /tmp', 'npm ls --config x']) expect(covers('Bash(npm ls:*)', c)).toBe(false);
+    expect(covers('Bash(kubectl get:*)', 'kubectl get pods -n x')).toBe(true);
   });
 
   test('Glob and Grep get no tool-wide rule', () => {

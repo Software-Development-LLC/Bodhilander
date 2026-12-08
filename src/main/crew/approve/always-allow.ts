@@ -31,7 +31,6 @@ export const MULTI_LEVEL_CLIS: Readonly<Record<string, Cli>> = {
   gh: { depth: 2, verbs: ['list', 'view', 'status', 'diff', 'checks'] },
   az: { depth: 2, verbs: ['list', 'show'] },
   kubectl: { depth: 1, verbs: ['get', 'describe', 'logs', 'top', 'explain', 'version', 'api-resources'] },
-  yarn: { depth: 1, verbs: ['list', 'info', 'why', 'outdated', 'licenses'] },
   npm: { depth: 1, verbs: ['ls', 'list', 'view', 'outdated', 'explain'] },
 };
 
@@ -39,8 +38,8 @@ export const MULTI_LEVEL_CLIS: Readonly<Record<string, Cli>> = {
 const NEVER_ALLOWED: readonly string[] = ['gh api', 'gh alias', 'gh extension'];
 /** Post words the model chose under the hire's name; each needs its own look. */
 const FREE_TEXT_WRITES: readonly string[] = ['gh issue comment', 'gh issue create', 'gh issue edit', 'gh pr comment', 'gh pr create', 'gh pr edit', 'gh pr review'];
-/** Flags that make a read verb write a file or run a program, so no stored rule covers a command carrying one. */
-const WRITE_FLAGS = /^(?:--output|--upload-pack|--receive-pack|--exec|--ext-diff|--textconv|--open-files-in-pager|-O)/;
+/** Flags that make a read verb write a file, run a program, or load config that can name one; no stored rule covers a command carrying one. */
+const WRITE_FLAGS = /^(?:--output|--upload-pack|--receive-pack|--exec|--ext-diff|--textconv|--open-files-in-pager|-O|--kubeconfig|--context|--cluster|--user|--cwd|--userconfig|--globalconfig|--config)/;
 const VERSIONED_INTERPRETER = /^(python|ruby|perl|php|lua|node)[0-9.]+$/;
 
 export type RefusalReason = 'not-granted' | 'bare-program' | 'runner' | 'wildcard' | 'compound' | 'denied' | 'unparsed' | 'not-listed' | 'free-text' | 'protected-path';
@@ -90,7 +89,7 @@ export function chatRule(command: string): AllowRuleResult {
   const written = bashRule(command);
   const program = words(command)[0] ?? '';
   if (written.ok || MULTI_LEVEL_CLIS[program] || written.reason !== 'not-listed') return written;
-  const exact = words(command).join(' ');
+  const exact = command.trim();
   return exact.endsWith(':*') ? refuse('wildcard') : { ok: true, rule: `Bash(${exact})` };
 }
 
@@ -148,7 +147,7 @@ export function covers(rule: string, command: string): boolean {
   if (COMPOUND.test(command)) return false;
   const said = words(command);
   const prefix = /^Bash\((.+):\*\)$/.exec(rule)?.[1];
-  if (prefix === undefined) return rule === `Bash(${said.join(' ')})`;
+  if (prefix === undefined) return rule === `Bash(${command.trim()})`;
   if (said.some((w) => WRITE_FLAGS.test(w))) return false;
   return prefix.split(' ').every((w, i) => said[i] === w);
 }
