@@ -463,10 +463,11 @@ describe('GithubGateway', () => {
       const inputs: (string | undefined)[] = [];
       const t = setup('token', ['acme/app'], (asked) => asked, undefined, undefined, async (args, _env, input) => (inputs.push(input), args[0] === 'api' && !args.includes('--input') ? PERSON_REST : { code: 0, stdout: '[]', stderr: '' }));
       const args = ['api', '-X', 'POST', 'repos/acme/app/issues/7/issue-field-values', '--input', '-'];
-      expect((await t.gw.handle(writer(t), { token: T, args, input: '[{"field_id": 46800985, "value": "Approved"}]' })).code).toBe(0);
-      expect(inputs.at(-1)).toBe('[{"field_id":46800985,"value":"Approved"}]');
+      expect((await t.gw.handle(writer(t), { token: T, args, input: '[{"field_id": 19848835, "value": 2}]' })).code).toBe(0);
+      expect(inputs.at(-1)).toBe('[{"field_id":19848835,"value":2}]');
       const before = inputs.length;
       expect((await t.gw.handle(writer(t, { jobId: uuid(2) }), { token: T, args, input: '[{"field_id": 1, "value": "x", "extra": 1}]' })).code).toBe(1);
+      expect((await t.gw.handle(writer(t, { jobId: uuid(3) }), { token: T, args, input: '[{"field_id": 46800985, "value": "Approved"}]' })).code).toBe(1);
       expect(inputs.length).toBe(before);
     });
 

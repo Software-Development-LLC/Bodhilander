@@ -22,6 +22,27 @@ export const FILE_FLAG = "Give the text with --body or -f; the gateway can't rea
 export const LABEL_FORCE = 'A hire creates a new label; it never overwrites one with --force.';
 export const NO_PROJECT_FLAG = 'Add an issue or PR to a board with gh project item-add, never --project or --add-project.';
 export const FIELD_VALUES_INPUT = 'Set issue fields with gh api -X POST repos/<owner>/<repo>/issues/<n>/issue-field-values --input -, the body a JSON array of 1 to 10 {"field_id": <number>, "value": <option name, text or number>}.';
+export const HUMAN_FIELDS = "Approved for Development and Build By are a person's approval for a build. A hire never sets them; ask your owner.";
+const HUMAN_FIELD_IDS = new Set([46800985, 50331898]);
+const HUMAN_FIELD_NAMES = new Set(['approvedfordevelopment', 'buildby']);
+const humanField = (s: string): boolean => HUMAN_FIELD_NAMES.has(s.toLowerCase().replace(/[^a-z]/g, '')) || (s.trim() !== '' && HUMAN_FIELD_IDS.has(Number(s)));
+/** Whether any key or value anywhere in the body, or any -f field, names a human field. */
+function namesHumanField(input: unknown, fields: readonly string[]): boolean {
+  if (fields.some((f) => f.split('=').some(humanField))) return true;
+  let body: unknown;
+  try {
+    body = typeof input === 'string' ? JSON.parse(input) : undefined;
+  } catch {
+    return false;
+  }
+  const seen = (v: unknown): boolean => {
+    if (typeof v === 'number') return HUMAN_FIELD_IDS.has(v);
+    if (typeof v === 'string') return humanField(v);
+    if (typeof v !== 'object' || v === null) return false;
+    return Object.entries(v).some(([k, x]) => (!Array.isArray(v) && humanField(k)) || seen(x));
+  };
+  return seen(body);
+}
 const PROJECT_FLAGS = ['--add-project', '--remove-project', '-p', '--project'];
 export const BOT_REFUSED = 'A hire assigns people by login only, never @me, Copilot or another bot.';
 const BOT_ASSIGNEE = /(?:^@me$)|(?:^@?copilot(?:-swe-agent)?$)|(?:\[bot\]$)/i;
@@ -265,6 +286,7 @@ function apiWrite(raw: string[], scope: RepoScope, role: RoleWrites, input?: unk
   if (why !== null) return refuse(why, command);
   if (botAssigned(assigneeFields(fields))) return refuse(BOT_REFUSED, command);
   const fieldValues = FIELD_VALUES.test(tail);
+  if (fieldValues && namesHumanField(input, fields)) return refuse(HUMAN_FIELDS, command);
   const body = fieldValues && stdin && fields.length === 0 ? fieldValuesBody(input) : null;
   if (stdin !== fieldValues || (fieldValues && body === null)) return refuse(fieldValues ? FIELD_VALUES_INPUT : FILE_FLAG, command);
   const pr = /^(?:pulls|issues)\/(\d+)/.exec(tail)?.[1];

@@ -446,6 +446,8 @@ describe('boards, issue fields and the Bodhi API', () => {
     expect(md).toContain('gh project item-add 16 --owner Software-Development-LLC --url');
     expect(md).toContain('Priority 19848835, Approved for Development 46800985, Effort 19848838, Development Status 47552184, Build By 50331898');
     expect(md).toContain('| gh api -X POST repos/Software-Development-LLC/<repo>/issues/<n>/issue-field-values --input -');
+    expect(md).toContain('Never set Approved for Development or Build By: those are a person\'s approval for a build, and the gateway refuses them.');
+    expect(md).not.toContain('"field_id":46800985');
     expect(md).not.toContain('Fresh (15)');
   });
 

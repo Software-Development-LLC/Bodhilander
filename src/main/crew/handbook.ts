@@ -228,7 +228,7 @@ function boardLines(input: HandbookInput): string[] {
   }
   lines.push(`- "Approved for Development" is an org-level issue field, not a board Status column and not a label. Read an issue's fields with \`gh api repos/${ORG}/<repo>/issues/<n>/issue-field-values\`; "Approved" means approved.`);
   lines.push(`- Field ids: ${FIELD_IDS}.`);
-  if (writes) lines.push(`- Set fields with \`echo '[{"field_id":46800985,"value":"Approved"}]' | gh api -X POST repos/${ORG}/<repo>/issues/<n>/issue-field-values --input -\`: a bare JSON array, each value the option's name, text or number. POST changes only the fields you send; never PUT. Read it back after.`);
+  if (writes) lines.push(`- Set fields with \`echo '[{"field_id":19848835,"value":"<option>"}]' | gh api -X POST repos/${ORG}/<repo>/issues/<n>/issue-field-values --input -\`: a bare JSON array, each value the option's name, text or number. POST changes only the fields you send; never PUT. Read it back after. Never set Approved for Development or Build By: those are a person's approval for a build, and the gateway refuses them.`);
   return [...lines, ''];
 }
 const GH_LINES: Record<RoleGithubAccess, string> = {
