@@ -539,22 +539,25 @@ describe("the hire's products and lead", () => {
   });
 
   test('a pick made the moment the picker appears is kept', async () => {
-    const a = api();
-    const picked = new Promise<void>((resolve) => {
-      const seen = new MutationObserver(() => {
-        const select = document.querySelector('select[aria-label="Reports to"]');
-        const care = document.querySelector<HTMLInputElement>('input[type="checkbox"]:checked');
-        if (!select || !care) return;
-        seen.disconnect();
+    let picked = false;
+    // Picks in the microtask after the commit, ahead of its passive effects. Not a MutationObserver: happy-dom drops one on GC.
+    const pickOnArrival = () => {
+      const select = document.querySelector('select[aria-label="Reports to"]');
+      if (picked || !select) return;
+      picked = true;
+      queueMicrotask(() => {
         fireEvent.change(select, { target: { value: 'lead-1' } });
         fireEvent.click(box('Fresh'));
-        resolve();
       });
-      seen.observe(document.body, { childList: true, subtree: true });
-    });
-    render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
-    await picked;
+    };
+    render(
+      <React.Profiler id="hire" onRender={pickOnArrival}>
+        <HireDetail hireId="h1" api={api()} now={() => NOW} />
+      </React.Profiler>,
+    );
+    await screen.findByRole('combobox', { name: 'Reports to' });
     await act(async () => {});
+    expect(picked).toBe(true);
     expect((screen.getByRole('combobox', { name: 'Reports to' }) as HTMLSelectElement).value).toBe('lead-1');
     expect(box('Fresh').checked).toBe(true);
   });
