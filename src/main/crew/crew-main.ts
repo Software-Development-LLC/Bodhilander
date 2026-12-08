@@ -63,8 +63,7 @@ function hireKnowledge(job: CrewJob): Promise<KnowledgeSnapshot[]> {
   knowledgeCache ??= new KnowledgeCache(path.join(app.getPath('userData'), 'crew-knowledge'));
   const cache = knowledgeCache;
   const read = (product: string, after?: string) => runtimeHub?.knowledgeRead(job.hireId, job.epoch, product, after) ?? Promise.resolve(null);
-  const snaps = knowledgeProducts(getDatabase(), job.hireId).map((p) => cache.refresh(p, read));
-  return Promise.all(snaps).then((all) => all.filter((s): s is KnowledgeSnapshot => s !== null));
+  return cache.current(knowledgeProducts(getDatabase(), job.hireId), read);
 }
 let host: McpHost | null = null;
 let gateway: GithubGateway | null = null;

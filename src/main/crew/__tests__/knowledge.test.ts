@@ -99,6 +99,19 @@ describe('KnowledgeCache', () => {
     expect(h.state.reads.length).toBe(1);
   });
 
+  test('a run waits for its snapshots only so long; past that it gets the copy kept, and the read lands for the next run', async () => {
+    const cache = new KnowledgeCache(tmp());
+    const h = hub({ care: [file('a.md')] });
+    expect((await cache.current(['care'], h.read)).map((s) => s.ref)).toEqual(['r1']);
+    const held: (() => void)[] = [];
+    const slow = (product: string, after?: string) => new Promise<KnowledgePageFrame | null>((r) => held.push(() => void h.read(product, after).then(r)));
+    const later = new KnowledgeCache(tmp(), () => 0);
+    expect(await later.current(['care', 'pulse'], slow, 5)).toEqual([]);
+    for (const release of held) release();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(later.get('care')?.files).toEqual([file('a.md')]);
+  });
+
   test('a page for another product is not taken as this one', async () => {
     const cache = new KnowledgeCache(tmp());
     const wrong = async (): Promise<KnowledgePageFrame> => ({ type: 'knowledge_page', id: HIRE, hireId: HIRE, product: 'fresh', ref: 'r', files: [file('a.md')], more: false });
@@ -131,6 +144,11 @@ describe('the run copy', () => {
     expect(fs.existsSync(path.join(dest, 'care'))).toBe(false);
     writeKnowledge(dest, []);
     expect(fs.existsSync(dest)).toBe(false);
+  });
+
+  test('names that differ only in case are one on a case-insensitive disk: the first wins, as a file or as a folder', () => {
+    const snaps: KnowledgeSnapshot[] = [{ product: 'care', ref: 'r', checkedAt: 0, files: [file('README.md'), file('readme.md'), file('Roadmap/x.md'), file('roadmap'), file('ROADMAP/y.md'), file('a'), file('A/b.md')] }];
+    expect(knowledgeEntries(snaps).map(([p]) => p)).toEqual(['care/README.md', 'care/Roadmap/x.md', 'care/ROADMAP/y.md', 'care/a']);
   });
 
   test("a knowledge/ the hire made is never deleted: it is moved aside when the name is needed, and left alone when not", () => {
@@ -170,6 +188,7 @@ describe('the run copy', () => {
     expect(knowledgeAbout('---\nname: x\ndescription: What Care is\n---\n# Heading')).toBe('What Care is');
     expect(knowledgeAbout('intro\n## The roadmap\nbody')).toBe('The roadmap');
     expect(knowledgeAbout('# Title\n\n---\ndescription: not frontmatter\n---\n')).toBe('Title');
+    expect(knowledgeAbout('---\ndescription:\n---\n# Heading')).toBe('Heading');
     expect(knowledgeAbout('\n\nfirst line `here`\nsecond')).toBe('first line here');
     const long = knowledgeAbout(`# ${'x'.repeat(200)}`);
     expect(long.length).toBe(120);
