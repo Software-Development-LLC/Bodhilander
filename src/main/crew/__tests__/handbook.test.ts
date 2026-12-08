@@ -24,6 +24,7 @@ import {
   signature,
   hireMarker,
   SteeringUnavailable,
+  BUILD_REVIEWERS,
 } from '../handbook';
 import { hirePaths } from '../run/scope';
 import { crewDb, HIRE, uuid, type Db } from './crew-db';
@@ -555,6 +556,41 @@ describe('a build handbook', () => {
     expect(md).toContain('crew/ann/12-<slug>');
     expect(md).toContain('Closes #12');
     expect(md).toContain('development');
+  });
+
+  test('every build PR asks the build reviewers for review and is out of draft before the final reply', () => {
+    const md = generateBuildHandbook({ hireName: 'Ann', roleName: 'Engineer', repo: 'o/app', issue: 12, branchPrefix: 'crew/ann/' });
+    expect(BUILD_REVIEWERS).toEqual(['William-Long-II', 'brannon-bowden']);
+    expect(md).toContain('--reviewer William-Long-II,brannon-bowden');
+    expect(md).toContain('never as a draft');
+    expect(md).toContain('gh pr view <n> -R o/app --json isDraft,reviewRequests');
+    expect(md).toContain('`gh pr ready <n> -R o/app`');
+    expect(md).toContain('`gh pr edit <n> -R o/app --add-reviewer <login>`');
+    expect(md.indexOf('--reviewer')).toBeLessThan(md.indexOf('## Lines you never cross'));
+  });
+
+  test("continues the issue's open PR on the hire's own branch, answering every review and inline comment", () => {
+    const md = generateBuildHandbook({ hireName: 'Ann', roleName: 'Engineer', repo: 'o/app', issue: 12, branchPrefix: 'crew/ann/' });
+    expect(md).not.toContain('This folder is yours for this build only.');
+    expect(md).toContain('gh pr list -R o/app --state open -L 200 --json number,headRefName,url');
+    expect(md).toContain('a branch starting `crew/ann/12-`');
+    expect(md).toContain('git switch <branch>');
+    expect(md).toContain('never open a second PR');
+    expect(md).toContain('A PR on any other branch is not yours');
+    expect(md).toContain('`gh pr view <n> -R o/app --comments`');
+    expect(md).toContain('`gh api repos/o/app/pulls/<n>/comments`');
+    expect(md).toContain('`gh api -X POST repos/o/app/pulls/<n>/comments/<id>/replies -f body=...`');
+    expect(md).toContain('ask the same reviewers again');
+    expect(md).toContain('A branch of yours with no PR');
+    expect(md).toContain("`git branch -r --list 'origin/crew/ann/12-*'`");
+    expect(md.indexOf('git switch <branch>')).toBeLessThan(md.indexOf('Branch `crew/ann/12-<slug>`'));
+  });
+
+  test("start_build tells the hire when it needs no card, and that the same issue again continues its PR", () => {
+    const md = generateHandbook({ hireName: 'Eng', role: parseRoleMd('Body'), repos: [], githubAccess: 'write', has: (f) => f === 'build' });
+    expect(md).toContain('Approved for Development and its `Build By` field is Bot');
+    expect(md).toContain('`start_build` on the same issue again');
+    expect(md).toContain('or it is marked `crew:ready`; otherwise the owner gets a card');
   });
 
   test("is read from the hire's build and role, and the hire's handbook lists its builds", () => {
