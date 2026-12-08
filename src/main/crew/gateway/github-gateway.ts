@@ -858,11 +858,13 @@ export class GithubGateway {
   /** Issue fields are written by the Hub, one field per request; the hire is shown the values it read back. */
   private async setIssueFields(run: GatewayRun, plan: Extract<WritePlan, { kind: 'issue-fields' }>): Promise<GhResult> {
     let read: Record<string, string | number | null> = {};
+    const applied: number[] = [];
     for (const { issueFieldId, value } of plan.values) {
       const detail = { repo: plan.repo, command: plan.command, issue: plan.issue, issueFieldId };
       const refuse = (reason: string, why: string): GhResult => {
         this.audit(run, 'gh.write-refused', { ...detail, reason });
-        return refusedResult(why);
+        if (applied.length === 0) return refusedResult(why);
+        return refusedResult(`${why}\nField ids ${applied.join(', ')} were already set; the issue's fields now read ${JSON.stringify(read)}.`);
       };
       if (this.writeTainted(run)) return refuse('tainted', TAINTED_WRITE_MESSAGE);
       const answer = await this.askBoard(run, false, issueFieldSet(plan, { issueFieldId, value }));
@@ -874,6 +876,7 @@ export class GithubGateway {
       }
       if (answer.frame.outside) markTainted(this.deps.db, run.hireId, run.threadKey, 'github:board-items');
       this.audit(run, 'gh.write', detail);
+      applied.push(issueFieldId);
       read = answer.frame.issueFields ?? read;
     }
     return wrapped({ code: 0, stdout: `${JSON.stringify(read)}\n`, stderr: '' });

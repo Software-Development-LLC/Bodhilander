@@ -749,7 +749,7 @@ export class HubClient extends EventEmitter {
   private onRefused(frame: RefusedFrame): void {
     const chat = this.chatWaiters.get(frame.id);
     const result = this.outbox.onRefused(frame.id, frame.reason);
-    if (chat && !result && !this.answerWaiters.has(frame.id) && !this.usageWaiters.has(frame.id) && !this.knowledgeWaiters.has(frame.id) && !this.boardWaiters.has(frame.id)) {
+    if (chat && !result && !this.waitsFor(frame.id)) {
       return chat.settle({ state: 'refused', reason: frame.reason, ...(frame.why ? { why: frame.why } : {}) });
     }
     this.answerWaiters.get(frame.id)?.({ state: 'refused', reason: frame.reason, ...(frame.why ? { why: frame.why } : {}) });
@@ -1106,8 +1106,12 @@ export class HubClient extends EventEmitter {
     });
   }
 
+  private waitsFor(id: string): boolean {
+    return this.answerWaiters.has(id) || this.usageWaiters.has(id) || this.knowledgeWaiters.has(id) || this.peopleWaiters.has(id) || this.boardWaiters.has(id);
+  }
+
   private idHeld(id: string): boolean {
-    return this.answerWaiters.has(id) || this.usageWaiters.has(id) || this.knowledgeWaiters.has(id) || this.peopleWaiters.has(id) || this.boardWaiters.has(id) || this.outbox.frameOf(id) !== null;
+    return this.waitsFor(id) || this.outbox.frameOf(id) !== null;
   }
 
   /** The org directory as last read whole; null before the first read, or from a Hub without `directory`. */

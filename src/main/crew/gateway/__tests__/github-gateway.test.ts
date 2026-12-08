@@ -570,6 +570,12 @@ describe('GithubGateway', () => {
         }
       });
 
+      test('a refusal after a field was set says which ones were set, with the fields read back', async () => {
+        const t = fields([fieldPage({ Priority: 'High' }), { state: 'no-answer' }]);
+        const out = await t.gw.handle(writer(t), { token: T, args: FV, input: '[{"field_id": 19848835, "value": "High"}, {"field_id": 7, "value": 3}]' });
+        expect(out).toEqual({ code: 1, stdout: '', stderr: `${NO_BOARD_ANSWER}\nField ids 19848835 were already set; the issue's fields now read {"Priority":"High"}.\n` });
+      });
+
       test("the Hub's outside taints the thread", async () => {
         const t = fields([fieldPage({ Priority: 'High' }, true)]);
         expect((await t.gw.handle(writer(t), { token: T, args: FV, input: '[{"field_id": 19848835, "value": "High"}]' })).code).toBe(0);
