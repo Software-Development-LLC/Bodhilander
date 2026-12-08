@@ -204,7 +204,8 @@
   font-size: var(--font-size-xs);
 }
 
-.crew-detail button.crew-detail__danger {
+.crew-detail button.crew-detail__danger,
+.crew-link button.crew-detail__danger {
   border-color: var(--color-danger);
   color: var(--color-danger);
 }
