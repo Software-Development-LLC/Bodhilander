@@ -57,7 +57,7 @@ function onLateEditResult(hub: HubClient, id: string, handle: (frame: EditResult
     try {
       handle(frame);
     } catch (err) {
-      log.warn('[Crew] could not finish a late let go', err);
+      log.warn('[Crew] could not finish a late edit', err);
     }
   };
   hub.on('edit-result', onResult);
@@ -219,6 +219,7 @@ export async function rehireHire(hireId: string): Promise<CrewEditResult> {
       online: () => hub.getStatus() === 'online',
       sendRehire: (id) => hub.sendEdit({ op: 'rehire', kind: 'hire', objectId: id, epoch: null, fields: {} }),
       editResult: (id) => editResultFrom(hub, id, HIRE_ANSWER_MS),
+      onLateResult: (id, handle) => onLateEditResult(hub, id, handle),
       restore: (id) => restoreHireFolder(app.getPath('userData'), id),
     },
     hireId,

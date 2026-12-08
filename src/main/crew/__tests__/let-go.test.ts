@@ -113,6 +113,7 @@ describe('rehiring a let-go hire', () => {
       sendRehire: (hireId) => (calls.push(`rehire:${hireId}`), 'e2'),
       editResult: async (id) => (calls.push(`wait:${id}`), answer),
       restore: (hireId) => void calls.push(`restore:${hireId}`),
+      onLateResult: (id) => void calls.push(`late:${id}`),
       ...over,
     };
     return { d, calls };
@@ -133,6 +134,16 @@ describe('rehiring a let-go hire', () => {
     const offline = rehireDeps(null, { online: () => false });
     expect(await rehireHire(offline.d, HIRE)).toEqual({ ok: false, error: "Crew Hub isn't connected, so the hire can't be rehired now." });
     expect(offline.calls).toEqual([]);
+  });
+
+  test('a rehire the Hub applies after the wait still brings the folder back; a late refusal does not', async () => {
+    let late: ((frame: EditResultFrame) => void) | undefined;
+    const { d, calls } = rehireDeps(null, { onLateResult: (_id, handle) => void (late = handle) });
+    expect((await rehireHire(d, HIRE)).ok).toBe(false);
+    late!({ type: 'edit_result', id: 'e2', result: 'refused', why: 'only a let-go hire is rehired' });
+    expect(calls.some((c) => c.startsWith('restore'))).toBe(false);
+    late!({ type: 'edit_result', id: 'e2', result: 'applied', objectId: HIRE, rev: 5 });
+    expect(calls).toContain(`restore:${HIRE}`);
   });
 
   test('a folder that cannot come back still leaves the hire rehired', async () => {

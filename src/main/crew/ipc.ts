@@ -160,7 +160,7 @@ export function readHires(db: Database.Database, machineId: string | null, resol
     const body = parse(row.data);
     if (!body) continue;
     const { summary } = summaryOf(row, body, machineId, running, resolveAccount, team);
-    if (summary.activity !== 'let-go') hires.push(summary);
+    hires.push(summary);
   }
   return hires.sort((a, b) => a.name.localeCompare(b.name));
 }

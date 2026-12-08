@@ -98,10 +98,10 @@ describe('reading hires from the local store', () => {
     expect(hires.map((h) => h.name)).toEqual(['Ada', 'Zed']);
   });
 
-  test('a let-go hire is left out of the list but stays in the cache', () => {
+  test('a let-go hire stays listed as let go, so it can be opened and rehired', () => {
     putHire(db, HIRE, hireBody({ name: 'Zed', state: 'let_go' }));
     putHire(db, HIRE_B, hireBody({ name: 'Ada' }));
-    expect(readHires(db, MACHINE, resolve).map((h) => h.name)).toEqual(['Ada']);
+    expect(readHires(db, MACHINE, resolve).map((h) => [h.name, h.activity, h.canLead])).toEqual([['Ada', 'idle', true], ['Zed', 'let-go', false]]);
     expect(readHire(db, HIRE, MACHINE, resolve)?.activity).toBe('let-go');
   });
 

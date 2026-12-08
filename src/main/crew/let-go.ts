@@ -58,6 +58,7 @@ export interface RehireDeps {
   sendRehire(hireId: string): string;
   editResult(id: string): Promise<EditResultFrame | null>;
   restore(hireId: string): void;
+  onLateResult(id: string, handle: (frame: EditResultFrame) => void): void;
 }
 
 /** Bringing a let-go hire back: the Hub restores it and sets it up in Teams again; its folder comes back here. */
@@ -71,14 +72,23 @@ export async function rehireHire(deps: RehireDeps, hireId: string): Promise<Crew
     return { ok: false, error: "The rehire couldn't be queued." };
   }
   const answer = await deps.editResult(id);
-  if (!answer) return { ok: false, error: "Crew Hub hasn't answered yet; check the hire in a minute." };
+  if (!answer) {
+    deps.onLateResult(id, (late) => {
+      if (late.result === 'applied') restoreFolder(deps, hireId);
+    });
+    return { ok: false, error: "Crew Hub hasn't answered yet; check the hire in a minute." };
+  }
   if (answer.result !== 'applied') return { ok: false, error: editRefusalText(answer, 'Crew Hub refused the rehire.') };
+  restoreFolder(deps, hireId);
+  return { ok: true };
+}
+
+function restoreFolder(deps: RehireDeps, hireId: string): void {
   try {
     deps.restore(hireId);
   } catch (err) {
     log.warn('[Crew] could not bring a rehired hire folder back', err);
   }
-  return { ok: true };
 }
 
 const letGoRoot = (userData: string) => path.join(userData, 'crew', '.let-go');
@@ -87,7 +97,11 @@ const letGoRoot = (userData: string) => path.join(userData, 'crew', '.let-go');
 export function restoreHireFolder(userData: string, hireId: string): void {
   const from = path.join(letGoRoot(userData), hireId);
   const to = path.join(userData, 'crew', hireId);
-  if (!fs.existsSync(from) || fs.existsSync(to)) return;
+  if (!fs.existsSync(from)) return;
+  if (fs.existsSync(to)) {
+    log.warn(`[Crew] ${to} already exists; the let-go folder stays in ${from} until it is swept`);
+    return;
+  }
   fs.renameSync(from, to);
   fs.rmSync(path.join(to, STAMP), { force: true });
 }
