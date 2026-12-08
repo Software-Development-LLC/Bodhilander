@@ -1807,6 +1807,10 @@ const App: React.FC = () => {
             setCrewSelection({ kind: 'cards' });
             setContentView('crew');
           }}
+          onOpenPeople={() => {
+            setCrewSelection({ kind: 'people' });
+            setContentView('crew');
+          }}
           onHire={() => setHiring(true)}
           beginLink={() => window.electronAPI.crewBeginLink()}
           confirmLinkOwner={(isMe) => window.electronAPI.crewConfirmLinkOwner(isMe)}

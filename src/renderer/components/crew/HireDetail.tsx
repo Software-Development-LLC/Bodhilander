@@ -7,6 +7,7 @@ import type {
   CrewHireUsage,
   CrewOfficeEmployees,
   CrewOfficeImportResult,
+  CrewPerson,
   CrewProduct,
   CrewRoutine,
   CrewRoutineInput,
@@ -34,6 +35,9 @@ export interface HireDetailApi {
   setProducts(hireId: string, products: string[]): Promise<CrewEditResult>;
   setLead(hireId: string, leadHireId: string | null): Promise<CrewEditResult>;
   listProducts(): Promise<CrewProduct[] | null>;
+  /** Absent: this window cannot set a person as the hire's manager. */
+  setManager?(hireId: string, personId: string | null): Promise<CrewEditResult>;
+  listPeople?(): Promise<CrewPerson[] | null>;
   changeAccount(hireId: string, accountId: string): Promise<CrewEditResult>;
   letGo(hireId: string): Promise<CrewEditResult>;
   signInAgain(accountId: string): Promise<CrewEditResult>;
@@ -62,6 +66,8 @@ const windowApi = (): HireDetailApi => ({
   setProducts: (id, products) => window.electronAPI.crewSetProducts(id, products),
   setLead: (id, leadHireId) => window.electronAPI.crewSetLead(id, leadHireId),
   listProducts: () => window.electronAPI.crewListProducts(),
+  setManager: (id, personId) => window.electronAPI.crewSetManager(id, personId),
+  listPeople: () => window.electronAPI.crewListPeople().then((d) => d?.people ?? null),
   changeAccount: (id, accountId) => window.electronAPI.crewChangeAccount(id, accountId),
   letGo: (id) => window.electronAPI.crewLetGo(id),
   signInAgain: (accountId) => window.electronAPI.crewSignInAgain(accountId),
@@ -294,19 +300,24 @@ export interface HireDetailProps {
 
 const NO_REPOS = 'This assistant has no GitHub repos yet.';
 
+const leadValue = (hire: CrewHireDetail): string =>
+  hire.leadHireId ? `hire:${hire.leadHireId}` : hire.reportsToPersonId ? `person:${hire.reportsToPersonId}` : '';
+
 const sameSet = (a: string[], b: string[]): boolean => a.length === b.length && a.every((x) => b.includes(x));
 
 /** Products and lead, editable only while the Hub sends a catalog; ids it does not list are shown as they are. */
-export const HireTeam: React.FC<{ hire: CrewHireDetail; catalog: CrewProduct[] | null; apply(result: Promise<CrewEditResult>, done: string): void; api: HireDetailApi }> = ({
-  hire,
-  catalog,
-  apply,
-  api,
-}) => {
+export const HireTeam: React.FC<{
+  hire: CrewHireDetail;
+  catalog: CrewProduct[] | null;
+  people?: CrewPerson[] | null;
+  apply(result: Promise<CrewEditResult>, done: string): void;
+  api: HireDetailApi;
+}> = ({ hire, catalog, people = null, apply, api }) => {
+  const savedLead = leadValue(hire);
   const [draft, setDraft] = useState(hire.products);
-  const [lead, setLead] = useState(hire.leadHireId ?? '');
+  const [lead, setLead] = useState(savedLead);
   const saved = hire.products.join('\n');
-  const savedLead = hire.leadHireId ?? '';
+  const personChoices = hire.reportsToPersonId !== undefined && api.setManager ? people : null;
   // Reset during render, not in an effect: a mount effect can flush after the first edit and undo it.
   const [shownSaved, setShownSaved] = useState(saved);
   const [shownLead, setShownLead] = useState(savedLead);
@@ -322,6 +333,13 @@ export const HireTeam: React.FC<{ hire: CrewHireDetail; catalog: CrewProduct[] |
   const unknown = hire.products.filter((p) => !known.has(p));
   const label = (id: string) => catalog?.find((p) => p.id === id)?.label ?? id;
   const leadName = (id: string | null) => (id ? (hire.leadChoices.find((h) => h.hireId === id)?.name ?? id) : 'No one');
+  const personName = (id: string) => people?.find((p) => p.id === id)?.name ?? id;
+  const saveLead = () => {
+    const [kind, id] = lead.split(':');
+    if (kind === 'person' && api.setManager) return apply(api.setManager(hire.hireId, id), 'Manager saved.');
+    if (!lead && hire.reportsToPersonId && api.setManager) return apply(api.setManager(hire.hireId, null), 'Lead saved.');
+    return apply(api.setLead(hire.hireId, kind === 'hire' ? id : null), 'Lead saved.');
+  };
   return (
     <section>
       <h3>Products</h3>
@@ -343,18 +361,29 @@ export const HireTeam: React.FC<{ hire: CrewHireDetail; catalog: CrewProduct[] |
         <div className="crew-detail__row">
           <select aria-label="Reports to" value={lead} onChange={(e) => setLead(e.target.value)}>
             <option value="">No one</option>
-            {hire.leadChoices.map((h) => (
-              <option key={h.hireId} value={h.hireId}>
-                {h.name}
-              </option>
-            ))}
+            <optgroup label="Hires">
+              {hire.leadChoices.map((h) => (
+                <option key={h.hireId} value={`hire:${h.hireId}`}>
+                  {h.name}
+                </option>
+              ))}
+            </optgroup>
+            {personChoices && personChoices.length > 0 && (
+              <optgroup label="People">
+                {personChoices.map((p) => (
+                  <option key={p.id} value={`person:${p.id}`}>
+                    {p.title ? `${p.name}, ${p.title}` : p.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
-          <button type="button" disabled={lead === (hire.leadHireId ?? '')} onClick={() => apply(api.setLead(hire.hireId, lead || null), 'Lead saved.')}>
+          <button type="button" disabled={lead === savedLead} onClick={() => saveLead()}>
             Save lead
           </button>
         </div>
       ) : (
-        <p>{leadName(hire.leadHireId)}</p>
+        <p>{hire.reportsToPersonId ? personName(hire.reportsToPersonId) : leadName(hire.leadHireId)}</p>
       )}
       {!catalog && <span className="crew-detail__hint">Crew Hub needs an update before products or the lead can change.</span>}
       {hire.reports.length > 0 && (
@@ -409,6 +438,7 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
   const [office, setOffice] = useState<string[]>([]);
   const [importing, setImporting] = useState(false);
   const [catalog, setCatalog] = useState<CrewProduct[] | null>(null);
+  const [people, setPeople] = useState<CrewPerson[] | null>(null);
   const [tab, setTab] = useState<Tab | null>(null);
   const chatShown = useChatShown(api.chat);
   const loginPtyRef = useRef<string | null>(null);
@@ -452,6 +482,7 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
     api.getAccountUsage().then((u) => live && setAccountUsage(u), () => {});
     api.officeEmployees().then((e) => live && setOffice(e ?? []), () => {});
     api.listProducts().then((c) => live && setCatalog(c), () => live && setCatalog(null));
+    api.listPeople?.().then((p) => live && setPeople(p), () => live && setPeople(null));
     return () => {
       live = false;
     };
@@ -561,7 +592,7 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
         <WindowsHireSignIn accountId={hire.accountId} label={hire.accountLabel ?? 'this account'} />
       </section>
 
-      <HireTeam hire={hire} catalog={catalog} apply={(r, done) => void apply(r, done)} api={api} />
+      <HireTeam hire={hire} catalog={catalog} people={people} apply={(r, done) => void apply(r, done)} api={api} />
 
       {typeof hire.jobDescription === 'string' && <JobDescription hire={{ ...hire, jobDescription: hire.jobDescription }} api={api} apply={(r, done) => void apply(r, done)} />}
 

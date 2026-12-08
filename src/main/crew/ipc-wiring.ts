@@ -287,7 +287,7 @@ export function wireCrewIpc(
     status: () => {
       const client = hub();
       const status = crewStatusFrom(client?.getStatus() ?? null, client?.owner() ?? null, !!getPreference(MACHINE_ID_PREF));
-      return { ...status, chat: client?.chatReady() ?? false };
+      return { ...status, chat: client?.chatReady() ?? false, directory: client?.has('directory') ?? false };
     },
     online: () => hub()?.getStatus() === 'online',
     epochOf: (hireId) => hub()?.fence.known(hireId) ?? null,

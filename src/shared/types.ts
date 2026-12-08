@@ -1019,6 +1019,8 @@ export interface CrewStatus {
   owner: { name: string; upn: string } | null;
   /** Whether chat frames may be sent: online to a Hub that advertised `chat`. */
   chat?: boolean;
+  /** Whether the Hub serves the org directory, so People can be shown and edited. */
+  directory?: boolean;
 }
 
 /** A Repair export of Crew's Windows setup, under Crew → Windows setup → Saved copies. */

@@ -97,6 +97,23 @@ describe('the Crew sidebar section', () => {
   });
 });
 
+describe('the People button', () => {
+  test('opens People while the Hub serves a directory', () => {
+    let opened = 0;
+    panel({ status: { ...online, directory: true }, onOpenPeople: () => opened++ });
+    fireEvent.click(screen.getByRole('button', { name: 'People' }));
+    expect(opened).toBe(1);
+  });
+
+  test('is absent when the Hub has no directory, or Crew is not online', () => {
+    panel({ status: online, onOpenPeople: () => {} });
+    expect(screen.queryByRole('button', { name: 'People' })).toBeNull();
+    cleanup();
+    panel({ status: { availability: 'unavailable', owner: null, directory: true }, onOpenPeople: () => {} });
+    expect(screen.queryByRole('button', { name: 'People' })).toBeNull();
+  });
+});
+
 describe('linking this machine', () => {
   test('an unlinked machine is offered the link, and shows the confirm code', async () => {
     const view: CrewLinkView = { step: 'show-codes', name: 'Studio Mac', confirmCode: 'K7Q2ZP' };

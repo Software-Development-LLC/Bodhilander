@@ -75,6 +75,7 @@ export interface CrewPanelProps extends CrewLinkProps {
   selectedHireId: string | null;
   onSelectHire: (hireId: string) => void;
   onOpenCards: () => void;
+  onOpenPeople?: () => void;
   onHire?: () => void;
   unlink?: () => Promise<CrewEditResult>;
 }
@@ -131,7 +132,7 @@ export function teamOrder(hires: CrewHireSummary[]): { hire: CrewHireSummary; de
 }
 
 /** The sidebar's Crew section: whether Crew can be reached, and each hire with its state. */
-export const CrewPanel: React.FC<CrewPanelProps> = ({ status, hires, error, selectedHireId, onSelectHire, onOpenCards, onHire, beginLink, confirmLinkOwner, unlink }) => {
+export const CrewPanel: React.FC<CrewPanelProps> = ({ status, hires, error, selectedHireId, onSelectHire, onOpenCards, onOpenPeople, onHire, beginLink, confirmLinkOwner, unlink }) => {
   const notice = status ? availabilityText(status.availability) : null;
   const online = status?.availability === 'online';
 
@@ -142,6 +143,11 @@ export const CrewPanel: React.FC<CrewPanelProps> = ({ status, hires, error, sele
         {online && onHire && (
           <button type="button" className="crew-panel__cards" onClick={onHire}>
             Hire
+          </button>
+        )}
+        {online && status?.directory && onOpenPeople && (
+          <button type="button" className="crew-panel__cards" onClick={onOpenPeople}>
+            People
           </button>
         )}
         <button type="button" className="crew-panel__cards" onClick={onOpenCards}>
