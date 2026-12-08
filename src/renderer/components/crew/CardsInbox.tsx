@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import type { CrewCard, CrewCardKind, CrewCardList } from '../../../shared/types';
+import type { CrewCard, CrewCardKind, CrewCardList, CrewEditResult, CrewInterruptedRun } from '../../../shared/types';
 import './Crew.css';
 
 const KIND_TEXT: Record<CrewCardKind, string> = {
@@ -38,23 +38,29 @@ const OPENABLE: ReadonlySet<ShownState> = new Set(['waiting', 'parked']);
 export interface CardsInboxProps {
   load?: () => Promise<CrewCardList>;
   openCard?: (raiseId: string) => Promise<boolean>;
+  pinBundle?: (hireId: string, bundleId: string) => Promise<CrewEditResult>;
+  loadInterrupted?: () => Promise<CrewInterruptedRun[] | null>;
+  decideInterrupted?: (jobId: string, resume: boolean) => Promise<boolean>;
   pollMs?: number;
 }
 
 /** The cards Crew raised from this machine. Cards are decided in Teams, at the Hub; this view never decides one. */
-export const CardsInbox: React.FC<CardsInboxProps> = ({ load, openCard, pollMs = 10_000 }) => {
+export const CardsInbox: React.FC<CardsInboxProps> = ({ load, openCard, pinBundle, loadInterrupted, decideInterrupted, pollMs = 10_000 }) => {
   const [cards, setCards] = useState<CrewCardList | undefined>(undefined);
+  const [stopped, setStopped] = useState<CrewInterruptedRun[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
       setCards(await (load ?? window.electronAPI.crewListCards)());
+      const listStopped = loadInterrupted ?? window.electronAPI?.crewListInterrupted;
+      setStopped((listStopped ? await listStopped().catch(() => null) : null) ?? []);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
-  }, [load]);
+  }, [load, loadInterrupted]);
 
   useEffect(() => {
     void refresh();
@@ -65,6 +71,21 @@ export const CardsInbox: React.FC<CardsInboxProps> = ({ load, openCard, pollMs =
   const open = async (raiseId: string) => {
     const opened = await (openCard ?? window.electronAPI.crewOpenCard)(raiseId).catch(() => false);
     setNote(opened ? null : 'Decide this card in Teams.');
+  };
+
+  const undo = async (c: CrewCard, bundleId: string) => {
+    const result = await (pinBundle ?? window.electronAPI.crewPinSkillBundle)(c.hireId, bundleId).catch(
+      (err: unknown): CrewEditResult => ({ ok: false, error: err instanceof Error ? err.message : String(err) }),
+    );
+    setNote(result.ok ? `${c.hireName} is back on the skills it had before this change.` : `Couldn't undo: ${result.error}`);
+    if (result.ok) await refresh();
+  };
+
+  const decide = async (run: CrewInterruptedRun, resume: boolean) => {
+    const done = await (decideInterrupted ?? window.electronAPI.crewDecideInterrupted)(run.jobId, resume).catch(() => false);
+    if (!done) setNote('That run is no longer waiting.');
+    else setNote(resume ? `${run.hireName} carries on with it.` : `${run.hireName}'s stopped run is discarded.`);
+    await refresh();
   };
 
   let body: React.ReactNode;
@@ -101,6 +122,11 @@ export const CardsInbox: React.FC<CardsInboxProps> = ({ load, openCard, pollMs =
                 Open in Teams
               </button>
             )}
+            {c.undoBundleId && (
+              <button type="button" onClick={() => void undo(c, c.undoBundleId!)}>
+                Undo skill change
+              </button>
+            )}
           </li>
         ))}
       </ul>
@@ -111,6 +137,28 @@ export const CardsInbox: React.FC<CardsInboxProps> = ({ load, openCard, pollMs =
     <div className="crew-cards">
       <h2>Cards</h2>
       {note && <output className="crew-inbox__note">{note}</output>}
+      {stopped.length > 0 && (
+        <ul className="crew-cards__list">
+          {stopped.map((run) => (
+            <li key={run.jobId} className="crew-card crew-card--open">
+              <div className="crew-card__head">
+                <strong>Stopped mid-task</strong>
+                <span className="crew-card__meta">
+                  {run.hireName} · {new Date(run.stoppedAt).toLocaleString()}
+                </span>
+              </div>
+              <div className="crew-card__summary">{run.text}</div>
+              <div className="crew-card__meta">Crew stopped after this run had changed something. Resume it, or discard it.</div>
+              <button type="button" onClick={() => void decide(run, true)}>
+                Resume
+              </button>
+              <button type="button" onClick={() => void decide(run, false)}>
+                Discard
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       {body}
     </div>
   );

@@ -18,6 +18,8 @@ type LogRow = {
   decided_by: string | null;
   hire_data: string | null;
   card_state: string | null;
+  undo_bundle_id: string | null;
+  latest_skill: number;
 };
 
 function summaryOf(frame: CardRaiseFrame): string {
@@ -40,6 +42,11 @@ export function recordCardRaise(db: Database.Database, frame: CardRaiseFrame, no
     summaryOf(frame),
     now,
   );
+}
+
+/** The bundle a skill change was made against, which an undo pins again. */
+export function recordSkillBase(db: Database.Database, raiseId: string, bundleId: string | null): void {
+  db.prepare(`UPDATE crew_card_log SET undo_bundle_id = ? WHERE raise_id = ? AND kind = 'skill_change'`).run(bundleId, raiseId);
 }
 
 export function markCardAcked(db: Database.Database, id: string): void {
@@ -66,6 +73,21 @@ function hireName(data: string | null): string {
   }
 }
 
+function pinnedBundle(data: string | null): string | null {
+  try {
+    const id = data ? (JSON.parse(data) as { skillBundleId?: unknown }).skillBundleId : undefined;
+    return typeof id === 'string' ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Only the hire's latest applied skill change is undone, and only while the hire is not already back on its base. */
+function undoOf(row: LogRow): string | undefined {
+  if (row.kind !== 'skill_change' || row.decision !== 'approved' || !row.undo_bundle_id || row.latest_skill !== 1) return undefined;
+  return pinnedBundle(row.hire_data) === row.undo_bundle_id ? undefined : row.undo_bundle_id;
+}
+
 function stateOf(row: LogRow): NonNullable<CrewCard['state']> {
   if (row.decision !== null) return 'decided';
   if (!row.acked) return 'sending';
@@ -76,21 +98,27 @@ function stateOf(row: LogRow): NonNullable<CrewCard['state']> {
 export function listCards(db: Database.Database): CrewCard[] {
   const rows = db
     .prepare(
-      `SELECT l.*, h.data AS hire_data, c.state AS card_state FROM crew_card_log l
+      `SELECT l.*, h.data AS hire_data, c.state AS card_state,
+         l.raise_id = (SELECT s.raise_id FROM crew_card_log s WHERE s.hire_id = l.hire_id AND s.kind = 'skill_change' AND s.decision = 'approved' ORDER BY s.raised_at DESC, s.rowid DESC LIMIT 1) AS latest_skill
+       FROM crew_card_log l
        LEFT JOIN crew_hire_cache h ON h.hire_id = l.hire_id
        LEFT JOIN crew_card c ON c.raise_id = l.raise_id
        ORDER BY l.raised_at DESC LIMIT 200`,
     )
     .all() as LogRow[];
-  return rows.map((row) => ({
-    raiseId: row.raise_id,
-    hireId: row.hire_id,
-    hireName: hireName(row.hire_data),
-    kind: row.kind,
-    summary: row.summary,
-    raisedAt: row.raised_at,
-    decision: row.decision,
-    decidedBy: row.decided_by,
-    state: stateOf(row),
-  }));
+  return rows.map((row) => {
+    const undoBundleId = undoOf(row);
+    return {
+      raiseId: row.raise_id,
+      hireId: row.hire_id,
+      hireName: hireName(row.hire_data),
+      kind: row.kind,
+      summary: row.summary,
+      raisedAt: row.raised_at,
+      decision: row.decision,
+      decidedBy: row.decided_by,
+      state: stateOf(row),
+      ...(undoBundleId ? { undoBundleId } : {}),
+    };
+  });
 }

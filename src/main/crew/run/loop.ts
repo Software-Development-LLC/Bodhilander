@@ -16,6 +16,7 @@ import type { RunScope } from '../protocol';
 import { sessionLost } from './sessions';
 import type { RunSlots, SlotKind } from './slots';
 import { parseRateLimitEvent, parseRejection, runUsage, type RunUsage } from './usage-stream';
+import { isResumeLead, wroteIn, type ResumeLead } from './interrupted';
 
 export const ERROR_REPLY = 'I hit an error on this one.';
 export const MAX_ATTEMPTS = CREW_JOB_MAX_ATTEMPTS;
@@ -36,6 +37,8 @@ export interface CrewJob {
   tainted?: boolean;
   /** An answer to a question this hire asked. */
   askId?: string | null;
+  /** Set when this run carries on one that was stopped. */
+  resumeLead?: ResumeLead | null;
 }
 
 export interface PreparedRun {
@@ -125,6 +128,8 @@ interface Active {
   release(): void;
   startedAt: number;
   interrupted: boolean;
+  /** The run called a tool that can change something. */
+  wrote: boolean;
   parked: boolean;
   settled: boolean;
   child: RunChild | null;
@@ -231,13 +236,13 @@ export class RunLoop {
   private queued(hireId?: string): CrewJob[] {
     const rows = this.deps.db
       .prepare(
-        `SELECT id, hire_id, kind, epoch, scope, requested_by, sender, text, attempts, from_hire_id, tainted, ask_id FROM crew_job
+        `SELECT id, hire_id, kind, epoch, scope, requested_by, sender, text, attempts, from_hire_id, tainted, ask_id, resume_lead FROM crew_job
          WHERE state = 'queued' AND (? IS NULL OR hire_id = ?) ORDER BY created_at, rowid`,
       )
-      .all(hireId ?? null, hireId ?? null) as { id: string; hire_id: string; kind: CrewJob['kind']; epoch: number; scope: RunScope; requested_by: string; sender: string; text: string; attempts: number; from_hire_id: string | null; tainted: number; ask_id: string | null }[];
+      .all(hireId ?? null, hireId ?? null) as { id: string; hire_id: string; kind: CrewJob['kind']; epoch: number; scope: RunScope; requested_by: string; sender: string; text: string; attempts: number; from_hire_id: string | null; tainted: number; ask_id: string | null; resume_lead: string | null }[];
     return rows.map((r) => ({
       id: r.id, hireId: r.hire_id, kind: r.kind, epoch: r.epoch, scope: r.scope, requestedBy: r.requested_by, sender: r.sender, text: r.text, attempts: r.attempts,
-      fromHireId: r.from_hire_id, tainted: r.tainted === 1, askId: r.ask_id,
+      fromHireId: r.from_hire_id, tainted: r.tainted === 1, askId: r.ask_id, resumeLead: isResumeLead(r.resume_lead) ? r.resume_lead : null,
     }));
   }
 
@@ -262,14 +267,14 @@ export class RunLoop {
     const slot = this.deps.slots.tryAcquire(job.hireId, slotKind(job));
     if (!slot) return 'skipped';
     const db = this.deps.db;
-    const marked = db.prepare(`UPDATE crew_job SET state = 'running', attempts = attempts + 1, quit_clean = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND state = 'queued'`).run(job.id);
+    const marked = db.prepare(`UPDATE crew_job SET state = 'running', attempts = attempts + 1, quit_clean = 0, wrote = 0, resume_lead = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND state = 'queued'`).run(job.id);
     if (marked.changes === 0) {
       slot.release();
       return 'skipped';
     }
     const run: Active = {
       runId: this.newId(), job: { ...job, attempts: job.attempts + 1 }, threadKey: this.deps.threadKeyOf?.(job) ?? threadKeyFor(job), release: () => slot.release(), startedAt: this.now(),
-      interrupted: false, parked: false, settled: false, child: null, prepared: null, result: null, model: '', authFailed: false, stderr: [], observation: null, limitedUntil: null, attemptReturned: false,
+      interrupted: false, wrote: false, parked: false, settled: false, child: null, prepared: null, result: null, model: '', authFailed: false, stderr: [], observation: null, limitedUntil: null, attemptReturned: false,
       timedOut: false, clearDeadline: () => undefined,
     };
     this.active.set(job.id, run);
@@ -469,6 +474,10 @@ export class RunLoop {
     const until = parseRejection(event, this.now());
     if (until !== null) run.limitedUntil = Math.max(until, run.limitedUntil ?? 0);
     if (event.type === 'result') run.result = event;
+    if (!run.wrote && wroteIn(event)) {
+      run.wrote = true;
+      this.deps.db.prepare(`UPDATE crew_job SET wrote = 1 WHERE id = ?`).run(run.job.id);
+    }
   }
 
   private onStderr(run: Active, line: string): void {
@@ -484,7 +493,7 @@ export class RunLoop {
     if (this.settleStopped(run, result, resultText)) return;
     const ok = !!result && result.is_error !== true && !!run.prepared;
     if (run.limitedUntil !== null && run.prepared) this.deps.onRateLimited?.(run.prepared.accountId, run.limitedUntil);
-    if (run.limitedUntil !== null && !ok) return this.finishAs(run, 'rate-limited', { requeue: true });
+    if (run.limitedUntil !== null && !ok) return this.finishAs(run, 'rate-limited', { requeue: true, lead: 'limit' });
     if (run.prepared?.sessionId && sessionLost(run.stderr.join('\n'))) {
       this.deps.db.prepare(`UPDATE crew_thread SET session_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE hire_id = ? AND thread_key = ?`).run(run.job.hireId, run.threadKey);
       return this.finishAs(run, 'lost-session', { requeue: true });
@@ -530,6 +539,8 @@ export class RunLoop {
     if (run.parked) {
       if (result && run.prepared) this.keepSession(run, result);
       this.finishAs(run, 'parked', { park: true });
+    } else if (run.interrupted && run.attemptReturned && run.job.kind === 'message') {
+      this.finishAs(run, 'interrupted', run.wrote ? { askResume: true } : { requeue: true, lead: 'restart' });
     } else if (run.interrupted) {
       this.finishAs(run, 'interrupted', { requeue: true });
     } else if (this.signedOut(run, result, resultText)) {
@@ -589,13 +600,16 @@ export class RunLoop {
   }
 
   /** A requeue gives the attempt back; a retry keeps it spent. A job the fence dropped meanwhile is left dropped. */
-  private finishAs(run: Active, outcome: RunOutcome, how: { requeue?: boolean; retry?: boolean; park?: boolean }): void {
+  private finishAs(run: Active, outcome: RunOutcome, how: { requeue?: boolean; retry?: boolean; park?: boolean; askResume?: boolean; lead?: ResumeLead }): void {
     run.settled = true;
     const db = this.deps.db;
     const live = `id = ? AND state IN ('running', 'queued')`;
     if (how.requeue) {
       const back = run.attemptReturned ? 0 : 1;
-      db.prepare(`UPDATE crew_job SET state = 'queued', attempts = MAX(attempts - ?, 0), updated_at = CURRENT_TIMESTAMP WHERE ${live}`).run(back, run.job.id);
+      const lead = how.lead && run.job.kind === 'message' ? how.lead : null;
+      db.prepare(`UPDATE crew_job SET state = 'queued', attempts = MAX(attempts - ?, 0), resume_lead = ?, updated_at = CURRENT_TIMESTAMP WHERE ${live}`).run(back, lead, run.job.id);
+    } else if (how.askResume) {
+      db.prepare(`UPDATE crew_job SET state = 'parked', resume_ask = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND state = 'running'`).run(run.job.id);
     } else if (how.park) {
       db.prepare(`UPDATE crew_job SET state = 'parked', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND state = 'running'`).run(run.job.id);
     } else {

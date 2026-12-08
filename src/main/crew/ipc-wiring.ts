@@ -2,7 +2,7 @@
 import { randomUUID } from 'crypto';
 import { app, safeStorage, shell } from 'electron';
 import log from 'electron-log';
-import type { CrewCardList, CrewChatEvent, CrewEditResult, CrewHireAccount, CrewHireInput, CrewHireResult, CrewLinkView, CrewOfficeImportResult, CrewPeople } from '../../shared/types';
+import type { CrewCardList, CrewChatEvent, CrewEditResult, CrewHireAccount, CrewHireInput, CrewHireResult, CrewLinkView, CrewOfficeImportResult, CrewPeople, CrewInterruptedRun } from '../../shared/types';
 import { getDatabase } from '../database';
 import { getAllAccounts } from '../repositories/accounts';
 import { getPreference } from '../repositories/preferences';
@@ -23,6 +23,7 @@ import { LET_GO_ANSWER_MS, letGoHire as letGo, moveHireAside, rehireHire as rehi
 import type { EditResultFrame, PersonFields, RefusedFrame, UsageFrame } from './protocol';
 import { findOfficeData, importFromOffice, officeEmployees, type EditOutcome } from './import-office';
 import { cachedNote, parseNotePath } from './notes';
+import { decideInterrupted, listInterrupted } from './run/interrupted';
 import { editRefusalText } from './edit-refusal';
 import { hirePaths } from './run/scope';
 import { hireTimeZone } from './holds';
@@ -39,6 +40,15 @@ export function hubCards(): CrewCardList {
     return listCards(getDatabase());
   } catch (err) {
     log.warn('[Crew] could not read the card log', err);
+    return null;
+  }
+}
+
+export function interruptedRunsHere(): CrewInterruptedRun[] | null {
+  try {
+    return listInterrupted(getDatabase());
+  } catch (err) {
+    log.warn('[Crew] could not read interrupted runs', err);
     return null;
   }
 }
@@ -353,6 +363,19 @@ export function wireCrewIpc(
     },
     cards: hubCards,
     openCard: openHubCard,
+    interruptedRuns: interruptedRunsHere,
+    decideInterrupted: (jobId, resume) => {
+      try {
+        const runtime = crewRuntime();
+        if (!runtime && !resume) return false;
+        const decided = decideInterrupted(getDatabase(), jobId, resume, (id, text) => runtime?.reply(id, text) ?? false);
+        if (decided && resume) runtime?.loop.tick().catch((err) => log.warn('[Crew] could not start a resumed run', err));
+        return decided;
+      } catch (err) {
+        log.warn('[Crew] could not decide an interrupted run', err);
+        return false;
+      }
+    },
     letGo: letGoHire,
     hireAccounts: hireAccountsHere,
     createHire: async (input) => {

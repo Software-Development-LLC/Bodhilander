@@ -71,6 +71,9 @@ export const CREW_TABLES_SQL = `
       from_hire_id TEXT DEFAULT NULL,
       tainted INTEGER NOT NULL DEFAULT 0,
       ask_id TEXT DEFAULT NULL,
+      wrote INTEGER NOT NULL DEFAULT 0,
+      resume_lead TEXT DEFAULT NULL,
+      resume_ask INTEGER NOT NULL DEFAULT 0,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP,
       updated_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
@@ -184,7 +187,8 @@ export const CREW_TABLES_SQL = `
       raised_at INTEGER NOT NULL,
       acked INTEGER NOT NULL DEFAULT 0,
       decision TEXT DEFAULT NULL CHECK (decision IN ('approved', 'denied')),
-      decided_by TEXT DEFAULT NULL
+      decided_by TEXT DEFAULT NULL,
+      undo_bundle_id TEXT DEFAULT NULL
     );
 
     -- A build an approved build card started; id is that card's raise id. parent_* is the chat that asked.
@@ -321,6 +325,10 @@ export function initializeCrewTables(database: Database.Database): void {
   addColumn('crew_build', 'approved_at', 'approved_at INTEGER DEFAULT NULL');
   addColumn('crew_card', 'rule', 'rule TEXT DEFAULT NULL');
   addColumn('crew_card', 'chat_rule', 'chat_rule TEXT DEFAULT NULL');
+  addColumn('crew_card_log', 'undo_bundle_id', 'undo_bundle_id TEXT DEFAULT NULL');
+  addColumn('crew_job', 'wrote', 'wrote INTEGER NOT NULL DEFAULT 0');
+  addColumn('crew_job', 'resume_lead', 'resume_lead TEXT DEFAULT NULL');
+  addColumn('crew_job', 'resume_ask', 'resume_ask INTEGER NOT NULL DEFAULT 0');
   rebuildJobKinds(database);
 
   // A job left running by a quit or crash was interrupted: one waiting on a card parks, so the decision resumes it.
@@ -348,6 +356,9 @@ export function initializeCrewTables(database: Database.Database): void {
       database.prepare(`UPDATE crew_job SET state = 'dead', reply_owed = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(job.id);
       database.prepare(`INSERT INTO crew_audit (hire_id, event, detail) VALUES (?, 'job-crash-limit', ?)`).run(job.hire_id, JSON.stringify({ jobId: job.id, attempts: job.attempts }));
     }
+    // A chat run that changed something waits for the owner to resume or discard it; one that only read runs again, told why.
+    database.prepare(`UPDATE crew_job SET state = 'parked', resume_ask = 1, updated_at = CURRENT_TIMESTAMP WHERE state = 'running' AND kind = 'message' AND wrote = 1`).run();
+    database.prepare(`UPDATE crew_job SET resume_lead = 'restart' WHERE state = 'running' AND kind = 'message'`).run();
     database.prepare(`UPDATE crew_job SET state = 'queued', updated_at = CURRENT_TIMESTAMP WHERE state = 'running'`).run();
     database.prepare(`UPDATE crew_job SET quit_clean = 0 WHERE quit_clean = 1`).run();
   })();

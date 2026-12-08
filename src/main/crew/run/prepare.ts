@@ -26,6 +26,7 @@ import { buildPaths, cwdFor, hirePaths, pluginDir, settingsPathFor, underTempDir
 import type { HireDayUsage } from './hire-usage';
 import { freshReason, freshSessionInput, type Turn } from './sessions';
 import { BODHI_API_DOMAIN, hireUsesBodhiApi } from './bodhi-api';
+import { resumeInput } from './interrupted';
 import { sweepSteering } from './steering-sweep';
 
 export const HOLD_MISSING = 'held:missing';
@@ -247,7 +248,8 @@ export function chooseSession(
   accountId: string,
   speaker: string | null = null,
 ): { sessionId: string | null; input: string } {
-  const chosen = pickSession(db, speaker ? { ...job, text: `${speaker}\n\n${job.text}` } : job, threadKey, now, timeZone, accountId);
+  const text = job.resumeLead ? resumeInput(job.resumeLead, job.text) : job.text;
+  const chosen = pickSession(db, { ...job, text: speaker ? `${speaker}\n\n${text}` : text }, threadKey, now, timeZone, accountId);
   if (job.tainted) markTainted(db, job.hireId, threadKey, job.askId ? 'ask' : `hire:${job.fromHireId ?? 'unknown'}`);
   return takeRemadeNotice(db, job.hireId) ? { ...chosen, input: `${CLONES_REMADE}\n\n${chosen.input}` } : chosen;
 }

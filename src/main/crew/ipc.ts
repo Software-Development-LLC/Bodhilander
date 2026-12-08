@@ -8,6 +8,7 @@ import log from 'electron-log';
 import type {
   ClaudeAccount,
   CrewCardList,
+  CrewInterruptedRun,
   CrewEditResult,
   CrewHireActivity,
   CrewHireAccount,
@@ -281,6 +282,9 @@ export interface CrewIpcDeps extends UsageReadPort {
   changeAccount(hireId: string, accountId: string): CrewEditResult;
   cards(): CrewCardList;
   openCard(raiseId: string): boolean;
+  /** null when this machine cannot read them. */
+  interruptedRuns(): CrewInterruptedRun[] | null;
+  decideInterrupted(jobId: string, resume: boolean): boolean;
   letGo(hireId: string): Promise<CrewEditResult>;
   /** Asks the Hub to bring a let-go hire back and waits for its answer. */
   rehire(hireId: string): Promise<CrewEditResult>;
@@ -444,6 +448,8 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
   });
   deps.handle('crew:listCards', () => deps.cards());
   deps.handle('crew:openCard', (raiseId) => typeof raiseId === 'string' && deps.openCard(raiseId));
+  deps.handle('crew:listInterrupted', () => deps.interruptedRuns());
+  deps.handle('crew:decideInterrupted', (jobId, resume) => typeof jobId === 'string' && typeof resume === 'boolean' && deps.decideInterrupted(jobId, resume));
   deps.handle('crew:beginLink', () => deps.beginLink());
   deps.handle('crew:confirmLinkOwner', (isMe) => deps.confirmLinkOwner(isMe === true));
   deps.handle('crew:officeEmployees', () => deps.officeEmployees());

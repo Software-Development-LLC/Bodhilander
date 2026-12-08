@@ -38,9 +38,10 @@ mock.module('../crew-token', () => ({
     }
   },
 }));
+let runtimeNow: unknown = null;
 mock.module('../crew-main', () => ({
   crewHomeDeps: () => null,
-  crewRuntime: () => null,
+  crewRuntime: () => runtimeNow,
   crewWindowsLoggedIn: () => async (id: string) => (wslAsked.push(id), true),
   crewWindowsIdentity: () => wslIdentity,
 }));
@@ -146,6 +147,21 @@ describe('the Crew IPC wiring', () => {
     } finally {
       editAnswer = { result: 'applied', objectId: 'made-1' };
     }
+  });
+
+  test('a stopped run is discarded only while the runtime can tell its sender; resume needs no runtime', () => {
+    const job = (n: number) => `5555555${n}-5555-4555-8555-555555555555`;
+    for (const n of [1, 2, 3]) raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, state, resume_ask) VALUES (?, 'h1', 1, 'owner', 'p', 'parked', 1)`).run(job(n));
+    const state = (n: number) => (raw.query(`SELECT state FROM crew_job WHERE id = ?`).get(job(n)) as { state: string }).state;
+    expect(call('crew:decideInterrupted', job(1), false)).toBe(false);
+    expect(state(1)).toBe('parked');
+    expect(call('crew:decideInterrupted', job(2), true)).toBe(true);
+    const replies: [string, string][] = [];
+    runtimeNow = { reply: (id: string, text: string) => (replies.push([id, text]), true), loop: { tick: async () => {} } };
+    expect(call('crew:decideInterrupted', job(3), false)).toBe(true);
+    runtimeNow = null;
+    expect(replies.map(([id]) => id)).toEqual([job(3)]);
+    expect([state(1), state(2), state(3)]).toEqual(['parked', 'queued', 'dropped']);
   });
 
   test('registers no repo picker channel', () => {

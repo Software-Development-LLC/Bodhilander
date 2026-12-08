@@ -103,6 +103,8 @@ export interface CrewRuntime {
   stop(): void;
   /** The app is quitting: running jobs get their attempt back, then the runtime stops. */
   quit(): void;
+  /** Queues text as the job's reply, routed as a run's reply would be. */
+  reply(jobId: string, text: string): boolean;
 }
 
 export const STOP_GRACE_MS = 10_000;
@@ -159,6 +161,10 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
     holdMs: deps.cardHoldMs,
     choices: () => deps.hub.has?.('permission-choices') === true,
   });
+  const reply = (jobId: string, text: string): boolean => {
+    const asked = askAnswered(deps.db, jobId);
+    return deliverReply(deps.db, deps.hub, broker.replyIdOf(asked?.jobId ?? jobId), jobId, text, asked !== null);
+  };
   loop = new RunLoop({
     db: deps.db,
     slots: deps.slots ?? new RunSlots(deps.maxRuns),
@@ -170,10 +176,7 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
       return asked ? answerThreadKey(asked) : null;
     },
     spawn: deps.spawn ?? spawnRun,
-    reply: (jobId, text) => {
-      const asked = askAnswered(deps.db, jobId);
-      return deliverReply(deps.db, deps.hub, broker.replyIdOf(asked?.jobId ?? jobId), jobId, text, asked !== null);
-    },
+    reply,
     holdNotice: (job, text) => {
       const asked = askAnswered(deps.db, job.id);
       return deliverHoldNotice(deps.db, deps.hub, broker.replyIdOf(asked?.jobId ?? job.id), text);
@@ -386,5 +389,6 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
       runLoop.returnAttempts();
       stop();
     },
+    reply,
   };
 }

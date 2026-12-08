@@ -14,7 +14,7 @@ const BUNDLE = 'a'.repeat(64);
 function setup(scope: 'owner' | 'circle' = 'owner') {
   const { raw, db } = crewDb();
   raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text) VALUES (?, ?, 1, ?, ?, 'hi')`).run(uuid(1), HIRE, scope, PERSON);
-  raw.query(`INSERT INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(HIRE, JSON.stringify({ skillBundleHash: BUNDLE }));
+  raw.query(`INSERT INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(HIRE, JSON.stringify({ skillBundleId: 'role:po', skillBundleHash: BUNDLE }));
   raw.query(`INSERT INTO crew_note (note_id, hire_id, scope, path, body) VALUES ('n1', ?, 'owner', 'plan.md', 'owner text'), ('n2', ?, 'shared', 'team.md', 'shared text')`).run(HIRE, HIRE);
   const cards: [string, Record<string, unknown>][] = [];
   const sends: [string, Record<string, unknown>][] = [];
@@ -126,10 +126,36 @@ describe('Crew tools', () => {
     expect((circle.raw.query(`SELECT COUNT(*) AS n FROM crew_audit WHERE event = 'note-scope-refused'`).get() as { n: number }).n).toBe(1);
   });
 
-  test('skill_propose raises a skill_change card against the pinned bundle and writes nothing', async () => {
+  test('skill_propose raises a skill_change card against the pinned bundle, writes nothing, and keeps the base pin for an undo', async () => {
     const t = setup();
-    await t.tools.call('skill_propose', { files: [{ path: 'triage/SKILL.md', content: '# new' }] });
+    t.raw.query(`INSERT INTO crew_card_log (raise_id, hire_id, kind, summary, raised_at) VALUES (?, ?, 'skill_change', '1 file', 1)`).run(uuid(51), HIRE);
+    const said = await t.text('skill_propose', { files: [{ path: 'triage/SKILL.md', content: '# new' }] });
     expect(t.cards[0][1]).toMatchObject({ kind: 'skill_change', tainted: false, payload: { baseBundle: BUNDLE, files: [{ path: 'triage/SKILL.md', content: '# new' }] } });
+    expect(said).toContain('the owner can undo it');
+    expect(t.raw.query(`SELECT undo_bundle_id FROM crew_card_log WHERE raise_id = ?`).get(uuid(51))).toEqual({ undo_bundle_id: 'role:po' });
+  });
+
+  test('skill_propose from a tainted run says the owner decides first', async () => {
+    const t = setup();
+    markTainted(t.db, HIRE, 'chat:owner', 'web_fetch');
+    const said = await t.text('skill_propose', { files: [{ path: 'a.md', content: 'x' }] });
+    expect(t.cards[0][1]).toMatchObject({ kind: 'skill_change', tainted: true });
+    expect(said).toContain('owner decides');
+    expect(said).not.toContain('undo');
+  });
+
+  test('note_list names the notes a run may read: an owner run sees both scopes, a circle run shared only', async () => {
+    expect(await setup('owner').text('note_list', {})).toBe('owner/plan.md\nshared/team.md');
+    expect(await setup('circle').text('note_list', {})).toBe('shared/team.md');
+    const empty = setup();
+    empty.raw.query(`DELETE FROM crew_note`).run();
+    expect(await empty.text('note_list', {})).toBe('No notes yet.');
+  });
+
+  test('note_list names only this hire\'s notes', async () => {
+    const t = setup();
+    t.raw.query(`INSERT INTO crew_note (note_id, hire_id, scope, path, body) VALUES ('n3', ?, 'shared', 'other.md', 'x')`).run(uuid(99));
+    expect(await t.text('note_list', {})).toBe('owner/plan.md\nshared/team.md');
   });
 
   test('a note or proposal too large for one Hub frame is refused with a plain reason and nothing is queued', async () => {

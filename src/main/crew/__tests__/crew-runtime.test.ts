@@ -157,6 +157,14 @@ describe('crew runtime', () => {
     rt.stop();
   });
 
+  test("the runtime's reply goes to the job's conversation on the Hub", () => {
+    const t = setup();
+    t.job(1);
+    expect(t.rt.reply(uuid(1), 'cancelled')).toBe(true);
+    expect(t.hub.replies).toEqual([[uuid(1), 'cancelled']]);
+    t.rt.stop();
+  });
+
   test("a move card's decision goes to the owner, not the approval broker", () => {
     const t = setup();
     t.rt.stop();
