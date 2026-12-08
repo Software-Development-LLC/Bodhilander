@@ -8,7 +8,7 @@ import * as path from 'path';
 import type Database from 'better-sqlite3';
 import { CREW_ORG } from './gateway/argv';
 import { productBoards } from './gateway/board-plan';
-import { KNOWLEDGE_DIR, knowledgeAbout, safeKnowledgePath, type KnowledgeSnapshot } from './knowledge';
+import { codeSpan, KNOWLEDGE_DIR, knowledgeAbout, safeKnowledgePath, type KnowledgeSnapshot } from './knowledge';
 import { BODHI_API_DOMAIN } from './run/bodhi-api';
 import { managerLines, ownerLine, peersOf, peopleLines, type PeopleContext } from './people';
 import { listNotes } from './notes';
@@ -188,7 +188,7 @@ function snapshotLines(p: Product, snap: KnowledgeSnapshot, room: number): { lin
   let used = 0;
   let left = 0;
   for (const f of snap.files.filter((x) => safeKnowledgePath(x.path))) {
-    const line = `- \`${KNOWLEDGE_DIR}/${snap.product}/${f.path}\`: ${knowledgeAbout(f.text)}${f.truncated ? ' (cut short)' : ''}`;
+    const line = `- ${codeSpan(`${KNOWLEDGE_DIR}/${snap.product}/${f.path}`)}: ${knowledgeAbout(f.text)}${f.truncated ? ' (cut short)' : ''}`;
     if (used + line.length > room) left++;
     else {
       lines.push(line);

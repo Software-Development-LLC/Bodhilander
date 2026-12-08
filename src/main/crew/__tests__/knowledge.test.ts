@@ -3,7 +3,7 @@ import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { KNOWLEDGE_CHECK_MS, KNOWLEDGE_MARKER, KNOWLEDGE_RETRY_MS, KnowledgeCache, knowledgeAbout, knowledgeEntries, safeKnowledgePath, writeKnowledge, WSL_KNOWLEDGE_UNPACK, type KnowledgeSnapshot } from '../knowledge';
+import { codeSpan, KNOWLEDGE_CHECK_MS, KNOWLEDGE_MARKER, KNOWLEDGE_RETRY_MS, KnowledgeCache, knowledgeAbout, knowledgeEntries, safeKnowledgePath, writeKnowledge, WSL_KNOWLEDGE_UNPACK, type KnowledgeSnapshot } from '../knowledge';
 import type { KnowledgeFile, KnowledgePageFrame } from '../protocol';
 
 const HIRE = '00000000-0000-4000-8000-000000000001';
@@ -193,5 +193,12 @@ describe('the run copy', () => {
     const long = knowledgeAbout(`# ${'x'.repeat(200)}`);
     expect(long.length).toBe(120);
     expect(long.endsWith('…')).toBe(true);
+  });
+
+  test('a listed path stays one code span whatever backticks it holds', () => {
+    expect(codeSpan('knowledge/care/a.md')).toBe('`knowledge/care/a.md`');
+    expect(codeSpan('knowledge/care/a`b.md')).toBe('``knowledge/care/a`b.md``');
+    expect(codeSpan('knowledge/care/x``y`.md')).toBe('```knowledge/care/x``y`.md```');
+    expect(codeSpan('`a`')).toBe('`` `a` ``');
   });
 });

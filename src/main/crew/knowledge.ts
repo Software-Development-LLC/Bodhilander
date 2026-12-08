@@ -193,6 +193,14 @@ export const WSL_KNOWLEDGE_UNPACK = [
   '});',
 ].join('\n');
 
+/** `text` as one Markdown code span, fenced by more backticks than any run inside it. */
+export function codeSpan(text: string): string {
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = '`'.repeat(longest + 1);
+  const pad = text.startsWith('`') || text.endsWith('`') ? ' ' : '';
+  return `${fence}${pad}${text}${pad}${fence}`;
+}
+
 /** The frontmatter description, else the first heading, else the first line, on one short line. */
 export function knowledgeAbout(text: string): string {
   const lines = text.split('\n').map((l) => l.trim());
