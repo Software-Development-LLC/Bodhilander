@@ -103,6 +103,15 @@ describe('planBoard item-edit values', () => {
       expect(edit(...bad).kind).toBe('refused');
     }
   });
+
+  test('takes the plain hex option and iteration ids gh project field-list returns', () => {
+    expect(keys('--single-select-option-id', '98236657')).toEqual({ singleSelectOptionId: '98236657' });
+    expect(keys('--single-select-option-id', 'f75ad846')).toEqual({ singleSelectOptionId: 'f75ad846' });
+    expect(keys('--iteration-id', 'f75ad846')).toEqual({ iterationId: 'f75ad846' });
+    expect(keys('--iteration-id', '98236657')).toEqual({ iterationId: '98236657' });
+    expect(edit('--iteration-id', 'a b').kind).toBe('refused');
+    expect(edit('--single-select-option-id', 'x'.repeat(101)).kind).toBe('refused');
+  });
 });
 
 describe('planBoard output', () => {

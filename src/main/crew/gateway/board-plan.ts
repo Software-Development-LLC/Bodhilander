@@ -33,6 +33,8 @@ const ITEM_URL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/\
 export const GH_DEFAULT_LIMIT = 30;
 export const MAX_BOARD_LIMIT = 1000;
 const NODE_ID = /^[A-Za-z]{1,10}_[\w-]{1,100}$/;
+/** Option and iteration ids are plain hex, with no node-id prefix. */
+const VALUE_ID = /^[\w-]{1,100}$/;
 
 const refuse = (why: string): BoardPlan => ({ kind: 'refused', why });
 
@@ -83,7 +85,7 @@ function editValue(argv: string[]): EditValue | { why: string } {
   }
   if (key === 'date') return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? { date: raw } : { why: 'Give --date as YYYY-MM-DD.' };
   if (key === 'text') return raw.length <= 1024 ? { text: raw } : { why: 'Keep --text to 1024 characters.' };
-  return NODE_ID.test(raw) ? ({ [key]: raw } as EditValue) : { why: `${raw} is not an id from gh project field-list.` };
+  return VALUE_ID.test(raw) ? ({ [key]: raw } as EditValue) : { why: `${raw} is not an id from gh project field-list.` };
 }
 
 function editPlan(argv: string[], command: string): BoardPlan {
