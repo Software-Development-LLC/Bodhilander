@@ -12,6 +12,10 @@ import {
   generateHandbook,
   handbookFor,
   hireSlug,
+  KNOWLEDGE_LINE,
+  KNOWLEDGE_MAX,
+  knowledgeProducts,
+  SNAPSHOT_LINE,
   parseFetchHosts,
   parseRoleMd,
   roleFetchHosts,
@@ -217,6 +221,124 @@ describe('the handbook on products, writes and the team', () => {
   });
 });
 
+describe('the handbook on product knowledge and product facts', () => {
+  const base = { hireName: 'Care PO', role: parseRoleMd('Body'), repos: [] as string[] };
+  const catalog = [
+    { id: 'all', label: 'Everything', patterns: ['*'] },
+    { id: 'care', label: 'Bodhi Care', repos: ['bodhi-code'], board: 16, grounding: '# Bodhi Care\nMaintenance for hotels.' },
+    { id: 'fresh', label: 'Bodhi Fresh', repos: ['bodhi-code'], board: 15, grounding: 'Fresh is food safety.' },
+    { id: 'iot', label: 'Bodhi IOT', repos: ['bodhi-code'] },
+  ];
+  const boards = (f: string) => f === 'boards';
+
+  test("a product's grounding is the hire's product knowledge, read here and never searched for", () => {
+    const md = generateHandbook({ ...base, products: ['care'], catalog });
+    expect(md).toContain('## Product knowledge');
+    expect(md).toContain(KNOWLEDGE_LINE);
+    expect(md).toContain('### Bodhi Care\n\n# Bodhi Care\nMaintenance for hotels.');
+    expect(md).not.toContain('Fresh is food safety.');
+  });
+
+  test('each of several products is its own part; a product with no grounding adds none', () => {
+    const md = generateHandbook({ ...base, products: ['care', 'fresh', 'iot'], catalog });
+    expect(md).toContain('### Bodhi Care');
+    expect(md).toContain('### Bodhi Fresh\n\nFresh is food safety.');
+    expect(md).not.toContain('### Bodhi IOT');
+  });
+
+  test('no product knowledge for Everything, for no products, or from a Hub that sends none', () => {
+    expect(generateHandbook({ ...base, products: ['all'], catalog })).not.toContain('## Product knowledge');
+    expect(generateHandbook({ ...base, products: ['all', 'care'], catalog })).not.toContain('## Product knowledge');
+    expect(generateHandbook({ ...base, catalog })).not.toContain('## Product knowledge');
+    expect(generateHandbook({ ...base, products: ['iot'], catalog })).not.toContain('## Product knowledge');
+    expect(generateHandbook({ ...base, products: ['care'], catalog: null })).not.toContain('## Product knowledge');
+  });
+
+  test('past the length cap a product is named and left out, so the hire asks instead of guessing', () => {
+    const big = [
+      { id: 'care', label: 'Bodhi Care', grounding: 'c'.repeat(KNOWLEDGE_MAX - 10) },
+      { id: 'fresh', label: 'Bodhi Fresh', grounding: 'f'.repeat(100) },
+    ];
+    const md = generateHandbook({ ...base, products: ['care', 'fresh'], catalog: big });
+    expect(md).toContain('c'.repeat(KNOWLEDGE_MAX - 10));
+    expect(md).not.toContain('f'.repeat(100));
+    expect(md).toContain('- Bodhi Fresh was left out for length; ask for what you need in one line.');
+  });
+
+  const snap = (product: string, files: { path: string; text: string; truncated?: boolean }[]) => ({ product, ref: 'r', checkedAt: 0, files: files.map((f) => ({ truncated: false, ...f })) });
+
+  test('a product with a snapshot is listed file by file in knowledge/; one without falls back to its grounding', () => {
+    const knowledge = [snap('care', [{ path: 'README.md', text: '# Care overview' }, { path: 'Roadmap/R1.md', text: '---\ndescription: The first item\n---\nbody', truncated: true }, { path: 'CLAUDE.md', text: 'x' }])];
+    const md = generateHandbook({ ...base, products: ['care', 'fresh'], catalog, knowledge });
+    expect(md).toContain(SNAPSHOT_LINE);
+    expect(md).not.toContain(KNOWLEDGE_LINE);
+    expect(md).toContain('### Bodhi Care\n\n- `knowledge/care/README.md`: Care overview\n- `knowledge/care/Roadmap/R1.md`: The first item (cut short)\n');
+    expect(md).not.toContain('knowledge/care/CLAUDE.md');
+    expect(md).not.toContain('Maintenance for hotels.');
+    expect(md).toContain('### Bodhi Fresh\n\nFresh is food safety.');
+  });
+
+  test('an empty snapshot, or one for a product the hire does not hold, leaves the grounding', () => {
+    const md = generateHandbook({ ...base, products: ['care'], catalog, knowledge: [snap('care', []), snap('fresh', [{ path: 'a.md', text: 'a' }])] });
+    expect(md).toContain(KNOWLEDGE_LINE);
+    expect(md).toContain('Maintenance for hotels.');
+    expect(md).not.toContain('knowledge/fresh');
+  });
+
+  test('past the length cap the rest of a listing is counted, not listed', () => {
+    const files = Array.from({ length: 2000 }, (_, i) => ({ path: `f${String(i).padStart(4, '0')}.md`, text: `# File ${i}` }));
+    const md = generateHandbook({ ...base, products: ['care'], catalog, knowledge: [snap('care', files)] });
+    const listed = md.split('\n').filter((l) => l.startsWith('- `knowledge/care/')).length;
+    expect(listed).toBeGreaterThan(100);
+    expect(listed).toBeLessThan(2000);
+    expect(md).toContain(`- ${2000 - listed} more files are in \`knowledge/care/\`; list the folder for them.`);
+    expect(md.length).toBeLessThan(KNOWLEDGE_MAX + 10_000);
+  });
+
+  test('with boards, each board and the org issue fields with their ids and options, and what Approved means', () => {
+    const md = generateHandbook({ ...base, products: ['care', 'iot'], catalog, has: boards });
+    expect(md).toContain('## Board and issue fields');
+    expect(md).toContain('- Bodhi Care board: GitHub project #16 in the `software-development-llc` org. Read it with `gh project item-list 16 --owner software-development-llc --format json --limit 400`; without `--limit` you get 30 items.');
+    expect(md).not.toContain('Bodhi IOT board');
+    expect(md).toContain('Approved for Development 46800985: Approved, Needs Review, Not Approved');
+    expect(md).toContain('Priority 19848835: Urgent, High, Medium, Low');
+    expect(md).toContain('Effort 19848838: High, Medium, Low');
+    expect(md).toContain("Development Status 47552184: In Dev, In Progress, In Review, Released, Won't Do");
+    expect(md).toContain('Build By 50331898: Bot, Human');
+    expect(md).toContain('It is not a board Status column and not a label; "Approved" means approved to build.');
+    expect(md).toContain('issue-field-values --jq');
+  });
+
+  test('a read role is given the reads only; a write or issues role also sets fields and triages without asking', () => {
+    const read = generateHandbook({ ...base, products: ['care'], catalog, has: boards });
+    expect(read).not.toContain('gh api -X POST');
+    expect(read).not.toContain("Act, don't ask");
+    for (const githubAccess of ['write', 'issues'] as const) {
+      const md = generateHandbook({ ...base, products: ['care'], catalog, has: boards, githubAccess });
+      expect(md).toContain(`echo '[{"field_id":19848835,"value":"High"}]' | gh api -X POST repos/software-development-llc/<repo>/issues/<n>/issue-field-values --input -`);
+      expect(md).toContain('Never PUT');
+      expect(md).toContain("Never set Approved for Development or Build By, even when asked: those are a person's approval for a build.");
+      expect(md).not.toContain('unless your owner');
+      expect(md).not.toContain('mark Needs Review');
+      expect(md).toContain("- Act, don't ask: when the next step is plain triage");
+    }
+  });
+
+  test('without boards there is no board or field text, since the gateway cannot do it yet', () => {
+    const md = generateHandbook({ ...base, products: ['care'], catalog, githubAccess: 'write', has: () => false });
+    expect(md).not.toContain('## Board and issue fields');
+    expect(md).not.toContain('46800985');
+    expect(generateHandbook({ ...base, products: ['care'], catalog, githubAccess: 'write' })).not.toContain('46800985');
+  });
+
+  test('with boards and no product board, the field facts still come, with no board line', () => {
+    const md = generateHandbook({ ...base, products: ['iot'], catalog, has: boards });
+    expect(md).toContain('## Board and issue fields');
+    expect(md).not.toContain('gh project item-list');
+    expect(md).toContain('46800985');
+  });
+});
+
 describe('reading the handbook and skills for a hire', () => {
   test('the handbook reads the products, the role access and the team from sync', () => {
     const { db } = crewDb();
@@ -235,6 +357,18 @@ describe('reading the handbook and skills for a hire', () => {
     expect(handbookFor(db, HIRE, null)).toContain('you can file, edit, label and comment on issues');
     db.prepare(`UPDATE crew_role_cache SET data = json_set(data, '$.githubAccess', 'admin')`).run();
     expect(handbookFor(db, HIRE, null)).toContain('answers reads only');
+  });
+
+  test("a hire's runs carry its own products' knowledge, none for Everything or an unsynced hire, and handbookFor lists it", () => {
+    const { db } = crewDb();
+    expect(knowledgeProducts(db, HIRE)).toEqual([]);
+    seed(db, { hire: { products: ['care', 'fresh'] } });
+    expect(knowledgeProducts(db, HIRE)).toEqual(['care', 'fresh']);
+    const catalog = [{ id: 'care', label: 'Bodhi Care' }];
+    const knowledge = [{ product: 'care', ref: 'r', checkedAt: 0, files: [{ path: 'README.md', text: '# Care', truncated: false }] }];
+    expect(handbookFor(db, HIRE, catalog, undefined, 'darwin', knowledge)).toContain('- `knowledge/care/README.md`: Care');
+    db.prepare(`UPDATE crew_hire_cache SET data = json_set(data, '$.products', json('["all","care"]'))`).run();
+    expect(knowledgeProducts(db, HIRE)).toEqual([]);
   });
 
   test('the handbook comes from the hire and its synced role', () => {

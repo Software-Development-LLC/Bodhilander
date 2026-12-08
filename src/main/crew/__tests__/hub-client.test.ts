@@ -4,7 +4,7 @@ const logged: string[] = [];
 const record = (...args: unknown[]) => void logged.push(args.map(String).join(' '));
 mock.module('electron-log', () => ({ default: { warn: record, info: record, error: record } }));
 
-const { HubClient, resolveHubUrl, HUB_URL_DEVELOPMENT, HUB_URL_PRODUCTION } = await import('../hub-client');
+const { GROUNDING_MAX, HubClient, resolveHubUrl, HUB_URL_DEVELOPMENT, HUB_URL_PRODUCTION } = await import('../hub-client');
 import type { HubSocket } from '../hub-client';
 import { FILE_CHUNK_BYTES, FILE_MAX_BYTES, HEARTBEAT_MS, LEASE_MS, MACHINE_FRAME_TYPES, MAX_FRAME_BYTES, parseMachineFrame } from '../protocol';
 import { createHash } from 'crypto';
@@ -1225,6 +1225,40 @@ describe('HubClient features and products', () => {
     expect(pages).toEqual([{ type: 'repos_page', id: uuid(50), hireId: HIRE, repos: ['o/a', 'o/b'] }]);
   });
 
+  test('knowledge_read goes only to a Hub that advertised knowledge; the page answers it, and a refusal, timeout, unsendable frame or close is null', async () => {
+    const old = setup();
+    connect(old, { features: ['chat'] });
+    expect(await old.client.knowledgeRead(HIRE, 1, 'care')).toBe(null);
+    expect(old.sock().sent.filter((f) => f.type === 'knowledge_read')).toEqual([]);
+
+    const t = setup();
+    expect(await t.client.knowledgeRead(HIRE, 1, 'care')).toBe(null);
+    connect(t, { features: ['knowledge'] });
+    const first = t.client.knowledgeRead(HIRE, 3, 'care');
+    const reads = () => t.sock().sent.filter((f) => f.type === 'knowledge_read') as { id: string }[];
+    expect(reads()[0]).toEqual({ type: 'knowledge_read', id: reads()[0].id, hireId: HIRE, epoch: 3, product: 'care' });
+    const page = { type: 'knowledge_page', id: reads()[0].id, hireId: HIRE, product: 'care', ref: 'r1', files: [{ path: 'README.md', text: '# Care', truncated: false }], more: false };
+    t.sock().hub(page);
+    expect(await first).toEqual(page);
+
+    const next = t.client.knowledgeRead(HIRE, 3, 'care', 'README.md');
+    expect(reads()[1]).toMatchObject({ product: 'care', after: 'README.md' });
+    t.sock().hub({ type: 'refused', id: reads()[1].id, reason: 'scope', why: 'no' });
+    expect(await next).toBe(null);
+
+    const timedOut = t.client.knowledgeRead(HIRE, 3, 'care');
+    t.timeouts.at(-1)?.fn();
+    expect(await timedOut).toBe(null);
+
+    const sentBefore = reads().length;
+    expect(await t.client.knowledgeRead(HIRE, 3, 'care', 'x'.repeat(400))).toBe(null);
+    expect(reads().length).toBe(sentBefore);
+
+    const closed = t.client.knowledgeRead(HIRE, 3, 'care');
+    t.sock().drop(1006);
+    expect(await closed).toBe(null);
+  });
+
   test('a deploy card goes only to a Hub that advertised deploy', () => {
     const raise = { id: uuid(40), kind: 'deploy' as const, tainted: true, payload: { repo: 'o/r', workflow: 'deploy.yml', ref: 'development', why: 'w' } };
     const old = setup();
@@ -1348,6 +1382,24 @@ describe('HubClient features and products', () => {
     ];
     connect(t, { features: ['products'] }, { products });
     expect(t.client.products()).toEqual([products[0], products[1], { id: 'care', label: 'Care' }, { id: 'fresh', label: 'Fresh' }]);
+  });
+
+  test("welcome.products keeps a product's board and grounding, and drops a malformed one while the product stays", () => {
+    const t = setup();
+    const long = 'g'.repeat(GROUNDING_MAX + 10);
+    const products = [
+      { id: 'care', label: 'Care', board: 16, grounding: '# Bodhi Care\nMaintenance.' },
+      { id: 'fresh', label: 'Fresh', board: 0, grounding: '' },
+      { id: 'pulse', label: 'Pulse', board: 1.5, grounding: 7 },
+      { id: 'gpt', label: 'GPT', board: '30', grounding: long },
+    ];
+    connect(t, { features: ['products'] }, { products });
+    expect(t.client.products()).toEqual([
+      products[0],
+      { id: 'fresh', label: 'Fresh' },
+      { id: 'pulse', label: 'Pulse' },
+      { id: 'gpt', label: 'GPT', grounding: long.slice(0, GROUNDING_MAX) },
+    ]);
   });
 
   test('a malformed exclude drops the patterns it narrows, so the catalog never grants more than the Hub does', () => {
@@ -1557,7 +1609,7 @@ describe('no token reaches the Hub', () => {
     try {
       const t = setup();
       t.client.start();
-      t.sock().hub({ type: 'challenge', version: 2, nonce: 'n1', hubTime: t.c.w, features: ['chat', 'repo-list'] });
+      t.sock().hub({ type: 'challenge', version: 2, nonce: 'n1', hubTime: t.c.w, features: ['chat', 'repo-list', 'knowledge'] });
       t.sock().hub({ type: 'welcome', machineId: MACHINE, hubTime: t.c.w, ownerName: 'Ann', ownerUpn: 'ann@x' });
       t.sock().hub(renewFor(1));
       t.sock().hub(deliver(1));
@@ -1580,6 +1632,7 @@ describe('no token reaches the Hub', () => {
       t.client.sendRoutineFired(uuid(1), uuid(24), 1, 2);
       t.client.sendTokenRequest(uuid(1), uuid(22), PERSON, ['o/r']);
       t.client.sendReposRead(uuid(1), uuid(25), PERSON);
+      void t.client.knowledgeRead(HIRE, 1, 'care');
       t.client.sendAudit('hold', { state: 'held:setup' }, HIRE);
       t.client.sendArtifactRequest(uuid(23), 'crew-agent.tar');
       t.client.sendUnlink(MACHINE);

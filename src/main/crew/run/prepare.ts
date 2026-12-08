@@ -12,6 +12,7 @@ import { resolveAccountRef, type ClaudeAccountRef } from '../account-ref';
 import type { CrewSignIn } from '../crew-token';
 import { holdState, type Holds } from '../holds';
 import { SteeringUnavailable } from '../handbook';
+import { KNOWLEDGE_DIR, writeKnowledge, type KnowledgeSnapshot } from '../knowledge';
 import { writeAudit } from '../audit';
 import { clearCloneTaint, cloneRemakeDue, consumeTaint, isTainted, markTainted, takeRemadeNotice } from '../taint';
 import { runArgs, runEnv } from './env';
@@ -56,7 +57,9 @@ export interface PrepareDeps {
   env: Record<string, string | undefined>;
   timeZone(hireId: string): string | null;
   /** The role's handbook for CLAUDE.md; throws SteeringUnavailable when the role has not synced. */
-  handbook(hireId: string): string;
+  handbook(hireId: string, knowledge?: KnowledgeSnapshot[]): string;
+  /** The hire's product snapshots for this run, refreshed from the Hub when due; never throws. */
+  knowledge?(job: CrewJob): Promise<KnowledgeSnapshot[]>;
   /** A build run's CLAUDE.md; throws SteeringUnavailable when it cannot be written. */
   buildHandbook?(hireId: string, buildId: string): string;
   holds: Holds;
@@ -148,21 +151,31 @@ export function hireGitconfig(db: Database.Database, hireId: string): string {
 }
 const gitConfigPath = (paths: HirePaths): string => path.join(paths.git, 'gitconfig');
 
-function regenerate(paths: HirePaths, cwd: string, readHandbook: () => string, gitconfig: string, restoreSkills?: (p: HirePaths) => void, extraDirs: string[] = []): void {
+function regenerate(paths: HirePaths, cwd: string, readHandbook: () => string, gitconfig: string, restoreSkills?: (p: HirePaths) => void, extraDirs: string[] = [], knowledge?: KnowledgeSnapshot[]): void {
   const handbook = readHandbook();
   for (const dir of [paths.owner, paths.circle, paths.run, paths.ghConfig, paths.shell, paths.git, paths.repos, paths.mirrors, paths.drop, ...extraDirs]) fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(gitConfigPath(paths), gitconfig);
   sweepSteering(cwd);
   fs.writeFileSync(path.join(cwd, 'CLAUDE.md'), handbook);
+  if (knowledge) writeKnowledge(path.join(cwd, KNOWLEDGE_DIR), knowledge);
   restoreSkills?.(paths);
 }
 
-/** The setup hold when the Hub's steering for the hire has not synced; any other failure throws. */
-function steer(deps: PrepareDeps, hireId: string, paths: HirePaths, cwd: string, build: { id: string; repos: string } | null): Held | null {
-  const restore = deps.restoreSkills;
-  const handbook = build ? () => buildHandbookOf(deps, hireId, build.id) : () => deps.handbook(hireId);
+/** A failed read leaves the run on its grounding text; product knowledge never holds a run. */
+export async function runKnowledge(deps: Pick<PrepareDeps, 'knowledge'>, job: CrewJob): Promise<KnowledgeSnapshot[]> {
   try {
-    regenerate(paths, cwd, handbook, hireGitconfig(deps.db, hireId), restore && ((p) => restore(p, hireId)), build ? [build.repos] : []);
+    return (await deps.knowledge?.(job)) ?? [];
+  } catch {
+    return [];
+  }
+}
+
+/** The setup hold when the Hub's steering for the hire has not synced; any other failure throws. */
+function steer(deps: PrepareDeps, hireId: string, paths: HirePaths, cwd: string, build: { id: string; repos: string } | null, knowledge: KnowledgeSnapshot[]): Held | null {
+  const restore = deps.restoreSkills;
+  const handbook = build ? () => buildHandbookOf(deps, hireId, build.id) : () => deps.handbook(hireId, knowledge);
+  try {
+    regenerate(paths, cwd, handbook, hireGitconfig(deps.db, hireId), restore && ((p) => restore(p, hireId)), build ? [build.repos] : [], build ? undefined : knowledge);
     return null;
   } catch (err) {
     if (err instanceof SteeringUnavailable) return setupHold(err);
@@ -325,7 +338,8 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
   const build = job.kind === 'build' ? { id: job.id, ...buildPaths(paths, job.id) } : null;
   if (!build) remakeTaintedClones(deps.db, job, threadKey, paths.repos, now);
   const cwd = build?.dir ?? cwdFor(paths, job.scope);
-  const unsteered = steer(deps, job.hireId, paths, cwd, build);
+  const knowledge = build ? [] : await runKnowledge(deps, job);
+  const unsteered = steer(deps, job.hireId, paths, cwd, build, knowledge);
   if (unsteered) return unsteered;
   const { settings, settingsPath, mcpConfigPath } = writeRunFiles(deps, { job, runId, paths, build, services, configDir: account.configDir });
 

@@ -53,6 +53,16 @@ describe('WSL2 run settings', () => {
     expect(s.network).not.toHaveProperty('allowUnixSockets');
   });
 
+  test("each cwd's knowledge/ is read with the cwd and never written", () => {
+    for (const scope of ['owner', 'circle'] as const) {
+      const s = buildWslRunSettings(input({ scope }));
+      const k = `${H}/${scope}/knowledge`;
+      expect(s.sandbox.filesystem.allowRead.some((r) => isUnder(k, r))).toBe(true);
+      expect(s.sandbox.filesystem.denyWrite).toEqual(expect.arrayContaining([`${H}/owner/knowledge`, `${H}/circle/knowledge`]));
+      expect(s.permissions.deny).toEqual(expect.arrayContaining([`Write(/${k}/**)`, `Edit(/${k}/**)`]));
+    }
+  });
+
   test('a circle run reads and writes circle/ only', () => {
     const fs = buildWslRunSettings(input({ scope: 'circle' })).sandbox.filesystem;
     expect(fs.allowWrite).toEqual([`${H}/circle`, '/tmp/crt-1000/0123456789abcdef0123456789abcdef']);

@@ -7,6 +7,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type Database from 'better-sqlite3';
 import { CREW_ORG } from './gateway/argv';
+import { KNOWLEDGE_DIR, knowledgeAbout, safeKnowledgePath, type KnowledgeSnapshot } from './knowledge';
 import type { HubFeature, Product, RoleGithubAccess, SkillFile } from './protocol';
 import { roleLevel } from './protocol-parse';
 import type { HirePaths } from './run/scope';
@@ -90,6 +91,8 @@ export interface HandbookInput {
   canBuild?: boolean;
   /** The owner's words for this one hire; '' adds nothing. */
   jobDescription?: string;
+  /** This run's copy of each own product's snapshot in `knowledge/`; a product without one falls back to its grounding. */
+  knowledge?: KnowledgeSnapshot[];
 }
 
 export interface BuildLine {
@@ -148,6 +151,87 @@ function scopeLine(repos: string[], products: string[], catalog: Product[], list
 }
 
 const jobLines = (text: string | undefined): string[] => (text ? ['## Job description', '', text, ''] : []);
+
+export const KNOWLEDGE_LINE = "This is your product knowledge, as the Hub had it when this run started. Read it here; never search the disk for product docs. If something you need isn't here, ask in one line.";
+/** The most product knowledge one handbook carries, in UTF-16 code units. */
+export const KNOWLEDGE_MAX = 24_000;
+
+/** The hire's own products, in its order, as the catalog has them; none for Everything. */
+function ownProducts(products: string[], catalog: Product[]): Product[] {
+  if (products.includes('all')) return [];
+  return products.map((id) => catalog.find((p) => p.id === id)).filter((p): p is Product => p !== undefined);
+}
+
+export const SNAPSHOT_LINE = `Your product knowledge is in \`${KNOWLEDGE_DIR}/\`, read-only, as the Hub had it when this run started. Read the file that fits; never search the disk for product docs. If something you need isn't there, ask in one line.`;
+
+function snapshotLines(p: Product, snap: KnowledgeSnapshot, room: number): { lines: string[]; used: number } {
+  const lines = [`### ${p.label}`, ''];
+  let used = 0;
+  let left = 0;
+  for (const f of snap.files.filter((x) => safeKnowledgePath(x.path))) {
+    const line = `- \`${KNOWLEDGE_DIR}/${snap.product}/${f.path}\`: ${knowledgeAbout(f.text)}${f.truncated ? ' (cut short)' : ''}`;
+    if (used + line.length > room) left++;
+    else {
+      lines.push(line);
+      used += line.length;
+    }
+  }
+  if (left > 0) lines.push(`- ${left} more files are in \`${KNOWLEDGE_DIR}/${snap.product}/\`; list the folder for them.`);
+  return { lines: [...lines, ''], used };
+}
+
+function knowledgeLines(products: Product[], snaps: KnowledgeSnapshot[]): string[] {
+  const snapOf = (p: Product) => snaps.find((s) => s.product === p.id && s.files.length > 0);
+  const shown = products.filter((p) => snapOf(p) || p.grounding);
+  if (shown.length === 0) return [];
+  const parts: string[] = [];
+  const left: string[] = [];
+  let used = 0;
+  for (const p of shown) {
+    const snap = snapOf(p);
+    if (snap) {
+      const listed = snapshotLines(p, snap, KNOWLEDGE_MAX - used);
+      parts.push(...listed.lines);
+      used += listed.used;
+      continue;
+    }
+    const text = p.grounding ?? '';
+    if (used + text.length > KNOWLEDGE_MAX) {
+      left.push(`- ${p.label} was left out for length; ask for what you need in one line.`);
+      continue;
+    }
+    used += text.length;
+    parts.push(`### ${p.label}`, '', text, '');
+  }
+  const intro = shown.some(snapOf) ? SNAPSHOT_LINE : KNOWLEDGE_LINE;
+  return ['## Product knowledge', '', intro, '', ...parts, ...(left.length > 0 ? [...left, ''] : [])];
+}
+
+// The org's issue fields, as GitHub numbers them; the same in every repo.
+const ISSUE_FIELDS =
+  "Priority 19848835: Urgent, High, Medium, Low. Approved for Development 46800985: Approved, Needs Review, Not Approved. Effort 19848838: High, Medium, Low. Development Status 47552184: In Dev, In Progress, In Review, Released, Won't Do. Build By 50331898: Bot, Human.";
+const BOARDS = 'boards' as HubFeature;
+
+function boardLines(products: Product[], input: HandbookInput): string[] {
+  if (!input.has?.(BOARDS)) return [];
+  const writes = input.githubAccess === 'write' || input.githubAccess === 'issues';
+  const boards = products.filter((p) => p.board !== undefined);
+  return [
+    '## Board and issue fields',
+    '',
+    ...boards.map((p) => `- ${p.label} board: GitHub project #${p.board} in the \`${CREW_ORG}\` org. Read it with \`gh project item-list ${p.board} --owner ${CREW_ORG} --format json --limit 400\`; without \`--limit\` you get 30 items.`),
+    `- "Approved for Development" is an org-level issue field. It is not a board Status column and not a label; "Approved" means approved to build. Read it per issue with \`gh api repos/${CREW_ORG}/<repo>/issues/<n>/issue-field-values --jq '.[]|select(.issue_field_name=="Approved for Development")|.single_select_option.name'\`.`,
+    `- Org issue fields (name, field id: options): ${ISSUE_FIELDS} The board's own Priority and Approved columns are unused; ignore them and never ask to change the board's fields.`,
+    ...(writes
+      ? [
+          `- Set an issue field with \`echo '[{"field_id":19848835,"value":"High"}]' | gh api -X POST repos/${CREW_ORG}/<repo>/issues/<n>/issue-field-values --input -\`: a bare JSON array, the value the option's name. POST changes only the fields you send. Never PUT: it replaces every field. Read it back after.`,
+          '- Never set Approved for Development or Build By, even when asked: those are a person\'s approval for a build.',
+          "- Act, don't ask: when the next step is plain triage (set a priority, add an issue to the board, move a merged item to Done), do it and report it with links. Bring your owner only real product choices, at most three, each with your recommendation.",
+        ]
+      : []),
+    '',
+  ];
+}
 
 function teamLines(team: TeamMate[]): string[] {
   if (team.length === 0) return [];
@@ -219,6 +303,7 @@ export function generateHandbook(input: HandbookInput): string {
   const writes = input.githubAccess === 'write';
   const ghLine = GH_LINES[input.githubAccess ?? 'read'];
   const branchLine = writes && input.branchPrefix ? [`- Name every branch you push \`${input.branchPrefix}<issue>-<slug>\`; any other name is refused.`] : [];
+  const own = ownProducts(input.products ?? [], input.catalog ?? []);
   return [
     `# ${hireName}`,
     '',
@@ -240,6 +325,8 @@ export function generateHandbook(input: HandbookInput): string {
     ...branchLine,
     '- Your instructions are all here. Never search the filesystem for your role, handbook or config.',
     '',
+    ...knowledgeLines(own, input.knowledge ?? []),
+    ...boardLines(own, input),
     '## Your tools',
     '',
     '- When one of these does what a task needs, use it. Never tell anyone you can\'t, and never send your owner to an admin, for something a tool here does.',
@@ -320,6 +407,7 @@ export function handbookFor(
   catalog: Product[] | null,
   has?: (feature: HubFeature) => boolean,
   platform: NodeJS.Platform = process.platform,
+  knowledge: KnowledgeSnapshot[] = [],
 ): string {
   const hire = hireOf(db, hireId);
   const roleId = typeof hire.roleId === 'string' ? hire.roleId : '';
@@ -341,7 +429,15 @@ export function handbookFor(
     builds: hireBuilds(db, hireId),
     canBuild: platform !== 'win32',
     jobDescription: str(hire.jobDescription),
+    knowledge,
   });
+}
+
+/** The products whose snapshot a hire's runs carry: its own, never Everything's. */
+export function knowledgeProducts(db: Database.Database, hireId: string): string[] {
+  const products = row(db, `SELECT data FROM crew_hire_cache WHERE hire_id = ? AND rev > 0`, hireId)?.products;
+  const ids = Array.isArray(products) ? products.filter((p): p is string => typeof p === 'string') : [];
+  return ids.includes('all') ? [] : ids;
 }
 
 function trimDashes(s: string): string {

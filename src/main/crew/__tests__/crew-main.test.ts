@@ -73,6 +73,8 @@ mock.module('../gateway/github-gateway', () => ({
 }));
 
 const { startCrew, stopCrew, tokenRequester, forwardRefused, hireGithub, crewPrepareDeps } = await import('../crew-main');
+const { runKnowledge } = await import('../run/prepare');
+const { KNOWLEDGE_DIR, writeKnowledge } = await import('../knowledge');
 
 async function onPlatform(platform: NodeJS.Platform, fn: () => Promise<void>): Promise<void> {
   const real = Object.getOwnPropertyDescriptor(process, 'platform');
@@ -157,6 +159,34 @@ describe('Crew in the main process', () => {
     expect(calls).toEqual([[HIRE, { builds: true }]]);
     stopCrew();
   }));
+});
+
+describe("a run's product knowledge", () => {
+  test("reads the hire's products through the running Hub and lands read-only in the run's knowledge folder", async () => {
+    stopCrew();
+    userData = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-ud-'));
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-cwd-'));
+    const asked: unknown[][] = [];
+    hub = Object.assign(fakeHub(), {
+      knowledgeRead: async (hireId: string, epoch: number, product: string, after?: string) => {
+        asked.push([hireId, epoch, product, after]);
+        return { type: 'knowledge_page', id: 'k1', hireId, product, ref: 'r1', files: [{ path: 'overview.md', text: 'Care tracks residents.', truncated: false }], more: false };
+      },
+    });
+    raw.query(`INSERT OR REPLACE INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(HIRE, JSON.stringify({ name: 'Ann Lee', products: ['care'] }));
+    startCrew();
+    try {
+      const snaps = await runKnowledge(crewPrepareDeps({} as never), { hireId: HIRE, epoch: 3 } as never);
+      writeKnowledge(path.join(cwd, KNOWLEDGE_DIR), snaps);
+      expect(asked).toEqual([[HIRE, 3, 'care', undefined]]);
+      expect(fs.readFileSync(path.join(cwd, KNOWLEDGE_DIR, 'care', 'overview.md'), 'utf8')).toContain('Care tracks residents.');
+    } finally {
+      stopCrew();
+      fs.rmSync(cwd, { recursive: true, force: true });
+      fs.rmSync(userData, { recursive: true, force: true });
+      userData = '/nonexistent/userData';
+    }
+  });
 });
 
 describe('the gateway token request', () => {
