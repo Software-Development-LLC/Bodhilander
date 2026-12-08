@@ -1,0 +1,94 @@
+/** A permission card's plain words: what the call is, why, what it changes, and the exact command. */
+import { basename } from 'path';
+import type { ToolCall } from './always-allow';
+
+/** The words a hire gives with `request_approval`, before the call that needs approval. */
+export interface CardRequest {
+  title: string;
+  why: string;
+  effect: string;
+  command: string;
+}
+
+/** What the card offers beyond Allow once; null where it is not offered. */
+export interface CardOffers {
+  rule: string | null;
+  chatRule: string | null;
+}
+
+/** The exact tool input, as the card shows it and as `request_approval` must quote it. */
+export function commandText(call: ToolCall): string {
+  return call.tool === 'Bash' && typeof call.input.command === 'string' ? call.input.command : `${call.tool} ${JSON.stringify(call.input)}`;
+}
+
+const SCRIPT = /^\s*(?:(?:sh|bash|zsh|python3?|node|ruby|perl)\s+)?((?:\.{1,2}\/|\/)?[\w./-]+\.(?:sh|bash|zsh|py|js|mjs|cjs|rb|pl)|\.{1,2}\/[\w./-]+)(?=\s|$)/;
+
+export function scriptPath(command: string): string | null {
+  return SCRIPT.exec(command)?.[1] ?? null;
+}
+
+const KEYCHAIN = /(?:^|[\s;&|()`'"/])security(?=$|[\s;&|()`'"])/m;
+/** git credential hands out whatever the credential helper holds, the login keychain included. */
+const GIT_CREDENTIAL = /(?:^|[\s;&|()`'"/])git\s(?:[^\n;&|]*\s)?credential(?=$|[\s-])/m;
+
+export const usesKeychain = (text: string): boolean => KEYCHAIN.test(text) || GIT_CREDENTIAL.test(text);
+
+const PRODUCTION_WRITES: readonly RegExp[] = [
+  /\baz\s+(?:[\w-]+\s+)*?(?:create|delete|update|set|start|stop|restart|deploy|apply|add|remove|assign|purge|scale|swap|import|upgrade|invoke|run-command)\b/,
+  /\bkubectl\s+(?:\S+\s+)*?(?:apply|delete|create|patch|edit|scale|rollout|replace|set|annotate|label|cordon|uncordon|drain|exec|cp|taint)\b/,
+  /\bterraform\s+(?:\S+\s+)*?(?:apply|destroy|import|taint|untaint|state\s+(?:rm|mv|push))\b/,
+  /\bhelm\s+(?:\S+\s+)*?(?:install|upgrade|uninstall|delete|rollback)\b/,
+  /(?:^|[\s;&|(])(?:ssh|scp)\s/,
+];
+
+export function changesProduction(text: string): boolean {
+  return PRODUCTION_WRITES.some((r) => r.test(text));
+}
+
+export const MODEL_TEXT_MAX = 300;
+// eslint-disable-next-line no-control-regex -- stripping control characters is the point.
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]+/g;
+
+/** Model-written words on one plain line, capped, so they cannot fake or bury the lines Crew writes. */
+export function modelText(s: string, max = MODEL_TEXT_MAX): string {
+  const flat = s.replace(CONTROL, ' ').replace(/\s+/g, ' ').trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
+export const cleanRequest = (r: CardRequest): CardRequest => ({ title: modelText(r.title), why: modelText(r.why), effect: modelText(r.effect), command: r.command });
+
+const FILE_EDITS: readonly string[] = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'];
+
+/** Crew's own short title for a card; never the full command, and never the hire's words. */
+export function cardTitle(call: ToolCall): string {
+  const command = typeof call.input.command === 'string' ? call.input.command : null;
+  const path = call.input.file_path ?? call.input.notebook_path;
+  if (call.tool === 'Bash' && command !== null) {
+    const script = scriptPath(command);
+    const program = /^\s*(\S+)/.exec(command)?.[1] ?? '';
+    return modelText(script ? `Run a script: ${basename(script)}` : `Run a command: ${basename(program)}`, 80);
+  }
+  if (typeof path === 'string') return modelText(`${FILE_EDITS.includes(call.tool) ? 'Edit' : 'Read'} a file: ${basename(path)}`, 80);
+  return modelText(`Use ${call.tool}`, 80);
+}
+
+export const HIGH_RISK_BADGE = 'HIGH RISK: uses the keychain or git credentials';
+export const PRODUCTION_LINE = 'CHANGES PRODUCTION';
+
+/** The card's lines: badges, the hire's words when it asked first, the exact command, then what each choice would keep. */
+export function cardLines(call: ToolCall, requested: CardRequest | null, offers: CardOffers | null): string[] {
+  const command = commandText(call);
+  const title = requested ? modelText(requested.title) : '';
+  const why = requested ? modelText(requested.why) : '';
+  const effect = requested ? modelText(requested.effect) : '';
+  return [
+    ...(usesKeychain(command) ? [HIGH_RISK_BADGE] : []),
+    ...(changesProduction(command) ? [PRODUCTION_LINE] : []),
+    title || cardTitle(call),
+    ...(why ? [`Why: ${why}`] : ["The hire didn't say why. Reply in words to ask."]),
+    ...(effect ? [`Effect: ${effect}`] : []),
+    `Command: ${command}`,
+    ...(offers ? [offers.rule ? `Always allow would add ${offers.rule}` : 'Always allow: not offered for this call; it allows this call once'] : []),
+    ...(offers?.chatRule ? [`Allow for this chat would allow ${offers.chatRule}`] : []),
+  ];
+}

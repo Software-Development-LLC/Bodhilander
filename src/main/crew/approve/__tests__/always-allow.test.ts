@@ -1,0 +1,72 @@
+import { describe, expect, test } from 'bun:test';
+import { alwaysAllowRule, chatRule, covers, isAllowableRule, ruleFor } from '../always-allow';
+import { cardLines, changesProduction, usesKeychain } from '../card';
+
+const bash = (command: string) => ({ tool: 'Bash', input: { command } });
+const rule = (r: ReturnType<typeof alwaysAllowRule>) => (r.ok ? r.rule : r.reason);
+
+describe('alwaysAllowRule', () => {
+  test('writes the narrowest rule a listed CLI allows, and refuses the rest', () => {
+    expect(rule(alwaysAllowRule(bash('gh pr view 12 --json title')))).toBe('Bash(gh pr view:*)');
+    expect(rule(alwaysAllowRule(bash('git status')))).toBe('Bash(git status:*)');
+    expect(rule(alwaysAllowRule(bash('gh pr create --title x')))).toBe('free-text');
+    expect(rule(alwaysAllowRule(bash('gh api /user')))).toBe('denied');
+    expect(rule(alwaysAllowRule(bash('git push origin x')))).toBe('denied');
+    expect(rule(alwaysAllowRule(bash('git credential-osxkeychain get')))).toBe('denied');
+    expect(rule(alwaysAllowRule(bash('python3 x.py')))).toBe('runner');
+    expect(rule(alwaysAllowRule(bash('gh pr view 1 && rm -rf /')))).toBe('compound');
+    expect(rule(alwaysAllowRule(bash('gh')))).toBe('bare-program');
+    expect(rule(alwaysAllowRule(bash('make build')))).toBe('not-listed');
+    expect(rule(alwaysAllowRule(bash('gh pr merge 1')))).toBe('denied');
+  });
+
+  test('a file rule is the absolute path, never a dot path or a glob; a disallowed tool gets none', () => {
+    expect(rule(alwaysAllowRule({ tool: 'Read', input: { file_path: '/Users/a/notes.md' } }))).toBe('Read(//Users/a/notes.md)');
+    expect(rule(alwaysAllowRule({ tool: 'Edit', input: { file_path: '/Users/a/.git/config' } }))).toBe('protected-path');
+    expect(rule(alwaysAllowRule({ tool: 'Edit', input: { file_path: '/Users/a/CLAUDE.md' } }))).toBe('protected-path');
+    expect(rule(alwaysAllowRule({ tool: 'Read', input: { file_path: '/Users/*/x' } }))).toBe('wildcard');
+    expect(rule(alwaysAllowRule({ tool: 'Read', input: { file_path: 'rel/x' } }))).toBe('unparsed');
+    expect(rule(alwaysAllowRule({ tool: 'WebFetch', input: { url: 'https://a.example' } }))).toBe('not-granted');
+  });
+});
+
+describe('chatRule and matching', () => {
+  test('the chat rule is the Always rule where one exists, else the program and a subcommand', () => {
+    expect(rule(chatRule('gh pr view 3'))).toBe('Bash(gh pr view:*)');
+    expect(rule(chatRule('make build fast'))).toBe('Bash(make build:*)');
+    expect(rule(chatRule('bash -c x'))).toBe('runner');
+  });
+
+  test('a rule covers a single command word for word, never a compound one', () => {
+    expect(covers('Bash(gh pr view:*)', 'gh pr view 3')).toBe(true);
+    expect(covers('Bash(gh pr view:*)', 'gh pr list')).toBe(false);
+    expect(covers('Bash(gh pr view:*)', 'gh pr view 3; rm -rf x')).toBe(false);
+    expect(covers('Read(//x)', 'gh pr view')).toBe(false);
+    expect(ruleFor({ tool: 'Read', input: { file_path: '/Users/a/notes.md' } }, ['Read(//Users/a/notes.md)'])).toBe('Read(//Users/a/notes.md)');
+    expect(ruleFor({ tool: 'Read', input: { file_path: '/Users/a/other.md' } }, ['Read(//Users/a/notes.md)'])).toBeUndefined();
+    expect(ruleFor(bash('git status -s'), ['Bash(git status:*)'])).toBe('Bash(git status:*)');
+  });
+
+  test('only a rule the writer would produce is allowable', () => {
+    for (const r of ['Bash(gh pr view:*)', 'Read(//Users/a/x.md)', 'Grep']) expect(isAllowableRule(r)).toBe(true);
+    for (const r of ['Bash(bash:*)', 'Bash(gh:*)', 'Bash', 'Read(/rel)', 'Edit(//a/.git/x)', 'WebFetch(domain:a.com)', 'Grep(x)']) expect(isAllowableRule(r)).toBe(false);
+  });
+});
+
+describe('the card words', () => {
+  test('badges the keychain and production, and says what each choice keeps', () => {
+    expect(usesKeychain('security find-generic-password')).toBe(true);
+    expect(changesProduction('kubectl delete pod x')).toBe(true);
+    expect(changesProduction('kubectl get pods')).toBe(false);
+    expect(cardLines(bash('security dump'), null, { rule: null, chatRule: null })).toEqual([
+      'HIGH RISK: uses the keychain or git credentials',
+      'Run a command: security',
+      "The hire didn't say why. Reply in words to ask.",
+      'Command: security dump',
+      'Always allow: not offered for this call; it allows this call once',
+    ]);
+    expect(cardLines(bash('az vm delete'), null, null)[0]).toBe('CHANGES PRODUCTION');
+    const hidden = cardLines(bash('ls'), { title: 'a‮b\nc', why: 'w', effect: '', command: 'ls' }, null);
+    expect(hidden[0]).toBe('a b c');
+  });
+});

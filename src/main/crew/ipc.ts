@@ -31,6 +31,7 @@ import type { LinkResult, LinkView } from './hub-link';
 import { MAX_JOB_DESCRIPTION, type UsageFrame } from './protocol';
 import { hireName, MAX_HIRE_REPOS, productsProblem } from './hire';
 import { leadChoices, onTeam, teamHires, teamOf, type TeamHire } from './team';
+import { allowRules, removeAllowRule } from './approve/rules';
 
 export const USAGE_WINDOW_MS = 7 * 24 * 3_600_000;
 
@@ -208,6 +209,7 @@ export function readHire(db: Database.Database, hireId: string, machineId: strin
     leadChoices: leadChoices(team, hireId).map((h) => ({ hireId: h.hireId, name: h.name })),
     reports: teamOf(team, hireId).filter((m) => m.relation === 'report').map((m) => ({ hireId: m.hireId, name: m.name })),
     routines: routinesOf(db, hireId),
+    allowRules: allowRules(db, hireId),
     dailyTokenCap: typeof body.dailyTokenCap === 'number' ? body.dailyTokenCap : null,
     skillBundleId: str(body.skillBundleId),
     skillBundleHash: str(body.skillBundleHash),
@@ -406,6 +408,10 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
   deps.handle('crew:deleteRoutine', async (hireId, routineId): Promise<CrewEditResult> =>
     known(hireId) && typeof routineId === 'string' ? deps.deleteRoutine(hireId, routineId) : refuse('That routine is not on this machine.'),
   );
+  deps.handle('crew:removeAllowRule', async (hireId, rule): Promise<CrewEditResult> => {
+    if (!known(hireId) || typeof rule !== 'string' || !removeAllowRule(deps.db(), hireId, rule)) return refuse('That rule is not on this machine.');
+    return { ok: true };
+  });
   deps.handle('crew:importFromOffice', async (hireId, handle): Promise<CrewOfficeImportResult> => {
     if (!known(hireId)) return refuse('This hire has not synced to this machine yet.');
     if (typeof handle !== 'string' || !(deps.officeEmployees() ?? []).includes(handle)) return refuse('That Office employee is not on this machine.');

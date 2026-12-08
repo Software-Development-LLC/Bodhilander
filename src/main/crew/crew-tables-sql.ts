@@ -227,6 +227,24 @@ export const CREW_TABLES_SQL = `
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+
+    -- Always allow rules the owner chose on permission cards. Kept on this machine, never synced.
+    CREATE TABLE IF NOT EXISTS crew_allow_rule (
+      hire_id TEXT NOT NULL,
+      rule TEXT NOT NULL,
+      raise_id TEXT DEFAULT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (hire_id, rule)
+    );
+
+    -- Allow for this chat: a rule held for one thread of one hire.
+    CREATE TABLE IF NOT EXISTS crew_chat_rule (
+      hire_id TEXT NOT NULL,
+      thread_key TEXT NOT NULL,
+      rule TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (hire_id, thread_key, rule)
+    );
 `;
 
 export function initializeCrewTables(database: Database.Database): void {
@@ -256,6 +274,8 @@ export function initializeCrewTables(database: Database.Database): void {
   addColumn('crew_ask', 'question', "question TEXT NOT NULL DEFAULT ''");
   addColumn('crew_build', 'report_owed', 'report_owed INTEGER NOT NULL DEFAULT 0');
   addColumn('crew_build', 'approved_at', 'approved_at INTEGER DEFAULT NULL');
+  addColumn('crew_card', 'rule', 'rule TEXT DEFAULT NULL');
+  addColumn('crew_card', 'chat_rule', 'chat_rule TEXT DEFAULT NULL');
   rebuildJobKinds(database);
 
   // A job left running by a quit or crash was interrupted: one waiting on a card parks, so the decision resumes it.

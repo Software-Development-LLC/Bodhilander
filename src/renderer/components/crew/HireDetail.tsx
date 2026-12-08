@@ -45,6 +45,7 @@ export interface HireDetailApi {
   createRoutine(hireId: string, input: CrewRoutineInput): Promise<CrewEditResult>;
   updateRoutine(hireId: string, routineId: string, input: CrewRoutineInput): Promise<CrewEditResult>;
   deleteRoutine(hireId: string, routineId: string): Promise<CrewEditResult>;
+  removeAllowRule(hireId: string, rule: string): Promise<CrewEditResult>;
   /** Absent: this window has no chat, and the hire shows its settings alone. */
   chat?: CrewChatApi;
 }
@@ -73,6 +74,7 @@ const windowApi = (): HireDetailApi => ({
   createRoutine: (id, input) => window.electronAPI.crewCreateRoutine(id, input),
   updateRoutine: (id, routineId, input) => window.electronAPI.crewUpdateRoutine(id, routineId, input),
   deleteRoutine: (id, routineId) => window.electronAPI.crewDeleteRoutine(id, routineId),
+  removeAllowRule: (id, rule) => window.electronAPI.crewRemoveAllowRule(id, rule),
   chat: windowChatApi(),
 });
 
@@ -240,6 +242,45 @@ const Routines: React.FC<{ hire: CrewHireDetail; api: HireDetailApi; reload(): P
           Add routine
         </button>
       )}
+    </section>
+  );
+};
+
+/** The Always allow rules kept on this machine for the hire, each removable. */
+const AllowRules: React.FC<{ hire: CrewHireDetail; api: HireDetailApi; reload(): Promise<void> }> = ({ hire, api, reload }) => {
+  const [rowError, setRowError] = useState<{ rule: string; text: string } | null>(null);
+  const remove = async (rule: string) => {
+    let failed: string | null;
+    try {
+      const r = await api.removeAllowRule(hire.hireId, rule);
+      failed = r.ok ? null : r.error;
+    } catch (err) {
+      failed = err instanceof Error ? err.message : String(err);
+    }
+    setRowError(failed ? { rule, text: failed } : null);
+    await reload();
+  };
+  return (
+    <section>
+      <h3>Always allowed</h3>
+      {hire.allowRules.length === 0 && <p className="crew-detail__hint">No Always allow rules. Choosing Always allow on a permission card adds one here.</p>}
+      <ul className="crew-detail__routines">
+        {hire.allowRules.map((rule) => (
+          <li key={rule}>
+            <div className="crew-detail__row">
+              <code>{rule}</code>
+              <button type="button" aria-label={`Remove ${rule}`} onClick={() => void remove(rule)}>
+                Remove
+              </button>
+            </div>
+            {rowError?.rule === rule && (
+              <div className="crew-detail__error" role="alert">
+                {rowError.text}
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
     </section>
   );
 };
@@ -585,6 +626,7 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
       </section>
 
       <Routines hire={hire} api={api} reload={loadHire} />
+      <AllowRules hire={hire} api={api} reload={loadHire} />
 
       <section>
         <h3>Caps</h3>

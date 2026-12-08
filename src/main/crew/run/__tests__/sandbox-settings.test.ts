@@ -333,7 +333,7 @@ describe('reads denied by default on macOS', () => {
   });
 });
 
-const CREW_TOOLS = CREW_TOOL_NAMES.map((t) => `mcp__crew_tools__${t}`);
+const CREW_TOOLS = [...CREW_TOOL_NAMES.map((t) => `mcp__crew_tools__${t}`), 'mcp__crew_approve__request_approval'];
 const SKILL_READS = (skills: string) => ['Read', 'Glob', 'Grep'].flatMap((t) => [`${t}(/${skills})`, `${t}(/${skills}/**)`]);
 
 describe('what a run may do without a card', () => {

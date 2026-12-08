@@ -14,7 +14,7 @@ import type { CrewSignIn, Reminder } from './crew-token';
 import type { Holds } from './holds';
 import type { UsageInput } from './hub-client';
 import { hireBody, isMoveRaisedHere, moveDecided, type HomeDeps } from './home';
-import type { CardDecisionFrame, CardRaiseFrame, EditResultFrame, SendFrame } from './protocol';
+import type { CardDecisionFrame, CardRaiseFrame, EditResultFrame, HubFeature, SendFrame } from './protocol';
 import type { Unstamped } from './protocol-parse';
 import { deliverHoldNotice, deliverReply, isRoutineJob } from './routine-reply';
 import { HOLD_STATES } from './protocol';
@@ -40,6 +40,7 @@ export interface CrewHubPort extends Pick<EventEmitter, 'on' | 'off'> {
   sendTyping(jobId: string): boolean;
   sendMessage(jobId: string, send: Unstamped<SendFrame>): boolean;
   owner(): { name: string; upn: string } | null;
+  has?(feature: HubFeature): boolean;
 }
 
 export interface CrewRuntimeDeps {
@@ -142,6 +143,7 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
       loop?.park(jobId);
     },
     holdMs: deps.cardHoldMs,
+    choices: () => deps.hub.has?.('permission-choices') === true,
   });
   loop = new RunLoop({
     db: deps.db,

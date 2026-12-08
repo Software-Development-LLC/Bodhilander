@@ -1,0 +1,162 @@
+/** The rules Allow for this chat and Always allow keep on this machine, and which calls they cover. */
+
+/** Commands no Always allow rule may reach. */
+export const DENIED_COMMAND_PREFIXES: readonly string[] = ['gh auth', 'gh pr merge', 'security', '/usr/bin/security', 'ssh', 'scp', 'git push'];
+
+/** Shells, interpreters and runners: an allow rule for any of them lets every later command skip approval. */
+export const RUNNERS: readonly string[] = [
+  'bash', 'sh', 'zsh', 'dash', 'ksh', 'fish', 'csh', 'tcsh', 'pwsh',
+  'python', 'python2', 'python3', 'node', 'deno', 'bun', 'bunx', 'npx', 'ruby', 'perl', 'php', 'lua', 'osascript',
+  'env', 'xargs', 'sudo', 'doas', 'su', 'nohup', 'nice', 'timeout', 'watch', 'time', 'exec', 'eval', 'command', 'builtin', 'source', '.',
+];
+
+/** The tools a hire's run may be granted a rule for; WebFetch and WebSearch are disallowed in every run. */
+export const RULE_TOOLS: readonly string[] = ['Bash', 'Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Glob', 'Grep'];
+export const MAX_ALLOW_RULES = 50;
+
+const FILE_TOOLS: readonly string[] = ['Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
+export const COMPOUND = /[;&|<>`$(){}\\\n\r]/;
+const GLOB = /[*?[\]{}]/;
+const SUBCOMMAND = /^[a-z][a-z0-9_-]*$/;
+
+interface Cli {
+  /** How many subcommand words a rule keeps after the program. */
+  depth: number;
+  /** When set, the last kept word must be one of these read verbs. */
+  verbs?: readonly string[];
+}
+
+/** The only programs Always allow can write a rule for; everything else is Allow once. */
+export const MULTI_LEVEL_CLIS: Readonly<Record<string, Cli>> = {
+  gh: { depth: 2, verbs: ['list', 'view', 'status', 'diff', 'checks'] },
+  git: { depth: 1 },
+  az: { depth: 2, verbs: ['list', 'show'] },
+  kubectl: { depth: 1, verbs: ['get', 'describe', 'logs', 'top', 'explain', 'version', 'api-resources'] },
+  yarn: { depth: 1, verbs: ['list', 'info', 'why', 'outdated', 'audit', 'licenses'] },
+  npm: { depth: 1, verbs: ['ls', 'list', 'view', 'outdated', 'audit', 'explain'] },
+};
+
+/** A trailing * matches any word with that start, so git credential-osxkeychain is caught too. */
+const NEVER_ALLOWED: readonly string[] = ['gh api', 'gh alias', 'gh extension', 'git config', 'git credential*'];
+/** Post words the model chose under the hire's name; each needs its own look. */
+const FREE_TEXT_WRITES: readonly string[] = ['gh issue comment', 'gh issue create', 'gh issue edit', 'gh pr comment', 'gh pr create', 'gh pr edit', 'gh pr review'];
+const VERSIONED_INTERPRETER = /^(python|ruby|perl|php|lua|node)[0-9.]+$/;
+
+export type RefusalReason = 'not-granted' | 'bare-program' | 'runner' | 'wildcard' | 'compound' | 'denied' | 'unparsed' | 'not-listed' | 'free-text' | 'protected-path';
+export type AllowRuleResult = { ok: true; rule: string } | { ok: false; reason: RefusalReason };
+
+export interface ToolCall {
+  tool: string;
+  input: Record<string, unknown>;
+}
+
+const refuse = (reason: RefusalReason): AllowRuleResult => ({ ok: false, reason });
+
+function isRunner(program: string): boolean {
+  return RUNNERS.includes(program) || VERSIONED_INTERPRETER.test(program) || program.includes('=') || program.includes('/');
+}
+
+const startsWith = (words: string[], prefixes: readonly string[]) =>
+  prefixes.some((p) => p.split(' ').every((w, i) => (w.endsWith('*') ? (words[i] ?? '').startsWith(w.slice(0, -1)) : words[i] === w)));
+
+function bashRule(command: string): AllowRuleResult {
+  const tokens = command.trim().split(/\s+/).filter(Boolean);
+  const program = tokens[0];
+  if (!program) return refuse('unparsed');
+  if (COMPOUND.test(command)) return refuse('compound');
+  if (GLOB.test(program)) return refuse('wildcard');
+  if (isRunner(program)) return refuse('runner');
+  const words = [program];
+  for (const t of tokens.slice(1)) {
+    if (!SUBCOMMAND.test(t)) break;
+    words.push(t);
+  }
+  if (startsWith(words, DENIED_COMMAND_PREFIXES)) return refuse('denied');
+  const cli = MULTI_LEVEL_CLIS[program];
+  if (!cli) return refuse('not-listed');
+  if (startsWith(words, NEVER_ALLOWED)) return refuse('denied');
+  if (startsWith(words, FREE_TEXT_WRITES)) return refuse('free-text');
+  if (words.length < cli.depth + 1) return refuse('bare-program');
+  const kept = words.slice(0, cli.depth + 1);
+  if (cli.verbs && !cli.verbs.includes(kept[kept.length - 1] as string)) return refuse('not-listed');
+  return { ok: true, rule: `Bash(${kept.join(' ')}:*)` };
+}
+
+/** The prefix Allow for this chat holds: the Always rule where one exists, else the program and its subcommands. */
+export function chatRule(command: string): AllowRuleResult {
+  const written = bashRule(command);
+  if (written.ok || (written.reason !== 'not-listed' && written.reason !== 'bare-program')) return written;
+  const words: string[] = [];
+  for (const t of command.trim().split(/\s+/)) {
+    if (!SUBCOMMAND.test(t) || words.length === 2) break;
+    words.push(t);
+  }
+  return words.length ? { ok: true, rule: `Bash(${words.join(' ')}:*)` } : refuse('unparsed');
+}
+
+/** Dotfiles and dot-folders such as `.git/` and `.claude/`, and any `CLAUDE.md`, steer later runs. */
+export function isProtectedPath(path: string): boolean {
+  return path.split('/').some((seg) => seg.startsWith('.') || seg === 'CLAUDE.md');
+}
+
+/** `//` marks an absolute path in a permission rule; a single `/` would be relative to the settings file. */
+export const absoluteRulePath = (path: string): string => `/${path}`;
+
+/** The narrowest rule that would have allowed this call, or why none may be written. */
+export function alwaysAllowRule(call: ToolCall, grantedTools: readonly string[] = RULE_TOOLS): AllowRuleResult {
+  if (!grantedTools.includes(call.tool)) return refuse('not-granted');
+  if (call.tool === 'Bash') {
+    return typeof call.input.command === 'string' ? bashRule(call.input.command) : refuse('unparsed');
+  }
+  if (FILE_TOOLS.includes(call.tool)) {
+    const path = call.input.file_path ?? call.input.notebook_path;
+    if (typeof path !== 'string' || !path.startsWith('/')) return refuse('unparsed');
+    if (GLOB.test(path)) return refuse('wildcard');
+    if (isProtectedPath(path)) return refuse('protected-path');
+    return { ok: true, rule: `${call.tool}(${absoluteRulePath(path)})` };
+  }
+  if (call.tool === 'WebFetch') {
+    try {
+      return { ok: true, rule: `WebFetch(domain:${new URL(String(call.input.url)).hostname})` };
+    } catch {
+      return refuse('unparsed');
+    }
+  }
+  return { ok: true, rule: call.tool };
+}
+
+const RULE = /^([A-Za-z0-9_]+)(?:\((.*)\))?$/s;
+
+/** True only for a rule the writer itself would produce; anything else in storage is never matched. */
+export function isAllowableRule(rule: string, grantedTools: readonly string[] = RULE_TOOLS): boolean {
+  const m = RULE.exec(rule);
+  const tool = m?.[1];
+  const spec = m?.[2];
+  if (!tool || !grantedTools.includes(tool)) return false;
+  if (tool === 'Bash') {
+    if (!spec?.endsWith(':*')) return false;
+    const written = bashRule(spec.slice(0, -2));
+    return written.ok && written.rule === rule;
+  }
+  if (FILE_TOOLS.includes(tool)) return spec !== undefined && spec.startsWith('//') && !GLOB.test(spec) && !isProtectedPath(spec);
+  if (tool === 'WebFetch') return spec !== undefined && /^domain:[a-z0-9.-]+$/i.test(spec);
+  return spec === undefined;
+}
+
+/** True when a stored `Bash(<prefix>:*)` rule covers a single command word for word. */
+export function covers(rule: string, command: string): boolean {
+  if (COMPOUND.test(command)) return false;
+  const m = /^Bash\((.+):\*\)$/.exec(rule);
+  const words = command.trim().split(/\s+/);
+  return m?.[1] !== undefined && m[1].split(' ').every((w, i) => words[i] === w);
+}
+
+/** Whether any stored rule allows this call: a Bash prefix that covers the command, or the exact rule the call would write. */
+export function ruleFor(call: ToolCall, rules: readonly string[]): string | undefined {
+  if (call.tool === 'Bash') {
+    const command = call.input.command;
+    return typeof command === 'string' ? rules.find((r) => covers(r, command)) : undefined;
+  }
+  const written = alwaysAllowRule(call);
+  return written.ok ? rules.find((r) => r === written.rule) : undefined;
+}

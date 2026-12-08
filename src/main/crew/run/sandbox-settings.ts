@@ -5,7 +5,7 @@
 import * as path from 'path';
 import { CREW_TOOL_NAMES, type RunScope } from '../protocol';
 import { trimTrailingSlashes } from '../protocol-parse';
-import { TOOLS_SERVER } from './mcp-config';
+import { APPROVE_SERVER, TOOLS_SERVER } from './mcp-config';
 import { cwdFor, type HirePaths } from './scope';
 
 export interface SandboxInput {
@@ -99,9 +99,9 @@ const writeRules = (p: string): string[] => FILE_WRITERS.flatMap((t) => [`${t}($
 /** The Crew tools that check scope, taint and recipients themselves, so they need no permission card. */
 export const SELF_CHECKED_TOOLS = CREW_TOOL_NAMES;
 
-/** The self-checked Crew tools, and the file tools' reads of the hire's skills. */
+/** The self-checked Crew tools, request_approval (it only records words), and the file tools' reads of the hire's skills. */
 export function runAllow(skills: string): string[] {
-  return [...SELF_CHECKED_TOOLS.map((t) => `mcp__${TOOLS_SERVER}__${t}`), ...readRules(skills)];
+  return [...SELF_CHECKED_TOOLS.map((t) => `mcp__${TOOLS_SERVER}__${t}`), `mcp__${APPROVE_SERVER}__request_approval`, ...readRules(skills)];
 }
 
 export const isUnder = (p: string, root: string): boolean => p === root || p.startsWith(root.endsWith('/') ? root : `${root}/`);

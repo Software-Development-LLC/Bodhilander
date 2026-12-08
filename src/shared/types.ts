@@ -1090,6 +1090,8 @@ export interface CrewHireDetail extends CrewHireSummary {
   leadChoices: { hireId: string; name: string }[];
   reports: { hireId: string; name: string }[];
   routines: CrewRoutine[];
+  /** The Always allow rules the owner chose on this machine's permission cards. */
+  allowRules: string[];
   /** The zone a new routine starts in: the owner's, else this machine's. */
   defaultTimezone?: string;
   /** Tokens per day; null is off. */
