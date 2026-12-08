@@ -1,4 +1,4 @@
-// Copied verbatim from bodhi-service-crew src/protocol.ts at 9b8ba2eb09c02c14203e61e2c727601a00470db5.
+// Copied verbatim from bodhi-service-crew src/protocol.ts at 3dd222099bab6765f8b9f55845e9ff6a2de31e09.
 // The machine protocol between the Crew Hub and Bodhilander, which keeps a verbatim copy at
 // src/main/crew/protocol.ts. Frame changes are additive, new keys only, and never bump
 // PROTOCOL_VERSION: both sides compare it exactly, so a bump disconnects every older Bodhilander.
@@ -489,7 +489,7 @@ export type PersonFields = {
   email?: string | null;
 };
 export type PersonWriteFrame = { type: 'person_write'; id: string; personId?: string; fields: PersonFields };
-// With `boards`: a hire's board read or write, addressed as token_request is. tainted is the run's.
+// With `boards`: a hire's board read or write, addressed as token_request is. Only tainted false is answered.
 // view and field-list take board; item-list board and after; item-add board and url;
 // item-edit projectId, itemId, fieldId and exactly one value or clear.
 export type BoardRequestFrame = {
@@ -499,7 +499,7 @@ export type BoardRequestFrame = {
   epoch: number;
   requestedBy: string;
   op: BoardOp;
-  tainted: boolean;
+  tainted?: boolean;
   board?: number;
   after?: string;
   url?: string;
@@ -664,7 +664,7 @@ export type BoardProject = { id: string; number: number; title: string; url: str
 export type BoardFieldOption = { id: string; name: string };
 // options: a single-select field's; iterations: an iteration field's. Absent on other types.
 export type BoardField = { id: string; name: string; type: string; options?: BoardFieldOption[]; iterations?: BoardFieldOption[] };
-// repo: owner/name, lowercase. fields: each board field's value by name, null when unset.
+// repo: owner/name, lowercase. createdAt: ISO 8601, as GitHub gives it. fields: each board field's value by name, null when unset.
 export type BoardItem = {
   id: string;
   type: BoardItemType;
@@ -677,7 +677,7 @@ export type BoardItem = {
   fields: Record<string, string | number | null>;
 };
 // The answer to board_request. op and board echo it (item-edit: the board projectId resolved to). Exactly one
-// of project, fields, items or item. item-list: more and cursor page it, withheld counts items not returned,
+// of project, fields, items or item. item-list: more and cursor page it, withheld counts items not returned.
 // outside is true when an item is a pull request or in a repo not known private or internal.
 export type BoardPageFrame = {
   type: 'board_page';
@@ -858,7 +858,7 @@ const SPECS: Record<MachineFrameType, Spec> = {
     ...hireFrame,
     requestedBy: [uuid],
     op: [oneOf(BOARD_OPS)],
-    tainted: [bool],
+    tainted: [bool, OPT],
     board: [v => Number.isSafeInteger(v) && (v as number) > 0, OPT],
     after: [nonEmpty(300), OPT],
     url: [nonEmpty(300), OPT],

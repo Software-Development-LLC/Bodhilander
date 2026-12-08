@@ -467,9 +467,10 @@ describe('board frames', () => {
   test('a board_page reads Issues and pull requests; a DraftIssue, a mismatched answer or a malformed item is refused', () => {
     expect(parseHubFrame(JSON.stringify(page)).ok).toBe(true);
     expect(parseHubFrame(JSON.stringify({ ...page, items: [{ ...item, type: 'PullRequest' }], more: true, cursor: 'c1' })).ok).toBe(true);
+    expect(parseHubFrame(JSON.stringify({ ...page, items: [{ ...item, createdAt: '2026-01-01T00:00:00.123+02:00' }] })).ok).toBe(true);
     expect(parseHubFrame(JSON.stringify({ ...page, op: 'item-add', items: undefined, item })).ok).toBe(true);
     for (const over of [
-      { items: [{ ...item, type: 'DraftIssue' }] }, { items: [{ ...item, repo: 'other/x y' }] }, { items: [{ ...item, number: 0 }] }, { items: [{ ...item, fields: { a: {} } }] },
+      { items: [{ ...item, type: 'DraftIssue' }] }, { items: [{ ...item, repo: 'other/x y' }] }, { items: [{ ...item, number: 0 }] }, { items: [{ ...item, createdAt: 1767225600000 }] }, { items: [{ ...item, createdAt: 'yesterday' }] }, { items: [{ ...item, createdAt: '2026-13-45T00:00:00Z' }] }, { items: [{ ...item, fields: { a: {} } }] },
       { op: 'view' }, { item }, { op: 'item-add' }, { board: 0 }, { hireId: 'x' }, { withheld: -1 }, { outside: 'no' },
     ]) {
       expect(parseHubFrame(JSON.stringify({ ...page, ...over }))).toEqual({ ok: false, problem: 'bad-shape', type: 'board_page' });
@@ -477,6 +478,7 @@ describe('board frames', () => {
   });
 
   test('a board_request carries exactly the keys its op takes, and no token', () => {
+    expect(() => assertSendable({ type: 'board_request', id: uuid(1), hireId: HIRE, epoch: 2, requestedBy: PERSON, op: 'view', board: 16 } as MachineFrame)).not.toThrow();
     const good = [
       { op: 'view', board: 16 }, { op: 'field-list', board: 16 }, { op: 'item-list', board: 16, after: 'c1' },
       { op: 'item-add', board: 16, url: `https://github.com/${ORG_REPO}/issues/1` },

@@ -2146,6 +2146,15 @@ describe('boards', () => {
     expect([reader.asked, issues.asked]).toEqual([[], []]);
   });
 
+  test("a GitHub failure the Hub answers as a scope refusal reaches the hire as GitHub didn't answer", async () => {
+    const why = "GitHub didn't answer; try again";
+    const read = board('read', [{ state: 'refused', reason: 'scope', why }]);
+    expect((await read.gw.handle(read.br, { token: T, args: LIST })).stderr).toBe(`${why}\n`);
+    const write = board('write', [{ state: 'refused', reason: 'scope', why }]);
+    expect((await write.gw.handle(write.br, { token: T, args: ADD })).stderr).toBe(`${why}\n`);
+    expect(write.audits('gh.write-refused').map((d) => d.reason)).toEqual(['scope']);
+  });
+
   test("an owner without write: a Hub scope refusal of item-add or item-edit reaches the hire as the Hub's why, audited gh.write-refused, and gh never runs", async () => {
     const why = 'Ann cannot write software-development-llc/bodhi-care.';
     const t = board('write', [{ state: 'refused', reason: 'scope', why }, { state: 'refused', reason: 'scope', why }]);

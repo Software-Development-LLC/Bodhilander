@@ -140,6 +140,7 @@ export function isDirectoryPerson(v: unknown): boolean {
 
 const isBoardNumber = (v: unknown): v is number => isInt(v) && v > 0;
 const isOption = (v: unknown): boolean => isObj(v) && isNonEmpty(v.id) && isStr(v.name);
+const isIsoTime = (v: unknown): boolean => isStr(v) && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(v) && Number.isFinite(Date.parse(v));
 const isFieldValue = (v: unknown): boolean => v === null || isStr(v) || (typeof v === 'number' && Number.isFinite(v));
 
 /** A draft, a redacted item or any type outside BOARD_ITEM_TYPES fails the whole page. */
@@ -153,7 +154,7 @@ export function isBoardItem(v: unknown): boolean {
     isStr(v.title) &&
     isStr(v.state) &&
     isStr(v.url) &&
-    isStr(v.createdAt) &&
+    isIsoTime(v.createdAt) &&
     isObj(v.fields) && Object.values(v.fields).every(isFieldValue)
   );
 }
