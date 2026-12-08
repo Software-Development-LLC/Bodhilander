@@ -317,7 +317,9 @@ describe('the handbook on product knowledge and product facts', () => {
       const md = generateHandbook({ ...base, products: ['care'], catalog, has: boards, githubAccess });
       expect(md).toContain(`echo '[{"field_id":19848835,"value":"High"}]' | gh api -X POST repos/software-development-llc/<repo>/issues/<n>/issue-field-values --input -`);
       expect(md).toContain('Never PUT');
-      expect(md).toContain('Never set Approved for Development or Build By unless your owner tells you to, on the issues they name.');
+      expect(md).toContain("Never set Approved for Development or Build By, even when asked: those are a person's approval for a build.");
+      expect(md).not.toContain('unless your owner');
+      expect(md).not.toContain('mark Needs Review');
       expect(md).toContain("- Act, don't ask: when the next step is plain triage");
     }
   });

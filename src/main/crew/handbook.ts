@@ -225,8 +225,8 @@ function boardLines(products: Product[], input: HandbookInput): string[] {
     ...(writes
       ? [
           `- Set an issue field with \`echo '[{"field_id":19848835,"value":"High"}]' | gh api -X POST repos/${CREW_ORG}/<repo>/issues/<n>/issue-field-values --input -\`: a bare JSON array, the value the option's name. POST changes only the fields you send. Never PUT: it replaces every field. Read it back after.`,
-          '- Never set Approved for Development or Build By unless your owner tells you to, on the issues they name.',
-          "- Act, don't ask: when the next step is plain triage (set a priority, mark Needs Review, add an issue to the board, move a merged item to Done), do it and report it with links. Bring your owner only real product choices, at most three, each with your recommendation.",
+          '- Never set Approved for Development or Build By, even when asked: those are a person\'s approval for a build.',
+          "- Act, don't ask: when the next step is plain triage (set a priority, add an issue to the board, move a merged item to Done), do it and report it with links. Bring your owner only real product choices, at most three, each with your recommendation.",
         ]
       : []),
     '',
