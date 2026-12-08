@@ -492,7 +492,7 @@ export function startCrew(): CrewRuntime {
       leftoverWslRuns = takeLeftoverRuns(getDatabase());
     } else {
       reapLeftoverRuns(getDatabase(), systemReap);
-      sweepRunDirs(socketRoot(process.getuid?.() ?? 0), process.getuid?.() ?? 0);
+      sweepRunDirs(socketRoot(process.getuid?.() ?? 0), process.getuid?.() ?? 0).catch((err) => log.error('[Crew] could not sweep leftover run folders', err));
     }
   } catch (err) {
     log.error('[Crew] could not end leftover runs', err);

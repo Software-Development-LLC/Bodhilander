@@ -183,7 +183,8 @@ const PORTABLE_PREFERENCE_KEYS = new Set([
   'accountFailbackEnabled',
   'usageWarnThreshold',
   'usageStatuslineSink',
-  // Former hires the owner removed from the Crew sidebar.
+  // Former hires hidden from the Crew sidebar. Portable because hire ids are
+  // Hub-scoped and name no one on this machine, so they are safe to hand on.
   'crewRemovedHires',
 ]);
 

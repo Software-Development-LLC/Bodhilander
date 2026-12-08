@@ -81,7 +81,7 @@ export interface CrewPanelProps extends CrewLinkProps {
   removedHires?: RemovedHiresStore;
 }
 
-/** Former hires the owner removed from the sidebar, kept on this machine only: the Hub has no way to forget one. */
+/** Former hires the owner removed from the sidebar, kept in local preferences (not on the Hub, which cannot forget one) and carried in transfer bundles. */
 export interface RemovedHiresStore {
   read(): Promise<string | null>;
   write(value: string): Promise<void>;
@@ -197,10 +197,15 @@ const HireButton: React.FC<{ hire: CrewHireSummary; selectedHireId: string | nul
 export const CrewPanel: React.FC<CrewPanelProps> = ({ status, hires, error, selectedHireId, onSelectHire, onOpenCards, onOpenPeople, onHire, beginLink, confirmLinkOwner, unlink, removedHires }) => {
   const [removed, setRemoved] = useState<string[]>([]);
   const [showRemoved, setShowRemoved] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   useEffect(() => {
     let live = true;
     removedHires?.read().then(
-      (raw) => live && setRemoved((now) => [...new Set([...parseRemovedHires(raw), ...now])]),
+      (raw) => {
+        if (!live) return;
+        setRemoved((now) => [...new Set([...parseRemovedHires(raw), ...now])]);
+        setLoaded(true);
+      },
       () => {},
     );
     return () => {
@@ -264,7 +269,7 @@ export const CrewPanel: React.FC<CrewPanelProps> = ({ status, hires, error, sele
         <ul className="crew-panel__hires">
           {gone.map((h) => (
             <li key={h.hireId}>
-              {removedHires ? (
+              {removedHires && loaded ? (
                 <FormerHire hire={h} selectedHireId={selectedHireId} onSelectHire={onSelectHire} onRemove={() => saveRemoved([...removed, h.hireId])} />
               ) : (
                 <HireButton hire={h} selectedHireId={selectedHireId} onSelectHire={onSelectHire} />

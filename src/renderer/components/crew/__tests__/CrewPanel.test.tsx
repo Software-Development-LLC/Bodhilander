@@ -266,6 +266,19 @@ describe('removing a former hire', () => {
     expect(screen.getAllByRole('button').map((b) => b.getAttribute('aria-label')).filter(Boolean)).toEqual(['Remove Zed…']);
   });
 
+  test('is not offered until the saved list is read, so a click cannot overwrite it', async () => {
+    let finish: (v: string | null) => void = () => {};
+    const writes: string[] = [];
+    const s: RemovedHiresStore = { read: () => new Promise((r) => (finish = r)), write: async (v) => void writes.push(v) };
+    panel({ hires: [zed], removedHires: s });
+    await act(async () => {});
+    expect(screen.queryByRole('button', { name: 'Remove Zed…' })).toBeNull();
+    await act(async () => finish('["h1"]'));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Zed…' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Zed' }));
+    expect(writes).toEqual(['["h1","h8"]']);
+  });
+
   test('is offered only for former hires', async () => {
     panel({ hires: [hire({ name: 'Ada' })], removedHires: store(null).s });
     await act(async () => {});

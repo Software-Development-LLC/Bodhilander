@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { EventEmitter } from 'events';
 import * as fs from 'fs';
 import * as os from 'os';
+import * as net from 'net';
 import * as path from 'path';
 import {
-  RUN_DIR_TRIES, RunDirCollision, SocketRootError, ensureSocketRoot, makeRunDir, newRunToken, removeRunDir, runDirName, sweepRunDirs, socketPath, socketRoot, tokenMatches,
+  RUN_DIR_TRIES, RunDirCollision, SocketRootError, ensureSocketRoot, makeRunDir, newRunToken, removeRunDir, runDirName, socketAnswers, sweepRunDirs, socketPath, socketRoot, tokenMatches,
 } from '../sockets';
 
 // Runs inside WSL2 on Windows, never natively, so native Windows CI skips it.
@@ -21,17 +23,59 @@ const tmp = () => {
 const uid = process.getuid?.() ?? 0;
 
 describe('sweeping run dirs at start', () => {
-  test('every run dir left in an owned root is removed, and a root owned by someone else is left alone', () => {
+  const stale = (dir: string) => fs.utimesSync(dir, new Date(0), new Date(0));
+
+  test('every stale run dir left in an owned root is removed, and a root owned by someone else is left alone', async () => {
     const root = tmp();
     fs.mkdirSync(path.join(root, 'ABCDEFGH'));
     fs.writeFileSync(path.join(root, 'ABCDEFGH', 'g.sock'), '');
     fs.mkdirSync(path.join(root, 'IJKLMNOP'));
-    expect(sweepRunDirs(root, uid)).toBe(2);
+    stale(path.join(root, 'ABCDEFGH'));
+    stale(path.join(root, 'IJKLMNOP'));
+    expect(await sweepRunDirs(root, uid)).toBe(2);
     expect(fs.readdirSync(root)).toEqual([]);
     fs.mkdirSync(path.join(root, 'QRSTUVWX'));
-    expect(sweepRunDirs(root, uid + 1)).toBe(0);
+    stale(path.join(root, 'QRSTUVWX'));
+    expect(await sweepRunDirs(root, uid + 1)).toBe(0);
     expect(fs.readdirSync(root)).toEqual(['QRSTUVWX']);
-    expect(sweepRunDirs(path.join(root, 'missing'), uid)).toBe(0);
+    expect(await sweepRunDirs(path.join(root, 'missing'), uid)).toBe(0);
+  });
+
+  posixOnly('a run dir whose socket still answers is left, and one whose listener is gone is removed', async () => {
+    const root = tmp();
+    const live = path.join(root, 'livelive');
+    const dead = path.join(root, 'deaddead');
+    fs.mkdirSync(live);
+    fs.mkdirSync(dead);
+    const server = net.createServer((c) => c.destroy());
+    await new Promise<void>((r) => server.listen(path.join(live, 'gh.sock'), r));
+    const gone = net.createServer();
+    await new Promise<void>((r) => gone.listen(path.join(dead, 'gh.sock'), r));
+    // A listener that dies without closing cleanly leaves its socket file behind.
+    gone.close();
+    if (!fs.existsSync(path.join(dead, 'gh.sock'))) fs.writeFileSync(path.join(dead, 'gh.sock'), '');
+    stale(live);
+    stale(dead);
+    try {
+      expect(await sweepRunDirs(root, uid)).toBe(1);
+      expect(fs.readdirSync(root)).toEqual(['livelive']);
+      expect(fs.existsSync(path.join(live, 'gh.sock'))).toBe(true);
+    } finally {
+      server.close();
+    }
+  });
+
+  test('a run dir made in the last minute is left, since its listener may not be up yet', async () => {
+    const root = tmp();
+    fs.mkdirSync(path.join(root, 'newrunab'));
+    expect(await sweepRunDirs(root, uid)).toBe(0);
+    expect(fs.readdirSync(root)).toEqual(['newrunab']);
+  });
+
+  posixOnly('a socket that never answers counts as live', async () => {
+    expect(await socketAnswers(path.join(tmp(), 'none.sock'))).toBe(false);
+    const hung = () => Object.assign(new EventEmitter(), { connect() {}, destroy() {} }) as unknown as net.Socket;
+    expect(await socketAnswers('/x.sock', 10, hung)).toBe(true);
   });
 });
 
