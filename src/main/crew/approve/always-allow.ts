@@ -1,6 +1,6 @@
 /** The rules Allow for this chat and Always allow keep on this machine, and which calls they cover. */
 import * as fs from 'fs';
-import { basename, dirname, join, resolve } from 'path';
+import { basename, dirname, join, posix, resolve } from 'path';
 
 /** Commands no allow rule may reach; git always goes through the relay and the sandbox. */
 export const DENIED_COMMAND_PREFIXES: readonly string[] = ['gh auth', 'gh pr merge', 'security', '/usr/bin/security', 'ssh', 'scp', 'git'];
@@ -126,6 +126,8 @@ export function isProtectedPath(path: string): boolean {
 
 /** The path with every symlink resolved, a dangling one included; a part that does not exist yet is kept under its resolved parent. */
 function realPath(path: string, hops = 0): string {
+  // A Windows run's paths are inside WSL, where this process cannot follow its links.
+  if (process.platform === 'win32') return posix.normalize(path);
   try {
     return fs.realpathSync(path);
   } catch {

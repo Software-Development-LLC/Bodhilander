@@ -103,6 +103,16 @@ describe('chatRule and matching', () => {
     expect(isProtectedPath('/Users/a/notes.md')).toBe(false);
   });
 
+  test("on a Windows host a file rule keeps the run's WSL path, since links there cannot be followed from here", () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      expect(rule(alwaysAllowRule({ tool: 'Read', input: { file_path: '/home/h//notes.md' } }))).toBe('Read(//home/h/notes.md)');
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
   test.skipIf(process.platform === 'win32')('a file rule names the real path, so a file swapped for a symlink is no longer covered', () => {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'allow-real-')));
     try {
