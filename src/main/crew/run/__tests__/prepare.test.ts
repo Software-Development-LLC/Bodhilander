@@ -186,6 +186,7 @@ describe('preparing a run', () => {
     expect(s.sandbox.filesystem.denyWrite).toEqual(expect.arrayContaining([path.join(dir, 'CLAUDE.md'), path.join(dir, '.claude')]));
     expect(s.sandbox.network.allowedDomains).toContain('registry.npmjs.org');
     expect(s.sandbox.network.allowedDomains).not.toContain('api.gobodhi.com');
+    expect(isTainted(t.db, HIRE, `build:${uuid(9)}`)).toBe(false);
   });
 
   test('a build with no build handbook is held for setup', async () => {
