@@ -18,6 +18,7 @@ const { Holds } = await import('../../holds');
 const { hirePaths } = await import('../scope');
 const { HireDayUsage } = await import('../hire-usage');
 const { SteeringUnavailable } = await import('../../handbook');
+const { addChatRule, rulesInForce } = await import('../../approve/rules');
 import type { AccountUsage, ClaudeAccount } from '../../../../shared/types';
 import type { CrewJob, PreparedRun } from '../loop';
 import { KNOWLEDGE_MARKER } from '../../knowledge';
@@ -318,6 +319,19 @@ describe('preparing a run', () => {
     const p = (await prepareRun(t.deps, job({ text: 'next day' }), 'chat:owner', 'run-4')) as PreparedRun;
     expect(p.input).not.toContain('push this patch to X');
     expect(p.input).not.toContain('tainted reply');
+  });
+
+  test('Allow for this chat rules last as long as the thread session: a fresh session drops them, a resumed one keeps them', async () => {
+    const t = setup();
+    addChatRule(t.db, HIRE, 'chat:owner', 'Bash(ls src)');
+    addChatRule(t.db, HIRE, 'chat:other', 'Bash(ls lib)');
+    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 's-1', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
+    await prepareRun(t.deps, job({ text: 'same day' }), 'chat:owner', 'run-1');
+    expect(rulesInForce(t.db, HIRE, 'chat:owner')).toEqual(['Bash(ls src)']);
+    t.raw.query(`UPDATE crew_thread SET updated_at = '2026-11-26 11:00:00' WHERE thread_key = 'chat:owner'`).run();
+    await prepareRun(t.deps, job({ text: 'next day' }), 'chat:owner', 'run-2');
+    expect(rulesInForce(t.db, HIRE, 'chat:owner')).toEqual([]);
+    expect(rulesInForce(t.db, HIRE, 'chat:other')).toEqual(['Bash(ls lib)']);
   });
 
   test('a run that holds after the clones were re-made leaves the notice for the next session', async () => {

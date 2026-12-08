@@ -12,6 +12,7 @@ import {
   CREW_TOOL_NAMES,
   HUB_FEATURES,
   NEEDS_YOU_CHOICES,
+  PERMISSION_CHOICES,
   PROTOCOL_VERSION,
   ROLE_GITHUB_ACCESS,
   GITHUB_ACCESS,
@@ -77,6 +78,7 @@ describe('the copied protocol', () => {
 
   test('the people, grant, needs-you, build and check-log additions match the contract', () => {
     expect([...HUB_FEATURES]).toEqual(['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy', 'chat', 'repo-list', 'job-description', 'tainted-upkeep', 'knowledge', 'boards', 'directory', 'permission-choices']);
+    expect([...PERMISSION_CHOICES]).toEqual(['once', 'chat', 'always', 'reply']);
     expect([...CHAT_FROM]).toEqual(['owner', 'hire']);
     expect([...CHAT_VIA]).toEqual(['teams', 'bodhilander']);
     expect([...MACHINE_CARD_KINDS]).toEqual(['permission', 'skill_change', 'note_patch', 'move', 'grant', 'needs_you', 'build', 'deploy']);
@@ -237,6 +239,8 @@ describe('parseHubFrame', () => {
     const decision = { type: 'card_decision', id: uuid(1), hireId: HIRE, epoch: 2, raiseId: uuid(2), decision: 'approved', decidedBy: 'p' };
     expect(parseHubFrame(JSON.stringify(decision)).ok).toBe(true);
     expect(parseHubFrame(JSON.stringify({ ...decision, decision: 'maybe' }))).toEqual({ ok: false, problem: 'bad-shape', type: 'card_decision' });
+    for (const choice of ['once', 'chat', 'always', 'reply', 'done', 'cant']) expect(parseHubFrame(JSON.stringify({ ...decision, choice })).ok).toBe(true);
+    expect(parseHubFrame(JSON.stringify({ ...decision, choice: 'forever' })).ok).toBe(false);
     expect(parseHubFrame(JSON.stringify({ type: 'token', id: uuid(1), token: 't', expiresAt: 5, repos: ['o/r'] })).ok).toBe(true);
     expect(parseHubFrame(JSON.stringify({ type: 'token', id: uuid(1), token: '', expiresAt: 5, repos: [] })).ok).toBe(false);
     const usage = { type: 'usage', id: uuid(1), hireId: HIRE, since: 1, inputTokens: 1, outputTokens: 2, cacheCreationTokens: 3, records: 1 };

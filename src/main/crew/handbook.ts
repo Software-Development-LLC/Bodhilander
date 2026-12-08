@@ -254,6 +254,7 @@ function toolLines(input: HandbookInput, writes: boolean): string[] {
     '- `note_read` and `note_write`: the notes your owner (`owner`) or the circle (`shared`) keep for you.',
     '- `skill_propose`: propose a change to one of your skills.',
     '- `routines`: recurring or scheduled work (`add`, `list`, `stop`).',
+    '- `request_approval`: before an action you expect to need approval, give a plain-words title, why, what it will and will not change, and the exact command; then make exactly that call.',
   ];
   if (has('repo-grant')) lines.push("- `request_repos`: a task needs a repo you can't reach. The owner gets a card; do not ask in words as well.");
   if (has('people')) {

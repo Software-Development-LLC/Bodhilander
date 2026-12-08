@@ -137,7 +137,7 @@ describe('WSL2 per-level file-tool denies', () => {
 });
 
 describe('what a WSL2 run may do without a card', () => {
-  const crewTools = CREW_TOOL_NAMES.map((t) => `mcp__crew_tools__${t}`);
+  const crewTools = [...CREW_TOOL_NAMES.map((t) => `mcp__crew_tools__${t}`), 'mcp__crew_approve__request_approval'];
   const skillReads = ['Read', 'Glob', 'Grep'].flatMap((t) => [`${t}(/${H}/skills)`, `${t}(/${H}/skills/**)`]);
   const readDenyCovers = (deny: string[], p: string) =>
     deny.some((r) => {

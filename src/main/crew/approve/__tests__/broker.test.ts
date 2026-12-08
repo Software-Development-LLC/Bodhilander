@@ -5,7 +5,10 @@ import * as path from 'path';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 
-const { ApproveBroker, buildInput, CARD_HOLD_MS, decisionText, deployDecisionText, DENIED_MESSAGE, PARKED_MESSAGE, UNRAISED_MESSAGE, inputHash, permissionSummary } = await import('../broker');
+const { ApproveBroker, buildInput, CARD_HOLD_MS, decisionText, deployDecisionText, DENIED_MESSAGE, PARKED_MESSAGE, UNRAISED_MESSAGE, inputHash, permissionSummary, repliedMessage, REQUEST_NEEDS_WORDS, REQUEST_NOTED, MAX_REQUESTED } = await import('../broker');
+const { TAINTED_WORDS } = await import('../card');
+const { allowRules, addAllowRule } = await import('../rules');
+const { MAX_ALLOW_RULES } = await import('../always-allow');
 import type { CardRaise } from '../broker';
 import type { CardDecisionFrame } from '../../protocol';
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
@@ -15,7 +18,7 @@ import { resolveWriteRoots } from '../write-roots';
 
 const RUN = { jobId: uuid(1), hireId: HIRE, threadKey: 'chat:owner', scope: 'owner' as const, requestedBy: PERSON };
 
-function setup(raises = true) {
+function setup(raises = true, choices = false) {
   const { raw, db } = crewDb();
   raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text, state) VALUES (?, ?, 3, 'owner', ?, 'hi', 'running')`).run(RUN.jobId, HIRE, PERSON);
   const raised: [string, string, CardRaise][] = [];
@@ -26,6 +29,7 @@ function setup(raises = true) {
     db,
     raiseCard: (jobId, raiseId, raise) => (raises && raised.push([jobId, raiseId, raise]), raises),
     park: (jobId) => parked.push(jobId),
+    choices: () => choices,
     newId: () => uuid(100 + ++ids),
     setTimer: (fn) => (timers.push(fn), timers.length),
     clearTimer: () => {},
@@ -58,7 +62,11 @@ describe('approve broker', () => {
     expect(t.raised).toHaveLength(1);
     const [jobId, , raise] = t.raised[0];
     expect(jobId).toBe(RUN.jobId);
-    expect(raise).toEqual({ kind: 'permission', payload: { tool: 'WebFetch', summary: 'WebFetch {"url":"https://example.com"}' }, tainted: true });
+    expect(raise).toEqual({
+      kind: 'permission',
+      payload: { tool: 'WebFetch', summary: 'Use WebFetch\nThe hire didn\'t say why. Reply in words to ask.\nCommand: WebFetch {"url":"https://example.com"}' },
+      tainted: true,
+    });
   });
 
   test('a Bash call is allowed without a card, because the sandbox binds it whatever the owner says', async () => {
@@ -553,5 +561,151 @@ describe('decisions on grant, needs_you and build cards', () => {
       expect(t.broker.refused(uuid(23))).toBe(true);
       expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_card WHERE raise_id = ?`).get(uuid(23))).toEqual({ n: 0 });
     });
+  });
+});
+
+describe('permission card choices', () => {
+  const GH = (n: number, extra = '') => ({ tool_name: 'Bash', input: { command: `gh pr view ${n}${extra}`, dangerouslyDisableSandbox: true } });
+  const choose = (t: ReturnType<typeof setup>, raiseId: string, decision: 'approved' | 'denied', choice?: string, text?: string, id = uuid(200)): CardDecisionFrame => ({
+    ...t.decision(raiseId, decision, id),
+    ...(choice ? { choice: choice as CardDecisionFrame['choice'] } : {}),
+    ...(text ? { text } : {}),
+  });
+  const summaryOf = (t: ReturnType<typeof setup>, i = 0) => (t.raised[i][2].payload as { summary: string }).summary;
+
+  test('with choices the card offers the Always rule and the chat rule in plain words; without them it offers neither', () => {
+    const t = setup(true, true);
+    void t.broker.ask(RUN, GH(12));
+    expect(summaryOf(t)).toBe(
+      "Run a command: gh\nThe hire didn't say why. Reply in words to ask.\nAlways allow would add Bash(gh pr view:*)\nAllow for this chat would allow Bash(gh pr view:*)\nCommand: gh pr view 12",
+    );
+    expect(t.raw.query(`SELECT rule, chat_rule FROM crew_card WHERE raise_id = ?`).get(uuid(101))).toEqual({ rule: 'Bash(gh pr view:*)', chat_rule: 'Bash(gh pr view:*)' });
+    expect(t.raised[0][2].payload).toEqual({ tool: 'Bash', summary: summaryOf(t) });
+    const old = setup(true, false);
+    void old.broker.ask(RUN, GH(12));
+    expect(summaryOf(old)).not.toContain('Always allow');
+    expect(old.raw.query(`SELECT rule, chat_rule FROM crew_card WHERE raise_id = ?`).get(uuid(101))).toEqual({ rule: null, chat_rule: null });
+  });
+
+  test('Always allow keeps the rule on this machine, and a later call it covers runs without a card', async () => {
+    const t = setup(true, true);
+    const first = t.broker.ask(RUN, GH(12));
+    expect(t.broker.decide(choose(t, uuid(101), 'approved', 'always'))).toBe('answered');
+    expect((await first).behavior).toBe('allow');
+    expect(allowRules(t.db, HIRE)).toEqual(['Bash(gh pr view:*)']);
+    expect(await t.broker.ask({ ...RUN, threadKey: 'chat:other' }, GH(13))).toEqual({ behavior: 'allow', updatedInput: GH(13).input });
+    expect(t.raised).toHaveLength(1);
+    void t.broker.ask(RUN, GH(14, '; rm -rf x'));
+    expect(t.raised).toHaveLength(2);
+  });
+
+  test('Allow for this chat keeps the rule for its thread alone', async () => {
+    const t = setup(true, true);
+    const first = t.broker.ask(RUN, { tool_name: 'Bash', input: { command: 'ls src', dangerouslyDisableSandbox: true } });
+    expect(t.broker.decide(choose(t, uuid(101), 'approved', 'chat'))).toBe('answered');
+    expect((await first).behavior).toBe('allow');
+    expect(allowRules(t.db, HIRE)).toEqual([]);
+    expect((await t.broker.ask(RUN, { tool_name: 'Bash', input: { command: 'ls src', dangerouslyDisableSandbox: true } })).behavior).toBe('allow');
+    expect(t.raised).toHaveLength(1);
+    void t.broker.ask(RUN, { tool_name: 'Bash', input: { command: 'ls src lib', dangerouslyDisableSandbox: true } });
+    expect(t.raised).toHaveLength(2);
+    void t.broker.ask({ ...RUN, threadKey: 'chat:other' }, { tool_name: 'Bash', input: { command: 'ls src', dangerouslyDisableSandbox: true } });
+    expect(t.raised).toHaveLength(3);
+  });
+
+  test('Allow once, or no choice, keeps nothing', async () => {
+    for (const choice of ['once', undefined]) {
+      const t = setup(true, true);
+      const first = t.broker.ask(RUN, GH(12));
+      t.broker.decide(choose(t, uuid(101), 'approved', choice));
+      expect((await first).behavior).toBe('allow');
+      void t.broker.ask(RUN, GH(13));
+      expect(t.raised).toHaveLength(2);
+    }
+  });
+
+  test('Reply denies a held call with the owner\'s words, and a parked one resumes with them', async () => {
+    const t = setup(true, true);
+    const held = t.broker.ask(RUN, GH(12));
+    t.broker.decide(choose(t, uuid(101), 'denied', 'reply', 'Use the staging one'));
+    expect(await held).toEqual({ behavior: 'deny', message: repliedMessage('Use the staging one') });
+    const p = setup(true, true);
+    const parked = p.broker.ask(RUN, GH(12));
+    p.timers[0]();
+    await parked;
+    expect(p.broker.decide(choose(p, uuid(101), 'denied', 'reply', 'Use the staging one', uuid(300)))).toBe('job');
+    const job = p.raw.query(`SELECT text FROM crew_job WHERE id = ?`).get(uuid(300)) as { text: string };
+    expect(job.text).toBe(decisionText('Bash', 'denied', 'Use the staging one'));
+    expect(job.text).toContain('Use the staging one');
+  });
+
+  test('a tainted thread neither matches a rule nor is offered one', () => {
+    const t = setup(true, true);
+    addAllowRule(t.db, HIRE, 'Bash(gh pr view:*)', uuid(9));
+    markTainted(t.db, HIRE, 'chat:owner', 'web_fetch');
+    void t.broker.ask(RUN, GH(12));
+    expect(t.raised).toHaveLength(1);
+    expect(t.raw.query(`SELECT rule, chat_rule FROM crew_card WHERE raise_id = ?`).get(uuid(101))).toEqual({ rule: null, chat_rule: null });
+  });
+
+  test('the keychain, production writes and rules the writer would never produce are not matched', () => {
+    const t = setup(true, true);
+    for (const rule of ['Bash(git credential:*)', 'Bash(az vm:*)', 'Bash(bash:*)']) t.raw.query(`INSERT INTO crew_allow_rule (hire_id, rule, created_at) VALUES (?, ?, 1)`).run(HIRE, rule);
+    addAllowRule(t.db, HIRE, 'Bash(kubectl get:*)', uuid(9));
+    void t.broker.ask(RUN, { tool_name: 'Bash', input: { command: 'git credential fill', dangerouslyDisableSandbox: true } });
+    void t.broker.ask(RUN, { tool_name: 'Bash', input: { command: 'az vm delete -n x', dangerouslyDisableSandbox: true } });
+    void t.broker.ask(RUN, { tool_name: 'Bash', input: { command: 'bash -c x', dangerouslyDisableSandbox: true } });
+    void t.broker.ask(RUN, { tool_name: 'Bash', input: { command: 'kubectl get pods; kubectl delete pod x', dangerouslyDisableSandbox: true } });
+    expect(t.raised).toHaveLength(4);
+    expect(summaryOf(t, 0)).toContain('Always allow: not offered');
+  });
+
+  test('a hire keeps at most MAX_ALLOW_RULES; Always past it allows the call once', async () => {
+    const t = setup(true, true);
+    for (let i = 0; i < MAX_ALLOW_RULES; i++) addAllowRule(t.db, HIRE, `Read(//r/${i})`, uuid(9), i);
+    const call = t.broker.ask(RUN, GH(12));
+    t.broker.decide(choose(t, uuid(101), 'approved', 'always'));
+    expect((await call).behavior).toBe('allow');
+    expect(allowRules(t.db, HIRE)).toHaveLength(MAX_ALLOW_RULES);
+    expect(allowRules(t.db, HIRE)).not.toContain('Bash(gh pr view:*)');
+  });
+
+  test('request_approval puts the hire\'s words on the card of the call it names, and needs all four', async () => {
+    const t = setup(true, true);
+    const tool = t.broker.handler(RUN);
+    expect(tool.tools().map((x) => x.name)).toEqual(['approve', 'request_approval']);
+    const text = async (args: Record<string, unknown>) => ((await tool.call('request_approval', args)).content[0] as { text: string }).text;
+    expect(await text({ title: 'List PRs', why: 'w' })).toBe(REQUEST_NEEDS_WORDS);
+    expect(await text({ title: 'Read PR 12', why: 'To review it', effect: 'Reads only', command: 'gh pr view 12' })).toBe(REQUEST_NOTED);
+    void t.broker.ask(RUN, GH(12));
+    expect(summaryOf(t).split('\n').slice(0, 4)).toEqual(['Run a command: gh', 'The hire calls it: Read PR 12', 'Why: To review it', 'Effect: Reads only']);
+    void t.broker.ask(RUN, GH(12));
+    expect(summaryOf(t, 1)).toContain("didn't say why");
+  });
+
+  test('on a tainted thread the hire\'s words are quoted and labelled as its own', async () => {
+    const t = setup(true, true);
+    markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
+    const tool = t.broker.handler(RUN);
+    await tool.call('request_approval', { title: 'Read PR 12', why: 'To review it', effect: 'Reads only', command: 'gh pr view 12' });
+    void t.broker.ask(RUN, GH(12));
+    expect(summaryOf(t).split('\n').slice(0, 5)).toEqual([
+      'Run a command: gh',
+      TAINTED_WORDS,
+      'The hire calls it: "Read PR 12"',
+      'The hire says why: "To review it"',
+      'The hire says the effect: "Reads only"',
+    ]);
+  });
+
+  test('request_approval keeps the latest requests on a thread, so unused ones never lock it out', async () => {
+    const t = setup(true, true);
+    const tool = t.broker.handler(RUN);
+    const text = async (args: Record<string, unknown>) => ((await tool.call('request_approval', args)).content[0] as { text: string }).text;
+    for (let i = 0; i <= MAX_REQUESTED; i++) expect(await text({ title: `t${i}`, why: 'w', effect: 'e', command: `gh pr view ${i}` })).toBe(REQUEST_NOTED);
+    void t.broker.ask(RUN, GH(0));
+    expect(summaryOf(t, 0)).toContain("didn't say why");
+    void t.broker.ask(RUN, GH(MAX_REQUESTED));
+    expect(summaryOf(t, 1)).toContain(`The hire calls it: t${MAX_REQUESTED}`);
   });
 });

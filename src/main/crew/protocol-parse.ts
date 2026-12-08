@@ -13,6 +13,7 @@ import {
   MAX_FRAME_BYTES,
   MAX_TEXT,
   NEEDS_YOU_CHOICES,
+  PERMISSION_CHOICES,
   REFUSED_REASONS,
   SYNC_KINDS,
   parseMachineFrame,
@@ -168,7 +169,7 @@ const SHAPES: Partial<Record<HubFrameType, (f: Obj) => boolean>> = {
   artifact: (f) => isUuidV4(f.id) && isNonEmpty(f.name) && isNonEmpty(f.url) && isEpoch(f.expiresAt),
   card_decision: (f) =>
     isUuidV4(f.id) && isUuidV4(f.hireId) && isEpoch(f.epoch) && isUuidV4(f.raiseId) && (f.decision === 'approved' || f.decision === 'denied') && isNonEmpty(f.decidedBy) &&
-    (f.choice === undefined || (NEEDS_YOU_CHOICES as readonly unknown[]).includes(f.choice)) &&
+    (f.choice === undefined || ([...NEEDS_YOU_CHOICES, ...PERMISSION_CHOICES] as readonly unknown[]).includes(f.choice)) &&
     (f.text === undefined || (isStr(f.text) && f.text.length <= MAX_TEXT)),
   token: (f) => isUuidV4(f.id) && isNonEmpty(f.token) && isEpoch(f.expiresAt) && Array.isArray(f.repos) && f.repos.every(isNonEmpty),
   usage: (f) =>

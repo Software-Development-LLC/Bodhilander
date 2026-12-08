@@ -46,6 +46,7 @@ export interface CrewHubPort extends Pick<EventEmitter, 'on' | 'off'> {
   sendTyping(jobId: string): boolean;
   sendMessage(jobId: string, send: Unstamped<SendFrame>): boolean;
   owner(): { name: string; upn: string } | null;
+  has?(feature: HubFeature): boolean;
 }
 
 export interface CrewRuntimeDeps {
@@ -156,6 +157,7 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
       loop?.park(jobId);
     },
     holdMs: deps.cardHoldMs,
+    choices: () => deps.hub.has?.('permission-choices') === true,
   });
   loop = new RunLoop({
     db: deps.db,

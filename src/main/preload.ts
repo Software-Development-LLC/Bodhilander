@@ -448,6 +448,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   crewCreateRoutine: (hireId: string, input: CrewRoutineInput): Promise<CrewEditResult> => ipcRenderer.invoke('crew:createRoutine', hireId, input),
   crewUpdateRoutine: (hireId: string, routineId: string, input: CrewRoutineInput): Promise<CrewEditResult> => ipcRenderer.invoke('crew:updateRoutine', hireId, routineId, input),
   crewDeleteRoutine: (hireId: string, routineId: string): Promise<CrewEditResult> => ipcRenderer.invoke('crew:deleteRoutine', hireId, routineId),
+  crewRemoveAllowRule: (hireId: string, rule: string): Promise<CrewEditResult> => ipcRenderer.invoke('crew:removeAllowRule', hireId, rule),
   crewListRoles: (): Promise<CrewRole[]> => ipcRenderer.invoke('crew:listRoles'),
   crewCreateHire: (input: CrewHireInput): Promise<CrewHireResult> => ipcRenderer.invoke('crew:createHire', input),
   crewHireAccounts: (): Promise<CrewHireAccount[]> => ipcRenderer.invoke('crew:hireAccounts'),

@@ -19,6 +19,7 @@ const detail = (over: Partial<CrewHireDetail> = {}): CrewHireDetail => ({
   accountLabel: 'Work',
   repos: ['acme/bodhi-fresh', 'acme/bodhi-care'],
   routines: [{ routineId: 'r1', cron: '0 9 * * 1-5', timezone: 'America/Chicago', prompt: 'Morning standup', lastFired: null }],
+  allowRules: ['Bash(gh pr view:*)', 'Read(//Users/a/notes.md)'],
   dailyTokenCap: null,
   skillBundleId: 'bundle-1',
   skillBundleHash: 'abcdef0123456789',
@@ -88,6 +89,7 @@ function api(over: Partial<HireDetailApi> = {}): HireDetailApi & { edits: unknow
     createRoutine: async (...args) => (edits.push(['routine-create', ...args]), ok()),
     updateRoutine: async (...args) => (edits.push(['routine-update', ...args]), ok()),
     deleteRoutine: async (...args) => (edits.push(['routine-delete', ...args]), ok()),
+    removeAllowRule: async (...args) => (edits.push(['rule-remove', ...args]), ok()),
     ...over,
   };
 }
@@ -568,6 +570,25 @@ describe("the hire's routines", () => {
     fireEvent.click(screen.getByText('Save routine'));
     await waitFor(() => expect(screen.getAllByRole('alert').map((e) => e.textContent)).toContain(conflict));
     expect(screen.getByRole('group', { name: 'Edit routine Morning standup' })).toBeTruthy();
+  });
+});
+
+describe("the hire's Always allow rules", () => {
+  test('lists each rule with a Remove button that removes that rule', async () => {
+    const a = api();
+    render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
+    expect((await screen.findByText('Bash(gh pr view:*)')).tagName).toBe('CODE');
+    fireEvent.click(screen.getByLabelText('Remove Read(//Users/a/notes.md)'));
+    await waitFor(() => expect(a.edits.filter((e) => e[0] === 'rule-remove')).toEqual([['rule-remove', 'h1', 'Read(//Users/a/notes.md)']]));
+  });
+
+  test('a refusal shows on its row, and a hire with no rules says how one is added', async () => {
+    render(<HireDetail hireId="h1" api={api({ removeAllowRule: async () => ({ ok: false, error: 'That rule is not on this machine.' }) })} now={() => NOW} />);
+    fireEvent.click(await screen.findByLabelText('Remove Bash(gh pr view:*)'));
+    expect((await screen.findByRole('alert')).textContent).toBe('That rule is not on this machine.');
+    cleanup();
+    render(<HireDetail hireId="h1" api={api({ getHire: async () => detail({ allowRules: [] }) })} now={() => NOW} />);
+    expect(await screen.findByText(/No Always allow rules/)).toBeTruthy();
   });
 });
 

@@ -6,6 +6,7 @@ const { activityFor, crewStatusFrom, readHire, readHires, readHireUsage, registe
 import type { ClaudeAccount } from '../../../shared/types';
 import { MAX_JOB_DESCRIPTION, MAX_TITLE, type UsageFrame } from '../protocol';
 import { crewDb, HIRE, HIRE_B, MACHINE, uuid, type Db } from './crew-db';
+import { addAllowRule, allowRules } from '../approve/rules';
 
 const OTHER_MACHINE = '55555555-5555-4555-8555-555555555555';
 const NOW = Date.parse('2026-11-27T12:00:00Z');
@@ -333,6 +334,7 @@ describe('the channels', () => {
       'crew:openCard',
       'crew:pinSkillBundle',
       'crew:rehire',
+      'crew:removeAllowRule',
       'crew:setDailyCap',
       'crew:setJobDescription',
       'crew:setLead',
@@ -360,6 +362,18 @@ describe('the channels', () => {
       [HIRE, 'routine-delete:r1'],
     ]);
     expect(((await call('crew:getHire', HIRE)) as { defaultTimezone?: string }).defaultTimezone).toBe('Europe/London');
+  });
+
+  test('an Always rule kept on this machine shows on the hire and is removed only for a known hire and a held rule', async () => {
+    addAllowRule(db, HIRE, 'Bash(gh pr view:*)', 'r');
+    addAllowRule(db, 'unknown', 'Bash(gh pr view:*)', 'r');
+    expect(((await call('crew:getHire', HIRE)) as { allowRules: string[] }).allowRules).toEqual(['Bash(gh pr view:*)']);
+    for (const bad of [call('crew:removeAllowRule', 'unknown', 'Bash(gh pr view:*)'), call('crew:removeAllowRule', HIRE, 'Bash(git status:*)'), call('crew:removeAllowRule', HIRE, 7)]) {
+      expect(((await bad) as { ok: boolean }).ok).toBe(false);
+    }
+    expect(await call('crew:removeAllowRule', HIRE, 'Bash(gh pr view:*)')).toEqual({ ok: true });
+    expect(allowRules(db, HIRE)).toEqual([]);
+    expect(allowRules(db, 'unknown')).toEqual(['Bash(gh pr view:*)']);
   });
 
   test('a daily cap is a positive whole number of tokens, or null for off', () => {

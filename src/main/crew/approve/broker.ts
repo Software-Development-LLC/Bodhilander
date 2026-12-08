@@ -7,17 +7,26 @@ import { createHash, randomUUID } from 'crypto';
 import type Database from 'better-sqlite3';
 import { writeAudit } from '../audit';
 import { textResult, type McpServerHandler } from '../mcp/host';
-import type { CardDecisionFrame, PermissionPayload, RunScope } from '../protocol';
+import { PERMISSION_CHOICES, type CardDecisionFrame, type PermissionChoice, type PermissionPayload, type RunScope } from '../protocol';
 import { isTainted, wrapUntrusted, writeTainted } from '../taint';
+import { alwaysAllowRule, chatRule, ruleFor, type ToolCall } from './always-allow';
+import { cardLines, changesProduction, cleanRequest, commandText, scriptPath, usesKeychain, type CardOffers, type CardRequest } from './card';
+import { addAllowRule, addChatRule, rulesInForce } from './rules';
 import { insideWriteRoots, writeTarget, type ResolvedRoots } from './write-roots';
 
 export const CARD_HOLD_MS = 120_000;
 export const APPROVE_TOOL = 'approve';
+export const REQUEST_APPROVAL_TOOL = 'request_approval';
+/** Requests waiting for their call, per thread; each becomes a card or is taken by the call it names. */
+export const MAX_REQUESTED = 5;
+export const REQUEST_NEEDS_WORDS = 'request_approval needs a title, why, effect and the exact command, each as text.';
+export const REQUEST_NOTED = 'Noted. Now make exactly that call; the owner sees these words on its card.';
 export const SUMMARY_MAX = 4000;
 export const PARKED_MESSAGE =
   "This needs the owner's approval, and it is waiting on them as a card. Stop here and say you are waiting; you will be resumed when they decide.";
 export const DENIED_MESSAGE = 'The owner denied this.';
 export const UNRAISED_MESSAGE = 'This needs approval, and the request could not be sent. Stop here and say so.';
+export const repliedMessage = (text: string): string => `The owner answered in words instead of approving: ${text}`;
 
 export interface ApproveRun {
   jobId: string;
@@ -40,6 +49,8 @@ export interface BrokerDeps {
   /** Queue the card_raise for this job; the raise id, or null when the job is fenced or gone. */
   raiseCard(jobId: string, raiseId: string, raise: CardRaise): boolean;
   park(jobId: string): void;
+  /** Whether the Hub takes a permission card's choices; without them the card is Approve or Deny. */
+  choices?(): boolean;
   holdMs?: number;
   newId?(): string;
   setTimer?(fn: () => void, ms: number): unknown;
@@ -58,15 +69,16 @@ export function inputHash(tool: string, input: unknown): string {
   return createHash('sha256').update(JSON.stringify([tool, input ?? null])).digest('hex');
 }
 
-export function permissionSummary(tool: string, input: unknown): string {
-  const text = `${tool} ${JSON.stringify(input ?? {})}`;
+export function permissionSummary(tool: string, input: unknown, requested: CardRequest | null = null, offers: CardOffers | null = null, tainted = false): string {
+  const text = cardLines({ tool, input: isRecord(input) ? input : {} }, requested, offers, tainted).join('\n');
   if (text.length <= SUMMARY_MAX) return text;
   const cut = text.slice(0, SUMMARY_MAX - 1);
   return `${/[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut}…`;
 }
 
-export function decisionText(tool: string | null, decision: CardDecisionFrame['decision']): string {
+export function decisionText(tool: string | null, decision: CardDecisionFrame['decision'], replied?: string): string {
   const what = tool ? `the ${tool} call you asked about` : 'your request';
+  if (replied) return `The owner answered ${what} in words instead of approving it: ${replied}`;
   return decision === 'approved'
     ? `The owner approved ${what}. Carry on from where you stopped.`
     : `The owner denied ${what}. Carry on without it.`;
@@ -84,7 +96,11 @@ interface CardRow {
   kind: string;
   tool: string | null;
   state: string;
+  rule: string | null;
+  chat_rule: string | null;
 }
+
+const isPermissionChoice = (v: unknown): v is PermissionChoice => (PERMISSION_CHOICES as readonly unknown[]).includes(v);
 
 /** A run's sandbox binds every Bash call it makes (failIfUnavailable, allowUnsandboxedCommands false), so an owner's card would add nothing. */
 const sandboxBound = (tool: string, input: Record<string, unknown>): boolean => tool === 'Bash' && (input.dangerouslyDisableSandbox === undefined || input.dangerouslyDisableSandbox === false);
@@ -118,6 +134,7 @@ export function workDecisionText(kind: string, label: string, frame: Pick<CardDe
 
 export class ApproveBroker {
   private readonly waiting = new Map<string, Waiter>();
+  private readonly requested = new Map<string, CardRequest[]>();
   private readonly holdMs: number;
   private readonly newId: () => string;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
@@ -138,9 +155,49 @@ export class ApproveBroker {
           description: "Ask the hire's owner to approve a tool call.",
           inputSchema: { type: 'object', properties: { tool_name: { type: 'string' }, input: { type: 'object' }, tool_use_id: { type: 'string' } } },
         },
+        {
+          name: REQUEST_APPROVAL_TOOL,
+          description:
+            'Call before any action you expect to need approval. Say in plain words what you want to do, why, and what it will and will not change. command must be the exact tool input you will run next.',
+          inputSchema: {
+            type: 'object',
+            properties: { title: { type: 'string' }, why: { type: 'string' }, effect: { type: 'string' }, command: { type: 'string' } },
+            required: ['title', 'why', 'effect', 'command'],
+          },
+        },
       ],
-      call: async (_name, args) => textResult(JSON.stringify(await this.ask(run, args))),
+      call: async (name, args) => (name === REQUEST_APPROVAL_TOOL ? textResult(this.requestApproval(run, args)) : textResult(JSON.stringify(await this.ask(run, args)))),
     };
+  }
+
+  /** The hire's own words for the next call on this thread whose command matches exactly. */
+  requestApproval(run: ApproveRun, args: Record<string, unknown>): string {
+    const { title, why, effect, command } = args;
+    if (![title, why, effect, command].every((v) => typeof v === 'string' && v.trim())) return REQUEST_NEEDS_WORDS;
+    const key = `${run.hireId}\u0000${run.threadKey}`;
+    const list = this.requested.get(key) ?? [];
+    this.requested.set(key, [...list, cleanRequest({ title, why, effect, command } as CardRequest)].slice(-MAX_REQUESTED));
+    return REQUEST_NOTED;
+  }
+
+  private takeRequested(run: ApproveRun, command: string): CardRequest | null {
+    const key = `${run.hireId}\u0000${run.threadKey}`;
+    const list = this.requested.get(key) ?? [];
+    const i = list.findIndex((r) => r.command === command);
+    if (i < 0) return null;
+    const [taken] = list.splice(i, 1);
+    if (list.length === 0) this.requested.delete(key);
+    return taken ?? null;
+  }
+
+  /** What the card offers beyond Allow once. A script, the keychain or a tainted run never gets a rule; production never a chat rule. */
+  private offers(call: ToolCall, clean: boolean): CardOffers | null {
+    if (this.deps.choices?.() !== true) return null;
+    const command = commandText(call);
+    const plain = clean && !usesKeychain(command) && (call.tool !== 'Bash' || scriptPath(command) === null);
+    const written = plain ? alwaysAllowRule(call) : null;
+    const chat = plain && call.tool === 'Bash' && !changesProduction(command) ? chatRule(command) : null;
+    return { rule: written?.ok ? written.rule : null, chatRule: chat?.ok ? chat.rule : null };
   }
 
   /** An approval decided after a park is spent once, on the same call, by the card job that resumes it. */
@@ -172,17 +229,27 @@ export class ApproveBroker {
       writeAudit(this.deps.db, run.hireId, 'permission-auto', { jobId: run.jobId, tool, path: String(writeTarget(tool, input)).slice(0, 200) });
       return Promise.resolve({ behavior: 'allow', updatedInput: input });
     }
+    const call: ToolCall = { tool, input };
+    const clean = !writeTainted(this.deps.db, run.hireId, run.threadKey);
+    const command = commandText(call);
+    const matched = clean && !usesKeychain(command) && !changesProduction(command) ? ruleFor(call, rulesInForce(this.deps.db, run.hireId, run.threadKey)) : undefined;
+    if (matched) {
+      writeAudit(this.deps.db, run.hireId, 'permission-rule-match', { jobId: run.jobId, tool, rule: matched });
+      return Promise.resolve({ behavior: 'allow', updatedInput: input });
+    }
     const raiseId = this.newId();
     const tainted = isTainted(this.deps.db, run.hireId, run.threadKey);
+    const offers = this.offers(call, clean);
     this.deps.db
       .prepare(
-        `INSERT INTO crew_card (raise_id, job_id, hire_id, thread_key, scope, requested_by, kind, tool, input_hash)
-         VALUES (?, ?, ?, ?, ?, ?, 'permission', ?, ?)`,
+        `INSERT INTO crew_card (raise_id, job_id, hire_id, thread_key, scope, requested_by, kind, tool, input_hash, rule, chat_rule)
+         VALUES (?, ?, ?, ?, ?, ?, 'permission', ?, ?, ?, ?)`,
       )
-      .run(raiseId, run.jobId, run.hireId, run.threadKey, run.scope, run.requestedBy, tool, hash);
+      .run(raiseId, run.jobId, run.hireId, run.threadKey, run.scope, run.requestedBy, tool, hash, offers?.rule ?? null, offers?.chatRule ?? null);
     let raised = false;
     try {
-      raised = this.deps.raiseCard(run.jobId, raiseId, { kind: 'permission', payload: { tool, summary: permissionSummary(tool, input) }, tainted });
+      const summary = permissionSummary(tool, input, this.takeRequested(run, command), offers, !clean);
+      raised = this.deps.raiseCard(run.jobId, raiseId, { kind: 'permission', payload: { tool, summary }, tainted });
     } catch (err) {
       writeAudit(this.deps.db, run.hireId, 'permission-raise-failed', { jobId: run.jobId, tool: tool.slice(0, 200), error: String(err).slice(0, 200) });
     }
@@ -230,25 +297,43 @@ export class ApproveBroker {
       return null;
     }
     if (WORK_CARDS.has(card.kind)) return this.decideWork(card, frame);
+    const replied = this.keepChoice(card, frame);
     const waiter = this.waiting.get(card.raise_id);
     if (waiter && card.state === 'waiting') {
       db.prepare(`UPDATE crew_card SET state = 'used', decision = ? WHERE raise_id = ?`).run(frame.decision, card.raise_id);
-      waiter.settle(frame.decision === 'approved' ? { behavior: 'allow', updatedInput: waiter.input } : { behavior: 'deny', message: DENIED_MESSAGE });
+      const denied = replied === undefined ? DENIED_MESSAGE : repliedMessage(replied);
+      waiter.settle(frame.decision === 'approved' ? { behavior: 'allow', updatedInput: waiter.input } : { behavior: 'deny', message: denied });
       return 'answered';
     }
-    if (job?.kind === 'build') return this.resumeBuild(card, frame);
+    if (job?.kind === 'build') return this.resumeBuild(card, frame, replied);
     db.transaction(() => {
       db.prepare(`UPDATE crew_card SET state = 'decided', decision = ?, decision_job_id = ? WHERE raise_id = ?`).run(frame.decision, frame.id, card.raise_id);
       db.prepare(
         `INSERT OR IGNORE INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, sender, text) VALUES (?, ?, 'card', ?, ?, ?, ?, ?)`,
-      ).run(frame.id, card.hire_id, frame.epoch, card.scope, card.requested_by, frame.decidedBy, decisionText(card.tool, frame.decision));
+      ).run(frame.id, card.hire_id, frame.epoch, card.scope, card.requested_by, frame.decidedBy, decisionText(card.tool, frame.decision, replied));
       db.prepare(`UPDATE crew_job SET state = 'done', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND state IN ('parked', 'running')`).run(card.job_id);
     })();
     return 'job';
   }
 
+  /** Keeps the rule a permission choice asked for; the owner's words when they replied instead. No choice is Allow once. */
+  private keepChoice(card: CardRow, frame: CardDecisionFrame): string | undefined {
+    if (card.kind !== 'permission' || !isPermissionChoice(frame.choice)) return undefined;
+    if (frame.choice === 'reply') return frame.decision === 'denied' ? (frame.text ?? '').trim() || undefined : undefined;
+    if (frame.decision !== 'approved') return undefined;
+    if (frame.choice === 'chat' && card.chat_rule) {
+      addChatRule(this.deps.db, card.hire_id, card.thread_key, card.chat_rule);
+      writeAudit(this.deps.db, card.hire_id, 'permission-allow-chat', { raiseId: card.raise_id, rule: card.chat_rule });
+    }
+    if (frame.choice === 'always' && card.rule) {
+      const kept = addAllowRule(this.deps.db, card.hire_id, card.rule, card.raise_id);
+      writeAudit(this.deps.db, card.hire_id, kept === 'full' ? 'permission-always-full' : 'permission-always-allow', { raiseId: card.raise_id, rule: card.rule });
+    }
+    return undefined;
+  }
+
   /** A parked build resumes as itself, in a build slot on its own thread, with the decision as its next turn. */
-  private resumeBuild(card: CardRow, frame: CardDecisionFrame): 'job' | null {
+  private resumeBuild(card: CardRow, frame: CardDecisionFrame, replied?: string): 'job' | null {
     const db = this.deps.db;
     const running = db.prepare(`SELECT 1 FROM crew_build WHERE id = ? AND state = 'running'`).get(card.job_id);
     if (!running) {
@@ -259,7 +344,7 @@ export class ApproveBroker {
     db.transaction(() => {
       db.prepare(`UPDATE crew_card SET state = 'decided', decision = ? WHERE raise_id = ?`).run(frame.decision, card.raise_id);
       db.prepare(`UPDATE crew_job SET state = 'queued', text = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND state IN ('parked', 'running')`).run(
-        decisionText(card.tool, frame.decision), card.job_id,
+        decisionText(card.tool, frame.decision, replied), card.job_id,
       );
     })();
     return 'job';
