@@ -358,6 +358,7 @@ describe('reading the handbook and skills for a hire', () => {
     expect(handbookFor(db, HIRE, null, all, 'darwin')).toContain('api.gobodhi.com');
     expect(handbookFor(db, HIRE, null, all, 'win32')).not.toContain('api.gobodhi.com');
     expect(handbookFor(db, HIRE, null, all, 'darwin')).toContain('`start_build`');
+    expect(handbookFor(db, HIRE, null, all, 'darwin')).toContain('when the owner asks you to, or when the issue is Approved for Development and its `Build By` field is Bot. Never set either field yourself.');
     expect(handbookFor(db, HIRE, null, all, 'linux')).toContain('`start_build`');
     expect(handbookFor(db, HIRE, null, all, 'win32')).not.toContain('`start_build`');
     db.prepare(`UPDATE crew_role_cache SET data = json_set(data, '$.githubAccess', 'issues')`).run();

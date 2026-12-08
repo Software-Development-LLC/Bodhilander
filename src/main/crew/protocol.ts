@@ -587,7 +587,7 @@ export type UsageFrame = {
   records: number;
 };
 // access: what was minted. An older Hub sends none, which means read.
-// boardsToken: an org-wide token carrying organization_projects only, for this request alone.
+// boardsToken: organization_projects plus issues read, limited to the owner's readable repos, for this request alone.
 export type TokenFrame = { type: 'token'; id: string; token: string; expiresAt: number; repos: string[]; access?: GithubAccess; boardsToken?: string; boardsExpiresAt?: number };
 export type ArtifactFrame = { type: 'artifact'; id: string; name: string; url: string; expiresAt: number };
 // id: the inbound id for an owner message (a chat_send's own id), the outbox row id for a hire's.
