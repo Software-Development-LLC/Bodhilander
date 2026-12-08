@@ -156,4 +156,12 @@ describe('the end-of-shift wrap-up', () => {
     expect(t.tick(at('2026-12-08', '16:50'))).toEqual([expect.objectContaining({ kind: 'wrap-up' })]);
     expect(WRAP_UP_PROMPT).toContain('overnight');
   });
+
+  test('is recorded per shift date, so it is not repeated even once its job is gone', () => {
+    const t = setup();
+    expect(t.tick(at(MON, '16:46'))).toHaveLength(1);
+    t.db.prepare(`DELETE FROM crew_job`).run();
+    expect(t.tick(at(MON, '16:52'))).toEqual([]);
+    expect(jobs(t.db)).toEqual([]);
+  });
 });
