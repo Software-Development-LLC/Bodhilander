@@ -102,7 +102,7 @@ describe('chatRule and matching', () => {
     expect(isProtectedPath('/Users/a/notes.md')).toBe(false);
   });
 
-  test('a file rule names the real path, so a file swapped for a symlink is no longer covered', () => {
+  test.skipIf(process.platform === 'win32')('a file rule names the real path, so a file swapped for a symlink is no longer covered', () => {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'allow-real-')));
     try {
       fs.writeFileSync(path.join(dir, 'notes.md'), 'mine');
