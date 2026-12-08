@@ -38,6 +38,35 @@ function copyTree(src: string, dest: string, root: string): void {
   }
 }
 
+const readJson = (file: string): Record<string, unknown> | null => {
+  try {
+    const value: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+};
+
+/** Plugin hooks run outside the sandbox, so a build keeps only PreToolUse guards, which can only deny, and no MCP server. */
+function stripToGuards(plugin: string): void {
+  fs.rmSync(path.join(plugin, '.mcp.json'), { force: true });
+  const manifest = path.join(plugin, '.claude-plugin', 'plugin.json');
+  if (fs.existsSync(manifest)) {
+    const { hooks: _hooks, mcpServers: _mcp, ...rest } = readJson(manifest) ?? {};
+    fs.writeFileSync(manifest, JSON.stringify(rest, null, 2));
+  }
+  const hooksFile = path.join(plugin, 'hooks', 'hooks.json');
+  if (!fs.existsSync(hooksFile)) return;
+  const config = readJson(hooksFile);
+  const events = config?.hooks as Record<string, unknown> | undefined;
+  if (!config || !events || typeof events !== 'object') {
+    fs.rmSync(hooksFile);
+    return;
+  }
+  const kept = events.PreToolUse === undefined ? {} : { PreToolUse: events.PreToolUse };
+  fs.writeFileSync(hooksFile, JSON.stringify({ ...config, hooks: kept }, null, 2));
+}
+
 const listed = (dir: string): string[] => {
   try {
     return fs.readdirSync(dir);
@@ -57,6 +86,7 @@ export function copyBodhiPlugin(configDir: string, dest: string): string {
   fs.rmSync(fresh, { recursive: true, force: true });
   const source = fs.realpathSync(path.join(cache, version));
   copyTree(source, fresh, source);
+  stripToGuards(fresh);
   fs.rmSync(old, { recursive: true, force: true });
   if (fs.existsSync(dest)) fs.renameSync(dest, old);
   fs.renameSync(fresh, dest);

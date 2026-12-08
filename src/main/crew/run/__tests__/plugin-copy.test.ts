@@ -73,6 +73,38 @@ describe('copyBodhiPlugin', () => {
     expect(fs.readFileSync(path.join(dest, 'commands', 'team-up.md'), 'utf8')).toBe('x');
   });
 
+  test('keeps only the PreToolUse guard hooks and drops every MCP server', () => {
+    const guard = { matcher: 'Bash', hooks: [{ type: 'command', command: '"${CLAUDE_PLUGIN_ROOT}/hooks/guard.sh"' }] };
+    const notify = { hooks: [{ type: 'command', command: '"${CLAUDE_PLUGIN_ROOT}/hooks/claude-notify.sh"' }] };
+    const config = tmp();
+    install(config, '1.0.0', {
+      'hooks/hooks.json': JSON.stringify({
+        description: 'bodhi',
+        hooks: { SessionStart: [notify], PostToolUse: [notify], Notification: [notify], PermissionRequest: [notify], PreToolUse: [guard] },
+      }),
+      '.mcp.json': JSON.stringify({ mcpServers: { x: { command: 'x' } } }),
+      '.claude-plugin/plugin.json': JSON.stringify({ name: 'bodhi', hooks: './more-hooks.json', mcpServers: { y: { command: 'y' } } }),
+      'commands/team-up.md': 'x',
+    });
+    const dest = path.join(tmp(), 'plugin');
+    copyBodhiPlugin(config, dest);
+
+    const hooks = JSON.parse(fs.readFileSync(path.join(dest, 'hooks', 'hooks.json'), 'utf8'));
+    expect(hooks).toEqual({ description: 'bodhi', hooks: { PreToolUse: [guard] } });
+    expect(fs.readFileSync(path.join(dest, 'hooks', 'hooks.json'), 'utf8')).not.toContain('claude-notify');
+    expect(fs.existsSync(path.join(dest, '.mcp.json'))).toBe(false);
+    expect(JSON.parse(fs.readFileSync(path.join(dest, '.claude-plugin', 'plugin.json'), 'utf8'))).toEqual({ name: 'bodhi' });
+    expect(fs.readFileSync(path.join(dest, 'commands', 'team-up.md'), 'utf8')).toBe('x');
+  });
+
+  test('a hooks file it cannot read is dropped rather than copied as is', () => {
+    const config = tmp();
+    install(config, '1.0.0', { 'hooks/hooks.json': '{ "hooks": { "SessionStart": [', 'commands/team-up.md': 'x' });
+    const dest = path.join(tmp(), 'plugin');
+    copyBodhiPlugin(config, dest);
+    expect(fs.existsSync(path.join(dest, 'hooks', 'hooks.json'))).toBe(false);
+  });
+
   test('with no plugin installed it throws PluginUnavailable and leaves the old copy alone', () => {
     const config = tmp();
     const dest = path.join(tmp(), 'plugin');
