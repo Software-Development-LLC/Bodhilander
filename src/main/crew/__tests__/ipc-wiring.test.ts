@@ -65,7 +65,7 @@ const hub = Object.assign(new EventEmitter(), {
 });
 mock.module('../hub-service', () => ({ getCrewHub: () => hub, newLinkFlow: () => null }));
 
-const { wireCrewIpc } = await import('../ipc-wiring');
+const { wireCrewIpc, ownerIdIn } = await import('../ipc-wiring');
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 const chatEvents: unknown[] = [];
 wireCrewIpc((channel, fn) => void handlers.set(channel, fn), () => {}, (event) => chatEvents.push(event));
@@ -186,5 +186,14 @@ describe('the Crew IPC wiring', () => {
       { id: 'a1', label: 'Work', needs: null },
       { id: 'a2', label: 'Personal', needs: 'sign-in' },
     ]);
+  });
+});
+
+describe("the owner's directory entry", () => {
+  const people = [{ id: 'p1', upn: 'Ann@X.com' }, { id: 'p2', upn: null }];
+  test('is theirs by upn, ignoring case, else the one their hires name', () => {
+    expect(ownerIdIn(people, 'ann@x.com', ['p2'])).toBe('p1');
+    expect(ownerIdIn(people, 'bo@x.com', ['p9', 'p2'])).toBe('p2');
+    expect(ownerIdIn(people, null, ['p9'])).toBe(null);
   });
 });

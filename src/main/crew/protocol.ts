@@ -18,6 +18,11 @@ export const AUTH_TIMEOUT_MS = 10_000;
 export const LINK_SKEW_MS = 300_000;
 export const MAX_NAME = 64;
 export const MAX_SKILL_BYTES = 1_048_576;
+// Directory text caps, in UTF-16 code units.
+export const MAX_PERSON_NAME = 200;
+export const MAX_PERSON_TITLE = 100;
+export const MAX_PERSON_ABOUT = 2000;
+export const MAX_PERSON_ALIASES = 10;
 // A hire's explicit repo list, and the repos one token_request may name.
 export const MAX_HIRE_REPOS = 500;
 export const MAX_TOKEN_REPOS = 50;
@@ -56,6 +61,8 @@ export const MACHINE_FRAME_TYPES = [
   'chat_send',
   'card_answer',
   'repos_read',
+  'people_read',
+  'person_write',
 ] as const;
 export type MachineFrameType = (typeof MACHINE_FRAME_TYPES)[number];
 
@@ -79,6 +86,7 @@ export const HUB_FRAME_TYPES = [
   'chat_message',
   'chat_card',
   'repos_page',
+  'people_page',
 ] as const;
 export type HubFrameType = (typeof HUB_FRAME_TYPES)[number];
 
@@ -193,7 +201,7 @@ export const ROLE_GITHUB_ACCESS = ['read', 'issues', 'write'] as const;
 export type RoleGithubAccess = (typeof ROLE_GITHUB_ACCESS)[number];
 
 // What a Hub advertises on `challenge`; a machine echoes on `auth` the ones it understands.
-export const HUB_FEATURES = ['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy', 'chat', 'repo-list', 'job-description', 'tainted-upkeep'] as const;
+export const HUB_FEATURES = ['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy', 'chat', 'repo-list', 'job-description', 'tainted-upkeep', 'directory'] as const;
 export type HubFeature = (typeof HUB_FEATURES)[number];
 export const MAX_FEATURES = 16;
 
@@ -236,6 +244,7 @@ export const EDIT_REFUSAL_CODES = [
   'lead-invalid',
   'lead-cycle',
   'lead-too-deep',
+  'manager-invalid',
 ] as const;
 export type EditRefusalCode = (typeof EDIT_REFUSAL_CODES)[number];
 
@@ -254,6 +263,7 @@ export const EDIT_REFUSALS = {
   leadInvalid: 'leadHireId is another hire of the same owner, not let go',
   leadCycle: 'that lead would make a cycle',
   leadTooDeep: `a lead chain is at most ${MAX_LEAD_CHAIN} hires`,
+  managerInvalid: 'reportsToPersonId is a directory person, and a hire reports to a lead or a person, never both',
 } as const;
 
 // ---- the two signed messages ---------------------------------------------------------------------
@@ -349,9 +359,9 @@ export type SyncRef = { kind: SyncKind; objectId: string };
 export type SyncPullFrame = { type: 'sync_pull'; id: string; since: number; fetch?: SyncRef[] };
 export type AccountRef = { accountUuid: string; email: string; label: string };
 // repos is the explicit list; products are catalog ids resolved at token time. The scope is both.
-export type HireBody = { name: string; roleId: string; skillBundleId: string; skillBundleHash: string; repos: string[]; sharedWith: string[]; accountRef: AccountRef; homeMachineId: string | null; epoch: number; state: HireState; dailyTokenCap: number | null; ownerTimezone: string | null; ownerId: string; products: string[]; leadHireId: string | null; jobDescription: string };
+export type HireBody = { name: string; roleId: string; skillBundleId: string; skillBundleHash: string; repos: string[]; sharedWith: string[]; accountRef: AccountRef; homeMachineId: string | null; epoch: number; state: HireState; dailyTokenCap: number | null; ownerTimezone: string | null; ownerId: string; products: string[]; leadHireId: string | null; jobDescription: string; reportsToPersonId?: string | null };
 // skillBundleId and skillBundleHash pin the hire's bundle: an update only, and only together.
-export type HireFields = { name?: string; roleId?: string; repos?: string[]; accountRef?: AccountRef; dailyTokenCap?: number | null; skillBundleId?: string; skillBundleHash?: string; products?: string[]; leadHireId?: string | null; jobDescription?: string };
+export type HireFields = { name?: string; roleId?: string; repos?: string[]; accountRef?: AccountRef; dailyTokenCap?: number | null; skillBundleId?: string; skillBundleHash?: string; products?: string[]; leadHireId?: string | null; jobDescription?: string; reportsToPersonId?: string | null };
 export type RoutineBody = { hireId: string; cron: string; timezone: string; prompt: string; lastFired: number | null; lastRun: number | null };
 export type RoutineFields = { cron?: string; timezone?: string; prompt?: string };
 export const NOTE_SCOPES = ['owner', 'shared'] as const;
@@ -434,6 +444,13 @@ export type ChatSendFrame = { type: 'chat_send'; id: string; hireId: string; tex
 export type CardAnswerFrame = { type: 'card_answer'; id: string; cardId: string; decision: CardDecision; choice?: NeedsYouChoice; text?: string };
 // With `repo-list`: the repos a hire's scope covers, addressed as token_request is. Mints nothing.
 export type ReposReadFrame = { type: 'repos_read'; id: string; hireId: string; epoch: number; requestedBy: string };
+// With `directory`: the owner's org directory, a page at a time. after is the last id of the previous page.
+export type PeopleReadFrame = { type: 'people_read'; id: string; after?: string };
+// days: 0 = Sunday. start and end are HH:MM in the person's timezone.
+export type WorkingHours = { days: number[]; start: string; end: string };
+export type PersonFields = { name?: string; githubLogin?: string | null; aliases?: string[]; title?: string; about?: string; responsibilities?: string; workingHours?: WorkingHours | null; timezone?: string; managerId?: string | null; gone?: boolean };
+// With `directory`, from the owner's UI only. personId absent creates. Answered by edit_result.
+export type PersonWriteFrame = { type: 'person_write'; id: string; personId?: string; fields: PersonFields };
 
 export type MachineFrame =
   | AuthFrame
@@ -458,7 +475,9 @@ export type MachineFrame =
   | ChatReadFrame
   | ChatSendFrame
   | CardAnswerFrame
-  | ReposReadFrame;
+  | ReposReadFrame
+  | PeopleReadFrame
+  | PersonWriteFrame;
 
 // ---- Hub -> machine frames -----------------------------------------------------------------------
 
@@ -556,6 +575,10 @@ export type ChatMessageFrame = { type: 'chat_message'; hireId: string; message: 
 export type ChatCardFrame = { type: 'chat_card'; hireId: string; card: ChatCard };
 // The answer to repos_read: owner/name, sorted, possibly empty. Names only, never a token.
 export type ReposPageFrame = { type: 'repos_page'; id: string; hireId: string; repos: string[] };
+// upn is null until the person's first Teams contact or sign-in; gone people are not listed.
+export type DirectoryPerson = { id: string; name: string; upn: string | null; githubLogin: string | null; aliases: string[]; title: string; about: string; responsibilities: string; workingHours: WorkingHours | null; timezone: string; managerId: string | null };
+// The answer to people_read: people sorted by name; more when a later page exists.
+export type PeoplePageFrame = { type: 'people_page'; id: string; people: DirectoryPerson[]; more: boolean };
 
 export type HubFrame =
   | ChallengeFrame
@@ -576,7 +599,8 @@ export type HubFrame =
   | ChatPageFrame
   | ChatMessageFrame
   | ChatCardFrame
-  | ReposPageFrame;
+  | ReposPageFrame
+  | PeoplePageFrame;
 
 // ---- parsing -------------------------------------------------------------------------------------
 
@@ -625,6 +649,25 @@ const PAYLOADS: Record<MachineCardKind, Spec> = {
   needs_you: { title: [nonEmpty(200)], detail: [text(4000)] },
   build: { repo: [repo], issue: [v => Number.isSafeInteger(v) && (v as number) > 0], why: [text(4000)] },
   deploy: { repo: [repo], workflow: [v => typeof v === 'string' && WORKFLOW_FILE.test(v)], ref: [v => typeof v === 'string' && BARE_BRANCH.test(v)], why: [text(4000)] },
+};
+
+const HH_MM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const WORKING_HOURS: Spec = {
+  days: [v => list(d => Number.isInteger(d) && (d as number) >= 0 && (d as number) <= 6, 7)(v) && new Set(v as number[]).size === (v as number[]).length],
+  start: [v => typeof v === 'string' && HH_MM.test(v)],
+  end: [v => typeof v === 'string' && HH_MM.test(v)],
+};
+const PERSON_FIELDS: Spec = {
+  name: [nonEmpty(MAX_PERSON_NAME), OPT],
+  githubLogin: [v => v === null || (typeof v === 'string' && /^[A-Za-z0-9-]{1,39}$/.test(v)), OPT],
+  aliases: [list(nonEmpty(MAX_PERSON_NAME), MAX_PERSON_ALIASES), OPT],
+  title: [text(MAX_PERSON_TITLE), OPT],
+  about: [text(MAX_PERSON_ABOUT), OPT],
+  responsibilities: [text(MAX_PERSON_ABOUT), OPT],
+  workingHours: [v => v === null || shape(WORKING_HOURS)(v), OPT],
+  timezone: [text(64), OPT],
+  managerId: [v => v === null || uuid(v), OPT],
+  gone: [bool, OPT],
 };
 
 const SPECS: Record<MachineFrameType, Spec> = {
@@ -708,6 +751,8 @@ const SPECS: Record<MachineFrameType, Spec> = {
   chat_send: { type: [bool], id: [uuid], hireId: [uuid], text: [nonEmpty(MAX_TEXT)] },
   card_answer: { type: [bool], id: [uuid], cardId: [uuid], decision: [oneOf(CARD_DECISIONS)], choice: [oneOf(NEEDS_YOU_CHOICES), OPT], text: [text(MAX_ANSWER_TEXT), OPT] },
   repos_read: { type: [bool], id: [uuid], ...hireFrame, requestedBy: [uuid] },
+  people_read: { type: [bool], id: [uuid], after: [uuid, OPT] },
+  person_write: { type: [bool], id: [uuid], personId: [uuid, OPT], fields: [shape(PERSON_FIELDS)] },
 };
 // `type` is checked by the switch, not by the spec.
 for (const spec of Object.values(SPECS)) spec.type = [v => typeof v === 'string'];
@@ -745,6 +790,7 @@ export function parseMachineFrame(raw: string): Parsed {
   if (o.type === 'token_request' && !tokenKindFits(o)) return malformed;
   if (o.type === 'audit' && (GH_WRITE_EVENTS as readonly unknown[]).includes(o.event) && !ghWriteDetailFits(o.event, o.detail as Record<string, unknown>)) return malformed;
   if (o.type === 'edit' && o.op !== 'create' && (o.objectId === undefined || o.rev === undefined)) return malformed;
+  if (o.type === 'person_write' && o.personId === undefined && (o.fields as Record<string, unknown>).name === undefined) return malformed;
   return { ok: true, frame: o as unknown as MachineFrame };
 }
 

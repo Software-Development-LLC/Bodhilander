@@ -83,6 +83,7 @@ export interface WslRunDeps {
   handbook(hireId: string): string;
   skills(hireId: string): SkillFile[];
   timeZone(hireId: string): string | null;
+  speaker?(job: CrewJob): string | null;
   model?(hireId: string): string | undefined;
   allowedDomains?(): string[];
   now?(): number;
@@ -263,7 +264,7 @@ export class WslRuns {
     const mcpServers = crewMcpServers({ execPath: WSL_NODE, script: WSL_MCP_RELAY, socket: started.served.sockets.mcp, tokenFile: mcpTokenPath });
     await this.write(mcpConfigPath, JSON.stringify({ mcpServers }), '0600');
 
-    const { sessionId, input } = chooseSession(d.db, job, threadKey, now, d.timeZone(job.hireId), accountId);
+    const { sessionId, input } = chooseSession(d.db, job, threadKey, now, d.timeZone(job.hireId), accountId, d.speaker?.(job) ?? null);
     const gh = started.served.sockets.gh;
     return wslLaunch({
       command: CLAUDE_BIN,

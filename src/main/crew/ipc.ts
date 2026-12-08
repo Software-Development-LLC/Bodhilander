@@ -24,6 +24,7 @@ import type {
   CrewOfficeEmployees,
   CrewOfficeImportResult,
   CrewProduct,
+  CrewPeople,
 } from '../../shared/types';
 import type { ClaudeAccountRef } from './account-ref';
 import type { HubStatus } from './hub-client';
@@ -31,6 +32,8 @@ import type { LinkResult, LinkView } from './hub-link';
 import { MAX_JOB_DESCRIPTION, type UsageFrame } from './protocol';
 import { hireName, MAX_HIRE_REPOS, productsProblem } from './hire';
 import { leadChoices, onTeam, teamHires, teamOf, type TeamHire } from './team';
+import { managerCycle, personFieldsFrom } from './people';
+import type { PersonFields } from './protocol';
 
 export const USAGE_WINDOW_MS = 7 * 24 * 3_600_000;
 
@@ -141,6 +144,7 @@ function summaryOf(
     accountLabel: account?.label ?? ref?.label ?? null,
     leadHireId: liveLead(team, body),
     canLead: leadChoices(team, null).some((h) => h.hireId === row.hire_id),
+    ...('reportsToPersonId' in body ? { reportsToPersonId: typeof body.reportsToPersonId === 'string' ? body.reportsToPersonId : null } : {}),
   };
   return { summary, account, ref };
 }
@@ -297,6 +301,10 @@ export interface CrewIpcDeps extends UsageReadPort {
   describeHire(hireId: string, text: string): Promise<CrewEditResult>;
   /** Whether the connected Hub stores a hire's job description. */
   jobDescriptions(): boolean;
+  /** The org directory, read fresh when the Hub can answer, else as last read. */
+  people(): Promise<CrewPeople>;
+  /** Adds (personId null) or edits a directory entry and waits for the Hub's answer. */
+  writePerson(personId: string | null, fields: PersonFields): Promise<CrewEditResult>;
   now(): number;
 }
 
@@ -368,7 +376,32 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
     if (leadHireId !== null && !(typeof leadHireId === 'string' && leadChoices(teamHires(deps.db()), hireId).some((h) => h.hireId === leadHireId))) {
       return refuse('Pick a lead from the list.');
     }
-    return edit(hireId, { leadHireId });
+    const clearsPerson = leadHireId !== null && 'reportsToPersonId' in (parse(hireRows(deps.db(), hireId)[0].data) ?? {});
+    return edit(hireId, clearsPerson ? { leadHireId, reportsToPersonId: null } : { leadHireId });
+  });
+
+  deps.handle('crew:setManager', async (hireId, personId) => {
+    if (!known(hireId)) return refuse('This hire has not synced to this machine yet.');
+    if (!('reportsToPersonId' in (parse(hireRows(deps.db(), hireId)[0].data) ?? {}))) return refuse('Crew Hub needs an update before a hire can report to a person.');
+    if (personId !== null) {
+      const directory = await deps.people();
+      if (typeof personId !== 'string' || !directory?.people.some((p) => p.id === personId)) return refuse('Pick a person from the list.');
+    }
+    return edit(hireId, personId === null ? { reportsToPersonId: null } : { reportsToPersonId: personId, leadHireId: null });
+  });
+
+  deps.handle('crew:listPeople', () => deps.people());
+  deps.handle('crew:writePerson', async (personId, input) => {
+    if (personId !== null && typeof personId !== 'string') return refuse('Pick a person from the list.');
+    const read = personFieldsFrom(input, personId);
+    if ('error' in read) return refuse(read.error);
+    const directory = await deps.people();
+    if (!directory) return refuse('Crew Hub needs an update before people can be edited here.');
+    if (personId !== null && !directory.people.some((p) => p.id === personId)) return refuse('That person is no longer in the directory.');
+    const managerId = read.fields.managerId ?? null;
+    if (managerId !== null && !directory.people.some((p) => p.id === managerId)) return refuse('Pick a manager from the list.');
+    if (personId !== null && managerId !== null && managerCycle(directory.people, personId, managerId)) return refuse('That manager would put this person under themselves.');
+    return deps.writePerson(personId, read.fields);
   });
 
   deps.handle('crew:changeAccount', (hireId, accountId) => {

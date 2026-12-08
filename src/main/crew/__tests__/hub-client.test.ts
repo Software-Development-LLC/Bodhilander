@@ -1557,7 +1557,7 @@ describe('no token reaches the Hub', () => {
     try {
       const t = setup();
       t.client.start();
-      t.sock().hub({ type: 'challenge', version: 2, nonce: 'n1', hubTime: t.c.w, features: ['chat', 'repo-list'] });
+      t.sock().hub({ type: 'challenge', version: 2, nonce: 'n1', hubTime: t.c.w, features: ['chat', 'repo-list', 'directory'] });
       t.sock().hub({ type: 'welcome', machineId: MACHINE, hubTime: t.c.w, ownerName: 'Ann', ownerUpn: 'ann@x' });
       t.sock().hub(renewFor(1));
       t.sock().hub(deliver(1));
@@ -1580,6 +1580,7 @@ describe('no token reaches the Hub', () => {
       t.client.sendRoutineFired(uuid(1), uuid(24), 1, 2);
       t.client.sendTokenRequest(uuid(1), uuid(22), PERSON, ['o/r']);
       t.client.sendReposRead(uuid(1), uuid(25), PERSON);
+      t.client.sendPersonWrite(null, { name: 'Bo' });
       t.client.sendAudit('hold', { state: 'held:setup' }, HIRE);
       t.client.sendArtifactRequest(uuid(23), 'crew-agent.tar');
       t.client.sendUnlink(MACHINE);
@@ -1755,5 +1756,72 @@ describe('HubClient chat', () => {
     t.sock().hub(message);
     t.sock().hub(card);
     expect(seen).toEqual([message, card]);
+  });
+});
+
+describe('HubClient directory', () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const person = (n: number, name: string) => ({
+    id: uuid(n), name, upn: null, githubLogin: null, aliases: [], title: '', about: '', responsibilities: '', workingHours: null, timezone: '', managerId: null,
+  });
+  const connect = (t: ReturnType<typeof setup>, features: string[]) => {
+    t.client.start();
+    t.sock().hub({ type: 'challenge', version: 2, nonce: 'n1', hubTime: t.c.w, features });
+    t.sock().hub({ type: 'welcome', machineId: MACHINE, hubTime: t.c.w, ownerName: 'Ann', ownerUpn: 'ann@x' });
+  };
+  const reads = (t: ReturnType<typeof setup>) => t.sock().sent.filter((f) => f.type === 'people_read') as { id: string; after?: string }[];
+
+  test('a Hub without directory is never sent people_read or person_write', async () => {
+    const t = setup();
+    connect(t, ['chat']);
+    expect(await t.client.readDirectory()).toBe(null);
+    expect(t.client.sendPersonWrite(null, { name: 'Bo' })).toBe(null);
+    expect(t.sock().sent.filter((f) => f.type === 'people_read' || f.type === 'person_write')).toEqual([]);
+    expect(t.client.directory()).toBe(null);
+  });
+
+  test('welcome reads the whole directory page by page, after the last id of each page', async () => {
+    const t = setup();
+    const seen: unknown[] = [];
+    t.client.on('directory', (p) => seen.push(p));
+    connect(t, ['directory']);
+    expect(reads(t)).toHaveLength(1);
+    expect(reads(t)[0]).not.toHaveProperty('after');
+    t.sock().hub({ type: 'people_page', id: reads(t)[0].id, people: [person(60, 'Ana')], more: true });
+    await flush();
+    expect(reads(t)[1].after).toBe(uuid(60));
+    t.sock().hub({ type: 'people_page', id: reads(t)[1].id, people: [person(61, 'Bo')], more: false });
+    await flush();
+    expect(t.client.directory()?.map((p) => p.name)).toEqual(['Ana', 'Bo']);
+    expect(seen).toHaveLength(1);
+  });
+
+  test('a refused, unanswered or cut-off read keeps the last whole directory', async () => {
+    const t = setup();
+    connect(t, ['directory']);
+    t.sock().hub({ type: 'people_page', id: reads(t)[0].id, people: [person(60, 'Ana')], more: false });
+    await flush();
+    const refused = t.client.readDirectory();
+    t.sock().hub({ type: 'people_page', id: reads(t)[1].id, people: [person(62, 'Cy')], more: true });
+    await flush();
+    t.sock().hub({ type: 'refused', id: reads(t)[2].id, reason: 'denied' });
+    expect(await refused).toBe(null);
+    const late = t.client.readDirectory();
+    t.timeouts.at(-1)?.fn();
+    expect(await late).toBe(null);
+    expect(t.client.directory()?.map((p) => p.name)).toEqual(['Ana']);
+  });
+
+  test('person_write creates without a personId and updates with one; unlink forgets the directory', async () => {
+    const t = setup();
+    connect(t, ['directory']);
+    t.sock().hub({ type: 'people_page', id: reads(t)[0].id, people: [person(60, 'Ana')], more: false });
+    await flush();
+    const created = t.client.sendPersonWrite(null, { name: 'Bo', title: 'CFO' });
+    expect(t.sock().sent.find((f) => f.id === created)).toEqual({ type: 'person_write', id: created, fields: { name: 'Bo', title: 'CFO' } });
+    const updated = t.client.sendPersonWrite(uuid(60), { title: 'CTO' });
+    expect(t.sock().sent.find((f) => f.id === updated)).toEqual({ type: 'person_write', id: updated, personId: uuid(60), fields: { title: 'CTO' } });
+    t.sock().drop(4410);
+    expect(t.client.directory()).toBe(null);
   });
 });

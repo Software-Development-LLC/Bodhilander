@@ -7,10 +7,11 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type Database from 'better-sqlite3';
 import { CREW_ORG } from './gateway/argv';
-import type { HubFeature, Product, RoleGithubAccess, SkillFile } from './protocol';
+import { managerLines, ownerLine, peersOf, peopleLines, type PeopleContext } from './people';
+import type { DirectoryPerson, HubFeature, Product, RoleGithubAccess, SkillFile } from './protocol';
 import { roleLevel } from './protocol-parse';
 import type { HirePaths } from './run/scope';
-import { teamHires, teamOf, type TeamMate } from './team';
+import { teamHires, teamOf, type TeamHire, type TeamMate } from './team';
 import { bundlePath } from './tools/server';
 
 export const CREW_NAME = 'Bodhi Crew';
@@ -90,6 +91,8 @@ export interface HandbookInput {
   canBuild?: boolean;
   /** The owner's words for this one hire; '' adds nothing. */
   jobDescription?: string;
+  /** The org directory, when the Hub serves one. */
+  people?: PeopleContext;
 }
 
 export interface BuildLine {
@@ -149,8 +152,9 @@ function scopeLine(repos: string[], products: string[], catalog: Product[], list
 
 const jobLines = (text: string | undefined): string[] => (text ? ['## Job description', '', text, ''] : []);
 
-function teamLines(team: TeamMate[]): string[] {
-  if (team.length === 0) return [];
+function teamLines(team: TeamMate[], people: PeopleContext | undefined): string[] {
+  const humans = managerLines(people);
+  if (team.length === 0 && humans.length === 0) return [];
   const lead = team.find((m) => m.relation === 'lead');
   const reports = team.filter((m) => m.relation === 'report').map((m) => m.name);
   return [
@@ -158,7 +162,8 @@ function teamLines(team: TeamMate[]): string[] {
     '',
     ...(lead ? [`- Your lead: ${lead.name}.`] : []),
     ...(reports.length > 0 ? [`- Your direct reports: ${reports.join(', ')}.`] : []),
-    '- Message them with the `send` tool and `hire` set to their name; no other hire can be messaged. Files cannot go to a hire.',
+    ...humans,
+    ...(team.length > 0 ? ['- Message your lead and reports with the `send` tool and `hire` set to their name; no other hire can be messaged. Files cannot go to a hire.'] : []),
     '',
   ];
 }
@@ -223,6 +228,7 @@ export function generateHandbook(input: HandbookInput): string {
     `# ${hireName}`,
     '',
     `You are ${hireName}, a ${roleName} in ${CREW_NAME}. You are an AI assistant, not a person, and you never claim otherwise.`,
+    ...ownerLine(input.people),
     ...(role.description ? ['', role.description] : []),
     '',
     '## Objective',
@@ -267,11 +273,12 @@ export function generateHandbook(input: HandbookInput): string {
     ...(writes ? ['- Never approve a PR, delete a branch, tag or release, or force-push a branch you did not create.'] : []),
     ...(writes && input.approvesPrs ? ['- Review a PR with --comment or --request-changes; a person approves it.'] : []),
     '',
-    ...teamLines(input.team ?? []),
+    ...teamLines(input.team ?? [], input.people),
     '## GitHub',
     '',
     `End every issue, comment and PR body you write with "${signature(hireName)}".`,
     '',
+    ...peopleLines(input.people),
   ].join('\n');
 }
 
@@ -314,14 +321,27 @@ function hireBuilds(db: Database.Database, hireId: string): BuildLine[] {
   });
 }
 
+function peopleContext(people: DirectoryPerson[], ownerName: string | null, hire: Body, hires: TeamHire[], hireId: string): PeopleContext {
+  const managerOf = (id: string) => hires.find((h) => h.hireId === id)?.reportsToPersonId ?? null;
+  return {
+    people,
+    ownerId: str(hire.ownerId) || null,
+    ownerName,
+    managerId: str(hire.reportsToPersonId) || null,
+    peers: peersOf(hires, hireId, managerOf),
+  };
+}
+
 export function handbookFor(
   db: Database.Database,
   hireId: string,
   catalog: Product[] | null,
   has?: (feature: HubFeature) => boolean,
   platform: NodeJS.Platform = process.platform,
+  directory: { people: DirectoryPerson[] | null; ownerName: string | null } = { people: null, ownerName: null },
 ): string {
   const hire = hireOf(db, hireId);
+  const hires = teamHires(db);
   const roleId = typeof hire.roleId === 'string' ? hire.roleId : '';
   const role = roleId ? row(db, `SELECT data FROM crew_role_cache WHERE role_id = ?`, roleId) : null;
   if (!role || role.deleted || typeof role.roleMd !== 'string') throw new SteeringUnavailable(`the role ${roleId || '(none)'} has not synced`);
@@ -336,7 +356,8 @@ export function handbookFor(
     approvesPrs: role.approvesPrs === true,
     deploys: role.deploys === true,
     branchPrefix: branchPrefixFor(db, hireId),
-    team: teamOf(teamHires(db), hireId),
+    team: teamOf(hires, hireId),
+    people: directory.people ? peopleContext(directory.people, directory.ownerName, hire, hires, hireId) : undefined,
     has,
     builds: hireBuilds(db, hireId),
     canBuild: platform !== 'win32',

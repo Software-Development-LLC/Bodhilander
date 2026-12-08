@@ -64,11 +64,11 @@ describe('the copied protocol', () => {
     expect([...MACHINE_FRAME_TYPES]).toEqual([
       'auth', 'ack', 'heartbeat', 'reply', 'typing', 'lease_revoked', 'file', 'send', 'card_raise', 'usage_record',
       'usage_read', 'sync_pull', 'edit', 'note_write', 'routine_fired', 'token_request', 'audit', 'unlink',
-      'artifact_request', 'chat_read', 'chat_send', 'card_answer', 'repos_read',
+      'artifact_request', 'chat_read', 'chat_send', 'card_answer', 'repos_read', 'people_read', 'person_write',
     ]);
     expect([...HUB_FRAME_TYPES]).toEqual([
       'challenge', 'welcome', 'deliver', 'ack', 'renew', 'refused', 'lease_revoke', 'error', 'change',
-      'sync_page', 'edit_result', 'card_decision', 'usage', 'token', 'artifact', 'chat_page', 'chat_message', 'chat_card', 'repos_page',
+      'sync_page', 'edit_result', 'card_decision', 'usage', 'token', 'artifact', 'chat_page', 'chat_message', 'chat_card', 'repos_page', 'people_page',
     ]);
     expect([...REFUSED_REASONS]).toEqual(['stale-epoch', 'not-home', 'unknown', 'wrong-hire', 'closed', 'scope', 'paused', 'malformed', 'rate-limited', 'denied']);
     expect([...ERROR_REASONS]).toEqual(['protocol-version', 'bad-auth', 'pending', 'unlinked', 'auth-timeout', 'replaced']);
@@ -76,7 +76,7 @@ describe('the copied protocol', () => {
   });
 
   test('the people, grant, needs-you, build and check-log additions match the contract', () => {
-    expect([...HUB_FEATURES]).toEqual(['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy', 'chat', 'repo-list', 'job-description', 'tainted-upkeep']);
+    expect([...HUB_FEATURES]).toEqual(['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy', 'chat', 'repo-list', 'job-description', 'tainted-upkeep', 'directory']);
     expect([...CHAT_FROM]).toEqual(['owner', 'hire']);
     expect([...CHAT_VIA]).toEqual(['teams', 'bodhilander']);
     expect([...MACHINE_CARD_KINDS]).toEqual(['permission', 'skill_change', 'note_patch', 'move', 'grant', 'needs_you', 'build', 'deploy']);
@@ -396,5 +396,36 @@ describe('chat frames', () => {
     expect(refused({ type: 'card_answer', id: uuid(1), cardId: uuid(2), decision: 'approved', personId: PERSON })).toThrow(/malformed/);
     expect(refused({ type: 'card_answer', id: uuid(1), cardId: uuid(2), decision: 'yes' })).toThrow(/malformed/);
     expect(refused({ type: 'card_answer', id: uuid(1), cardId: uuid(2), decision: 'approved', text: 'x'.repeat(4001) })).toThrow(/malformed/);
+  });
+});
+
+describe('directory frames', () => {
+  const person = {
+    id: uuid(7), name: 'Ana Lima', upn: null, githubLogin: 'ana', aliases: ['Ana'], title: 'CTO', about: '', responsibilities: '',
+    workingHours: { days: [1, 2, 3, 4, 5], start: '09:00', end: '17:00' }, timezone: 'America/New_York', managerId: null,
+  };
+
+  test('a people_page parses with its people, and refuses any bad person', () => {
+    const page = { type: 'people_page', id: uuid(1), people: [person], more: false };
+    expect(parseHubFrame(JSON.stringify(page)).ok).toBe(true);
+    for (const bad of [{ managerId: 'x' }, { upn: '' }, { workingHours: { days: [7], start: '09:00', end: '17:00' } }, { workingHours: { days: [1], start: '9:00', end: '17:00' } }, { name: '' }, { aliases: [''] }]) {
+      expect(parseHubFrame(JSON.stringify({ ...page, people: [{ ...person, ...bad }] })).ok).toBe(false);
+    }
+    expect(parseHubFrame(JSON.stringify({ ...page, more: undefined })).ok).toBe(false);
+  });
+
+  test('people_read is org-wide: no hire, no epoch', () => {
+    expect(() => assertSendable({ type: 'people_read', id: uuid(1) })).not.toThrow();
+    expect(() => assertSendable({ type: 'people_read', id: uuid(1), after: uuid(2) })).not.toThrow();
+    expect(() => assertSendable({ type: 'people_read', id: uuid(1), hireId: uuid(2) } as unknown as MachineFrame)).toThrow(/malformed/);
+  });
+
+  test('person_write creates with a name, updates by id, and never carries identity', () => {
+    expect(() => assertSendable({ type: 'person_write', id: uuid(1), fields: { name: 'Ana' } })).not.toThrow();
+    expect(() => assertSendable({ type: 'person_write', id: uuid(1), fields: { title: 'CTO' } })).toThrow(/malformed/);
+    expect(() => assertSendable({ type: 'person_write', id: uuid(1), personId: uuid(2), fields: { title: 'CTO', managerId: null, workingHours: null } })).not.toThrow();
+    for (const bad of [{ upn: 'a@b.c' }, { email: 'a@b.c' }, { managerId: 'bob' }, { workingHours: { days: [1, 1], start: '09:00', end: '17:00' } }, { name: '' }]) {
+      expect(() => assertSendable({ type: 'person_write', id: uuid(1), personId: uuid(2), fields: bad } as unknown as MachineFrame)).toThrow(/malformed/);
+    }
   });
 });

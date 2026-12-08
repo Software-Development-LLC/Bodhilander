@@ -12,6 +12,7 @@ const PLAIN: Record<EditRefusalCode, string> = {
   'lead-invalid': 'The lead has to be another of your hires who is still on the team.',
   'lead-cycle': 'That lead would put the hire under itself.',
   'lead-too-deep': `A chain of leads can be at most ${MAX_LEAD_CHAIN} hires long.`,
+  'manager-invalid': 'A hire reports to one of your hires or to a person in the directory, not both.',
 };
 
 /** Refusals the Hub sends without a code, known by their words. */

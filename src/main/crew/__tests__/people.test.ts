@@ -1,0 +1,48 @@
+import { describe, expect, test } from 'bun:test';
+import { hoursText, peersOf, speakerFor, speakerLine } from '../people';
+import { uuid } from './crew-db';
+
+const person = (n: number, name: string, title = '') => ({
+  id: uuid(n), name, upn: null, githubLogin: null, aliases: [], title, about: '', responsibilities: '', workingHours: null, timezone: '', managerId: null,
+});
+
+describe('the speaker line', () => {
+  const people = [person(1, 'Bea Ortiz', 'CTO'), person(2, 'Cal Diaz'), person(3, 'Zed', 'CEO')];
+  const message = { kind: 'message', requestedBy: uuid(1) };
+
+  test('names a person from the directory with their title, or colleague without one', () => {
+    expect(speakerFor(message, people, uuid(3))).toBe('Bea Ortiz (CTO) messaged you; your reply goes to them.');
+    expect(speakerFor({ ...message, requestedBy: uuid(2) }, people, uuid(3))).toBe('Cal Diaz (colleague) messaged you; your reply goes to them.');
+  });
+
+  test('marks the owner', () => {
+    expect(speakerFor({ ...message, requestedBy: uuid(3) }, people, uuid(3))).toBe('Zed (CEO, your owner) messaged you; your reply goes to them.');
+    expect(speakerLine({ name: 'Zed', title: '' }, true)).toBe('Zed (your owner) messaged you; your reply goes to them.');
+  });
+
+  test('gives no line to a hire, an ask answer, a routine, someone unlisted, or with no directory', () => {
+    expect(speakerFor({ ...message, fromHireId: uuid(9) }, people, null)).toBe(null);
+    expect(speakerFor({ ...message, askId: uuid(9) }, people, null)).toBe(null);
+    expect(speakerFor({ ...message, kind: 'routine' }, people, null)).toBe(null);
+    expect(speakerFor({ ...message, requestedBy: uuid(8) }, people, null)).toBe(null);
+    expect(speakerFor(message, null, null)).toBe(null);
+  });
+});
+
+describe('peers and hours', () => {
+  const hire = (n: number, name: string, over: { leadHireId?: string | null; state?: string } = {}) => ({ hireId: uuid(n), name, state: over.state ?? 'active', leadHireId: over.leadHireId ?? null });
+
+  test('peers share the lead hire, or else the person manager, and are on the team', () => {
+    const hires = [hire(1, 'Me', { leadHireId: uuid(9) }), hire(2, 'B', { leadHireId: uuid(9) }), hire(3, 'A', { leadHireId: uuid(9) }), hire(4, 'Gone', { leadHireId: uuid(9), state: 'let_go' }), hire(5, 'Else')];
+    expect(peersOf(hires, uuid(1), () => null)).toEqual(['A', 'B']);
+    const managers: Record<string, string> = { [uuid(5)]: 'p', [uuid(6)]: 'p', [uuid(7)]: 'q' };
+    const byPerson = [hire(5, 'Me'), hire(6, 'Same'), hire(7, 'Other')];
+    expect(peersOf(byPerson, uuid(5), (id) => managers[id] ?? null)).toEqual(['Same']);
+    expect(peersOf([hire(1, 'Solo'), hire(2, 'Two')], uuid(1), () => null)).toEqual([]);
+  });
+
+  test('working hours name the days in order, Sunday as 0', () => {
+    expect(hoursText({ days: [5, 0, 1], start: '09:00', end: '17:00' }, 'UTC')).toBe('Sun, Mon, Fri 09:00–17:00 (UTC)');
+    expect(hoursText({ days: [6], start: '10:00', end: '12:00' }, '')).toBe('Sat 10:00–12:00');
+  });
+});

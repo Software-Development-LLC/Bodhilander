@@ -13,6 +13,7 @@ export interface TeamHire {
   name: string;
   state: string;
   leadHireId: string | null;
+  reportsToPersonId?: string | null;
 }
 
 /** A hire that can lead or report: not let go, and past provisioning. */
@@ -28,6 +29,7 @@ export function teamHires(db: Database.Database): TeamHire[] {
         name: typeof body.name === 'string' ? body.name : row.hire_id,
         state: typeof body.state === 'string' ? body.state : 'active',
         leadHireId: typeof body.leadHireId === 'string' ? body.leadHireId : null,
+        reportsToPersonId: typeof body.reportsToPersonId === 'string' ? body.reportsToPersonId : null,
       }];
     } catch {
       return [];

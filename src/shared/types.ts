@@ -1061,6 +1061,45 @@ export interface CrewHireSummary {
   leadHireId: string | null;
   /** Whether a new hire may report to this one. */
   canLead: boolean;
+  /** The directory person this hire reports to instead of a lead hire. */
+  reportsToPersonId?: string | null;
+}
+
+/** Days are 0 = Sunday; start and end are HH:MM in the person's timezone. */
+export interface CrewWorkingHours {
+  days: number[];
+  start: string;
+  end: string;
+}
+
+/** One person in the owner's org directory. upn is null until their first Teams contact or sign-in. */
+export interface CrewPerson {
+  id: string;
+  name: string;
+  upn: string | null;
+  githubLogin: string | null;
+  aliases: string[];
+  title: string;
+  about: string;
+  responsibilities: string;
+  workingHours: CrewWorkingHours | null;
+  timezone: string;
+  managerId: string | null;
+}
+
+/** The directory and who in it is the owner; null when the Hub serves no directory or none has been read. */
+export type CrewPeople = { people: CrewPerson[]; ownerId: string | null } | null;
+
+export interface CrewPersonInput {
+  name: string;
+  githubLogin: string | null;
+  aliases: string[];
+  title: string;
+  about: string;
+  responsibilities: string;
+  workingHours: CrewWorkingHours | null;
+  timezone: string;
+  managerId: string | null;
 }
 
 /** One entry of the Hub's product catalog; `all` is Everything. */
