@@ -76,6 +76,14 @@ export function peersOf(hires: TeamHire[], hireId: string, managerOf: (hireId: s
     .sort((a, b) => a.localeCompare(b));
 }
 
+/** Each person's working hours and zone for the scheduler; undefined while there is no directory or no such person. */
+export function hoursLookup(people: () => DirectoryPerson[] | null): (personId: string) => { workingHours: WorkingHours | null; timezone: string | null } | undefined {
+  return (personId) => {
+    const person = people()?.find((p) => p.id === personId);
+    return person ? { workingHours: person.workingHours, timezone: person.timezone || null } : undefined;
+  };
+}
+
 /** A person's message job, named from the directory; a hire's message, an ask's answer and anyone unlisted get no line. */
 export function speakerFor(
   job: { kind: string; requestedBy: string; fromHireId?: string | null; askId?: string | null },

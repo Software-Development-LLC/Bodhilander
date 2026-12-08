@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { hoursText, managerCycle, peersOf, personFieldsFrom, speakerFor, speakerLine } from '../people';
+import { hoursLookup, hoursText, managerCycle, peersOf, personFieldsFrom, speakerFor, speakerLine } from '../people';
 import { uuid } from './crew-db';
 
 const person = (n: number, name: string, title = '') => ({
@@ -73,5 +73,20 @@ describe('a manager cycle', () => {
     expect(managerCycle(chain, 'd', 'a')).toBe(false);
     const looped = [{ id: 'x', managerId: 'y' }, { id: 'y', managerId: 'x' }, { id: 'z', managerId: null }];
     expect(managerCycle(looped, 'z', 'x')).toBe(false);
+  });
+});
+
+describe("a person's hours for the scheduler", () => {
+  test('are the directory entry, and undefined for anyone unlisted or with no directory', () => {
+    const hours = { days: [1, 2], start: '08:00', end: '16:00' };
+    const lookup = hoursLookup(() => [{ id: 'p1', name: 'Ada', title: '', githubLogin: null, aliases: [], about: '', responsibilities: '', workingHours: hours, timezone: 'Europe/London', managerId: null }]);
+    expect(lookup('p1')).toEqual({ workingHours: hours, timezone: 'Europe/London' });
+    expect(lookup('p2')).toBeUndefined();
+    expect(hoursLookup(() => null)('p1')).toBeUndefined();
+  });
+
+  test('an entry with no zone gives null, so the hire falls back to its own', () => {
+    const lookup = hoursLookup(() => [{ id: 'p1', name: 'Ada', title: '', githubLogin: null, aliases: [], about: '', responsibilities: '', workingHours: null, timezone: '', managerId: null }]);
+    expect(lookup('p1')).toEqual({ workingHours: null, timezone: null });
   });
 });

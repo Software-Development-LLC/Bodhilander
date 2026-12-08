@@ -28,7 +28,7 @@ import { MACHINE_ID_PREF, type HubClient } from './hub-client';
 import { getCrewHub, setCrewHubReplaced, setCrewInterrupt, startCrewHub, stopCrewHub } from './hub-service';
 import type { RefusedFrame, ReposPageFrame, TokenFrame } from './protocol';
 import { roleLevel } from './protocol-parse';
-import { speakerFor } from './people';
+import { hoursLookup, speakerFor } from './people';
 import type { CrewJob, Prepared } from './run/loop';
 import { sweepLetGo } from './let-go';
 import { cachedHire, type HomeDeps } from './home';
@@ -407,6 +407,7 @@ function attach(hub: HubClient): CrewRuntime {
       hub,
       machineId: () => getPreference(MACHINE_ID_PREF),
       tellOwner: tellOwnerHere,
+      ...{ directory: hoursLookup(() => hub.directory()) },
     },
     home: crewHomeDeps(hub, signIn),
     buildDirs: {
