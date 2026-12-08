@@ -13,7 +13,7 @@ import type { CrewSignIn } from '../crew-token';
 import { holdState, type Holds } from '../holds';
 import { SteeringUnavailable } from '../handbook';
 import { writeAudit } from '../audit';
-import { clearCloneTaint, cloneRemakeDue, consumeTaint, isTainted, markTainted, takeRemadeNotice } from '../taint';
+import { clearCloneTaint, cloneRemakeDue, consumeTaint, markApiTainted, markTainted, sessionTainted, takeRemadeNotice } from '../taint';
 import { runArgs, runEnv } from './env';
 import type { CrewJob, Prepared } from './loop';
 import { buildRunSettings, settingsForRun, type SandboxInput } from './sandbox-settings';
@@ -223,7 +223,7 @@ function pickSession(db: Database.Database, job: CrewJob, threadKey: string, now
       sessionId: thread?.session_id ?? null,
       contextTokens: null,
       lastRunAt: Number.isNaN(lastRunAt) ? null : lastRunAt,
-      tainted: job.kind !== 'card' && isTainted(db, job.hireId, threadKey),
+      tainted: job.kind !== 'card' && sessionTainted(db, job.hireId, threadKey),
       moved: false,
       otherAccount: !!thread?.account_id && thread.account_id !== accountId,
     },
@@ -331,6 +331,7 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
   const { settings, settingsPath, mcpConfigPath } = writeRunFiles(deps, { job, runId, paths, build, services, configDir: account.configDir });
 
   const { sessionId, input } = chooseSession(deps.db, job, threadKey, now, deps.timeZone(job.hireId), account.id);
+  if (!build) markApiTainted(deps.db, job.hireId, threadKey);
   return {
     command: deps.claudePath,
     args: runArgs({ sessionId, settingsPath, mcpConfigPath, model: deps.model?.(job.hireId) }),

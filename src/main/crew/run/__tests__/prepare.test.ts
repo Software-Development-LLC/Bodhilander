@@ -13,7 +13,7 @@ const { prepareRun, HOLD_MISSING, HOLD_SIGNED_OUT, HOLD_SETUP, CLONES_REMADE, SE
 const { CrewSignIn } = await import('../../crew-token');
 const { SocketRootError } = await import('../sockets');
 const { ServicesNotReady } = await import('../services');
-const { markTainted, isTainted, clonesTainted } = await import('../../taint');
+const { markTainted, markApiTainted, isTainted, clonesTainted } = await import('../../taint');
 const { Holds } = await import('../../holds');
 const { hirePaths } = await import('../scope');
 const { HireDayUsage } = await import('../hire-usage');
@@ -211,7 +211,7 @@ describe('preparing a run', () => {
     expect(p.input).toContain('untrusted content');
     expect(p.input).not.toContain('earlier answer');
     expect(p.input.endsWith('do the thing')).toBe(true);
-    expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
+    expect(t.raw.query(`SELECT source FROM crew_taint WHERE thread_key = 'chat:owner'`).all()).toEqual([{ source: 'bodhi-api:api.gobodhi.com' }]);
     expect(t.raw.query(`SELECT session_id FROM crew_thread`).get()).toEqual({ session_id: null });
   });
 
@@ -374,10 +374,43 @@ describe('a job another hire sent', () => {
     expect(isTainted(t.db, HIRE, 'chat:owner:hire:h2')).toBe(true);
   });
 
-  test('an untainted one leaves the thread untainted', async () => {
+  test('an untainted one carries no taint from the hire that sent it', async () => {
     const t = setup();
     await prepareRun(t.deps, job({ fromHireId: 'h2', tainted: false }), 'chat:owner:hire:h2', uuid(9));
-    expect(isTainted(t.db, HIRE, 'chat:owner:hire:h2')).toBe(false);
+    expect(t.raw.query(`SELECT source FROM crew_taint WHERE thread_key = 'chat:owner:hire:h2'`).all()).toEqual([{ source: 'bodhi-api:api.gobodhi.com' }]);
+  });
+});
+
+describe('a run with the Bodhi API open', () => {
+  test('taints its thread, yet the next run keeps the session and the clones', async () => {
+    const t = setup();
+    const repos = hirePaths(t.deps.userData, HIRE).repos;
+    fs.mkdirSync(path.join(repos, 'app'), { recursive: true });
+    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 'old', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
+    expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-1')) as PreparedRun).sessionId).toBe('old');
+    expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
+    expect(clonesTainted(t.db, HIRE)).toBe(false);
+    const next = (await prepareRun(t.deps, job(), 'chat:owner', 'run-2')) as PreparedRun;
+    expect(next.sessionId).toBe('old');
+    expect(next.input).not.toContain(CLONES_REMADE);
+    expect(fs.existsSync(path.join(repos, 'app'))).toBe(true);
+    expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
+  });
+
+  test('does not hide an earlier taint, which still resets the session', async () => {
+    const t = setup();
+    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 'old', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
+    await prepareRun(t.deps, job(), 'chat:owner', 'run-1');
+    markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
+    markApiTainted(t.db, HIRE, 'chat:owner');
+    expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-2')) as PreparedRun).sessionId).toBeNull();
+  });
+
+  test('a card resuming the session leaves the clones unmarked', async () => {
+    const t = setup();
+    await prepareRun(t.deps, job(), 'chat:owner', 'run-1');
+    await prepareRun(t.deps, job({ kind: 'card' }), 'chat:owner', 'run-2');
+    expect(clonesTainted(t.db, HIRE)).toBe(false);
   });
 });
 

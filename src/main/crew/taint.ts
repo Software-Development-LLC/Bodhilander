@@ -5,6 +5,7 @@
  */
 import type Database from 'better-sqlite3';
 import { writeAudit } from './audit';
+import { BODHI_API_TAINT } from './run/bodhi-api';
 
 export const UNTRUSTED_OPEN = '<untrusted-content';
 export const UNTRUSTED_CLOSE = '</untrusted-content>';
@@ -16,6 +17,17 @@ export function markTainted(db: Database.Database, hireId: string, threadKey: st
   ).run(hireId, threadKey, source);
   markClonesTainted(db, hireId, threadKey);
   writeAudit(db, hireId, 'tainted', { threadKey, source });
+}
+
+/** A thread whose run can reach the Bodhi API: its writes are gated, but its session and the clones are kept, and an earlier source stands. */
+export function markApiTainted(db: Database.Database, hireId: string, threadKey: string): void {
+  const added = db.prepare(`INSERT OR IGNORE INTO crew_taint (hire_id, thread_key, source) VALUES (?, ?, ?)`).run(hireId, threadKey, BODHI_API_TAINT).changes > 0;
+  if (added) writeAudit(db, hireId, 'tainted', { threadKey, source: BODHI_API_TAINT });
+}
+
+/** Tainted by a source that costs the thread its session. */
+export function sessionTainted(db: Database.Database, hireId: string, threadKey: string): boolean {
+  return !!db.prepare(`SELECT 1 FROM crew_taint WHERE hire_id = ? AND thread_key = ? AND source <> ?`).get(hireId, threadKey, BODHI_API_TAINT);
 }
 
 /** Marks the hire's clones as holding what `threadKey` read, keeping any earlier mark and writing no audit row. */
@@ -37,7 +49,7 @@ export function writeTainted(db: Database.Database, hireId: string, threadKey: s
 
 /** A run that resumes a tainted session re-marks the clones; otherwise the clones are due a re-make when marked. */
 export function cloneRemakeDue(db: Database.Database, hireId: string, threadKey: string, resumesSession: boolean): boolean {
-  if (resumesSession && isTainted(db, hireId, threadKey)) {
+  if (resumesSession && sessionTainted(db, hireId, threadKey)) {
     markClonesTainted(db, hireId, threadKey);
     return false;
   }
