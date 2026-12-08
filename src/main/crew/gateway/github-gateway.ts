@@ -838,6 +838,10 @@ export class GithubGateway {
       this.audit(run, 'gh.write-refused', { ...detail, reason: 'public repo', why: 'outside-org' });
       return refusedResult(upkeepPublicRepo(plan.repo, 'outside-org'));
     }
+    return this.writeWithToken(run, plan, detail);
+  }
+
+  private async writeWithToken(run: GatewayRun, plan: Extract<WritePlan, { kind: 'write' }>, detail: Record<string, unknown>): Promise<GhResult> {
     const token = await this.writeToken(run, plan.repo);
     if (typeof token !== 'string') {
       this.audit(run, 'gh.write-refused', { ...detail, ...(token.taint ? { reason: 'tainted', why: token.taint } : { reason: 'no write grant' }) });
