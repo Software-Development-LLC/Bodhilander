@@ -333,7 +333,7 @@ describe('GithubGateway', () => {
     const body = JSON.stringify({ issue_field_values: [{ field_id: 1, value: 'x'.repeat(70_000) }] });
     fs.writeFileSync(path.join(dir, 'body.json'), body);
     fs.writeFileSync(path.join(dir, 'nonblocking.js'), 'void process.stdin;');
-    const piped = `{ sleep 0.5; cat body.json; } | "${path.join(SHIM_DIR, 'gh')}" api -X POST repos/acme/app/issues/7/issue-field-values --input -`;
+    const piped = `{ sleep 0.3; head -c 100 body.json; sleep 0.3; tail -c +101 body.json; } | "${path.join(SHIM_DIR, 'gh')}" api -X POST repos/acme/app/issues/7/issue-field-values --input -`;
     for (const extra of [{}, { NODE_OPTIONS: `--require ${path.join(dir, 'nonblocking.js')}` }]) {
       expect(await runToEnd(['sh', '-c', piped], { cwd: dir, env: { ...env, ...extra } })).toEqual({ status: 0, stdout: 'ok\n', stderr: '' });
     }
