@@ -13,6 +13,7 @@ import type { CrewSignIn } from '../crew-token';
 import { holdState, type Holds } from '../holds';
 import { SteeringUnavailable } from '../handbook';
 import { writeAudit } from '../audit';
+import { clearChatRules } from '../approve/rules';
 import { clearCloneTaint, cloneRemakeDue, consumeTaint, isTainted, markTainted, takeRemadeNotice } from '../taint';
 import { runArgs, runEnv } from './env';
 import type { CrewJob, Prepared } from './loop';
@@ -230,6 +231,7 @@ function pickSession(db: Database.Database, job: CrewJob, threadKey: string, now
     timeZone,
   );
   if (!reason) return { sessionId: thread?.session_id ?? null, input: job.text };
+  clearChatRules(db, job.hireId, threadKey);
   if (reason === 'tainted') forgetTaintedSession(db, job.hireId, threadKey);
   if (reason === 'other-account') writeAudit(db, job.hireId, 'session-other-account', { threadKey, sessionAccountId: thread?.account_id, runAccountId: accountId });
   return { sessionId: null, input: freshSessionInput(reason, lastTurns(db, job.hireId, threadKey), job.text) };

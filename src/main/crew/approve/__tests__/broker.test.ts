@@ -675,7 +675,7 @@ describe('permission card choices', () => {
     expect(await text({ title: 'List PRs', why: 'w' })).toBe(REQUEST_NEEDS_WORDS);
     expect(await text({ title: 'Read PR 12', why: 'To review it', effect: 'Reads only', command: 'gh pr view 12' })).toBe(REQUEST_NOTED);
     void t.broker.ask(RUN, GH(12));
-    expect(summaryOf(t).split('\n').slice(0, 4)).toEqual(['Read PR 12', 'Why: To review it', 'Effect: Reads only', 'Command: gh pr view 12']);
+    expect(summaryOf(t).split('\n').slice(0, 4)).toEqual(['Run a command: gh', 'The hire calls it: Read PR 12', 'Why: To review it', 'Effect: Reads only']);
     void t.broker.ask(RUN, GH(12));
     expect(summaryOf(t, 1)).toContain("didn't say why");
     for (let i = 0; i < MAX_REQUESTED; i++) expect(await text({ title: 't', why: 'w', effect: 'e', command: `c${i}` })).toBe(REQUEST_NOTED);

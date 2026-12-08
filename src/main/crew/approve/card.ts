@@ -21,10 +21,15 @@ export function commandText(call: ToolCall): string {
   return call.tool === 'Bash' && typeof call.input.command === 'string' ? call.input.command : `${call.tool} ${JSON.stringify(call.input)}`;
 }
 
-const SCRIPT = /^\s*(?:(?:sh|bash|zsh|python3?|node|ruby|perl)\s+)?((?:\.{1,2}\/|\/)?[\w./-]+\.(?:sh|bash|zsh|py|js|mjs|cjs|rb|pl)|\.{1,2}\/[\w./-]+)(?=\s|$)/;
+const INTERPRETER = /^(?:sh|bash|zsh|python3?|node|ruby|perl)$/;
+const SCRIPT_FILE = /\.(?:sh|bash|zsh|py|js|mjs|cjs|rb|pl)$/;
+const RELATIVE = /^\.{1,2}\//;
 
 export function scriptPath(command: string): string | null {
-  return SCRIPT.exec(command)?.[1] ?? null;
+  const words = command.trim().split(/\s+/);
+  const target = INTERPRETER.test(words[0] ?? '') ? words[1] : words[0];
+  if (!target || !/^[\w./-]+$/.test(target)) return null;
+  return SCRIPT_FILE.test(target) || RELATIVE.test(target) ? target : null;
 }
 
 const KEYCHAIN = /(?:^|[\s;&|()`'"/])security(?=$|[\s;&|()`'"])/m;
@@ -33,16 +38,30 @@ const GIT_CREDENTIAL = /(?:^|[\s;&|()`'"/])git\s(?:[^\n;&|]*\s)?credential(?=$|[
 
 export const usesKeychain = (text: string): boolean => KEYCHAIN.test(text) || GIT_CREDENTIAL.test(text);
 
-const PRODUCTION_WRITES: readonly RegExp[] = [
-  /\baz\s+(?:[\w-]+\s+)*?(?:create|delete|update|set|start|stop|restart|deploy|apply|add|remove|assign|purge|scale|swap|import|upgrade|invoke|run-command)\b/,
-  /\bkubectl\s+(?:\S+\s+)*?(?:apply|delete|create|patch|edit|scale|rollout|replace|set|annotate|label|cordon|uncordon|drain|exec|cp|taint)\b/,
-  /\bterraform\s+(?:\S+\s+)*?(?:apply|destroy|import|taint|untaint|state\s+(?:rm|mv|push))\b/,
-  /\bhelm\s+(?:\S+\s+)*?(?:install|upgrade|uninstall|delete|rollback)\b/,
-  /(?:^|[\s;&|(])(?:ssh|scp)\s/,
-];
+/** A program and the later words in its command that change what it manages. */
+const PRODUCTION_VERBS: Readonly<Record<string, readonly string[]>> = {
+  az: ['create', 'delete', 'update', 'set', 'start', 'stop', 'restart', 'deploy', 'apply', 'add', 'remove', 'assign', 'purge', 'scale', 'swap', 'import', 'upgrade', 'invoke', 'run-command'],
+  kubectl: ['apply', 'delete', 'create', 'patch', 'edit', 'scale', 'rollout', 'replace', 'set', 'annotate', 'label', 'cordon', 'uncordon', 'drain', 'exec', 'cp', 'taint'],
+  terraform: ['apply', 'destroy', 'import', 'taint', 'untaint'],
+  helm: ['install', 'upgrade', 'uninstall', 'delete', 'rollback'],
+};
+const TERRAFORM_STATE_WRITES: readonly string[] = ['rm', 'mv', 'push'];
+const REMOTE_SHELL = /(?:^|[\s;&|(])(?:ssh|scp)\s/;
+
+function segmentChangesProduction(words: string[]): boolean {
+  return words.some((w, i) => {
+    const program = w.split('/').at(-1) ?? '';
+    const verbs = PRODUCTION_VERBS[program];
+    if (!verbs) return false;
+    const rest = words.slice(i + 1);
+    if (rest.some((v) => verbs.includes(v))) return true;
+    return program === 'terraform' && rest.some((v, j) => v === 'state' && TERRAFORM_STATE_WRITES.includes(rest[j + 1] ?? ''));
+  });
+}
 
 export function changesProduction(text: string): boolean {
-  return PRODUCTION_WRITES.some((r) => r.test(text));
+  if (REMOTE_SHELL.test(text)) return true;
+  return text.split(/[;&|()\n]/).some((segment) => segmentChangesProduction(segment.trim().split(/\s+/)));
 }
 
 export const MODEL_TEXT_MAX = 300;
@@ -84,7 +103,8 @@ export function cardLines(call: ToolCall, requested: CardRequest | null, offers:
   return [
     ...(usesKeychain(command) ? [HIGH_RISK_BADGE] : []),
     ...(changesProduction(command) ? [PRODUCTION_LINE] : []),
-    title || cardTitle(call),
+    cardTitle(call),
+    ...(title ? [`The hire calls it: ${title}`] : []),
     ...(why ? [`Why: ${why}`] : ["The hire didn't say why. Reply in words to ask."]),
     ...(effect ? [`Effect: ${effect}`] : []),
     `Command: ${command}`,

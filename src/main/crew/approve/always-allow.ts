@@ -11,7 +11,7 @@ export const RUNNERS: readonly string[] = [
 ];
 
 /** The tools a hire's run may be granted a rule for; WebFetch and WebSearch are disallowed in every run. */
-export const RULE_TOOLS: readonly string[] = ['Bash', 'Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Glob', 'Grep'];
+export const RULE_TOOLS: readonly string[] = ['Bash', 'Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
 export const MAX_ALLOW_RULES = 50;
 
 const FILE_TOOLS: readonly string[] = ['Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
@@ -29,17 +29,19 @@ interface Cli {
 /** The only programs Always allow can write a rule for; everything else is Allow once. */
 export const MULTI_LEVEL_CLIS: Readonly<Record<string, Cli>> = {
   gh: { depth: 2, verbs: ['list', 'view', 'status', 'diff', 'checks'] },
-  git: { depth: 1 },
+  git: { depth: 1, verbs: ['status', 'log', 'diff', 'show', 'blame', 'rev-parse', 'ls-files', 'describe', 'shortlog'] },
   az: { depth: 2, verbs: ['list', 'show'] },
   kubectl: { depth: 1, verbs: ['get', 'describe', 'logs', 'top', 'explain', 'version', 'api-resources'] },
-  yarn: { depth: 1, verbs: ['list', 'info', 'why', 'outdated', 'audit', 'licenses'] },
-  npm: { depth: 1, verbs: ['ls', 'list', 'view', 'outdated', 'audit', 'explain'] },
+  yarn: { depth: 1, verbs: ['list', 'info', 'why', 'outdated', 'licenses'] },
+  npm: { depth: 1, verbs: ['ls', 'list', 'view', 'outdated', 'explain'] },
 };
 
 /** A trailing * matches any word with that start, so git credential-osxkeychain is caught too. */
 const NEVER_ALLOWED: readonly string[] = ['gh api', 'gh alias', 'gh extension', 'git config', 'git credential*'];
 /** Post words the model chose under the hire's name; each needs its own look. */
 const FREE_TEXT_WRITES: readonly string[] = ['gh issue comment', 'gh issue create', 'gh issue edit', 'gh pr comment', 'gh pr create', 'gh pr edit', 'gh pr review'];
+/** Flags that make a read verb write a file or run a program, so no stored rule covers a command carrying one. */
+const WRITE_FLAGS = /^(?:--output|--upload-pack|--receive-pack|--exec|--ext-diff|--textconv|--open-files-in-pager|-O)/;
 const VERSIONED_INTERPRETER = /^(python|ruby|perl|php|lua|node)[0-9.]+$/;
 
 export type RefusalReason = 'not-granted' | 'bare-program' | 'runner' | 'wildcard' | 'compound' | 'denied' | 'unparsed' | 'not-listed' | 'free-text' | 'protected-path';
@@ -78,14 +80,15 @@ function bashRule(command: string): AllowRuleResult {
   if (startsWith(words, FREE_TEXT_WRITES)) return refuse('free-text');
   if (words.length < cli.depth + 1) return refuse('bare-program');
   const kept = words.slice(0, cli.depth + 1);
-  if (cli.verbs && !cli.verbs.includes(kept[kept.length - 1] as string)) return refuse('not-listed');
+  if (cli.verbs && !cli.verbs.includes(kept.at(-1) ?? '')) return refuse('not-listed');
   return { ok: true, rule: `Bash(${kept.join(' ')}:*)` };
 }
 
 /** The prefix Allow for this chat holds: the Always rule where one exists, else the program and its subcommands. */
 export function chatRule(command: string): AllowRuleResult {
   const written = bashRule(command);
-  if (written.ok || (written.reason !== 'not-listed' && written.reason !== 'bare-program')) return written;
+  const program = command.trim().split(/\s+/)[0] ?? '';
+  if (written.ok || MULTI_LEVEL_CLIS[program] || (written.reason !== 'not-listed' && written.reason !== 'bare-program')) return written;
   const words: string[] = [];
   for (const t of command.trim().split(/\s+/)) {
     if (!SUBCOMMAND.test(t) || words.length === 2) break;
@@ -125,7 +128,7 @@ export function alwaysAllowRule(call: ToolCall, grantedTools: readonly string[] 
   return { ok: true, rule: call.tool };
 }
 
-const RULE = /^([A-Za-z0-9_]+)(?:\((.*)\))?$/s;
+const RULE = /^(\w+)(?:\((.*)\))?$/s;
 
 /** True only for a rule the writer itself would produce; anything else in storage is never matched. */
 export function isAllowableRule(rule: string, grantedTools: readonly string[] = RULE_TOOLS): boolean {
@@ -146,9 +149,10 @@ export function isAllowableRule(rule: string, grantedTools: readonly string[] = 
 /** True when a stored `Bash(<prefix>:*)` rule covers a single command word for word. */
 export function covers(rule: string, command: string): boolean {
   if (COMPOUND.test(command)) return false;
-  const m = /^Bash\((.+):\*\)$/.exec(rule);
   const words = command.trim().split(/\s+/);
-  return m?.[1] !== undefined && m[1].split(' ').every((w, i) => words[i] === w);
+  if (words.some((w) => WRITE_FLAGS.test(w))) return false;
+  const prefix = /^Bash\((.+):\*\)$/.exec(rule)?.[1];
+  return !!prefix?.split(' ').every((w, i) => words[i] === w);
 }
 
 /** Whether any stored rule allows this call: a Bash prefix that covers the command, or the exact rule the call would write. */

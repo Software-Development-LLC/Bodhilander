@@ -1,6 +1,6 @@
 /** The allow rules kept on this machine: a hire's Always rules and a thread's chat rules. */
 import type Database from 'better-sqlite3';
-import { isAllowableRule, MAX_ALLOW_RULES } from './always-allow';
+import { chatRule, isAllowableRule, MAX_ALLOW_RULES } from './always-allow';
 
 export type AddRuleResult = 'added' | 'held' | 'full';
 
@@ -28,8 +28,20 @@ export function addChatRule(db: Database.Database, hireId: string, threadKey: st
   db.prepare(`INSERT OR IGNORE INTO crew_chat_rule (hire_id, thread_key, rule, created_at) VALUES (?, ?, ?, ?)`).run(hireId, threadKey, rule, now);
 }
 
-/** The rules a call on this thread may be matched against: only those the writer itself would produce. */
+/** Allow for this chat lasts as long as the thread's session. */
+export function clearChatRules(db: Database.Database, hireId: string, threadKey: string): void {
+  db.prepare(`DELETE FROM crew_chat_rule WHERE hire_id = ? AND thread_key = ?`).run(hireId, threadKey);
+}
+
+function isChatRule(rule: string): boolean {
+  const prefix = /^Bash\((.+):\*\)$/.exec(rule)?.[1];
+  if (prefix === undefined) return false;
+  const written = chatRule(prefix);
+  return written.ok && written.rule === rule;
+}
+
+/** The rules a call on this thread may be matched against: only those the writers themselves would produce. */
 export function rulesInForce(db: Database.Database, hireId: string, threadKey: string): string[] {
   const chat = db.prepare(`SELECT rule FROM crew_chat_rule WHERE hire_id = ? AND thread_key = ?`).all(hireId, threadKey) as { rule: string }[];
-  return [...allowRules(db, hireId).filter((r) => isAllowableRule(r)), ...chat.map((r) => r.rule)];
+  return [...allowRules(db, hireId).filter((r) => isAllowableRule(r)), ...chat.map((r) => r.rule).filter(isChatRule)];
 }

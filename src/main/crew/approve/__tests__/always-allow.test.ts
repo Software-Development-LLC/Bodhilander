@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { alwaysAllowRule, chatRule, covers, isAllowableRule, ruleFor } from '../always-allow';
-import { cardLines, changesProduction, usesKeychain } from '../card';
+import { cardLines, changesProduction, scriptPath, usesKeychain } from '../card';
 
 const bash = (command: string) => ({ tool: 'Bash', input: { command } });
 const rule = (r: ReturnType<typeof alwaysAllowRule>) => (r.ok ? r.rule : r.reason);
@@ -37,6 +37,28 @@ describe('chatRule and matching', () => {
     expect(rule(chatRule('bash -c x'))).toBe('runner');
   });
 
+  test('a listed CLI gets no chat rule wider than its Always rule', () => {
+    expect(rule(chatRule('gh pr checkout 3'))).toBe('not-listed');
+    expect(rule(chatRule('gh --version'))).toBe('bare-program');
+    expect(rule(chatRule('git --version'))).toBe('bare-program');
+    expect(rule(chatRule('git reset --hard'))).toBe('not-listed');
+  });
+
+  test('git and npm rules keep to read verbs, and a covered command may not carry a flag that writes or runs', () => {
+    expect(rule(alwaysAllowRule(bash('git log --oneline')))).toBe('Bash(git log:*)');
+    for (const c of ['git reset --hard', 'git clean -fdx', 'git fetch origin', 'git grep x', 'npm audit fix --force', 'yarn audit']) {
+      expect(rule(alwaysAllowRule(bash(c)))).toBe('not-listed');
+    }
+    expect(covers('Bash(git log:*)', 'git log --output=/tmp/x')).toBe(false);
+    expect(covers('Bash(git diff:*)', 'git diff --ext-diff')).toBe(false);
+    expect(covers('Bash(git log:*)', 'git log -c x')).toBe(true);
+  });
+
+  test('Glob and Grep get no tool-wide rule', () => {
+    expect(rule(alwaysAllowRule({ tool: 'Grep', input: { pattern: 'x' } }))).toBe('not-granted');
+    expect(isAllowableRule('Grep')).toBe(false);
+  });
+
   test('a rule covers a single command word for word, never a compound one', () => {
     expect(covers('Bash(gh pr view:*)', 'gh pr view 3')).toBe(true);
     expect(covers('Bash(gh pr view:*)', 'gh pr list')).toBe(false);
@@ -48,7 +70,7 @@ describe('chatRule and matching', () => {
   });
 
   test('only a rule the writer would produce is allowable', () => {
-    for (const r of ['Bash(gh pr view:*)', 'Read(//Users/a/x.md)', 'Grep']) expect(isAllowableRule(r)).toBe(true);
+    for (const r of ['Bash(gh pr view:*)', 'Read(//Users/a/x.md)']) expect(isAllowableRule(r)).toBe(true);
     for (const r of ['Bash(bash:*)', 'Bash(gh:*)', 'Bash', 'Read(/rel)', 'Edit(//a/.git/x)', 'WebFetch(domain:a.com)', 'Grep(x)']) expect(isAllowableRule(r)).toBe(false);
   });
 });
@@ -58,6 +80,9 @@ describe('the card words', () => {
     expect(usesKeychain('security find-generic-password')).toBe(true);
     expect(changesProduction('kubectl delete pod x')).toBe(true);
     expect(changesProduction('kubectl get pods')).toBe(false);
+    for (const c of ['az webapp restart -n x', '/usr/local/bin/helm upgrade x', 'terraform state rm a.b', 'cd x && terraform apply', 'ssh host ls']) expect(changesProduction(c)).toBe(true);
+    for (const c of ['az account show', 'terraform state list', 'helm list', 'echo kubectl', 'git log']) expect(changesProduction(c)).toBe(false);
+    expect([scriptPath('./deploy'), scriptPath('python3 tools/x.py --y'), scriptPath('bash ../a.sh'), scriptPath('gh pr view'), scriptPath('node')]).toEqual(['./deploy', 'tools/x.py', '../a.sh', null, null]);
     expect(cardLines(bash('security dump'), null, { rule: null, chatRule: null })).toEqual([
       'HIGH RISK: uses the keychain or git credentials',
       'Run a command: security',
@@ -67,6 +92,6 @@ describe('the card words', () => {
     ]);
     expect(cardLines(bash('az vm delete'), null, null)[0]).toBe('CHANGES PRODUCTION');
     const hidden = cardLines(bash('ls'), { title: 'a‮b\nc', why: 'w', effect: '', command: 'ls' }, null);
-    expect(hidden[0]).toBe('a b c');
+    expect(hidden.slice(0, 2)).toEqual(['Run a command: ls', 'The hire calls it: a b c']);
   });
 });
