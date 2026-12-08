@@ -112,9 +112,10 @@ export function chatRule(command: string): AllowRuleResult {
   return exact.endsWith(':*') ? refuse('wildcard') : { ok: true, rule: `Bash(${exact})` };
 }
 
-/** Dotfiles and dot-folders such as `.git/` and `.claude/`, and any `CLAUDE.md`, steer later runs. */
+/** Dotfiles and dot-folders such as `.git/` and `.claude/`, and any `CLAUDE.md` or `CLAUDE.local.md` in any case, steer later runs. */
+const STEERING_FILES: readonly string[] = ['claude.md', 'claude.local.md'];
 export function isProtectedPath(path: string): boolean {
-  return path.split('/').some((seg) => seg.startsWith('.') || seg === 'CLAUDE.md');
+  return path.split('/').some((seg) => seg.startsWith('.') || STEERING_FILES.includes(seg.toLowerCase()));
 }
 
 /** `//` marks an absolute path in a permission rule; a single `/` would be relative to the settings file. */

