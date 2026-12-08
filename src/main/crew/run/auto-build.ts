@@ -156,7 +156,8 @@ export class AutoBuilder {
     const boardsToken = await this.deps.boardsToken(hire.hireId, hire.repos);
     if (!boardsToken) return false;
     for (const board of hire.boards) {
-      const issues = await this.deps.reads.boardIssues(boardsToken, board);
+      const { issues, redacted } = await this.deps.reads.boardIssues(boardsToken, board);
+      if (redacted > 0) writeAudit(this.deps.db, hire.hireId, 'auto-build-board-redacted', { board, redacted });
       for (const i of issues) {
         if (!hire.buildable(i.repo) || this.everBuilt(i.repo, i.number)) continue;
         const fields = await this.fieldsOf(hire.hireId, i.repo, i.number);

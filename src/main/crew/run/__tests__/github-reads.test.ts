@@ -75,14 +75,25 @@ describe('githubReads', () => {
         { body: { data: { organization: { projectV2: { items: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [item(1, '2026-01-15'), item(9, '2026-01-01', { owner: 'someone-else' })] } } } } } },
       ],
     });
-    expect(await reads.boardIssues('tok', 16)).toEqual([
-      { repo: 'software-development-llc/app', number: 1 },
-      { repo: 'software-development-llc/app', number: 2 },
-    ]);
+    expect(await reads.boardIssues('tok', 16)).toEqual({
+      issues: [
+        { repo: 'software-development-llc/app', number: 1 },
+        { repo: 'software-development-llc/app', number: 2 },
+      ],
+      redacted: 0,
+    });
     expect(seen.map((s) => JSON.parse(s.body ?? '{}').variables)).toEqual([
       { o: 'software-development-llc', n: 16, after: null },
       { o: 'software-development-llc', n: 16, after: 'c1' },
     ]);
+  });
+
+  test('items in repos the boards token cannot read come back redacted: counted, never guessed at', async () => {
+    const redactedItem = { type: 'REDACTED', content: null };
+    const { reads } = fake({
+      graphql: { body: { data: { organization: { projectV2: { items: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ type: 'ISSUE', ...item(4, '2026-01-01', { name: 'Private-Api' }) }, redactedItem, redactedItem, { type: 'DRAFT_ISSUE', content: {} }] } } } } } },
+    });
+    expect(await reads.boardIssues('tok', 16)).toEqual({ issues: [{ repo: 'software-development-llc/private-api', number: 4 }], redacted: 2 });
   });
 
   test('a board GraphQL error or a missing board throws', async () => {

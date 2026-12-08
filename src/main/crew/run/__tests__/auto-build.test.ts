@@ -18,6 +18,7 @@ const rev = (id: number, state: string, login = 'william-long-ii', association =
 
 interface World {
   board?: BoardIssue[];
+  redacted?: number;
   fields?: Record<string, IssueField[]>;
   pr?: Partial<PrSnapshot>;
   green?: boolean;
@@ -35,7 +36,7 @@ function setup(w: World = {}) {
   const calls: string[] = [];
   const tokens: string[] = [];
   const reads: GithubReads = {
-    boardIssues: async (t, board) => (calls.push(`board ${board}`), tokens.push(`board ${t}`), w.board ?? [{ repo: APP, number: 1 }]),
+    boardIssues: async (t, board) => (calls.push(`board ${board}`), tokens.push(`board ${t}`), ({ issues: w.board ?? [{ repo: APP, number: 1 }], redacted: w.redacted ?? 0 })),
     issueFields: async (t, repo, issue) => (calls.push(`fields ${repo}#${issue}`), tokens.push(`fields ${t}`), w.fields?.[`${repo}#${issue}`] ?? ready),
     pr: async (_t, repo, number) => (calls.push(`pr ${repo}#${number}`), { closed: false, merged: false, author: null, headSha: 'sha', reviews: [rev(1, 'APPROVED')], ...w.pr }),
     checksGreen: async () => (calls.push('checks'), w.green ?? true),
@@ -97,6 +98,14 @@ describe('AutoBuilder', () => {
     await builder.poll();
     expect(tokens).toEqual(['board boards-tok', 'fields repo-tok']);
     expect(queued).toHaveLength(1);
+  });
+
+  test('a board with items the boards token cannot see still hands over what it can, and audits the rest', async () => {
+    const { builder, queued, raw } = setup({ redacted: 3 });
+    expect(await builder.poll()).toBe(1);
+    expect(queued).toHaveLength(1);
+    const audit = raw.query(`SELECT detail FROM crew_audit WHERE event = 'auto-build-board-redacted'`).get() as { detail: string };
+    expect(JSON.parse(audit.detail)).toEqual({ board: 16, redacted: 3 });
   });
 
   test('with no boards token the board is not read and nothing is handed over', async () => {
@@ -191,7 +200,7 @@ describe('AutoBuilder', () => {
     const builder = new AutoBuilder({
       db,
       reads: {
-        boardIssues: async (_t, board) => (board === 1 ? Promise.reject(new Error('board 1 could not be read')) : [{ repo: APP, number: 1 }]),
+        boardIssues: async (_t, board) => (board === 1 ? Promise.reject(new Error('board 1 could not be read')) : { issues: [{ repo: APP, number: 1 }], redacted: 0 }),
         issueFields: async () => ready,
         pr: async () => Promise.reject(new Error('unused')),
         checksGreen: async () => true,

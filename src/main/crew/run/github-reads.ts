@@ -29,6 +29,12 @@ export interface BoardIssue {
   number: number;
 }
 
+/** A board's readable issues, and how many items the token could not see: GitHub redacts an item in a repo the token cannot read. */
+export interface BoardRead {
+  issues: BoardIssue[];
+  redacted: number;
+}
+
 export interface IssueField {
   name: string;
   option: string | null;
@@ -39,7 +45,7 @@ export type GithubFetch = (url: string, init: { method: string; headers: Record<
 export interface GithubReads {
   pr(token: string, repo: string, number: number): Promise<PrSnapshot>;
   checksGreen(token: string, repo: string, sha: string): Promise<boolean>;
-  boardIssues(token: string, board: number): Promise<BoardIssue[]>;
+  boardIssues(token: string, board: number): Promise<BoardRead>;
   issueFields(token: string, repo: string, issue: number): Promise<IssueField[]>;
 }
 
@@ -55,7 +61,7 @@ const repoPath = (repo: string): string => {
 const PASSING = new Set(['success', 'neutral', 'skipped']);
 
 const BOARD_ITEMS = `query($o:String!,$n:Int!,$after:String){organization(login:$o){projectV2(number:$n){items(first:100,after:$after){
-  pageInfo{hasNextPage endCursor} nodes{content{... on Issue{number state createdAt repository{name owner{login}}}}}}}}}`;
+  pageInfo{hasNextPage endCursor} nodes{type content{... on Issue{number state createdAt repository{name owner{login}}}}}}}}}`;
 
 function review(raw: unknown): PrReview | null {
   if (!isRecord(raw) || !Number.isSafeInteger(raw.id) || typeof raw.state !== 'string') return null;
@@ -137,17 +143,19 @@ export function githubReads(fetchImpl: GithubFetch = fetch as unknown as GithubF
   };
 
   /** Open issues on an org board, oldest first. */
-  const boardIssues = async (token: string, board: number): Promise<BoardIssue[]> => {
+  const boardIssues = async (token: string, board: number): Promise<BoardRead> => {
     const found: BoardFound[] = [];
+    let redacted = 0;
     let after: string | null = null;
     for (let page = 0; page < MAX_PAGES; page++) {
       const items = boardItems(await call(token, 'graphql', { query: BOARD_ITEMS, variables: { o: CREW_ORG, n: board, after } }), board);
       found.push(...items.nodes.map(boardNode).filter((i): i is BoardFound => i !== null));
+      redacted += items.nodes.filter((n) => isRecord(n) && n.type === 'REDACTED').length;
       if (items.pageInfo.hasNextPage !== true) break;
       after = str(items.pageInfo.endCursor);
     }
     found.sort((x, y) => x.createdAt.localeCompare(y.createdAt));
-    return found.map(({ repo, number }) => ({ repo, number }));
+    return { issues: found.map(({ repo, number }) => ({ repo, number })), redacted };
   };
 
   const issueFields = async (token: string, repo: string, issue: number): Promise<IssueField[]> => {

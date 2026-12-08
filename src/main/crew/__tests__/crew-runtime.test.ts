@@ -208,7 +208,7 @@ describe('crew runtime', () => {
     const reads: GithubReads = {
       pr: async () => (asked.push('pr'), { closed: true, merged: true, author: null, headSha: null, reviews: [] }),
       checksGreen: async () => true,
-      boardIssues: async (token) => (asked.push(token === 'boards-tok' ? 'board' : `board read with ${token}`), [{ repo: 'software-development-llc/app', number: 5 }]),
+      boardIssues: async (token) => (asked.push(token === 'boards-tok' ? 'board' : `board read with ${token}`), ({ issues: [{ repo: 'software-development-llc/app', number: 5 }], redacted: 0 })),
       issueFields: async () => [{ name: 'Build By', option: 'Bot' }, { name: 'Approved for Development', option: 'Approved' }],
     };
     const features = new Set(o.features ?? ['boards', 'build']);
