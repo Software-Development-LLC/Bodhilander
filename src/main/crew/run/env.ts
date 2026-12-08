@@ -62,6 +62,8 @@ export interface RunArgsInput {
   settingsPath: string;
   mcpConfigPath: string;
   model?: string;
+  /** A build's copy of the bodhi plugin, for team-up. */
+  pluginDir?: string;
 }
 
 /** The prompt goes on stdin, so no input can be read as a flag. */
@@ -75,6 +77,7 @@ export function runArgs(input: RunArgsInput): string[] {
     '--mcp-config', input.mcpConfigPath,
     '--permission-prompt-tool', PERMISSION_PROMPT_TOOL,
     '--disallowedTools', DISALLOWED_TOOLS,
+    ...(input.pluginDir ? ['--plugin-dir', input.pluginDir] : []),
     ...(input.model ? ['--model', input.model] : []),
     '--output-format', 'stream-json',
     '--verbose',

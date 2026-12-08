@@ -4,6 +4,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import { CREW_ORG } from '../gateway/argv';
 import type { RunScope } from '../protocol';
 
 export interface HirePaths {
@@ -40,11 +41,27 @@ export function hirePaths(userData: string, hireId: string): HirePaths {
   };
 }
 
-/** A build's own folder, its cwd; its clones sit inside it, apart from the hire's. */
-export function buildPaths(paths: HirePaths, buildId: string): { dir: string; repos: string } {
+export interface BuildPaths {
+  dir: string;
+  repos: string;
+  /** The BODHI_ROOT team-up works in: where `gh repo clone` puts the org's repos. */
+  bodhiRoot: string;
+  /** The run's cwd, a local bodhi-code folder for team-up's records; it is never pushed. */
+  cwd: string;
+}
+
+/** A build's own folder; its clones sit inside it, apart from the hire's. */
+export function buildPaths(paths: HirePaths, buildId: string): BuildPaths {
   if (!isBuildId(buildId)) throw new Error(`not a build id: ${buildId}`);
   const dir = path.join(paths.root, 'builds', buildId);
-  return { dir, repos: path.join(dir, 'repos') };
+  const repos = path.join(dir, 'repos');
+  const bodhiRoot = path.join(repos, CREW_ORG);
+  return { dir, repos, bodhiRoot, cwd: path.join(bodhiRoot, 'bodhi-code') };
+}
+
+/** The bodhi plugin a build runs team-up from, copied out of the account so the sandbox can read it and no run can write it. */
+export function pluginDir(paths: HirePaths): string {
+  return path.join(paths.root, 'plugin');
 }
 
 const isBuildId = (id: string): boolean => /^[A-Za-z0-9-]+$/.test(id);

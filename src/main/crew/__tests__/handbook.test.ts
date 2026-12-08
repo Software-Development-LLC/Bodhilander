@@ -417,6 +417,18 @@ describe('a build handbook', () => {
     expect(md).toContain('development');
   });
 
+  test('runs team-up from BODHI_ROOT, cuts the worktree on the hire\'s prefix, and pushes from the clone', () => {
+    const md = generateBuildHandbook({ hireName: 'Ann', roleName: 'Engineer', repo: 'software-development-llc/bodhi-app', issue: 12, branchPrefix: 'crew/ann/' });
+    expect(md).toContain('Run `/bodhi:team-up` for software-development-llc/bodhi-app#12, gates included.');
+    expect(md).toContain('`BODHI_ROOT` is set for you. You start in its `bodhi-code` folder');
+    expect(md).toContain('`gh repo clone software-development-llc/bodhi-app`; it lands at "$BODHI_ROOT/bodhi-app"');
+    expect(md).toContain('git -C "$BODHI_ROOT/bodhi-app" worktree add "$BODHI_ROOT/_wt-<initiative>-<repo without bodhi->" -b crew/ann/12-<slug>');
+    expect(md).toContain('`git -C "$BODHI_ROOT/bodhi-app" push origin <branch>`');
+    expect(md).toContain('record it as NOT VERIFIED');
+    expect(md).toContain('run `sleep 300` in Bash');
+    expect(md).not.toContain('open one PR');
+  });
+
   test("is read from the hire's build and role, and the hire's handbook lists its builds", () => {
     const { db } = crewDb();
     seed(db, { hire: { name: 'Ann Lee' } });

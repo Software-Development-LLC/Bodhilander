@@ -212,6 +212,8 @@ describe('the work tools as the main process wires them', () => {
       const handbook = crewPrepareDeps({} as never).buildHandbook?.(HIRE, BUILD) ?? '';
       expect(handbook).toStartWith(`# Build of ${ORG}/app#12`);
       expect(handbook).toContain('crew/ann-lee-11111111/12-<slug>');
+      expect(handbook).toContain('/bodhi:team-up');
+      expect(crewPrepareDeps({} as never).buildPlugin).toBeFunction();
       const md = crewPrepareDeps({} as never).handbook(HIRE);
       expect(md).toContain('`start_build`');
       expect(md).toContain('`crew/ann-lee-11111111/<issue>-<slug>`');

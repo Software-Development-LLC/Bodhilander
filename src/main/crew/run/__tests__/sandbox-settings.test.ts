@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { CREW_TOOL_NAMES } from '../../protocol';
-import { BUILD_NETWORK_ALLOWLIST, BUILD_TOOLS, FORCE_PUSH_RULES, buildRunSettings, isUnder, namedDenyCovers, projectsEntry } from '../sandbox-settings';
+import { BUILD_NETWORK_ALLOWLIST, BUILD_TOOLS, FORCE_PUSH_RULES, buildRunSettings, isUnder, namedDenyCovers, projectsEntry, sendFileAccess } from '../sandbox-settings';
 import * as path from 'path';
 import { hirePaths } from '../scope';
 
@@ -70,6 +70,32 @@ describe('run settings', () => {
     expect(BUILD_NETWORK_ALLOWLIST.filter((d) => /github/.test(d))).toEqual([]);
     expect(chat.permissions.allow.some((r) => BUILD_TOOLS.includes(r))).toBe(false);
     expect(() => buildRunSettings({ ...input('owner'), build: { dir: '/ud/crew/h1/owner' } })).toThrow('builds folder');
+  });
+
+  posixOnly('a team-up build reads the copied plugin, never writes it, and keeps CLAUDE.md fixed at every level down to its cwd', () => {
+    const dir = '/ud/crew/h1/builds/b1';
+    const cwd = `${dir}/repos/software-development-llc/bodhi-code`;
+    const s = buildRunSettings({ ...input('owner'), build: { dir, cwd } });
+    expect(BUILD_TOOLS).toEqual(expect.arrayContaining(['Skill', 'Workflow', 'Agent']));
+    expect(s.sandbox.filesystem.allowRead).toContain('/ud/crew/h1/plugin');
+    expect(s.sandbox.filesystem.allowWrite.some((w) => isUnder('/ud/crew/h1/plugin', w))).toBe(false);
+    expect(s.sandbox.filesystem.denyWrite).toContain('/ud/crew/h1/plugin');
+    expect(writeDenyCovers(s.permissions.deny, '/ud/crew/h1/plugin/hooks/hooks.json')).toBe(true);
+    expect(readDenyCovers(s.permissions.deny, '/ud/crew/h1/plugin/commands/team-up.md')).toBe(false);
+    for (const level of [dir, `${dir}/repos`, `${dir}/repos/software-development-llc`, cwd]) {
+      expect(s.sandbox.filesystem.denyWrite).toEqual(expect.arrayContaining([`${level}/CLAUDE.md`, `${level}/.claude`]));
+      expect(writeDenyCovers(s.permissions.deny, `${level}/CLAUDE.md`)).toBe(true);
+    }
+    expect(writeDenyCovers(s.permissions.deny, `${cwd}/initiatives/1/team.yaml`)).toBe(false);
+    expect(buildRunSettings(input('owner')).sandbox.filesystem.allowRead).not.toContain('/ud/crew/h1/plugin');
+    expect(() => buildRunSettings({ ...input('owner'), build: { dir, cwd: '/ud/crew/h1/owner' } })).toThrow('inside its folder');
+  });
+
+  posixOnly('send_file resolves a build\'s relative paths from its cwd', () => {
+    const dir = '/ud/crew/h1/builds/b1';
+    const cwd = `${dir}/repos/software-development-llc/bodhi-code`;
+    expect(sendFileAccess({ ...input('owner'), build: { dir, cwd } }).cwd).toBe(cwd);
+    expect(sendFileAccess({ ...input('owner'), build: { dir } }).cwd).toBe(dir);
   });
 
   posixOnly('no run can read the owner\'s credential stores under home', () => {

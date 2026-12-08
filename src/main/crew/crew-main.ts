@@ -36,6 +36,7 @@ import { McpHost, hostSocketPath } from './mcp/host';
 import { resolveAccountRef } from './account-ref';
 import { HireDayUsage } from './run/hire-usage';
 import { hireAccountRef, prepareRun, type PrepareDeps } from './run/prepare';
+import { copyBodhiPlugin } from './run/plugin-copy';
 import { sendFileAccess } from './run/sandbox-settings';
 import { absoluteBin } from './run/claude-bin';
 import { buildPaths, hirePaths, sweepBuildDirs } from './run/scope';
@@ -340,6 +341,7 @@ export function crewPrepareDeps(signIn: CrewSignIn): PrepareDeps {
     timeZone: (hireId) => hireTimeZone(cachedHire(getDatabase(), hireId)),
     handbook: (hireId) => handbookFor(getDatabase(), hireId, runtimeHub?.products() ?? null, (f) => runtimeHub?.has(f) ?? false),
     buildHandbook: (hireId, buildId) => buildHandbookFor(getDatabase(), hireId, buildId),
+    buildPlugin: (configDir, dest) => void copyBodhiPlugin(configDir, dest),
     restoreSkills: (paths, hireId) => restoreSkills(paths, pinnedSkills(getDatabase(), hireId)),
     holds,
     usage: getUsage,
