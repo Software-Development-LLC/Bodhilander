@@ -210,17 +210,23 @@ export const CREW_TABLES_SQL = `
     );
     CREATE INDEX IF NOT EXISTS idx_crew_build_hire_state ON crew_build(hire_id, state);
 
-    -- A PR a build opened, followed until it is merged or closed. Review ids only grow.
+    -- A PR a build opened, followed until it is merged or closed.
     CREATE TABLE IF NOT EXISTS crew_build_pr (
       repo TEXT NOT NULL,
       number INTEGER NOT NULL,
       hire_id TEXT NOT NULL,
       build_id TEXT NOT NULL,
       issue INTEGER NOT NULL,
-      last_review_id INTEGER NOT NULL DEFAULT 0,
       followed_at INTEGER NOT NULL,
       closed_at INTEGER DEFAULT NULL,
       PRIMARY KEY (repo, number)
+    );
+    -- The reviews on a followed PR its hire has been told of.
+    CREATE TABLE IF NOT EXISTS crew_build_pr_review (
+      repo TEXT NOT NULL,
+      number INTEGER NOT NULL,
+      review_id INTEGER NOT NULL,
+      PRIMARY KEY (repo, number, review_id)
     );
 
     -- An issue the automatic builder handed to a hire; it is never handed over again.

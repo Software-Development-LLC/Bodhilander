@@ -309,15 +309,16 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
     return id;
   };
   const autonomyOn = (): boolean => !!auto && auto.has('boards') && auto.has('build');
+  const runsHere = (hireId: string): boolean => !!auto && hireRunsHere(deps.db, auto.schedule.hub, auto.schedule.machineId(), hireId) !== null;
   const follower = auto
-    ? new BuildPrFollower({ db: deps.db, reads: auto.reads, enabled: autonomyOn, token: auto.token, queue: (hireId, key, text) => queueTurn(hireId, key, text) !== null, now })
+    ? new BuildPrFollower({ db: deps.db, reads: auto.reads, enabled: autonomyOn, runsHere, token: auto.token, queue: (hireId, key, text) => queueTurn(hireId, key, text) !== null, now })
     : null;
   const autoBuilder = auto
     ? new AutoBuilder({
         db: deps.db,
         reads: auto.reads,
         enabled: () => autonomyOn() && (auto.platform ?? process.platform) !== 'win32',
-        hires: () => autoHires(deps.db, auto.catalog(), auto.hireGithub, (hireId) => hireRunsHere(deps.db, auto.schedule.hub, auto.schedule.machineId(), hireId) !== null),
+        hires: () => autoHires(deps.db, auto.catalog(), auto.hireGithub, runsHere),
         token: auto.token,
         queue: queueTurn,
         now,

@@ -119,10 +119,21 @@ export function githubReads(fetchImpl: GithubFetch = fetch as unknown as GithubF
   };
 
   const checksGreen = async (token: string, repo: string, sha: string): Promise<boolean> => {
-    const body = await call(token, `repos/${repoPath(repo)}/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`);
-    const runs = isRecord(body) && Array.isArray(body.check_runs) ? body.check_runs : null;
-    if (!runs) throw new Error('GitHub returned no check runs');
-    return runs.length > 0 && runs.every((r) => isRecord(r) && r.status === 'completed' && PASSING.has(String(r.conclusion)));
+    const commit = `repos/${repoPath(repo)}/commits/${encodeURIComponent(sha)}`;
+    const runs: unknown[] = [];
+    for (let page = 1; page <= MAX_PAGES; page++) {
+      const body = await call(token, `${commit}/check-runs?per_page=100&page=${page}`);
+      const batch = isRecord(body) && Array.isArray(body.check_runs) ? body.check_runs : null;
+      if (!batch) throw new Error('GitHub returned no check runs');
+      runs.push(...batch);
+      if (batch.length < 100) break;
+    }
+    const status = await call(token, `${commit}/status`);
+    if (!isRecord(status) || typeof status.state !== 'string') throw new Error('GitHub returned no commit status');
+    const statuses = Number(status.total_count) || 0;
+    if (runs.length === 0 && statuses === 0) return false;
+    if (statuses > 0 && status.state !== 'success') return false;
+    return runs.every((r) => isRecord(r) && r.status === 'completed' && PASSING.has(String(r.conclusion)));
   };
 
   /** Open issues on an org board, oldest first. */

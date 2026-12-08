@@ -24,7 +24,6 @@ export interface FollowedPr {
   hire_id: string;
   build_id: string;
   issue: number;
-  last_review_id: number;
   followed_at: number;
 }
 
@@ -47,7 +46,7 @@ export function followBuildPrs(db: Database.Database, build: BuildRef, prs: stri
 
 export const openPrsOf = (db: Database.Database, hireId?: string): FollowedPr[] =>
   db
-    .prepare(`SELECT repo, number, hire_id, build_id, issue, last_review_id, followed_at FROM crew_build_pr WHERE closed_at IS NULL ${hireId ? 'AND hire_id = ?' : ''} ORDER BY followed_at, rowid`)
+    .prepare(`SELECT repo, number, hire_id, build_id, issue, followed_at FROM crew_build_pr WHERE closed_at IS NULL ${hireId ? 'AND hire_id = ?' : ''} ORDER BY followed_at, rowid`)
     .all(...(hireId ? [hireId] : [])) as FollowedPr[];
 
 export const prUrl = (pr: Pick<FollowedPr, 'repo' | 'number'>): string => `https://github.com/${pr.repo}/pull/${pr.number}`;
@@ -86,6 +85,8 @@ export interface FollowDeps {
   reads: Pick<GithubReads, 'pr'>;
   /** Whether the connected Hub takes what a follow-up may lead to. */
   enabled(): boolean;
+  /** Whether the hire is at home here and may run now. */
+  runsHere(hireId: string): boolean;
   token(hireId: string, repos: string[]): Promise<string | null>;
   /** Queues a turn for the hire once per key; false when it cannot run here now. */
   queue(hireId: string, key: string, text: string): boolean;
@@ -103,17 +104,21 @@ export class BuildPrFollower {
   private async check(pr: FollowedPr): Promise<void> {
     const { db } = this.deps;
     // A build of the issue may be answering these reviews already; its report goes first.
-    if (buildOpen(db, pr)) return;
+    if (buildOpen(db, pr) || !this.deps.runsHere(pr.hire_id)) return;
     const token = await this.deps.token(pr.hire_id, [pr.repo]);
     if (!token) return;
     const snap = await this.deps.reads.pr(token, pr.repo, pr.number);
-    const fresh = snap.reviews.filter((r) => r.id > pr.last_review_id && r.state !== 'PENDING').sort((a, b) => a.id - b.id);
+    const told = new Set((db.prepare(`SELECT review_id FROM crew_build_pr_review WHERE repo = ? AND number = ?`).all(pr.repo, pr.number) as { review_id: number }[]).map((r) => r.review_id));
+    const fresh = snap.reviews.filter((r) => r.state !== 'PENDING' && !told.has(r.id));
+    fresh.sort((a, b) => a.id - b.id);
     const author = snap.author?.toLowerCase() ?? null;
     const before = (r: PrReview) => r.submittedAt !== null && Date.parse(r.submittedAt) < pr.followed_at;
     const news = fresh.filter((r) => r.login?.toLowerCase() !== author && !before(r));
     if (news.length > 0 && !this.deps.queue(pr.hire_id, `pr-reviews:${pr.repo}#${pr.number}:${news.at(-1)?.id}`, reviewsTurn(pr, news))) return;
-    const top = fresh.at(-1);
-    if (top) db.prepare(`UPDATE crew_build_pr SET last_review_id = max(last_review_id, ?) WHERE repo = ? AND number = ?`).run(top.id, pr.repo, pr.number);
+    const tell = db.prepare(`INSERT OR IGNORE INTO crew_build_pr_review (repo, number, review_id) VALUES (?, ?, ?)`);
+    db.transaction(() => {
+      for (const r of fresh) tell.run(pr.repo, pr.number, r.id);
+    })();
     if (!snap.closed) return;
     if (!this.deps.queue(pr.hire_id, `pr-ended:${pr.repo}#${pr.number}:${pr.build_id}`, endedTurn(pr, snap.merged))) return;
     db.prepare(`UPDATE crew_build_pr SET closed_at = ? WHERE repo = ? AND number = ?`).run((this.deps.now ?? Date.now)(), pr.repo, pr.number);

@@ -121,6 +121,16 @@ describe('AutoBuilder', () => {
     expect(queued).toEqual([]);
   });
 
+  test('a build PR that cannot be read holds the next, and is audited', async () => {
+    const { raw, db, builder, queued } = setup();
+    (builder as unknown as { deps: { reads: GithubReads } }).deps.reads.pr = async () => Promise.reject(new Error('GitHub answered 404 for repos/x'));
+    followBuildPrs(db, { id: uuid(9), hire_id: HIRE, repo: LIB, issue: 7 }, [`https://github.com/${LIB}/pull/3`], NOW);
+    await builder.poll();
+    expect(queued).toEqual([]);
+    const audit = raw.query(`SELECT detail FROM crew_audit WHERE event = 'auto-build-read-failed'`).get() as { detail: string };
+    expect(JSON.parse(audit.detail)).toEqual({ repo: LIB, number: 3, error: 'GitHub answered 404 for repos/x' });
+  });
+
   test('a build PR green and approved, or closed, lets the next start', async () => {
     const green = setup();
     followBuildPrs(green.db, { id: uuid(9), hire_id: HIRE, repo: LIB, issue: 7 }, [`https://github.com/${LIB}/pull/3`], NOW);

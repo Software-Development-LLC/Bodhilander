@@ -129,7 +129,11 @@ export class AutoBuilder {
     const handed = db.prepare(`SELECT 1 FROM crew_auto_build a JOIN crew_job j ON j.id = a.job_id WHERE a.hire_id = ? AND j.state IN ('queued', 'running', 'parked')`).get(hireId);
     if (handed) return true;
     for (const pr of openPrsOf(db, hireId)) {
-      if (await this.prHolds(hireId, pr).catch(() => true)) return true;
+      const holds = await this.prHolds(hireId, pr).catch((err) => {
+        writeAudit(db, hireId, 'auto-build-read-failed', { repo: pr.repo, number: pr.number, error: String(err instanceof Error ? err.message : err).slice(0, 200) });
+        return true;
+      });
+      if (holds) return true;
     }
     return false;
   }

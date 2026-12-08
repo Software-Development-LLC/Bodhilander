@@ -41,9 +41,10 @@ describe('githubReads', () => {
   });
 
   test('checks are green only when every run completed without failing', async () => {
-    const path = 'repos/software-development-llc/app/commits/abc/check-runs?per_page=100';
+    const path = 'repos/software-development-llc/app/commits/abc/check-runs?per_page=100&page=1';
     const runs = (...r: { status: string; conclusion: string | null }[]) => ({ body: { check_runs: r } });
     const { reads } = fake({
+      'repos/software-development-llc/app/commits/abc/status': { body: { state: 'pending', total_count: 0 } },
       [path]: [
         runs({ status: 'completed', conclusion: 'success' }, { status: 'completed', conclusion: 'skipped' }),
         runs({ status: 'completed', conclusion: 'success' }, { status: 'in_progress', conclusion: null }),
@@ -54,6 +55,16 @@ describe('githubReads', () => {
     expect(await reads.checksGreen('tok', 'app', 'abc')).toBe(true);
     expect(await reads.checksGreen('tok', 'app', 'abc')).toBe(false);
     expect(await reads.checksGreen('tok', 'app', 'abc')).toBe(false);
+    expect(await reads.checksGreen('tok', 'app', 'abc')).toBe(false);
+  });
+
+  test('commit statuses count too: a status-only commit is green when they pass, and a failing status is not', async () => {
+    const commit = 'repos/software-development-llc/app/commits/abc';
+    const { reads } = fake({
+      [`${commit}/check-runs?per_page=100&page=1`]: [{ body: { check_runs: [] } }, { body: { check_runs: [{ status: 'completed', conclusion: 'success' }] } }],
+      [`${commit}/status`]: [{ body: { state: 'success', total_count: 2 } }, { body: { state: 'failure', total_count: 1 } }],
+    });
+    expect(await reads.checksGreen('tok', 'app', 'abc')).toBe(true);
     expect(await reads.checksGreen('tok', 'app', 'abc')).toBe(false);
   });
 
