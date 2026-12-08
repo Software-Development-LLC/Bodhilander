@@ -2298,6 +2298,13 @@ describe('boards', () => {
     expect(t.audits('gh.write')).toEqual([expect.objectContaining({ command: 'project item-add', board: 99, offBoard: true })]);
   });
 
+  test('a Hub answer that names no board counts as off-board: refused to the hire, still said to be applied, and flagged offBoard', async () => {
+    const t = board('write', [{ state: 'page', frame: page({ op: 'item-edit', board: undefined, item: item(9) }) }]);
+    expect(await t.gw.handle(t.br, { token: T, args: EDIT })).toEqual({ code: 1, stdout: '', stderr: `${offBoardAnswer(undefined)}\n` });
+    expect(offBoardAnswer(undefined)).toContain('the edit was applied');
+    expect(t.audits('gh.write')).toEqual([{ jobId: uuid(1), command: 'project item-edit', repo: OWN, offBoard: true }]);
+  });
+
   test("a Hub denial that is not about a protected field reaches the hire with the Hub's why", async () => {
     const why = 'the owner cannot write to software-development-llc/bodhi-care';
     const t = board('write', [{ state: 'refused', reason: 'denied', why }]);

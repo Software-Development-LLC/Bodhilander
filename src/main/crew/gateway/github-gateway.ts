@@ -282,7 +282,9 @@ export const ISSUES_ROLE_NO_PR = 'An issues role adds issues to a board, not pul
 export const NO_BOARDS_HUB = "Crew Hub doesn't reach project boards for this machine yet.";
 export const NO_BOARD_ANSWER = 'No answer from Crew Hub about the board; try again.';
 export const offBoardAnswer = (board: number | undefined): string =>
-  `${notYourBoard(String(board ?? 'unknown'))} Crew Hub made the change anyway: the edit was applied on board ${board ?? 'unknown'}. Tell your owner before editing anything else.`;
+  board === undefined
+    ? "Crew Hub didn't say which board it changed, but the edit was applied. Tell your owner before editing anything else."
+    : `${notYourBoard(String(board))} Crew Hub made the change anyway: the edit was applied on board ${board}. Tell your owner before editing anything else.`;
 export const NO_READ_GRANT = "Crew Hub gave no read grant to check that this number is an issue and not a pull request, so no field was set; try again.";
 /** item-list pages asked for one command at most. */
 export const MAX_BOARD_PAGES = 20;
