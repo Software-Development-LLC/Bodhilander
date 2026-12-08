@@ -21,7 +21,7 @@ import type { CrewJob, Prepared } from './loop';
 import { buildRunSettings, settingsForRun, type SandboxInput } from './sandbox-settings';
 import { ServicesNotReady, type RunServices } from './services';
 import { SocketRootError } from './sockets';
-import { PluginUnavailable } from './plugin-copy';
+import { installedPluginsOff, PluginUnavailable } from './plugin-copy';
 import { buildPaths, cwdFor, hirePaths, pluginDir, settingsPathFor, underTempDir, type BuildPaths, type HirePaths } from './scope';
 import type { HireDayUsage } from './hire-usage';
 import { freshReason, freshSessionInput, type Turn } from './sessions';
@@ -348,6 +348,7 @@ function writeRunFiles(deps: PrepareDeps, { job, runId, paths, build, services, 
     ...(build ? { build: { dir: build.dir, cwd: build.cwd } } : {}),
   };
   const settings = settingsForRun({ hireId: job.hireId, runId }, () => buildRunSettings(sandbox));
+  if (build) settings.enabledPlugins = installedPluginsOff(configDir);
   fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2), { mode: 0o600 });
   services.setWritable?.({ allow: settings.sandbox.filesystem.allowWrite, deny: settings.sandbox.filesystem.denyWrite });
   const mcpConfigPath = path.join(paths.run, `mcp-${fileTag}.json`);

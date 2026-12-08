@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { BODHI_PLUGIN_CACHE, PluginUnavailable, copyBodhiPlugin, newestVersion } from '../plugin-copy';
+import { BODHI_PLUGIN_CACHE, PluginUnavailable, copyBodhiPlugin, installedPluginsOff, newestVersion } from '../plugin-copy';
 
 const posixOnly = test.skipIf(process.platform === 'win32');
 
@@ -113,5 +113,18 @@ describe('copyBodhiPlugin', () => {
     fs.mkdirSync(dest);
     expect(() => copyBodhiPlugin(config, dest)).toThrow(PluginUnavailable);
     expect(fs.existsSync(dest)).toBe(true);
+  });
+});
+
+describe('installedPluginsOff', () => {
+  test('turns off every plugin the account installed or enabled, and reads a missing or broken file as none', () => {
+    const config = tmp();
+    expect(installedPluginsOff(config)).toEqual({});
+    fs.mkdirSync(path.join(config, 'plugins'));
+    fs.writeFileSync(path.join(config, 'plugins', 'installed_plugins.json'), JSON.stringify({ version: 2, plugins: { 'bodhi@bodhi-marketplace': [{}], 'superpowers@official': [{}] } }));
+    fs.writeFileSync(path.join(config, 'settings.json'), JSON.stringify({ enabledPlugins: { 'superpowers@official': true, 'local@dev': true } }));
+    expect(installedPluginsOff(config)).toEqual({ 'bodhi@bodhi-marketplace': false, 'superpowers@official': false, 'local@dev': false });
+    fs.writeFileSync(path.join(config, 'settings.json'), '{not json');
+    expect(installedPluginsOff(config)).toEqual({ 'bodhi@bodhi-marketplace': false, 'superpowers@official': false });
   });
 });

@@ -93,3 +93,11 @@ export function copyBodhiPlugin(configDir: string, dest: string): string {
   fs.rmSync(old, { recursive: true, force: true });
   return version;
 }
+
+/** Every plugin the account has installed or enabled, turned off, so a build loads only its own copy. */
+export function installedPluginsOff(configDir: string): Record<string, false> {
+  const installed = readJson(path.join(configDir, 'plugins', 'installed_plugins.json'))?.plugins;
+  const enabled = readJson(path.join(configDir, 'settings.json'))?.enabledPlugins;
+  const names = [installed, enabled].flatMap((o) => (o && typeof o === 'object' && !Array.isArray(o) ? Object.keys(o) : []));
+  return Object.fromEntries([...new Set(names)].map((name) => [name, false]));
+}

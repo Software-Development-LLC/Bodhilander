@@ -54,6 +54,7 @@ export interface RunSettings {
     filesystem: { allowWrite: string[]; allowRead: string[]; denyRead: string[]; denyWrite: string[] };
     network: { allowedDomains: string[]; allowUnixSockets: string[]; allowLocalBinding?: true };
   };
+  enabledPlugins?: Record<string, boolean>;
 }
 
 /**

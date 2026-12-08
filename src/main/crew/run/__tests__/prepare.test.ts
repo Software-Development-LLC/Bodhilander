@@ -194,6 +194,7 @@ describe('preparing a run', () => {
     expect(s.sandbox.filesystem.denyWrite).toEqual(expect.arrayContaining([path.join(dir, 'CLAUDE.md'), path.join(dir, '.claude')]));
     expect(s.sandbox.network.allowedDomains).toContain('registry.npmjs.org');
     expect(s.sandbox.network.allowedDomains).not.toContain('api.gobodhi.com');
+    expect(s.enabledPlugins).toEqual({});
     expect(isTainted(t.db, HIRE, `build:${uuid(9)}`)).toBe(false);
   });
 
@@ -236,6 +237,7 @@ describe('preparing a run', () => {
     expect(copied).toEqual([]);
     expect(p.env.BODHI_ROOT).toBeUndefined();
     expect(p.args).not.toContain('--plugin-dir');
+    expect(JSON.parse(fs.readFileSync(p.args[p.args.indexOf('--settings') + 1], 'utf8'))).not.toHaveProperty('enabledPlugins');
   });
 
   posixOnly('a build whose account has no bodhi plugin is held for setup, and so is one on a machine that cannot copy it', async () => {
