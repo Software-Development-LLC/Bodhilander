@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { FILE_FLAG, HARD_LINE, ISSUES_ONLY, LABEL_FORCE, NEGATED, NO_HEADER, NO_PREVIEW, NO_QUERY, NO_WORKFLOWS, ONE_ISSUE, planUpkeep, planWrite, BOT_REFUSED, UPKEEP_BODY, UPKEEP_LABEL_NAME, UPKEEP_LINK, UPKEEP_ONLY, type RoleWrites } from '../write-plan';
+import { FIELD_VALUES_INPUT, fieldValuesBody, HUMAN_FIELDS, NO_PROJECT_FLAG, FILE_FLAG, HARD_LINE, ISSUES_ONLY, LABEL_FORCE, NEGATED, NO_HEADER, NO_PREVIEW, NO_QUERY, NO_WORKFLOWS, ONE_ISSUE, planUpkeep, planWrite, BOT_REFUSED, UPKEEP_BODY, UPKEEP_LABEL_NAME, UPKEEP_LINK, UPKEEP_ONLY, type RoleWrites } from '../write-plan';
 import { normalizeArgv, type RepoScope } from '../argv';
 
 const ONE: RepoScope = { repos: ['acme/app'], open: false };
@@ -575,5 +575,84 @@ describe('planUpkeep', () => {
     expect(upkeepWhy(['issue', 'close', '7', '--hostname', 'evil.example'])).toBe('gh reaches github.com only.');
     expect(upkeepWhy(['api', '-H', 'X: y', 'repos/acme/app/issues/7/comments', '-f', 'body=x'])).toBe(NO_HEADER);
     expect(upkeepWhy(['api', 'repos/acme/app/issues/7/comments', '-F', 'body=@f'])).toBe(FILE_FLAG);
+  });
+});
+
+describe('boards and issue fields', () => {
+  const FV = ['api', '-X', 'POST', 'repos/acme/app/issues/7/issue-field-values', '--input', '-'];
+  const body = '[{"field_id":47552184,"value":"In Progress"},{"field_id":19848835,"value":2}]';
+
+  test.each([
+    [['issue', 'create', '--title', 't', '--body', 'b', '--project', 'Care']],
+    [['issue', 'create', '--title', 't', '--body', 'b', '-p', 'Care']],
+    [['pr', 'create', '--head', 'feat/x', '--title', 't', '--body', 'b', '-p', 'Care']],
+    [['issue', 'edit', '7', '--add-project', 'Care']],
+    [['issue', 'edit', '7', '--add-project=Care']],
+    [['pr', 'edit', '7', '--remove-project', 'Care']],
+  ])('%j is refused: boards are written only through the board allowlist', (argv) => {
+    expect(why(argv)).toBe(NO_PROJECT_FLAG);
+  });
+
+  test('POST issue-field-values with --input - sends exactly the validated body, for a write or issues role', () => {
+    for (const level of ['write', 'issues'] as const) {
+      const plan = planWrite(FV, ONE, { level }, body);
+      expect(plan).toMatchObject({ kind: 'write', repo: 'acme/app', command: 'api POST issues/N/issue-field-values', input: body });
+    }
+    expect(planWrite(['api', '--method=POST', 'repos/acme/app/issues/7/issue-field-values', '--input=-'], ONE, {}, ' [ {"value":"x", "field_id":1} ] ')).toMatchObject({ kind: 'write', input: '[{"field_id":1,"value":"x"}]' });
+    expect(planWrite(FV, ONE, { level: 'issues' }, body)).toMatchObject({ issue: 'issues/7' });
+  });
+
+  test.each([
+    ['not json', 'nope'],
+    ['empty', '[]'],
+    ['an object', '{"field_id":1,"value":"x"}'],
+    ['eleven', JSON.stringify(Array.from({ length: 11 }, (_, i) => ({ field_id: i + 1, value: 'x' })))],
+    ['an extra key', '[{"field_id":1,"value":"x","node_id":"n"}]'],
+    ['a string id', '[{"field_id":"1","value":"x"}]'],
+    ['a fractional id', '[{"field_id":1.5,"value":"x"}]'],
+    ['an object value', '[{"field_id":1,"value":{"id":3}}]'],
+    ['a null value', '[{"field_id":1,"value":null}]'],
+    ['no body', undefined],
+  ])('a body that is %s is refused', (_name, input) => {
+    expect(fieldValuesBody(input)).toBeNull();
+    expect(planWrite(FV, ONE, {}, input)).toEqual({ kind: 'refused', why: FIELD_VALUES_INPUT, command: 'api' });
+  });
+
+  test.each([
+    ['Approved for Development by id', '[{"field_id":46800985,"value":"Approved"}]'],
+    ['Build By by id', '[{"field_id":50331898,"value":"2026-12-31"}]'],
+    ['either beside an allowed field', '[{"field_id":19848835,"value":2},{"field_id":50331898,"value":"2026-12-31"}]'],
+    ['an id as a string', '[{"field_id":"46800985","value":"Approved"}]'],
+    ['an id in exponent form', '[{"field_id":4.6800985e7,"value":"Approved"}]'],
+    ['an id under another key', '[{"id":50331898,"value":"x"}]'],
+    ['an id as a key', '{"46800985":"Approved"}'],
+    ['a name', '[{"name":"Approved for Development","value":"Approved"}]'],
+    ['a name in other case and spacing', '[{"field":"approved_for-DEVELOPMENT","value":"Approved"}]'],
+    ['a name as a key', '{"Build By":"2026-12-31"}'],
+    ['a name spelled with escapes', '[{"field_name":"\\u0042uild  by","value":"x"}]'],
+    ['a name nested deep', '{"fields":[{"issue_field":{"name":"Build By"}}]}'],
+  ])('a body that names %s is refused as a human field', (_name, input) => {
+    expect(planWrite(FV, ONE, {}, input)).toEqual({ kind: 'refused', why: HUMAN_FIELDS, command: 'api' });
+    expect(planWrite(FV, ONE, { level: 'issues' }, input)).toMatchObject({ kind: 'refused', why: HUMAN_FIELDS });
+  });
+
+  test('a -f field naming a human field is refused as one', () => {
+    expect(why(['api', '-X', 'POST', 'repos/acme/app/issues/7/issue-field-values', '-f', 'field_id=46800985'])).toBe(HUMAN_FIELDS);
+    expect(why(['api', '-X', 'POST', 'repos/acme/app/issues/7/issue-field-values', '-F', 'Build By=2026-12-31'])).toBe(HUMAN_FIELDS);
+  });
+
+  test('values that only mention the words, or other numbers, are not human fields', () => {
+    const ok = '[{"field_id":47552184,"value":"rebuild by Friday"},{"field_id":19848838,"value":468009850}]';
+    expect(planWrite(FV, ONE, {}, ok)).toMatchObject({ kind: 'write', input: ok });
+  });
+
+  test('--input reads stdin on issue-field-values only, never a file, a PUT or a tainted run', () => {
+    expect(why(['api', '-X', 'POST', 'repos/acme/app/issues/7/comments', '--input', '-'])).toBe(FILE_FLAG);
+    expect(why(['api', '-X', 'POST', 'repos/acme/app/issues/7/issue-field-values', '--input', 'body.json'])).toBe(FILE_FLAG);
+    expect(why(['api', '-X', 'POST', 'repos/acme/app/issues/7/issue-field-values', '--input', '-', '--input', '-'])).toBe(FILE_FLAG);
+    expect(why(['api', '-X', 'POST', 'repos/acme/app/issues/7/issue-field-values', '-f', 'field_id=1'])).toBe(FIELD_VALUES_INPUT);
+    expect(planWrite(['api', '-X', 'PUT', 'repos/acme/app/issues/7/issue-field-values', '--input', '-'], ONE, {}, body)).toMatchObject({ kind: 'refused', why: HARD_LINE });
+    expect(planWrite(['api', '-X', 'POST', 'repos/acme/web/issues/7/issue-field-values', '--input', '-'], ONE, {}, body).kind).toBe('refused');
+    expect(planUpkeep(FV, ONE)).toMatchObject({ kind: 'refused', why: UPKEEP_ONLY });
   });
 });

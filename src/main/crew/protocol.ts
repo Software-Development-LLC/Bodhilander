@@ -1,4 +1,4 @@
-// Copied verbatim from bodhi-service-crew src/protocol.ts at c0be52ed0804385df8ea70f2f3e2485d5f06b7c3.
+// Copied verbatim from bodhi-service-crew src/protocol.ts at 0fe7a66933203a5a704bea57aac00ac342317e49.
 // The machine protocol between the Crew Hub and Bodhilander, which keeps a verbatim copy at
 // src/main/crew/protocol.ts. Frame changes are additive, new keys only, and never bump
 // PROTOCOL_VERSION: both sides compare it exactly, so a bump disconnects every older Bodhilander.
@@ -23,12 +23,20 @@ export const MAX_HIRE_REPOS = 500;
 export const MAX_TOKEN_REPOS = 50;
 // A hire's job description, written by its owner, in UTF-16 code units as MAX_TEXT counts.
 export const MAX_JOB_DESCRIPTION = 8000;
+// A hire's title, written by its owner, in UTF-16 code units.
+export const MAX_TITLE = 100;
 // How long a machine waits for a repos_read answer: longer than the Hub's own listing may take.
 export const REPO_LIST_WAIT_MS = 90_000;
 // The most hires in one lead chain, top lead to deepest report inclusive.
 export const MAX_LEAD_CHAIN = 3;
 // The product id that means every org repo the owner can read. It stands alone.
 export const ALL_PRODUCTS = 'all';
+// The org directory's text caps, in UTF-16 code units, and the most people one people_page carries.
+export const MAX_PERSON_TITLE = 100;
+export const MAX_PERSON_TEXT = 2000;
+export const MAX_PERSON_EMAIL = 254;
+export const MAX_ALIASES = 10;
+export const PEOPLE_PAGE = 50;
 
 // ---- value sets ----------------------------------------------------------------------------------
 
@@ -57,6 +65,8 @@ export const MACHINE_FRAME_TYPES = [
   'card_answer',
   'repos_read',
   'knowledge_read',
+  'people_read',
+  'person_write',
 ] as const;
 export type MachineFrameType = (typeof MACHINE_FRAME_TYPES)[number];
 
@@ -81,6 +91,7 @@ export const HUB_FRAME_TYPES = [
   'chat_card',
   'repos_page',
   'knowledge_page',
+  'people_page',
 ] as const;
 export type HubFrameType = (typeof HUB_FRAME_TYPES)[number];
 
@@ -133,6 +144,10 @@ export type MachineCardKind = (typeof MACHINE_CARD_KINDS)[number];
 // A needs_you card's answers, carried back as card_decision.choice.
 export const NEEDS_YOU_CHOICES = ['done', 'cant', 'reply'] as const;
 export type NeedsYouChoice = (typeof NEEDS_YOU_CHOICES)[number];
+// A permission card's answers, with `permission-choices`. Deny is a denied decision with no choice.
+export const PERMISSION_CHOICES = ['once', 'chat', 'always', 'reply'] as const;
+export type PermissionChoice = (typeof PERMISSION_CHOICES)[number];
+export type CardChoice = NeedsYouChoice | PermissionChoice;
 export const MAX_OPEN_NEEDS_YOU = 5;
 export const MAX_GRANT_REPOS = 10;
 // An ask stays answerable this long; a build card's write tokens are minted this long after its decision.
@@ -157,6 +172,7 @@ export const CREW_TOOL_NAMES = [
   'read_check_log',
   'raise_needs_you',
   'request_deploy',
+  'note_list',
 ] as const;
 export type CrewToolName = (typeof CREW_TOOL_NAMES)[number];
 
@@ -195,7 +211,7 @@ export const ROLE_GITHUB_ACCESS = ['read', 'issues', 'write'] as const;
 export type RoleGithubAccess = (typeof ROLE_GITHUB_ACCESS)[number];
 
 // What a Hub advertises on `challenge`; a machine echoes on `auth` the ones it understands.
-export const HUB_FEATURES = ['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy', 'chat', 'repo-list', 'job-description', 'tainted-upkeep', 'knowledge'] as const;
+export const HUB_FEATURES = ['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy', 'chat', 'repo-list', 'job-description', 'tainted-upkeep', 'knowledge', 'boards', 'directory', 'permission-choices'] as const;
 export type HubFeature = (typeof HUB_FEATURES)[number];
 export const MAX_FEATURES = 32;
 
@@ -219,7 +235,7 @@ export type SyncKind = (typeof SYNC_KINDS)[number];
 export const EDIT_KINDS = ['hire', 'routine', 'skill_bundle'] as const;
 export type EditKind = (typeof EDIT_KINDS)[number];
 
-export const EDIT_OPS = ['create', 'update', 'delete'] as const;
+export const EDIT_OPS = ['create', 'update', 'delete', 'rehire'] as const;
 export type EditOp = (typeof EDIT_OPS)[number];
 
 export const EDIT_RESULTS = ['applied', 'conflict', 'refused'] as const;
@@ -238,6 +254,7 @@ export const EDIT_REFUSAL_CODES = [
   'lead-invalid',
   'lead-cycle',
   'lead-too-deep',
+  'manager-invalid',
 ] as const;
 export type EditRefusalCode = (typeof EDIT_REFUSAL_CODES)[number];
 
@@ -252,10 +269,13 @@ export const EDIT_REFUSALS = {
   productsInvalid: "products is distinct catalog ids, and 'all' stands alone",
   scopeWidenedByRun: "a hire's run can't widen its scope or change its lead",
   jobDescriptionByRun: "a hire's run can't edit its job description",
+  titleByRun: "a hire's run can't edit its title",
+  nameLikePerson: (name: string, why: string) => `"${name}" reads as a person's name (${why}); name the hire by its role`,
   nameTaken: 'you already have a hire with that name',
   leadInvalid: 'leadHireId is another hire of the same owner, not let go',
   leadCycle: 'that lead would make a cycle',
   leadTooDeep: `a lead chain is at most ${MAX_LEAD_CHAIN} hires`,
+  managerInvalid: 'a hire reports to a hire or to a person in the directory, not both',
 } as const;
 
 // ---- the two signed messages ---------------------------------------------------------------------
@@ -311,7 +331,7 @@ export type MovePayload = { account: 'signed-in' | 'missing' | 'signed-out'; acc
 export type GrantPayload = { repos: string[]; why: string };
 // raise_needs_you: a task for the owner, never a command to run. detail may be ''.
 export type NeedsYouPayload = { title: string; detail: string };
-// start_build: an issue in a repo of the hire's scope. The Hub reads the issue's ready label itself.
+// start_build: an issue in a repo of the hire's scope. The Hub reads the issue's fields and ready label itself.
 export type BuildPayload = { repo: string; issue: number; why: string };
 // request_deploy: a workflow file in .github/workflows; on approval the Hub dispatches it on ref, once.
 export type DeployPayload = { repo: string; workflow: string; ref: string; why: string };
@@ -351,11 +371,11 @@ export type SyncRef = { kind: SyncKind; objectId: string };
 export type SyncPullFrame = { type: 'sync_pull'; id: string; since: number; fetch?: SyncRef[] };
 export type AccountRef = { accountUuid: string; email: string; label: string };
 // repos is the explicit list; products are catalog ids resolved at token time. The scope is both.
-export type HireBody = { name: string; roleId: string; skillBundleId: string; skillBundleHash: string; repos: string[]; sharedWith: string[]; accountRef: AccountRef; homeMachineId: string | null; epoch: number; state: HireState; dailyTokenCap: number | null; ownerTimezone: string | null; ownerId: string; products: string[]; leadHireId: string | null; jobDescription: string };
+export type HireBody = { name: string; roleId: string; skillBundleId: string; skillBundleHash: string; repos: string[]; sharedWith: string[]; accountRef: AccountRef; homeMachineId: string | null; epoch: number; state: HireState; dailyTokenCap: number | null; ownerTimezone: string | null; ownerId: string; products: string[]; leadHireId: string | null; jobDescription: string; reportsToPersonId: string | null; title: string };
 // skillBundleId and skillBundleHash pin the hire's bundle: an update only, and only together.
-export type HireFields = { name?: string; roleId?: string; repos?: string[]; accountRef?: AccountRef; dailyTokenCap?: number | null; skillBundleId?: string; skillBundleHash?: string; products?: string[]; leadHireId?: string | null; jobDescription?: string };
-export type RoutineBody = { hireId: string; cron: string; timezone: string; prompt: string; lastFired: number | null; lastRun: number | null };
-export type RoutineFields = { cron?: string; timezone?: string; prompt?: string };
+export type HireFields = { name?: string; roleId?: string; repos?: string[]; accountRef?: AccountRef; dailyTokenCap?: number | null; skillBundleId?: string; skillBundleHash?: string; products?: string[]; leadHireId?: string | null; jobDescription?: string; reportsToPersonId?: string | null; title?: string };
+export type RoutineBody = { hireId: string; cron: string; timezone: string; prompt: string; lastFired: number | null; lastRun: number | null; businessHoursOnly: boolean };
+export type RoutineFields = { cron?: string; timezone?: string; prompt?: string; businessHoursOnly?: boolean };
 export const NOTE_SCOPES = ['owner', 'shared'] as const;
 export type NoteScope = (typeof NOTE_SCOPES)[number];
 export type NoteBody = { hireId: string; scope: NoteScope; path: string; content: string };
@@ -428,16 +448,35 @@ export type ArtifactRequestFrame = { type: 'artifact_request'; id: string; name:
 export type ChatReadFrame = { type: 'chat_read'; id: string; hireId: string; before?: string };
 // The owner's message from Bodhilander. Acked once stored; the Hub posts its Teams copy itself.
 export type ChatSendFrame = { type: 'chat_send'; id: string; hireId: string; text: string };
-// The owner answers a card from the chat. choice and text are a needs_you card's, as on card_decision.
+// The owner answers a card from the chat. choice and text are a needs_you or permission card's, as on card_decision.
 // It carries only the machine key, which also raises cards, so the Hub refuses it 'denied' on deploy,
 // grant, outbound and tainted cards: those are decided by a tap in Teams alone, and their chat_card
 // has no buttons. Any other card addressed to the machine's owner
 // it takes as the owner's tap.
-export type CardAnswerFrame = { type: 'card_answer'; id: string; cardId: string; decision: CardDecision; choice?: NeedsYouChoice; text?: string };
+export type CardAnswerFrame = { type: 'card_answer'; id: string; cardId: string; decision: CardDecision; choice?: CardChoice; text?: string };
 // With `repo-list`: the repos a hire's scope covers, addressed as token_request is. Mints nothing.
 export type ReposReadFrame = { type: 'repos_read'; id: string; hireId: string; epoch: number; requestedBy: string };
 // With `knowledge`: one page of a product's knowledge snapshot. after: the last path of the page before.
 export type KnowledgeReadFrame = { type: 'knowledge_read'; id: string; hireId: string; epoch: number; product: string; after?: string };
+// With `directory`: a page of the org directory. after is the last person id of the previous page.
+export type PeopleReadFrame = { type: 'people_read'; id: string; after?: string };
+// days: 0 is Sunday. start and end are HH:MM in the person's timezone.
+export type WorkingHours = { days: number[]; start: string; end: string };
+// The owner's directory edit, never a run's: personId absent creates. Answered by edit_result.
+export type PersonFields = {
+  name?: string;
+  githubLogin?: string | null;
+  aliases?: string[];
+  title?: string;
+  about?: string;
+  responsibilities?: string;
+  workingHours?: WorkingHours | null;
+  timezone?: string | null;
+  managerId?: string | null;
+  gone?: boolean;
+  email?: string | null;
+};
+export type PersonWriteFrame = { type: 'person_write'; id: string; personId?: string; fields: PersonFields };
 
 export type MachineFrame =
   | AuthFrame
@@ -463,7 +502,9 @@ export type MachineFrame =
   | ChatSendFrame
   | CardAnswerFrame
   | ReposReadFrame
-  | KnowledgeReadFrame;
+  | KnowledgeReadFrame
+  | PeopleReadFrame
+  | PersonWriteFrame;
 
 // ---- Hub -> machine frames -----------------------------------------------------------------------
 
@@ -527,8 +568,8 @@ export type CardDecisionFrame = {
   raiseId: string;
   decision: CardDecision;
   decidedBy: string;
-  // needs_you only: the answer the owner chose.
-  choice?: NeedsYouChoice;
+  // The answer the owner chose: a needs_you card's, or with `permission-choices` a permission card's.
+  choice?: CardChoice;
   // The owner's words on a needs_you card. With denied, why a card the Hub ran failed (a deploy:
   // why it was not dispatched). With an approved deploy, that its outcome is unknown and it may be
   // queued. A deploy dispatched for certain carries no text.
@@ -545,7 +586,8 @@ export type UsageFrame = {
   records: number;
 };
 // access: what was minted. An older Hub sends none, which means read.
-export type TokenFrame = { type: 'token'; id: string; token: string; expiresAt: number; repos: string[]; access?: GithubAccess };
+// boardsToken: an org-wide token carrying organization_projects only, for this request alone.
+export type TokenFrame = { type: 'token'; id: string; token: string; expiresAt: number; repos: string[]; access?: GithubAccess; boardsToken?: string; boardsExpiresAt?: number };
 export type ArtifactFrame = { type: 'artifact'; id: string; name: string; url: string; expiresAt: number };
 // id: the inbound id for an owner message (a chat_send's own id), the outbox row id for a hire's.
 // via is on owner messages only.
@@ -566,6 +608,22 @@ export type ReposPageFrame = { type: 'repos_page'; id: string; hireId: string; r
 export type KnowledgeFile = { path: string; text: string; truncated: boolean };
 // The answer to knowledge_read: files sorted by path; ref: the tree sha of bodhi-code's products/; more: a later page exists.
 export type KnowledgePageFrame = { type: 'knowledge_page'; id: string; hireId: string; product: string; ref: string; files: KnowledgeFile[]; more: boolean };
+// One directory entry. upn is null until the person signs in; githubLogin is null for a non-member.
+export type DirectoryPerson = {
+  id: string;
+  name: string;
+  upn: string | null;
+  githubLogin: string | null;
+  aliases: string[];
+  title: string;
+  about: string;
+  responsibilities: string;
+  workingHours: WorkingHours | null;
+  timezone: string | null;
+  managerId: string | null;
+};
+// people sorted by name; more when a later page exists.
+export type PeoplePageFrame = { type: 'people_page'; id: string; people: DirectoryPerson[]; more: boolean };
 
 export type HubFrame =
   | ChallengeFrame
@@ -587,7 +645,8 @@ export type HubFrame =
   | ChatMessageFrame
   | ChatCardFrame
   | ReposPageFrame
-  | KnowledgePageFrame;
+  | KnowledgePageFrame
+  | PeoplePageFrame;
 
 // ---- parsing -------------------------------------------------------------------------------------
 
@@ -717,9 +776,11 @@ const SPECS: Record<MachineFrameType, Spec> = {
   artifact_request: { type: [bool], id: [uuid], name: [nonEmpty(200)] },
   chat_read: { type: [bool], id: [uuid], hireId: [uuid], before: [uuid, OPT] },
   chat_send: { type: [bool], id: [uuid], hireId: [uuid], text: [nonEmpty(MAX_TEXT)] },
-  card_answer: { type: [bool], id: [uuid], cardId: [uuid], decision: [oneOf(CARD_DECISIONS)], choice: [oneOf(NEEDS_YOU_CHOICES), OPT], text: [text(MAX_ANSWER_TEXT), OPT] },
+  card_answer: { type: [bool], id: [uuid], cardId: [uuid], decision: [oneOf(CARD_DECISIONS)], choice: [oneOf([...NEEDS_YOU_CHOICES, ...PERMISSION_CHOICES]), OPT], text: [text(MAX_ANSWER_TEXT), OPT] },
   repos_read: { type: [bool], id: [uuid], ...hireFrame, requestedBy: [uuid] },
   knowledge_read: { type: [bool], id: [uuid], ...hireFrame, product: [nonEmpty(40)], after: [nonEmpty(300), OPT] },
+  people_read: { type: [bool], id: [uuid], after: [uuid, OPT] },
+  person_write: { type: [bool], id: [uuid], personId: [uuid, OPT], fields: [record] },
 };
 // `type` is checked by the switch, not by the spec.
 for (const spec of Object.values(SPECS)) spec.type = [v => typeof v === 'string'];

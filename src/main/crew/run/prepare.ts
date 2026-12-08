@@ -14,7 +14,7 @@ import { holdState, type Holds } from '../holds';
 import { SteeringUnavailable } from '../handbook';
 import { KNOWLEDGE_DIR, writeKnowledge, type KnowledgeSnapshot } from '../knowledge';
 import { writeAudit } from '../audit';
-import { clearCloneTaint, cloneRemakeDue, consumeTaint, isTainted, markTainted, takeRemadeNotice } from '../taint';
+import { clearCloneTaint, cloneRemakeDue, consumeTaint, markApiTainted, markTainted, sessionTainted, takeRemadeNotice } from '../taint';
 import { runArgs, runEnv } from './env';
 import type { CrewJob, Prepared } from './loop';
 import { buildRunSettings, settingsForRun, type SandboxInput } from './sandbox-settings';
@@ -23,6 +23,7 @@ import { SocketRootError } from './sockets';
 import { buildPaths, cwdFor, hirePaths, settingsPathFor, underTempDir, type HirePaths } from './scope';
 import type { HireDayUsage } from './hire-usage';
 import { freshReason, freshSessionInput, type Turn } from './sessions';
+import { BODHI_API_DOMAIN, hireUsesBodhiApi } from './bodhi-api';
 import { sweepSteering } from './steering-sweep';
 
 export const HOLD_MISSING = 'held:missing';
@@ -235,7 +236,7 @@ function pickSession(db: Database.Database, job: CrewJob, threadKey: string, now
       sessionId: thread?.session_id ?? null,
       contextTokens: null,
       lastRunAt: Number.isNaN(lastRunAt) ? null : lastRunAt,
-      tainted: job.kind !== 'card' && isTainted(db, job.hireId, threadKey),
+      tainted: job.kind !== 'card' && sessionTainted(db, job.hireId, threadKey),
       moved: false,
       otherAccount: !!thread?.account_id && thread.account_id !== accountId,
     },
@@ -300,15 +301,16 @@ interface RunFilesInput {
   build: { id: string; dir: string; repos: string } | null;
   services: RunServices;
   configDir: string;
+  bodhiApi: boolean;
 }
 
 /** The run's sandbox settings and MCP config, each written owner-only, named per scope or per build. */
-function writeRunFiles(deps: PrepareDeps, { job, runId, paths, build, services, configDir }: RunFilesInput) {
+function writeRunFiles(deps: PrepareDeps, { job, runId, paths, build, services, configDir, bodhiApi }: RunFilesInput) {
   const fileTag = build ? `build-${build.id}` : job.scope;
   const settingsPath = build ? path.join(paths.run, `settings-${fileTag}.json`) : settingsPathFor(paths, job.scope);
   const base = deps.sandbox(paths, job, configDir);
   const sandbox: SandboxInput = {
-    ...base, clones: clonesFor(build, paths, job.scope), sockets: [...base.sockets, ...services.sockets], paths, scope: job.scope, configDir, userData: deps.userData, home: deps.home,
+    ...base, allowedDomains: bodhiApi ? [...base.allowedDomains, BODHI_API_DOMAIN] : base.allowedDomains, clones: clonesFor(build, paths, job.scope), sockets: [...base.sockets, ...services.sockets], paths, scope: job.scope, configDir, userData: deps.userData, home: deps.home,
     ...(build ? { build: { dir: build.dir } } : {}),
   };
   const settings = settingsForRun({ hireId: job.hireId, runId }, () => buildRunSettings(sandbox));
@@ -341,9 +343,11 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
   const knowledge = build ? [] : await runKnowledge(deps, job);
   const unsteered = steer(deps, job.hireId, paths, cwd, build, knowledge);
   if (unsteered) return unsteered;
-  const { settings, settingsPath, mcpConfigPath } = writeRunFiles(deps, { job, runId, paths, build, services, configDir: account.configDir });
+  const bodhiApi = !build && hireUsesBodhiApi(deps.db, job.hireId);
+  const { settings, settingsPath, mcpConfigPath } = writeRunFiles(deps, { job, runId, paths, build, services, configDir: account.configDir, bodhiApi });
 
   const { sessionId, input } = chooseSession(deps.db, job, threadKey, now, deps.timeZone(job.hireId), account.id);
+  if (bodhiApi) markApiTainted(deps.db, job.hireId, threadKey);
   return {
     command: deps.claudePath,
     args: runArgs({ sessionId, settingsPath, mcpConfigPath, model: deps.model?.(job.hireId) }),

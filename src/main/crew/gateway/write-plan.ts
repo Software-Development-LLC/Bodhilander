@@ -5,7 +5,7 @@
 import { argumentRepo, defaultRepo, endpointRepo, flagName, flagValues, hasFlag, inScope, normalizeArgv, positionals, readArgv, REPO_FLAGS, type RepoScope } from './argv';
 
 export type WritePlan =
-  | { kind: 'write'; args: string[]; repo: string; command: string; pr?: number; issue?: string; privateOnly?: true }
+  | { kind: 'write'; args: string[]; repo: string; command: string; pr?: number; issue?: string; privateOnly?: true; input?: string }
   | { kind: 'refused'; why: string; command: string };
 
 export const HARD_LINE = 'Hires never merge, approve or delete, and never change repo settings. A person does that.';
@@ -20,6 +20,30 @@ export const ISSUES_ONLY = "This hire's role writes issues only: opening, editin
 export const NO_WORKFLOWS = 'A hire never starts, re-runs or cancels a workflow. Ask for a deploy with request_deploy; the Hub dispatches it once the owner approves.';
 export const FILE_FLAG = "Give the text with --body or -f; the gateway can't read your files.";
 export const LABEL_FORCE = 'A hire creates a new label; it never overwrites one with --force.';
+export const NO_PROJECT_FLAG = 'Add an issue or PR to a board with gh project item-add, never --project or --add-project.';
+export const FIELD_VALUES_INPUT = 'Set issue fields with gh api -X POST repos/<owner>/<repo>/issues/<n>/issue-field-values --input -, the body a JSON array of 1 to 10 {"field_id": <number>, "value": <option name, text or number>}.';
+export const HUMAN_FIELDS = "Approved for Development and Build By are a person's approval for a build. A hire never sets them; ask your owner.";
+const HUMAN_FIELD_IDS = new Set([46800985, 50331898]);
+const HUMAN_FIELD_NAMES = new Set(['approvedfordevelopment', 'buildby']);
+export const humanField = (s: string): boolean => HUMAN_FIELD_NAMES.has(s.toLowerCase().replace(/[^a-z]/g, '')) || (s.trim() !== '' && HUMAN_FIELD_IDS.has(Number(s)));
+/** Whether any key or value anywhere in the body, or any -f field, names a human field. */
+function namesHumanField(input: unknown, fields: readonly string[]): boolean {
+  if (fields.some((f) => f.split('=').some(humanField))) return true;
+  let body: unknown;
+  try {
+    body = typeof input === 'string' ? JSON.parse(input) : undefined;
+  } catch {
+    return false;
+  }
+  const seen = (v: unknown): boolean => {
+    if (typeof v === 'number') return HUMAN_FIELD_IDS.has(v);
+    if (typeof v === 'string') return humanField(v);
+    if (typeof v !== 'object' || v === null) return false;
+    return Object.entries(v).some(([k, x]) => (!Array.isArray(v) && humanField(k)) || seen(x));
+  };
+  return seen(body);
+}
+const PROJECT_FLAGS = ['--add-project', '--remove-project', '-p', '--project'];
 export const BOT_REFUSED = 'A hire assigns people by login only, never @me, Copilot or another bot.';
 const BOT_ASSIGNEE = /(?:^@me$)|(?:^@?copilot(?:-swe-agent)?$)|(?:\[bot\]$)/i;
 const ASSIGNEE_FLAGS = new Set(['--add-assignee', '--remove-assignee', '-a', '--assignee']);
@@ -143,6 +167,7 @@ function cliRefusal(group: string, sub: string, rest: string[], role: RoleWrites
   if (group === 'label' && hasFlag(rest, ['-f', '--force'])) return LABEL_FORCE;
   if (group !== 'label' && outsideText(rest, valueFlags).some((a) => /:\/\/|github\.com/i.test(a))) return 'Name the issue or PR by number, not by URL.';
   if (botAssigned(flagValues(rest, ASSIGNEE_FLAGS))) return BOT_REFUSED;
+  if (hasFlag(rest, PROJECT_FLAGS)) return NO_PROJECT_FLAG;
   if (hasFlag(rest, LOCAL_FLAGS)) return FILE_FLAG;
   return group === 'pr' && sub === 'review' ? reviewRefusal(rest) : null;
 }
@@ -171,8 +196,9 @@ function cliWrite(group: string, sub: string, raw: string[], scope: RepoScope, r
   return written([group, sub, ...target.args], target.repo, command, group === 'pr' ? prNumber(rest, valueFlags) : undefined, n === undefined ? undefined : `issues/${n}`);
 }
 
+const FIELD_VALUES = /^issues\/\d+\/issue-field-values$/;
 const API_WRITES: Record<string, readonly RegExp[]> = {
-  POST: [/^issues$/, /^issues\/\d+\/comments$/, /^issues\/\d+\/labels$/, /^issues\/\d+\/assignees$/, /^labels$/, /^pulls$/, /^pulls\/\d+\/comments$/, /^pulls\/\d+\/comments\/\d+\/replies$/, /^pulls\/\d+\/reviews$/],
+  POST: [/^issues$/, FIELD_VALUES, /^issues\/\d+\/comments$/, /^issues\/\d+\/labels$/, /^issues\/\d+\/assignees$/, /^labels$/, /^pulls$/, /^pulls\/\d+\/comments$/, /^pulls\/\d+\/comments\/\d+\/replies$/, /^pulls\/\d+\/reviews$/],
   PATCH: [/^issues\/\d+$/, /^pulls\/\d+$/, /^issues\/comments\/\d+$/, /^pulls\/comments\/\d+$/],
   DELETE: [/^issues\/\d+\/assignees$/, /^issues\/\d+\/labels\/[\w.-]+$/],
 };
@@ -190,10 +216,13 @@ function endpointTail(endpoint: string): string {
   return cut === -1 ? tail : tail.slice(0, cut);
 }
 
-type ApiRequest = { why: string } | { method: string; fields: string[]; endpoint: string };
+type ApiRequest = { why: string } | { method: string; fields: string[]; endpoint: string; stdin: boolean };
 
+/** `--input -` is the one input a write may give, its body from the run's stdin. */
 function apiRequest(rest: string[]): ApiRequest {
-  if (hasFlag(rest, ['--input', '--hostname'])) return { why: FILE_FLAG };
+  if (hasFlag(rest, ['--hostname'])) return { why: FILE_FLAG };
+  const inputs = flagValues(rest, new Set(['--input']));
+  if (inputs.some((i) => i !== '-') || inputs.length > 1) return { why: FILE_FLAG };
   if (hasFlag(rest, ['-H', '--header'])) return { why: NO_HEADER };
   if (hasFlag(rest, ['-p', '--preview'])) return { why: NO_PREVIEW };
   const fields = flagValues(rest, API_FIELD_FLAGS);
@@ -203,7 +232,34 @@ function apiRequest(rest: string[]): ApiRequest {
   const method = (methods.at(-1) ?? (fields.length > 0 ? 'POST' : 'GET')).toUpperCase();
   const endpoints = positionals(rest, API_VALUE_FLAGS);
   if (endpoints.length !== 1) return { why: 'gh api takes one endpoint.' };
-  return { method, fields, endpoint: endpoints[0] };
+  return { method, fields, endpoint: endpoints[0], stdin: inputs.length === 1 };
+}
+
+/** The body as GitHub will get it: 1 to 10 {field_id, value} objects with nothing else in them, or null. */
+export function fieldValuesBody(input: unknown): string | null {
+  if (typeof input !== 'string' || input.length > 16_384) return null;
+  let body: unknown;
+  try {
+    body = JSON.parse(input);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(body) || body.length < 1 || body.length > 10) return null;
+  const clean = body.map((v: unknown) => {
+    if (typeof v !== 'object' || v === null || Array.isArray(v)) return null;
+    const { field_id, value, ...extra } = v as Record<string, unknown>;
+    if (Object.keys(extra).length > 0 || !Number.isSafeInteger(field_id) || (field_id as number) <= 0) return null;
+    if (!(typeof value === 'string' && value.length <= 1024) && !(typeof value === 'number' && Number.isFinite(value))) return null;
+    return { field_id, value };
+  });
+  return clean.every((c) => c !== null) ? JSON.stringify(clean) : null;
+}
+
+/** An issue-field-values write takes its validated body from stdin and never names a human field. */
+function fieldValuesPlan(input: unknown, fields: readonly string[], stdin: boolean): { why: string } | { input: string } {
+  if (namesHumanField(input, fields)) return { why: HUMAN_FIELDS };
+  const body = stdin && fields.length === 0 ? fieldValuesBody(input) : null;
+  return body === null ? { why: FIELD_VALUES_INPUT } : { input: body };
 }
 
 function apiShapeRefusal(method: string, tail: string, role: RoleWrites): string | null {
@@ -219,12 +275,12 @@ function reviewEventRefusal(tail: string, fields: string[]): string | null {
   return events.length > 0 && events.every((e) => REVIEW_EVENTS.has(e)) ? null : 'A hire reviews with event=COMMENT or event=REQUEST_CHANGES, never APPROVE.';
 }
 
-function apiWrite(raw: string[], scope: RepoScope, role: RoleWrites): WritePlan {
+function apiWrite(raw: string[], scope: RepoScope, role: RoleWrites, input?: unknown): WritePlan {
   const command = 'api';
   const rest = normalizeArgv(raw, API_VALUE_FLAGS);
   const req = apiRequest(rest);
   if ('why' in req) return refuse(req.why, command);
-  const { method, fields, endpoint } = req;
+  const { method, fields, endpoint, stdin } = req;
   const label = labelNameRefusal(method, endpoint);
   if (label !== null) return refuse(label, command);
   const repo = endpointRepo(endpoint);
@@ -236,16 +292,21 @@ function apiWrite(raw: string[], scope: RepoScope, role: RoleWrites): WritePlan 
   const why = apiShapeRefusal(method, tail, role) ?? reviewEventRefusal(tail, fields);
   if (why !== null) return refuse(why, command);
   if (botAssigned(assigneeFields(fields))) return refuse(BOT_REFUSED, command);
+  const fieldValues = FIELD_VALUES.test(tail);
+  const body = fieldValues ? fieldValuesPlan(input, fields, stdin) : null;
+  if (body !== null && 'why' in body) return refuse(body.why, command);
+  if (stdin && !fieldValues) return refuse(FILE_FLAG, command);
   const pr = /^(?:pulls|issues)\/(\d+)/.exec(tail)?.[1];
   const issue = role.level === 'issues' ? ISSUE_TARGET.exec(tail)?.[0] : undefined;
+  if (body !== null) return { ...written(['api', ...rest], repo.toLowerCase(), `api ${method} ${tail.replace(/\d+/g, 'N')}`, pr ? Number(pr) : undefined, issue), input: body.input };
   return written(['api', ...rest], repo.toLowerCase(), `api ${method} ${tail.replace(/\/labels\/[\w.-]+$/, '/labels/NAME').replace(/\d+/g, 'N')}`, pr ? Number(pr) : undefined, issue);
 }
 
 /** Plan an argv the read planner called a write. Every write names exactly one repo. */
-export function planWrite(argv: string[], scope: RepoScope, role: RoleWrites = {}): WritePlan {
+export function planWrite(argv: string[], scope: RepoScope, role: RoleWrites = {}, input?: unknown): WritePlan {
   if (argv.some((a) => flagName(a) === '--hostname')) return refuse('gh reaches github.com only.', argv.slice(0, 2).join(' '));
   const [group = '', sub = '', ...rest] = argv;
-  if (group === 'api') return apiWrite(argv.slice(1), scope, role);
+  if (group === 'api') return apiWrite(argv.slice(1), scope, role, input);
   return cliWrite(group, sub, rest, scope, role);
 }
 
@@ -341,7 +402,8 @@ function upkeepApi(raw: string[], scope: RepoScope): WritePlan {
   const rest = normalizeArgv(raw, API_VALUE_FLAGS);
   const req = apiRequest(rest);
   if ('why' in req) return refuse(req.why, command);
-  const { method, fields, endpoint } = req;
+  const { method, fields, endpoint, stdin } = req;
+  if (stdin) return refuse(UPKEEP_ONLY, command);
   const label = labelNameRefusal(method, endpoint);
   if (label !== null) return refuse(label, command);
   const repo = endpointRepo(endpoint);

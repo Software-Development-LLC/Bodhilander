@@ -298,8 +298,9 @@ describe('the handbook on product knowledge and product facts', () => {
   test('with boards, each board and the org issue fields with their ids and options, and what Approved means', () => {
     const md = generateHandbook({ ...base, products: ['care', 'iot'], catalog, has: boards });
     expect(md).toContain('## Board and issue fields');
-    expect(md).toContain('- Bodhi Care board: GitHub project #16 in the `software-development-llc` org. Read it with `gh project item-list 16 --owner software-development-llc --format json --limit 400`; without `--limit` you get 30 items.');
-    expect(md).not.toContain('Bodhi IOT board');
+    expect(md).toContain('- Your boards: Bodhi Care (16). No other board can be read or changed.');
+    expect(md).toContain('`gh project item-list 16 --owner Software-Development-LLC --limit 400 --format json` (without `--limit` you get 30 items)');
+    expect(md).not.toContain('Bodhi IOT (');
     expect(md).toContain('Approved for Development 46800985: Approved, Needs Review, Not Approved');
     expect(md).toContain('Priority 19848835: Urgent, High, Medium, Low');
     expect(md).toContain('Effort 19848838: High, Medium, Low');
@@ -315,9 +316,9 @@ describe('the handbook on product knowledge and product facts', () => {
     expect(read).not.toContain("Act, don't ask");
     for (const githubAccess of ['write', 'issues'] as const) {
       const md = generateHandbook({ ...base, products: ['care'], catalog, has: boards, githubAccess });
-      expect(md).toContain(`echo '[{"field_id":19848835,"value":"High"}]' | gh api -X POST repos/software-development-llc/<repo>/issues/<n>/issue-field-values --input -`);
+      expect(md).toContain(`echo '[{"field_id":19848835,"value":"High"}]' | gh api -X POST repos/Software-Development-LLC/<repo>/issues/<n>/issue-field-values --input -`);
       expect(md).toContain('Never PUT');
-      expect(md).toContain("Never set Approved for Development or Build By, even when asked: those are a person's approval for a build.");
+      expect(md).toContain("Never set Approved for Development or Build By, even when asked: those are a person's approval for a build, and the gateway refuses them.");
       expect(md).not.toContain('unless your owner');
       expect(md).not.toContain('mark Needs Review');
       expect(md).toContain("- Act, don't ask: when the next step is plain triage");
@@ -350,6 +351,10 @@ describe('reading the handbook and skills for a hire', () => {
     expect(md).toContain('you can push branches');
     expect(md).toContain('- Your lead: Boss.');
     const all = () => true;
+    expect(handbookFor(db, HIRE, null, all, 'darwin')).not.toContain('api.gobodhi.com');
+    db.prepare(`UPDATE crew_hire_cache SET data = json_set(data, '$.bodhiApi', json('true')) WHERE hire_id = ?`).run(HIRE);
+    expect(handbookFor(db, HIRE, null, all, 'darwin')).toContain('api.gobodhi.com');
+    expect(handbookFor(db, HIRE, null, all, 'win32')).not.toContain('api.gobodhi.com');
     expect(handbookFor(db, HIRE, null, all, 'darwin')).toContain('`start_build`');
     expect(handbookFor(db, HIRE, null, all, 'linux')).toContain('`start_build`');
     expect(handbookFor(db, HIRE, null, all, 'win32')).not.toContain('`start_build`');
@@ -559,5 +564,45 @@ describe('a build handbook', () => {
     db.prepare(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state, pr_urls, ended_at) VALUES (?, ?, 'o/app', 12, 'p', 'done', ?, 5)`).run(uuid(5), HIRE, JSON.stringify(['https://github.com/o/app/pull/9']));
     expect(buildHandbookFor(db, HIRE, uuid(5))).toContain('crew/ann-lee-11111111/12-<slug>');
     expect(handbookFor(db, HIRE, null)).toContain('- o/app#12: done, https://github.com/o/app/pull/9.');
+  });
+});
+
+describe('boards, issue fields and the Bodhi API', () => {
+  const role = parseRoleMd(ROLE_MD);
+  const catalog = [
+    { id: 'care', label: 'Care', repos: ['bodhi-care'], board: 16 },
+    { id: 'fresh', label: 'Fresh', board: 15 },
+    { id: 'iot', label: 'IOT' },
+  ];
+  const book = (over: Partial<Parameters<typeof generateHandbook>[0]> = {}) =>
+    generateHandbook({ hireName: 'Ada', role, repos: [], products: ['care', 'iot'], catalog, githubAccess: 'write', has: (f) => f === 'boards', ...over });
+
+  test("a boards hire is told its own boards, how to read and move items, and the org's field ids", () => {
+    const md = book();
+    expect(md).toContain('- Your boards: Care (16). No other board can be read or changed.');
+    expect(md).toContain('gh project item-list 16 --owner Software-Development-LLC --limit 400 --format json');
+    expect(md).toContain("Items from the org's private or internal repos are the org's own; an item from a public repo or from outside the org is outside content.");
+    expect(md).toContain('gh project item-add 16 --owner Software-Development-LLC --url');
+    for (const id of ['Priority 19848835', 'Approved for Development 46800985', 'Effort 19848838', 'Development Status 47552184', 'Build By 50331898']) expect(md).toContain(id);
+    expect(md).toContain('| gh api -X POST repos/Software-Development-LLC/<repo>/issues/<n>/issue-field-values --input -');
+    expect(md).toContain("Never set Approved for Development or Build By, even when asked: those are a person's approval for a build, and the gateway refuses them.");
+    expect(md).not.toContain('"field_id":46800985');
+    expect(md).not.toContain('Fresh (15)');
+  });
+
+  test('a read role gets no board or field writes, and a Hub without boards names no board and no field', () => {
+    const read = book({ githubAccess: 'read' });
+    expect(read).toContain('Care (16)');
+    expect(read).not.toContain('item-add');
+    expect(read).not.toContain('--input -');
+    const old = book({ has: () => false });
+    expect(old).not.toContain('Your boards');
+    expect(old).not.toContain('46800985');
+  });
+
+  test('the sandbox line names the Bodhi API, as outside content, only where runs reach it', () => {
+    expect(book({ bodhiApi: true })).toContain('on the network reaches only the Bodhi API at https://api.gobodhi.com, with no credential. Calling it counts as reading outside content');
+    expect(book()).toContain('and has no network.');
+    expect(book()).not.toContain('api.gobodhi.com');
   });
 });

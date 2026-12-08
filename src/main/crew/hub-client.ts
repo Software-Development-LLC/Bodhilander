@@ -130,6 +130,7 @@ function catalogEntry(p: Product): Product {
   if (typeof p.grounding === 'string' && p.grounding.trim() !== '') entry.grounding = p.grounding.slice(0, GROUNDING_MAX);
   // Patterns without the exclusions that narrow them would claim more than the Hub grants.
   if (p.exclude !== undefined && !entry.exclude) delete entry.patterns;
+  if (typeof p.board === 'number' && Number.isSafeInteger(p.board) && p.board > 0) entry.board = p.board;
   return entry;
 }
 
