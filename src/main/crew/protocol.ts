@@ -1,4 +1,4 @@
-// Copied verbatim from bodhi-service-crew src/protocol.ts at 23609c0785eaa8d8cbeaeb889d3b246a58130bf0.
+// Copied verbatim from bodhi-service-crew src/protocol.ts at 386a3b457adb3ebc654164fb1775ecbf8e7db2a1.
 // The machine protocol between the Crew Hub and Bodhilander, which keeps a verbatim copy at
 // src/main/crew/protocol.ts. Frame changes are additive, new keys only, and never bump
 // PROTOCOL_VERSION: both sides compare it exactly, so a bump disconnects every older Bodhilander.
@@ -219,7 +219,7 @@ export type SyncKind = (typeof SYNC_KINDS)[number];
 export const EDIT_KINDS = ['hire', 'routine', 'skill_bundle'] as const;
 export type EditKind = (typeof EDIT_KINDS)[number];
 
-export const EDIT_OPS = ['create', 'update', 'delete'] as const;
+export const EDIT_OPS = ['create', 'update', 'delete', 'rehire'] as const;
 export type EditOp = (typeof EDIT_OPS)[number];
 
 export const EDIT_RESULTS = ['applied', 'conflict', 'refused'] as const;

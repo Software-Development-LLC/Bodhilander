@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { LET_GO_KEEP_MS, letGoHire, moveHireAside, sweepLetGo, type LetGoDeps } from '../let-go';
+import { LET_GO_KEEP_MS, letGoHire, moveHireAside, rehireHire, restoreHireFolder, sweepLetGo, type LetGoDeps, type RehireDeps } from '../let-go';
 import type { EditResultFrame } from '../protocol';
 
 const HIRE = '11111111-1111-4111-8111-111111111111';
@@ -102,5 +102,56 @@ describe('letting a hire go', () => {
     const root = userData();
     expect(() => moveHireAside(root, HIRE, 1)).not.toThrow();
     expect(() => sweepLetGo(root, 1)).not.toThrow();
+  });
+});
+
+describe('rehiring a let-go hire', () => {
+  function rehireDeps(answer: EditResultFrame | null, over: Partial<RehireDeps> = {}) {
+    const calls: string[] = [];
+    const d: RehireDeps = {
+      online: () => true,
+      sendRehire: (hireId) => (calls.push(`rehire:${hireId}`), 'e2'),
+      editResult: async (id) => (calls.push(`wait:${id}`), answer),
+      restore: (hireId) => void calls.push(`restore:${hireId}`),
+      ...over,
+    };
+    return { d, calls };
+  }
+
+  test('the Hub applies the rehire first, then the folder comes back', async () => {
+    const { d, calls } = rehireDeps({ type: 'edit_result', id: 'e2', result: 'applied', objectId: HIRE, rev: 5 });
+    expect(await rehireHire(d, HIRE)).toEqual({ ok: true });
+    expect(calls).toEqual([`rehire:${HIRE}`, 'wait:e2', `restore:${HIRE}`]);
+  });
+
+  test("a refusal shows its plain sentence, and no answer or no connection restores nothing", async () => {
+    const refused = rehireDeps({ type: 'edit_result', id: 'e2', result: 'refused', why: 'you already have a hire with that name' });
+    expect(await rehireHire(refused.d, HIRE)).toEqual({ ok: false, error: 'You already have a hire with that name. Pick another.' });
+    const silent = rehireDeps(null);
+    expect((await rehireHire(silent.d, HIRE)).ok).toBe(false);
+    for (const calls of [refused.calls, silent.calls]) expect(calls.some((c) => c.startsWith('restore'))).toBe(false);
+    const offline = rehireDeps(null, { online: () => false });
+    expect(await rehireHire(offline.d, HIRE)).toEqual({ ok: false, error: "Crew Hub isn't connected, so the hire can't be rehired now." });
+    expect(offline.calls).toEqual([]);
+  });
+
+  test('a folder that cannot come back still leaves the hire rehired', async () => {
+    const { d } = rehireDeps({ type: 'edit_result', id: 'e2', result: 'applied', objectId: HIRE, rev: 5 }, { restore: () => { throw new Error('busy'); } });
+    expect(await rehireHire(d, HIRE)).toEqual({ ok: true });
+  });
+
+  test('the let-go folder moves back without its stamp; a folder already in place, or none, is left alone', () => {
+    const root = userData();
+    fs.mkdirSync(path.join(root, 'crew', HIRE, 'work'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'crew', HIRE, 'work', 'a.txt'), 'x');
+    moveHireAside(root, HIRE, 1000);
+    restoreHireFolder(root, HIRE);
+    expect(fs.readFileSync(path.join(root, 'crew', HIRE, 'work', 'a.txt'), 'utf8')).toBe('x');
+    expect(fs.existsSync(path.join(root, 'crew', HIRE, '.let-go-at'))).toBe(false);
+    expect(fs.existsSync(path.join(root, 'crew', '.let-go', HIRE))).toBe(false);
+    fs.mkdirSync(path.join(root, 'crew', '.let-go', HIRE), { recursive: true });
+    restoreHireFolder(root, HIRE);
+    expect(fs.existsSync(path.join(root, 'crew', '.let-go', HIRE))).toBe(true);
+    expect(() => restoreHireFolder(userData(), HIRE)).not.toThrow();
   });
 });

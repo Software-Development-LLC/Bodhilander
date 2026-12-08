@@ -127,6 +127,10 @@ describe('the Crew IPC wiring', () => {
     sent.length = 0;
     await call('crew:letGo', hireId);
     expect(sent.map((e) => [e.op, e.epoch])).toEqual([['delete', null]]);
+    sent.length = 0;
+    raw.query(`UPDATE crew_hire_cache SET data = json_set(data, '$.state', 'let_go') WHERE hire_id = ?`).run(hireId);
+    await call('crew:rehire', hireId);
+    expect(sent).toEqual([{ op: 'rehire', kind: 'hire', objectId: hireId, epoch: null, fields: {} }]);
   });
 
   test('a rename or job description the Hub refuses says why, in plain words when it is a name already taken', async () => {

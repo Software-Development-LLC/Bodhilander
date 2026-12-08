@@ -262,6 +262,7 @@ describe('the channels', () => {
       cards: () => null,
       openCard: () => false,
       letGo: async () => ({ ok: false, error: 'not yet' }),
+      rehire: async (hireId: string) => (edits.push({ hireId, fields: { rehire: true } }), { ok: true }),
       createHire: async (input) => (hired.push(input), { ok: true, hireId: 'h-new' }),
       hireAccounts: async () => [{ id: 'acc-1', label: 'Work', needs: null }],
       beginLink: async () => ({ step: 'stopped', message: 'x' }),
@@ -317,6 +318,7 @@ describe('the channels', () => {
       'crew:officeEmployees',
       'crew:openCard',
       'crew:pinSkillBundle',
+      'crew:rehire',
       'crew:setDailyCap',
       'crew:setJobDescription',
       'crew:setLead',
@@ -387,6 +389,17 @@ describe('the channels', () => {
     expect((call('crew:getHire', HIRE_B) as { title: string | null }).title).toBeNull();
     expect(await call('crew:setTitle', HIRE_B, 'x')).toEqual({ ok: false, error: 'Crew Hub needs an update before titles can change.' });
     expect(edits).toHaveLength(3);
+  });
+
+  test('rehire reaches the main process only for a let-go hire, and only from a Hub whose hire bodies carry a title', async () => {
+    putHire(db, HIRE, hireBody({ state: 'let_go', title: '' }));
+    expect(await call('crew:rehire', HIRE)).toEqual({ ok: true });
+    putHire(db, HIRE_B, hireBody({ name: 'Care PO', state: 'let_go' }));
+    expect(await call('crew:rehire', HIRE_B)).toEqual({ ok: false, error: 'Crew Hub needs an update before a hire can be rehired.' });
+    putHire(db, HIRE_B, hireBody({ name: 'Care PO', state: 'active', title: '' }));
+    expect(await call('crew:rehire', HIRE_B)).toEqual({ ok: false, error: 'Only a hire that was let go can be rehired.' });
+    expect(await call('crew:rehire', 'unknown')).toEqual({ ok: false, error: 'This hire has not synced to this machine yet.' });
+    expect(edits).toEqual([{ hireId: HIRE, fields: { rehire: true } }]);
   });
 
   test("a Hub without job descriptions refuses the edit and the hire carries none, so the editor hides", () => {

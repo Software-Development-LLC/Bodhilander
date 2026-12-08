@@ -19,7 +19,7 @@ import { accountsToCheck, createHire, HIRE_ANSWER_MS, hireAccounts, loginEvidenc
 import { crewStatusFrom, KEYCHAIN_NEEDED, linkViewFrom, registerCrewIpc } from './ipc';
 import { registerCrewChatIpc, watchChat } from './chat';
 import { isUuidV4 } from './protocol-parse';
-import { LET_GO_ANSWER_MS, letGoHire as letGo, moveHireAside } from './let-go';
+import { LET_GO_ANSWER_MS, letGoHire as letGo, moveHireAside, rehireHire as rehire, restoreHireFolder } from './let-go';
 import type { EditResultFrame, UsageFrame } from './protocol';
 import { findOfficeData, importFromOffice, officeEmployees, type EditOutcome } from './import-office';
 import { cachedNote, parseNotePath } from './notes';
@@ -211,6 +211,20 @@ export async function letGoHire(hireId: string): Promise<CrewEditResult> {
   );
 }
 
+export async function rehireHire(hireId: string): Promise<CrewEditResult> {
+  const hub = getCrewHub();
+  if (!hub) return { ok: false, error: "Crew isn't running on this machine." };
+  return rehire(
+    {
+      online: () => hub.getStatus() === 'online',
+      sendRehire: (id) => hub.sendEdit({ op: 'rehire', kind: 'hire', objectId: id, epoch: null, fields: {} }),
+      editResult: (id) => editResultFrom(hub, id, HIRE_ANSWER_MS),
+      restore: (id) => restoreHireFolder(app.getPath('userData'), id),
+    },
+    hireId,
+  );
+}
+
 async function routineForPanel(req: RoutineRequest): Promise<CrewEditResult> {
   const result = await routineHere(req);
   return result.ok ? { ok: true } : { ok: false, error: result.error };
@@ -327,6 +341,7 @@ export function wireCrewIpc(
     renameHire: (hireId, name) => renameHire(hireId, name).finally(notify),
     describeHire: (hireId, text) => describeHire(hireId, text).finally(notify),
     titleHire: (hireId, title) => titleHire(hireId, title).finally(notify),
+    rehire: (hireId) => rehireHire(hireId).finally(notify),
     defaultTimezone: (hireId) => hireTimeZone(cachedHire(getDatabase(), hireId)),
     confirmLinkOwner: (isMe) => {
       const confirmed = link?.confirmOwner(isMe) ?? false;

@@ -276,6 +276,8 @@ export interface CrewIpcDeps extends UsageReadPort {
   cards(): CrewCardList;
   openCard(raiseId: string): boolean;
   letGo(hireId: string): Promise<CrewEditResult>;
+  /** Asks the Hub to bring a let-go hire back and waits for its answer. */
+  rehire(hireId: string): Promise<CrewEditResult>;
   createHire(input: CrewHireInput): Promise<CrewHireResult>;
   hireAccounts(): Promise<CrewHireAccount[]>;
   beginLink(): Promise<CrewLinkView>;
@@ -391,6 +393,13 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
   });
 
   deps.handle('crew:letGo', (hireId) => (known(hireId) ? deps.letGo(hireId) : Promise.resolve(refuse('This hire has not synced to this machine yet.'))));
+  deps.handle('crew:rehire', (hireId) => {
+    const hire = typeof hireId === 'string' ? readHire(deps.db(), hireId, deps.machineId(), deps.resolveAccount) : null;
+    if (!hire) return refuse('This hire has not synced to this machine yet.');
+    if (hire.activity !== 'let-go') return refuse('Only a hire that was let go can be rehired.');
+    if (hire.title === null) return refuse('Crew Hub needs an update before a hire can be rehired.');
+    return deps.rehire(hireId as string);
+  });
   deps.handle('crew:listRoles', () => readRoles(deps.db()));
   deps.handle('crew:hireAccounts', () => deps.hireAccounts());
   deps.handle('crew:createHire', (input) => {

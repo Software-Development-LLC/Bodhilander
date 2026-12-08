@@ -228,6 +228,7 @@ interface ElectronAPI {
   crewDeleteRoutine: (hireId: string, routineId: string) => Promise<CrewEditResult>;
   crewChangeAccount: (hireId: string, accountId: string) => Promise<CrewEditResult>;
   crewLetGo: (hireId: string) => Promise<CrewEditResult>;
+  crewRehire: (hireId: string) => Promise<CrewEditResult>;
   crewListRoles: () => Promise<CrewRole[]>;
   crewCreateHire: (input: CrewHireInput) => Promise<CrewHireResult>;
   crewHireAccounts: () => Promise<CrewHireAccount[]>;

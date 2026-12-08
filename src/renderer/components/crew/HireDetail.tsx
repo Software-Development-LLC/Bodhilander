@@ -37,6 +37,7 @@ export interface HireDetailApi {
   listProducts(): Promise<CrewProduct[] | null>;
   changeAccount(hireId: string, accountId: string): Promise<CrewEditResult>;
   letGo(hireId: string): Promise<CrewEditResult>;
+  rehire(hireId: string): Promise<CrewEditResult>;
   signInAgain(accountId: string): Promise<CrewEditResult>;
   onSignInStarted(fn: (started: CrewSignInStarted) => void): () => void;
   closeSignIn(ptyId: string): Promise<void>;
@@ -66,6 +67,7 @@ const windowApi = (): HireDetailApi => ({
   listProducts: () => window.electronAPI.crewListProducts(),
   changeAccount: (id, accountId) => window.electronAPI.crewChangeAccount(id, accountId),
   letGo: (id) => window.electronAPI.crewLetGo(id),
+  rehire: (id) => window.electronAPI.crewRehire(id),
   signInAgain: (accountId) => window.electronAPI.crewSignInAgain(accountId),
   onSignInStarted: (fn) => window.electronAPI.onCrewSignInStarted(fn),
   closeSignIn: (ptyId) => window.electronAPI.cancelAccountLogin(ptyId, false),
@@ -653,23 +655,34 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
         </section>
       )}
 
-      <section>
-        <p className="crew-detail__hint">Removes this hire for good.</p>
-        {confirmingLetGo ? (
-          <div className="crew-detail__row">
-            <button type="button" className="crew-detail__danger" onClick={() => void letGo()}>
-              Let go of {hire.name}
+      {hire.activity === 'let-go' ? (
+        typeof hire.title === 'string' && (
+          <section>
+            <p className="crew-detail__hint">Brings this hire back with its settings, and sets it up in Teams again.</p>
+            <button type="button" onClick={() => void apply(api.rehire(hire.hireId), `Rehired ${hire.name}. It is being set up in Teams again.`)}>
+              Rehire {hire.name}
             </button>
-            <button type="button" onClick={() => setConfirmingLetGo(false)}>
-              Cancel
+          </section>
+        )
+      ) : (
+        <section>
+          <p className="crew-detail__hint">Removes this hire for good.</p>
+          {confirmingLetGo ? (
+            <div className="crew-detail__row">
+              <button type="button" className="crew-detail__danger" onClick={() => void letGo()}>
+                Let go of {hire.name}
+              </button>
+              <button type="button" onClick={() => setConfirmingLetGo(false)}>
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button type="button" className="crew-detail__danger" onClick={() => setConfirmingLetGo(true)}>
+              Let go…
             </button>
-          </div>
-        ) : (
-          <button type="button" className="crew-detail__danger" onClick={() => setConfirmingLetGo(true)}>
-            Let go…
-          </button>
-        )}
-      </section>
+          )}
+        </section>
+      )}
     </>
   );
 
