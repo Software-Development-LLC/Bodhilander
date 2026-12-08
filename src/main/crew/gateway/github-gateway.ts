@@ -278,6 +278,7 @@ const wrapped = (result: GhResult): GhResult => ({ ...result, stdout: wrapUntrus
 const LOG_FLAGS = ['--log', '--log-failed'];
 export const BOARDS_TAINTED = "This run read outside content, so it can't reach project boards for the rest of this session.";
 export const NO_BOARD_REPO = 'Board commands need a repo of this hire to ask Crew Hub with, and it has none.';
+export const ISSUES_ROLE_NO_PR = 'An issues role adds issues to a board, not pull requests.';
 export const NO_BOARDS_TOKEN = "Crew Hub sent no boards token: the Crew GitHub App may lack Projects access, or the Hub doesn't mint them yet.";
 const GIT_NETWORK = new Set(['push', 'fetch', 'pull']);
 const OWN_VISIBILITY = new Set(['private', 'internal']);
@@ -708,27 +709,16 @@ export class GithubGateway {
   }
 
   /** The board number of a project node, if it is one of the org's. */
-  private async projectNumber(projectId: string, token: string): Promise<number | null> {
+  private async projectNumber(projectId: string, token: string): Promise<number | null | 'failed'> {
     const query = `query{node(id:"${projectId}"){... on ProjectV2{number owner{... on Organization{login}}}}}`;
     const out = await this.runGh(['api', 'graphql', '-f', `query=${query}`], token).catch(failedRun);
-    if (out.code !== 0) return null;
+    if (out.code !== 0) return 'failed';
     try {
       const node = (JSON.parse(out.stdout) as { data?: { node?: { number?: unknown; owner?: { login?: unknown } } | null } }).data?.node;
       return typeof node?.number === 'number' && String(node.owner?.login).toLowerCase() === CREW_ORG ? node.number : null;
     } catch {
       return null;
     }
-  }
-
-  /** Why an item read may hold outside text: an item with no repo, a repo the Hub would not cover, or one not the org's own. */
-  private async boardItemsVerdict(run: GatewayRun, stdout: string): Promise<{ repos: string[]; token: string } | { why: string }> {
-    const repos = itemRepos(stdout);
-    if (repos === null) return { why: 'board-item' };
-    if (repos.length === 0) return { repos, token: '' };
-    if (repos.length > MAX_TOKEN_REPOS) return { why: 'board-items' };
-    const grant = await this.grantFor(run, repos, 'read');
-    if (grant === null || 'refused' in grant || repos.some((r) => !grant.repos.includes(r))) return { why: 'board-items' };
-    return { repos, token: grant.token };
   }
 
   private async handleBoard(run: GatewayRun, args: string[]): Promise<GhResult> {
@@ -740,6 +730,10 @@ export class GithubGateway {
       this.audit(run, 'gh.write-refused', { ...detail, reason: 'role' });
       return refusedResult(WRITE_MESSAGE);
     }
+    if (run.access === 'issues' && plan.kind === 'write' && plan.args.some((a) => /\/pull\/\d+$/i.test(a))) {
+      this.audit(run, 'gh.write-refused', { ...detail, reason: 'role' });
+      return refusedResult(ISSUES_ROLE_NO_PR);
+    }
     const token = await this.boardsToken(run, 'write', plan.kind === 'write' ? plan.repo : run.boardRepo);
     if ('why' in token) {
       this.audit(run, 'gh.write-refused', { ...detail, reason: token.tainted ? 'tainted' : 'no boards grant' });
@@ -747,6 +741,10 @@ export class GithubGateway {
     }
     if (plan.kind === 'edit') {
       const board = await this.projectNumber(plan.projectId, token.token);
+      if (board === 'failed') {
+        this.audit(run, 'gh.write-refused', { ...detail, reason: 'lookup failed' });
+        return refusedResult(`Could not look up ${plan.projectId} on GitHub; try again.`);
+      }
       if (board === null || !(run.boards ?? []).includes(board)) {
         this.audit(run, 'gh.write-refused', { ...detail, reason: 'not a board of this hire' });
         return refusedResult(board === null ? `${plan.projectId} is not a board of this org.` : notYourBoard(String(board)));
@@ -761,19 +759,16 @@ export class GithubGateway {
     return wrapped(result);
   }
 
-  /** A board's own fields are the org's; its items carry their issues' text, so they are judged by repo. */
+  /** A board's own fields are the org's; its items carry their issues' text. */
   private async readBoard(run: GatewayRun, plan: Extract<BoardPlan, { kind: 'read' }>): Promise<GhResult> {
     const token = await this.boardsToken(run, 'read');
     if ('why' in token) return refusedResult(token.why);
     const result = await this.runGh(plan.args, token.token);
     if (!plan.items) return wrapped(result);
-    const items = result.code === 0 ? await this.boardItemsVerdict(run, result.stdout) : { why: 'board-read-failed' };
-    if ('why' in items) {
-      markTainted(this.deps.db, run.hireId, run.threadKey, `github:${items.why}`);
-      return wrapped(result);
-    }
-    if (items.repos.length === 0) return wrapped(result);
-    return this.untrusted(run, result, items.repos, items.token, async () => null);
+    // Item answers carry no author, so any item may be a bot's text and taints the thread.
+    const repos = result.code === 0 ? itemRepos(result.stdout) : null;
+    if (repos?.length !== 0) markTainted(this.deps.db, run.hireId, run.threadKey, result.code === 0 ? 'github:board-items' : 'github:board-read-failed');
+    return wrapped(result);
   }
 
   /** A run's log needs Actions: read, so it goes under the logs token and is judged like read_check_log. */

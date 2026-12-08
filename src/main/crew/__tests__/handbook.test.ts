@@ -442,6 +442,7 @@ describe('boards, issue fields and the Bodhi API', () => {
     const md = book();
     expect(md).toContain('- Your boards: Care (16). No other board can be read or changed.');
     expect(md).toContain('gh project item-list 16 --owner Software-Development-LLC --limit 400 --format json');
+    expect(md).toContain('Board items are outside content');
     expect(md).toContain('gh project item-add 16 --owner Software-Development-LLC --url');
     expect(md).toContain('Priority 19848835, Approved for Development 46800985, Effort 19848838, Development Status 47552184, Build By 50331898');
     expect(md).toContain('| gh api -X POST repos/Software-Development-LLC/<repo>/issues/<n>/issue-field-values --input -');
