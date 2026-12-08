@@ -23,9 +23,9 @@ const VALUE_FLAGS = new Set(['--owner', '--url', ...OUTPUT, ...EDIT_VALUES]);
 const ALLOWED: Record<string, ReadonlySet<string>> = {
   view: new Set(['--owner', '--format', '-q', '--jq', '-t', '--template']),
   'field-list': new Set(['--owner', ...OUTPUT]),
-  'item-list': new Set(['--owner', ...OUTPUT]),
-  'item-add': new Set(['--owner', '--url', '--format', '-q', '--jq']),
-  'item-edit': new Set([...EDIT_VALUES, '--clear', '--format', '-q', '--jq']),
+  'item-list': new Set(['--owner', '--format', '-L', '--limit']),
+  'item-add': new Set(['--owner', '--url']),
+  'item-edit': new Set([...EDIT_VALUES, '--clear']),
 };
 const ITEM_URL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/\d+$/i;
 
@@ -97,9 +97,9 @@ export function productBoards(products: readonly string[], catalog: readonly Pro
 
 /** What a board command may do for a hire whose boards are `boards`. */
 export function planBoard(argv: string[], boards: readonly number[], scope: RepoScope): BoardPlan {
+  if (argv[0] === 'api') return refuse(NO_GRAPHQL);
   if (boards.length === 0) return refuse(NO_BOARD);
   if (hasFlag(argv, ['--hostname', '--web', '-w'])) return refuse('gh reaches github.com only, and a run cannot open a browser.');
-  if (argv[0] === 'api') return refuse(NO_GRAPHQL);
   return projectPlan(argv, boards, scope);
 }
 

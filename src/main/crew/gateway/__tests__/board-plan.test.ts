@@ -26,7 +26,7 @@ describe('planBoard reads', () => {
   test("view, field-list and item-list read one of the hire's boards in the org", () => {
     expect(planBoard(['project', 'view', '16', '--owner', ORG], BOARDS, SCOPE)).toEqual({ kind: 'read', args: ['project', 'view', '16', '--owner', ORG], board: 16, items: false, command: 'project view' });
     expect(planBoard(['project', 'field-list', '15', '--owner=' + ORG, '--format', 'json'], BOARDS, SCOPE)).toMatchObject({ kind: 'read', board: 15, items: false });
-    expect(planBoard(['project', 'item-list', '16', '--owner', ORG, '--format', 'json', '--limit', '400', '--jq', '.items'], BOARDS, OPEN)).toMatchObject({ kind: 'read', board: 16, items: true });
+    expect(planBoard(['project', 'item-list', '16', '--owner', ORG, '--format', 'json', '--limit', '400'], BOARDS, OPEN)).toMatchObject({ kind: 'read', board: 16, items: true });
   });
 
   test('a board outside the hire is refused, and so is any other owner', () => {
@@ -75,7 +75,26 @@ describe('planBoard writes', () => {
   });
 });
 
+describe('planBoard output', () => {
+  const URL = 'https://github.com/Software-Development-LLC/bodhi-care/issues/4';
+  test.each([
+    ['item-list', ['item-list', '16', '--owner', ORG, '--format', 'json'], ['--jq', '{items: []}']],
+    ['item-list', ['item-list', '16', '--owner', ORG, '--format', 'json'], ['--template', '{{.}}']],
+    ['item-list', ['item-list', '16', '--owner', ORG, '--format', 'json'], ['-q', '.']],
+    ['item-add', ['item-add', '16', '--owner', ORG, '--url', URL], ['--format', 'json']],
+    ['item-add', ['item-add', '16', '--owner', ORG, '--url', URL], ['--jq', '.']],
+    ['item-edit', ['item-edit', '--project-id', 'PVT_x', '--id', 'PVTI_y', '--field-id', 'f', '--text', 't'], ['--jq', '.']],
+  ])('%s does not shape its output', (sub, argv, extra) => {
+    expect(planBoard(['project', ...argv, ...extra], BOARDS, OPEN)).toEqual({ kind: 'refused', why: `gh project ${sub} does not take ${extra[0]} here.` });
+  });
+});
+
 describe('planBoard graphql', () => {
+  test('a hire with no boards is still told graphql is not for boards', () => {
+    expect(planBoard(q('{ x }'), [], SCOPE)).toEqual({ kind: 'refused', why: NO_GRAPHQL });
+  });
+
+
   test.each([
     ['a read of a hire board', `query { organization(login: "${ORG}") { projectV2(number: 16) { items(first: 100) { nodes { id } } } } }`],
     ['a traversal into other boards', `{ organization(login: "${ORG}") { projectV2(number: 16) { items(first: 100) { nodes { content { ... on Issue { projectItems(first: 20) { nodes { project { number items(first: 100) { nodes { id } } } } } } } } } } } }`],

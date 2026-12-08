@@ -17,4 +17,9 @@ describe('callsBodhiApi', () => {
     expect(callsBodhiApi(turn('api.gobodhi.com'))).toBe(false);
     expect(callsBodhiApi(null)).toBe(false);
   });
+
+  test('a host built at runtime or a script that calls the API is not seen', () => {
+    expect(callsBodhiApi(turn([{ type: 'tool_use', input: { command: 'd=gobodhi.com; curl "https://api.$d/v1/sites"' } }]))).toBe(false);
+    expect(callsBodhiApi(turn([{ type: 'tool_use', input: { command: 'npm run sync-sites' } }]))).toBe(false);
+  });
 });
