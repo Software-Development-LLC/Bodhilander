@@ -16,7 +16,7 @@ import { spawnSync } from 'node:child_process';
 const warned: unknown[][] = [];
 const errored: unknown[][] = [];
 mock.module('electron-log', () => ({ default: { warn: (...a: unknown[]) => warned.push(a), info: () => {}, error: (...a: unknown[]) => errored.push(a), debug: () => {} } }));
-const { BOARDS_TAINTED, ISSUES_ROLE_NO_PR, NO_BOARD_ANSWER, NO_BOARDS_HUB, GithubGateway, GH_MISSING_MESSAGE, GH_UNSTARTABLE_MESSAGE, GhMissingError, runGh, ITEM_CHECK_CONCURRENCY, Slots, TAINTED_WRITE_MESSAGE, TOKEN_REUSE_MS, VISIBILITY_REUSE_MS, FAILED_LOOKUP_REUSE_MS, WINDOWS_PUSH_MESSAGE, WRITE_MESSAGE, planGh } = await import('../github-gateway');
+const { BOARDS_TAINTED, offBoardAnswer, ISSUES_ROLE_NO_PR, NO_BOARD_ANSWER, NO_BOARDS_HUB, GithubGateway, GH_MISSING_MESSAGE, GH_UNSTARTABLE_MESSAGE, GhMissingError, runGh, ITEM_CHECK_CONCURRENCY, Slots, TAINTED_WRITE_MESSAGE, TOKEN_REUSE_MS, VISIBILITY_REUSE_MS, FAILED_LOOKUP_REUSE_MS, WINDOWS_PUSH_MESSAGE, WRITE_MESSAGE, planGh } = await import('../github-gateway');
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { clearCloneTaint, clonesTainted, isTainted, markTainted, wrapUntrusted } from '../../taint';
 import { HUMAN_FIELDS, ISSUES_ONLY, NO_WORKFLOWS, UPKEEP_ONLY, upkeepPublicRepo } from '../write-plan';
@@ -520,10 +520,9 @@ describe('GithubGateway', () => {
       function fields(answers: BoardAnswer[] = [], wired = true) {
         const t = setup('token', ['acme/app']);
         const asked: [string, string, boolean, BoardRequestKeys][] = [];
-        const gw = new GithubGateway({
-          ...(t.gw as unknown as { deps: GatewayDeps }).deps,
-          ...(wired ? { requestBoard: async (jobId: string, by: string, tainted: boolean, request: BoardRequestKeys) => (asked.push([jobId, by, tainted, request]), answers.shift() ?? { state: 'unavailable' as const }) } : {}),
-        });
+        const gw = t.gw;
+        // Wired into the same gateway, so a token the Hub mints reaches the one that asked for it.
+        if (wired) (gw as unknown as { deps: GatewayDeps }).deps.requestBoard = async (jobId, by, tainted, request) => (asked.push([jobId, by, tainted, request]), answers.shift() ?? { state: 'unavailable' as const });
         const audits = (event: string) => (t.raw.query(`SELECT detail FROM crew_audit WHERE event = ?`).all(event) as { detail: string }[]).map((r) => JSON.parse(r.detail) as Record<string, unknown>);
         return { ...t, gw, asked, audits };
       }
@@ -582,6 +581,23 @@ describe('GithubGateway', () => {
         expect(out.code).toBe(1);
         expect(out.stderr).toStartWith(TAINTED_WRITE_MESSAGE);
         expect(t.asked.map(([, , tainted, r]) => [r.issueFieldId, tainted])).toEqual([[19848835, false]]);
+      });
+
+      test('an issues role setting fields on a pull-request number is refused with ISSUES_ONLY and nothing reaches the Hub', async () => {
+        const answer = (url: string, pr = false) => ({ code: 0, stdout: JSON.stringify({ html_url: url, ...(pr ? { pull_request: {} } : {}) }), stderr: '' });
+        const input = '[{"field_id": 19848835, "value": "High"}]';
+        for (const read of [answer('https://github.com/acme/app/pull/7', true), { code: 1, stdout: '', stderr: 'HTTP 404' }]) {
+          const t = fields([fieldPage({ Priority: 'High' })]);
+          t.meta.set('repos/acme/app/issues/7', read);
+          expect((await t.gw.handle(writer(t, { access: 'issues' }), { token: T, args: FV, input })).stderr).toBe(`${ISSUES_ONLY}\n`);
+          expect(t.asked).toEqual([]);
+          expect(t.audits('gh.write-refused').map((d) => d.reason)).toEqual(['pull request']);
+        }
+        const ok = fields([fieldPage({ Priority: 'High' })]);
+        ok.meta.set('repos/acme/app/issues/7', answer('https://github.com/acme/app/issues/7'));
+        expect((await ok.gw.handle(writer(ok, { access: 'issues' }), { token: T, args: FV, input })).code).toBe(0);
+        expect(ok.requests.map(([, , , repos, access]) => [repos, access])).toEqual([[['acme/app'], 'read']]);
+        expect(ok.asked).toHaveLength(1);
       });
 
       test("the Hub's outside taints the thread", async () => {
@@ -2112,7 +2128,7 @@ describe('boards', () => {
   const ORG_FLAG = ['--owner', 'Software-Development-LLC'];
   const LIST = ['project', 'item-list', '16', ...ORG_FLAG, '--format', 'json'];
   const ADD = ['project', 'item-add', '16', ...ORG_FLAG, '--url', `https://github.com/${OWN}/issues/7`];
-  const EDIT = ['project', 'item-edit', '--project-id', 'PVT_kw1', '--id', 'PVTI_lq1', '--field-id', 'PVTSSF_f1', '--single-select-option-id', 'opt_1'];
+  const EDIT = ['project', 'item-edit', '--project-id', 'PVT_kw1', '--id', 'PVTI_lq1', '--field-id', 'PVTSSF_f1', '--single-select-option-id', '98236657'];
   const item = (n: number, o: Partial<BoardItem> = {}): BoardItem => ({
     id: `PVTI_${n}`, type: 'Issue', repo: OWN, number: n, title: `issue ${n}`, state: 'OPEN', url: `https://github.com/${OWN}/issues/${n}`, createdAt: '2026-01-01T00:00:00Z', fields: { Status: 'Todo', 'Build By': null }, ...o,
   });
@@ -2243,7 +2259,7 @@ describe('boards', () => {
   test('item-edit names the item by --id; a Hub denial of a protected field is HUMAN_FIELDS, audited as human field', async () => {
     const t = board('write', [{ state: 'refused', reason: 'denied', why: 'Approved for Development is set by a person.' }]);
     expect((await t.gw.handle(t.br, { token: T, args: EDIT })).stderr).toBe(`${HUMAN_FIELDS}\n`);
-    expect(t.asked[0][3]).toEqual({ op: 'item-edit', projectId: 'PVT_kw1', itemId: 'PVTI_lq1', fieldId: 'PVTSSF_f1', singleSelectOptionId: 'opt_1' });
+    expect(t.asked[0][3]).toEqual({ op: 'item-edit', projectId: 'PVT_kw1', itemId: 'PVTI_lq1', fieldId: 'PVTSSF_f1', singleSelectOptionId: '98236657' });
     expect(t.audits('gh.write-refused').map((d) => d.reason)).toEqual(['human field']);
     expect(t.ran).toEqual([]);
   });
@@ -2258,6 +2274,19 @@ describe('boards', () => {
     const t = board('write', [{ state: 'page', frame: page({ op: 'item-edit', item: item(9) }) }]);
     expect((await t.gw.handle(t.br, { token: T, args: EDIT })).code).toBe(0);
     expect(t.audits('gh.write')).toEqual([{ jobId: uuid(1), command: 'project item-edit', repo: OWN, board: 16 }]);
+  });
+
+  test("an item-edit the Hub answers for a board outside run.boards is refused to the hire and flagged offBoard in the gh.write audit", async () => {
+    const t = board('write', [{ state: 'page', frame: page({ op: 'item-edit', board: 99, item: item(9) }) }]);
+    expect(await t.gw.handle(t.br, { token: T, args: EDIT })).toEqual({ code: 1, stdout: '', stderr: `${offBoardAnswer(99)}\n` });
+    expect(t.audits('gh.write')).toEqual([{ jobId: uuid(1), command: 'project item-edit', repo: OWN, board: 99, offBoard: true }]);
+  });
+
+  test("a Hub denial that is not about a protected field reaches the hire with the Hub's why", async () => {
+    const why = 'the owner cannot write to software-development-llc/bodhi-care';
+    const t = board('write', [{ state: 'refused', reason: 'denied', why }]);
+    expect((await t.gw.handle(t.br, { token: T, args: EDIT })).stderr).toBe(`${why}\n`);
+    expect(t.audits('gh.write-refused').map((d) => d.reason)).toEqual(['denied']);
   });
 
   test('the gateway reads no boards token: none is named in its source, and one on a token frame is dropped', async () => {

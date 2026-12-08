@@ -601,6 +601,8 @@ describe('boards and issue fields', () => {
     expect(planWrite(['api', '--method=POST', 'repos/acme/app/issues/7/issue-field-values', '--input=-'], ONE, {}, ' [ {"value":"x", "field_id":1} ] ')).toEqual({
       kind: 'issue-fields', repo: 'acme/app', issue: 7, values: [{ issueFieldId: 1, value: 'x' }], command: 'api POST issues/N/issue-field-values',
     });
+    expect(planWrite(FV, ONE, { level: 'issues' }, body)).toMatchObject({ issuePath: 'issues/7' });
+    expect(planWrite(FV, ONE, { level: 'write' }, body)).not.toHaveProperty('issuePath');
   });
 
   test.each([

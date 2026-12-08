@@ -6,7 +6,7 @@ import { argumentRepo, defaultRepo, endpointRepo, flagName, flagValues, hasFlag,
 
 export type WritePlan =
   | { kind: 'write'; args: string[]; repo: string; command: string; pr?: number; issue?: string; privateOnly?: true; input?: string }
-  | { kind: 'issue-fields'; repo: string; issue: number; values: IssueFieldValue[]; command: string }
+  | { kind: 'issue-fields'; repo: string; issue: number; values: IssueFieldValue[]; command: string; issuePath?: string }
   | { kind: 'refused'; why: string; command: string };
 export type IssueFieldValue = { issueFieldId: number; value: string | number };
 
@@ -302,7 +302,7 @@ function apiWrite(raw: string[], scope: RepoScope, role: RoleWrites, input?: unk
   const issue = role.level === 'issues' ? ISSUE_TARGET.exec(tail)?.[0] : undefined;
   if (body !== null) {
     const values = (JSON.parse(body.input) as { field_id: number; value: string | number }[]).map((v) => ({ issueFieldId: v.field_id, value: v.value }));
-    return { kind: 'issue-fields', repo: repo.toLowerCase(), issue: Number(pr), values, command: `api ${method} ${tail.replace(/\d+/g, 'N')}` };
+    return { kind: 'issue-fields', repo: repo.toLowerCase(), issue: Number(pr), values, command: `api ${method} ${tail.replace(/\d+/g, 'N')}`, ...(issue ? { issuePath: issue } : {}) };
   }
   return written(['api', ...rest], repo.toLowerCase(), `api ${method} ${tail.replace(/\/labels\/[\w.-]+$/, '/labels/NAME').replace(/\d+/g, 'N')}`, pr ? Number(pr) : undefined, issue);
 }

@@ -17,7 +17,7 @@ import { BOARD_ITEM_TYPES, GH_WRITE_DETAIL_KEYS, GH_WRITE_DETAIL_MAX, MAX_TOKEN_
 import { tokenMatches } from '../run/sockets';
 import { isTainted, markClonesTainted, markTainted, wrapUntrusted, writeTainted } from '../taint';
 import { argumentRepo, CREW_ORG, defaultRepo, endpointRepo, flagName, flagValues, hasFlag, inScope, positionals, REPO_FLAGS, scopeOf, targetsOf, type RepoScope } from './argv';
-import { isBoardCommand, planBoard, type BoardPlan } from './board-plan';
+import { isBoardCommand, notYourBoard, planBoard, type BoardPlan } from './board-plan';
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
 import { authorCheck, checkRunsVerdict, ciRunVerdict, headRunsVerdict, jobRunId, listVerdict, postedCalls, postedVerdict, pullHead, reshapes, restVerdict, runCalls, statusesVerdict, type AuthorCheck } from './read-authors';
 import { cleanNames, listPlan, renderList, type ListPlan } from './repo-list';
@@ -281,6 +281,7 @@ export const BOARDS_TAINTED = "This run read outside content, so it can't reach 
 export const ISSUES_ROLE_NO_PR = 'An issues role adds issues to a board, not pull requests.';
 export const NO_BOARDS_HUB = "Crew Hub doesn't reach project boards for this machine yet.";
 export const NO_BOARD_ANSWER = 'No answer from Crew Hub about the board; try again.';
+export const offBoardAnswer = (board: number | undefined): string => `${notYourBoard(String(board ?? 'unknown'))} Crew Hub answered for it anyway, so tell your owner before editing anything else.`;
 /** item-list pages asked for one command at most. */
 export const MAX_BOARD_PAGES = 20;
 const GIT_NETWORK = new Set(['push', 'fetch', 'pull']);
@@ -297,12 +298,14 @@ function boardRoleRefusal(run: GatewayRun, plan: Extract<BoardPlan, { kind: 'wri
 type BoardRefusal = Extract<BoardAnswer, { state: 'refused' }>;
 const issueFieldSet = (plan: { repo: string; issue: number }, v: IssueFieldValue): BoardRequestKeys => ({ op: 'issue-field-set', repo: plan.repo, issue: plan.issue, ...v });
 
+/** The Hub's why when it denies a protected board or issue field. */
+const PROTECTED_DENIAL = /protected|Approved for Development|Build By/i;
 const hubTainted = (r: BoardRefusal): boolean => r.reason === 'denied' && (r.why ?? '').startsWith('tainted');
 
 /** What the hire is told for a Hub refusal of a board request, and the audit reason for a write. */
 function boardRefusal(r: BoardRefusal, write: boolean, edit: boolean): { reason: string; why: string } {
   if (hubTainted(r)) return { reason: 'tainted', why: write ? TAINTED_WRITE_MESSAGE : BOARDS_TAINTED };
-  if (r.reason === 'denied' && edit) return { reason: 'human field', why: HUMAN_FIELDS };
+  if (r.reason === 'denied' && edit && PROTECTED_DENIAL.test(r.why ?? '')) return { reason: 'human field', why: HUMAN_FIELDS };
   return { reason: r.reason, why: r.why?.length ? r.why : `Crew Hub refused the board request (${r.reason}).` };
 }
 
@@ -776,7 +779,9 @@ export class GithubGateway {
     const item = answer.frame.item;
     if (!item || !isShownItem(item)) return refuse('no item', NO_BOARD_ANSWER);
     if (answer.frame.outside) markTainted(this.deps.db, run.hireId, run.threadKey, 'github:board-items');
-    this.audit(run, 'gh.write', { ...detail, repo: item.repo.toLowerCase(), board: answer.frame.board });
+    const offBoard = answer.frame.board === undefined || !(run.boards ?? []).includes(answer.frame.board);
+    this.audit(run, 'gh.write', { ...detail, repo: item.repo.toLowerCase(), board: answer.frame.board, ...(offBoard ? { offBoard: true } : {}) });
+    if (offBoard) return refusedResult(offBoardAnswer(answer.frame.board));
     const said = plan.kind === 'write' ? `Added ${item.url} to board ${answer.frame.board} as item ${item.id}.` : `Edited item ${item.id} on board ${answer.frame.board}.`;
     return wrapped({ code: 0, stdout: `${said}\n`, stderr: '' });
   }
@@ -857,6 +862,8 @@ export class GithubGateway {
 
   /** Issue fields are written by the Hub, one field per request; the hire is shown the values it read back. */
   private async setIssueFields(run: GatewayRun, plan: Extract<WritePlan, { kind: 'issue-fields' }>): Promise<GhResult> {
+    const pr = plan.issuePath === undefined ? null : await this.issueFieldsOnPr(run, plan, plan.issuePath);
+    if (pr) return pr;
     let read: Record<string, string | number | null> = {};
     const applied: number[] = [];
     for (const { issueFieldId, value } of plan.values) {
@@ -881,6 +888,19 @@ export class GithubGateway {
       read = answer.frame.issueFields ?? read;
     }
     return wrapped({ code: 0, stdout: `${JSON.stringify(read)}\n`, stderr: '' });
+  }
+
+  /** An issues role sets fields on issues only; the Hub does not tell an issue from a pull request. */
+  private async issueFieldsOnPr(run: GatewayRun, plan: Extract<WritePlan, { kind: 'issue-fields' }>, path: string): Promise<GhResult | null> {
+    const detail = { repo: plan.repo, command: plan.command, issue: plan.issue };
+    if (this.writeTainted(run)) {
+      this.audit(run, 'gh.write-refused', { ...detail, reason: 'tainted' });
+      return refusedResult(TAINTED_WRITE_MESSAGE);
+    }
+    const grant = await this.grantFor(run, [plan.repo], 'read');
+    if (grant !== null && 'token' in grant && grant.repos.includes(plan.repo) && (await this.notPullRequest(plan.repo, path, grant.token))) return null;
+    this.audit(run, 'gh.write-refused', { ...detail, reason: 'pull request' });
+    return refusedResult(ISSUES_ONLY);
   }
 
   private async runWrite(run: GatewayRun, plan: Extract<WritePlan, { kind: 'write' }>, detail: Record<string, unknown>, token: string): Promise<GhResult> {
