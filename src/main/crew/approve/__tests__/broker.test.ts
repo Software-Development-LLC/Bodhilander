@@ -9,7 +9,7 @@ const { ApproveBroker, buildInput, CARD_HOLD_MS, decisionText, deployDecisionTex
 import type { CardRaise } from '../broker';
 import type { CardDecisionFrame } from '../../protocol';
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
-import { markTainted } from '../../taint';
+import { clearCloneTaint, markTainted } from '../../taint';
 import { initializeCrewTables } from '../../crew-tables-sql';
 import { resolveWriteRoots } from '../write-roots';
 
@@ -78,7 +78,9 @@ describe('approve broker', () => {
       const inside = { tool_name: 'Write', input: { file_path: path.join(root, 'triage', 'a.md'), content: 'x' } };
       expect(await t.broker.ask(run, inside)).toEqual({ behavior: 'allow', updatedInput: inside.input });
       expect(t.raised).toEqual([]);
-      expect(t.raw.query(`SELECT event, detail FROM crew_audit WHERE hire_id = ? AND event LIKE 'permission%'`).all(HIRE)).toEqual([{ event: 'permission-auto', detail: JSON.stringify({ jobId: RUN.jobId, tool: 'Write' }) }]);
+      expect(t.raw.query(`SELECT event, detail FROM crew_audit WHERE hire_id = ? AND event LIKE 'permission%'`).all(HIRE)).toEqual([
+        { event: 'permission-auto', detail: JSON.stringify({ jobId: RUN.jobId, tool: 'Write', path: inside.input.file_path }) },
+      ]);
       void t.broker.ask(run, { tool_name: 'Write', input: { file_path: path.join(os.tmpdir(), 'elsewhere.md'), content: 'x' } });
       void t.broker.ask(RUN, inside);
       expect(t.raised).toHaveLength(2);
@@ -96,6 +98,48 @@ describe('approve broker', () => {
       for (const tool_name of ['Write', 'Edit']) void t.broker.ask(run, { tool_name, input: { file_path: path.join(root, 'a.md'), content: 'x', old_string: 'a', new_string: 'b' } });
       expect(t.raised.map(([, , r]) => [r.payload.tool, r.tainted])).toEqual([['Write', true], ['Edit', true]]);
       expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_audit WHERE event = 'permission-auto'`).get()).toEqual({ n: 0 });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a write allowed by the roots audits the path it names, cut like the other audit fields", async () => {
+    const t = setup();
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'brk-'));
+    try {
+      const run = { ...RUN, writable: () => resolveWriteRoots({ allow: [root], deny: [] }) };
+      const notebook = path.join(root, `${'n'.repeat(240)}.ipynb`);
+      expect((await t.broker.ask(run, { tool_name: 'NotebookEdit', input: { notebook_path: notebook, new_source: 'x' } })).behavior).toBe('allow');
+      const rows = t.raw.query(`SELECT detail FROM crew_audit WHERE event = 'permission-auto'`).all() as { detail: string }[];
+      expect(rows.map((r) => JSON.parse(r.detail))).toEqual([{ jobId: RUN.jobId, tool: 'NotebookEdit', path: notebook.slice(0, 200) }]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("another thread's taint marks the hire's clones, so a write inside the roots still raises the card", () => {
+    const t = setup();
+    markTainted(t.db, HIRE, 'chat:other', 'issue-body');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'brk-'));
+    try {
+      const run = { ...RUN, writable: () => resolveWriteRoots({ allow: [root], deny: [] }) };
+      void t.broker.ask(run, { tool_name: 'Write', input: { file_path: path.join(root, 'x', 'file'), content: 'x' } });
+      expect(t.raised.map(([, , r]) => r.payload.tool)).toEqual(['Write']);
+      expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_audit WHERE event = 'permission-auto'`).get()).toEqual({ n: 0 });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('a tainted thread keeps the card after its clones were re-made', () => {
+    const t = setup();
+    markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
+    clearCloneTaint(t.db, HIRE);
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'brk-'));
+    try {
+      const run = { ...RUN, writable: () => resolveWriteRoots({ allow: [root], deny: [] }) };
+      void t.broker.ask(run, { tool_name: 'Write', input: { file_path: path.join(root, 'a.md'), content: 'x' } });
+      expect(t.raised.map(([, , r]) => [r.payload.tool, r.tainted])).toEqual([['Write', true]]);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

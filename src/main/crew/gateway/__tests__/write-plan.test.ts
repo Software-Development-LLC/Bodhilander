@@ -486,6 +486,20 @@ describe('planUpkeep', () => {
     ['a bare www host', 'see www.evil.example/d'],
     ['a reference-style image', '![x][r]'],
     ['a bare protocol-relative host', 'see //evil.example/d'],
+    ['a reference in a blockquote', 'quoted\n> [x]: /evil'],
+    ['a reference in a nested blockquote', '>> [x]: /evil'],
+    ['a reference in a dash list item', 'list\n- [x]: /evil'],
+    ['a reference in a star list item', '  * [x]: /evil'],
+    ['a reference in a plus list item', '+ [x]: /evil'],
+    ['a reference in a numbered list item', '1. [x]: /evil'],
+    ['a reference in a list inside a blockquote', '> - [x]: /evil'],
+    ['a reference indented four spaces', '    [x]: /evil'],
+    ['a reference after a tab', '\t[x]: /evil'],
+    ['an entity-encoded destination', '[x]: &#x68;ttps&#x3a;&#x2f;&#x2f;evil.example'],
+    ['an entity-encoded destination in a blockquote', '> [x]: &#47;&#47;evil.example'],
+    ['a numeric entity beside a bracket', '[x]&#58; evil.example'],
+    ['a decimal entity spelling a host', 'www&#46;evil.example'],
+    ['a named entity spelling a scheme', 'https&colon;&sol;&sol;evil.example'],
   ])('text carrying %s is refused in a comment, a label name and a label description', (_, text) => {
     for (const argv of [
       ['issue', 'comment', '7', '--body', text],
@@ -501,8 +515,24 @@ describe('planUpkeep', () => {
     ]) expect([argv, upkeepWhy(argv)]).toEqual([argv, UPKEEP_LINK]);
   });
 
+  test('the refusal names everything it refuses', () => {
+    for (const [text, named] of [
+      ['see https://x', '//'],
+      ['// TODO later', '//'],
+      ['see www.x', 'www.'],
+      ['![x]', '!['],
+      ['[x](y)', ']('],
+      ['<b>', '<tag>'],
+      ['> [x]: y', '[ref]:'],
+      ['&#47;', '&#'],
+    ]) {
+      expect([text, upkeepWhy(['issue', 'comment', '7', '--body', text])]).toEqual([text, UPKEEP_LINK]);
+      expect([named, UPKEEP_LINK.includes(named)]).toEqual([named, true]);
+    }
+  });
+
   test('plain text with brackets, colons and a less-than still goes through', () => {
-    for (const text of ['a < b and [x] is: done', 'see issue 7: fixed', 'C# <3', 'ratio: 1<2']) {
+    for (const text of ['a < b and [x] is: done', 'see issue 7: fixed', 'C# <3', 'ratio: 1<2', '> quoted [x] is: fine', '- [ ] task: open', 'Tom & Jerry, AT&T: R&D']) {
       expect(upkeepWhy(['issue', 'comment', '7', '--body', text])).toBeNull();
     }
   });

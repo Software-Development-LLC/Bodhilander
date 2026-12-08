@@ -78,9 +78,9 @@ const windowApi = (): HireDetailApi => ({
 
 const JOB_DESCRIPTION_MAX = 8000;
 
-/** Keyed by the saved value, so a save resets the draft and nothing else can overwrite typing. */
 const NameField: React.FC<{ hire: CrewHireDetail; apply(result: Promise<CrewEditResult>, done: string): void; api: HireDetailApi }> = ({ hire, apply, api }) => {
   const [draft, setDraft] = useState(hire.name);
+  useEffect(() => setDraft(hire.name), [hire.name]);
   const name = draft.trim();
   return (
     <section>
@@ -97,6 +97,7 @@ const NameField: React.FC<{ hire: CrewHireDetail; apply(result: Promise<CrewEdit
 
 const JobDescription: React.FC<{ hire: CrewHireDetail & { jobDescription: string }; apply(result: Promise<CrewEditResult>, done: string): void; api: HireDetailApi }> = ({ hire, apply, api }) => {
   const [draft, setDraft] = useState(hire.jobDescription);
+  useEffect(() => setDraft(hire.jobDescription), [hire.jobDescription]);
   return (
     <section>
       <h3>Job description</h3>
@@ -517,7 +518,7 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
   const shownTab: Tab = tab ?? (chatShown ? 'chat' : 'settings');
   const settings = (
     <>
-      <NameField key={hire.name} hire={hire} api={api} apply={(r, done) => void apply(r, done)} />
+      <NameField hire={hire} api={api} apply={(r, done) => void apply(r, done)} />
 
       <section>
         <h3>Usage</h3>
@@ -551,7 +552,7 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
 
       <HireTeam hire={hire} catalog={catalog} apply={(r, done) => void apply(r, done)} api={api} />
 
-      {typeof hire.jobDescription === 'string' && <JobDescription key={hire.jobDescription} hire={{ ...hire, jobDescription: hire.jobDescription }} api={api} apply={(r, done) => void apply(r, done)} />}
+      {typeof hire.jobDescription === 'string' && <JobDescription hire={{ ...hire, jobDescription: hire.jobDescription }} api={api} apply={(r, done) => void apply(r, done)} />}
 
       <section>
         <h3>Repos</h3>

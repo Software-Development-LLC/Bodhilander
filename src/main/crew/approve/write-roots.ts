@@ -72,9 +72,14 @@ export function resolveWriteRoots(roots: WriteRoots): ResolvedRoots {
 
 const denied = (target: string, given: string, deny: readonly string[]): boolean => deny.some((r) => under(fold(target), r) || under(fold(given), r));
 
-export function insideWriteRoots(tool: string, input: Record<string, unknown>, roots: ResolvedRoots | null): boolean {
+/** The path a file tool writes, as given; undefined for any other tool. */
+export function writeTarget(tool: string, input: Record<string, unknown>): unknown {
   const key = PATH_KEY[tool];
-  const given = key ? input[key] : undefined;
+  return key ? input[key] : undefined;
+}
+
+export function insideWriteRoots(tool: string, input: Record<string, unknown>, roots: ResolvedRoots | null): boolean {
+  const given = writeTarget(tool, input);
   if (!roots || typeof given !== 'string' || given.includes('\0') || !path.isAbsolute(given) || path.normalize(given) !== given) return false;
   const target = resolved(given);
   if (target === null || denied(target, given, roots.denyFolded)) return false;

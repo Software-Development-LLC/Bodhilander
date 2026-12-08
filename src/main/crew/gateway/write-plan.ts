@@ -262,9 +262,9 @@ const UPKEEP_REPO_WHY: Record<string, string> = {
   'outside-org': "it isn't one of the org's own repos",
 };
 export const UPKEEP_LINK =
-  "This run read outside content, so text it writes to GitHub can't carry a link, an image or HTML: no ://, ![, <tag> or [ref]: line. Write it as plain text, or send your owner the text instead.";
-/** Text a reader's browser would fetch or follow: a URL or www. host, an image, an inline or reference link, or any HTML tag. */
-const LINK_TEXT = /\/\/|!\[|\]\(|\bwww\.|<[a-z!/?]|^ {0,3}\[[^\]\n]*\]:/im;
+  "This run read outside content, so text it writes to GitHub can't carry a link, an image or HTML: no //, www., ![, ](, <tag>, a [ref]: line (in a quote or list too), or an &# or &name; character reference. Write it as plain text, or send your owner the text instead.";
+/** Text a reader's browser would fetch or follow: a URL or www. host, an image, an inline or reference link, any HTML tag, or any of those spelled with character references. */
+const LINK_TEXT = /\/\/|!\[|\]\(|\bwww\.|<[a-z!/?]|^[ \t>*+\-\d.)]*\[[^\]\n]*\]:|&(?:#|[a-z][a-z\d]{0,31};)/im;
 
 /** What a run that read outside content may still write: issue upkeep, never text that edits an issue or a label. */
 const UPKEEP_CLI: Record<string, readonly string[]> = {

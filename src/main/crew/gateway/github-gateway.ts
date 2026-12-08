@@ -14,7 +14,7 @@ import log from 'electron-log';
 import { writeAudit } from '../audit';
 import { GH_WRITE_DETAIL_KEYS, GH_WRITE_DETAIL_MAX, MAX_TOKEN_REPOS, REPO_LIST_WAIT_MS, type GithubAccess, type ReposPageFrame, type RoleGithubAccess, type TokenFrame } from '../protocol';
 import { tokenMatches } from '../run/sockets';
-import { clonesTainted, isTainted, markClonesTainted, markTainted, wrapUntrusted } from '../taint';
+import { isTainted, markClonesTainted, markTainted, wrapUntrusted, writeTainted } from '../taint';
 import { argumentRepo, CREW_ORG, defaultRepo, endpointRepo, flagName, flagValues, inScope, positionals, REPO_FLAGS, scopeOf, targetsOf, type RepoScope } from './argv';
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
 import { authorCheck, checkRunsVerdict, ciRunVerdict, headRunsVerdict, jobRunId, listVerdict, postedCalls, postedVerdict, pullHead, reshapes, restVerdict, runCalls, statusesVerdict, type AuthorCheck } from './read-authors';
@@ -397,7 +397,7 @@ export class GithubGateway {
   }
 
   private writeTainted(run: GatewayRun): boolean {
-    return isTainted(this.deps.db, run.hireId, run.threadKey) || clonesTainted(this.deps.db, run.hireId);
+    return writeTainted(this.deps.db, run.hireId, run.threadKey);
   }
 
   /** Whether an issue or issue comment is an issue's, read fresh: GitHub takes issues:write on a PR's too. */
