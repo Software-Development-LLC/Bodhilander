@@ -1,4 +1,4 @@
-// Copied verbatim from bodhi-service-crew src/protocol.ts at 0fe7a66933203a5a704bea57aac00ac342317e49.
+// Copied verbatim from bodhi-service-crew src/protocol.ts at 9b8ba2eb09c02c14203e61e2c727601a00470db5.
 // The machine protocol between the Crew Hub and Bodhilander, which keeps a verbatim copy at
 // src/main/crew/protocol.ts. Frame changes are additive, new keys only, and never bump
 // PROTOCOL_VERSION: both sides compare it exactly, so a bump disconnects every older Bodhilander.
@@ -270,6 +270,7 @@ export const EDIT_REFUSALS = {
   scopeWidenedByRun: "a hire's run can't widen its scope or change its lead",
   jobDescriptionByRun: "a hire's run can't edit its job description",
   titleByRun: "a hire's run can't edit its title",
+  bodhiApiByRun: "a hire's run can't change its Bodhi API access",
   nameLikePerson: (name: string, why: string) => `"${name}" reads as a person's name (${why}); name the hire by its role`,
   nameTaken: 'you already have a hire with that name',
   leadInvalid: 'leadHireId is another hire of the same owner, not let go',
@@ -371,9 +372,9 @@ export type SyncRef = { kind: SyncKind; objectId: string };
 export type SyncPullFrame = { type: 'sync_pull'; id: string; since: number; fetch?: SyncRef[] };
 export type AccountRef = { accountUuid: string; email: string; label: string };
 // repos is the explicit list; products are catalog ids resolved at token time. The scope is both.
-export type HireBody = { name: string; roleId: string; skillBundleId: string; skillBundleHash: string; repos: string[]; sharedWith: string[]; accountRef: AccountRef; homeMachineId: string | null; epoch: number; state: HireState; dailyTokenCap: number | null; ownerTimezone: string | null; ownerId: string; products: string[]; leadHireId: string | null; jobDescription: string; reportsToPersonId: string | null; title: string };
+export type HireBody = { name: string; roleId: string; skillBundleId: string; skillBundleHash: string; repos: string[]; sharedWith: string[]; accountRef: AccountRef; homeMachineId: string | null; epoch: number; state: HireState; dailyTokenCap: number | null; ownerTimezone: string | null; ownerId: string; products: string[]; leadHireId: string | null; jobDescription: string; reportsToPersonId: string | null; title: string; bodhiApi: boolean };
 // skillBundleId and skillBundleHash pin the hire's bundle: an update only, and only together.
-export type HireFields = { name?: string; roleId?: string; repos?: string[]; accountRef?: AccountRef; dailyTokenCap?: number | null; skillBundleId?: string; skillBundleHash?: string; products?: string[]; leadHireId?: string | null; jobDescription?: string; reportsToPersonId?: string | null; title?: string };
+export type HireFields = { name?: string; roleId?: string; repos?: string[]; accountRef?: AccountRef; dailyTokenCap?: number | null; skillBundleId?: string; skillBundleHash?: string; products?: string[]; leadHireId?: string | null; jobDescription?: string; reportsToPersonId?: string | null; title?: string; bodhiApi?: boolean };
 export type RoutineBody = { hireId: string; cron: string; timezone: string; prompt: string; lastFired: number | null; lastRun: number | null; businessHoursOnly: boolean };
 export type RoutineFields = { cron?: string; timezone?: string; prompt?: string; businessHoursOnly?: boolean };
 export const NOTE_SCOPES = ['owner', 'shared'] as const;

@@ -4,7 +4,7 @@ mock.module('electron-log', () => ({ default: { info() {}, warn() {}, error() {}
 
 const { activityFor, crewStatusFrom, readHire, readHires, readHireUsage, registerCrewIpc, USAGE_WINDOW_MS } = await import('../ipc');
 import type { ClaudeAccount } from '../../../shared/types';
-import { MAX_JOB_DESCRIPTION, type UsageFrame } from '../protocol';
+import { MAX_JOB_DESCRIPTION, MAX_TITLE, type UsageFrame } from '../protocol';
 import { crewDb, HIRE, HIRE_B, MACHINE, uuid, type Db } from './crew-db';
 
 const OTHER_MACHINE = '55555555-5555-4555-8555-555555555555';
@@ -98,10 +98,10 @@ describe('reading hires from the local store', () => {
     expect(hires.map((h) => h.name)).toEqual(['Ada', 'Zed']);
   });
 
-  test('a let-go hire is left out of the list but stays in the cache', () => {
+  test('a let-go hire stays listed as let go, so it can be opened and rehired', () => {
     putHire(db, HIRE, hireBody({ name: 'Zed', state: 'let_go' }));
     putHire(db, HIRE_B, hireBody({ name: 'Ada' }));
-    expect(readHires(db, MACHINE, resolve).map((h) => h.name)).toEqual(['Ada']);
+    expect(readHires(db, MACHINE, resolve).map((h) => [h.name, h.activity, h.canLead])).toEqual([['Ada', 'idle', true], ['Zed', 'let-go', false]]);
     expect(readHire(db, HIRE, MACHINE, resolve)?.activity).toBe('let-go');
   });
 
@@ -266,6 +266,7 @@ describe('the channels', () => {
       cards: () => null,
       openCard: () => false,
       letGo: async () => ({ ok: false, error: 'not yet' }),
+      rehire: async (hireId: string) => (edits.push({ hireId, fields: { rehire: true } }), { ok: true }),
       createHire: async (input) => (hired.push(input), { ok: true, hireId: 'h-new' }),
       hireAccounts: async () => [{ id: 'acc-1', label: 'Work', needs: null }],
       beginLink: async () => ({ step: 'stopped', message: 'x' }),
@@ -290,6 +291,10 @@ describe('the channels', () => {
       renameHire: async (hireId: string, name: string) => {
         renamed.push({ hireId, name });
         return renameAnswer;
+      },
+      titleHire: async (hireId: string, title: string) => {
+        edits.push({ hireId, fields: { title } });
+        return { ok: true };
       },
       now: () => NOW,
     });
@@ -320,6 +325,7 @@ describe('the channels', () => {
       'crew:officeEmployees',
       'crew:openCard',
       'crew:pinSkillBundle',
+      'crew:rehire',
       'crew:setDailyCap',
       'crew:setJobDescription',
       'crew:setLead',
@@ -327,6 +333,7 @@ describe('the channels', () => {
       'crew:setName',
       'crew:setProducts',
       'crew:setRepos',
+      'crew:setTitle',
       'crew:unlink',
       'crew:updateRoutine',
       'crew:writePerson',
@@ -374,6 +381,34 @@ describe('the channels', () => {
     } finally {
       describeAnswer = { ok: true };
     }
+  });
+
+  test('a title is one trimmed line up to the cap, sent only for a hire whose synced body carries one', async () => {
+    putHire(db, HIRE, hireBody({ title: 'Product Owner' }));
+    expect((call('crew:getHire', HIRE) as { title: string | null }).title).toBe('Product Owner');
+    expect(await call('crew:setTitle', HIRE, '  Product Owner, Bodhi Fresh ')).toEqual({ ok: true });
+    expect(await call('crew:setTitle', HIRE, '')).toEqual({ ok: true });
+    expect(await call('crew:setTitle', HIRE, 'x'.repeat(MAX_TITLE))).toEqual({ ok: true });
+    expect(edits.map((e) => e.fields)).toEqual([{ title: 'Product Owner, Bodhi Fresh' }, { title: '' }, { title: 'x'.repeat(MAX_TITLE) }]);
+    for (const bad of ['x'.repeat(MAX_TITLE + 1), 'two\nlines', 'a\tb', 'a\u202Eb', 42, null]) {
+      expect(await call('crew:setTitle', HIRE, bad)).toEqual({ ok: false, error: expect.stringMatching(/^A title /) });
+    }
+    expect(await call('crew:setTitle', 'unknown', 'x')).toEqual({ ok: false, error: 'This hire has not synced to this machine yet.' });
+    putHire(db, HIRE_B, hireBody({ name: 'Care PO' }));
+    expect((call('crew:getHire', HIRE_B) as { title: string | null }).title).toBeNull();
+    expect(await call('crew:setTitle', HIRE_B, 'x')).toEqual({ ok: false, error: 'Crew Hub needs an update before titles can change.' });
+    expect(edits).toHaveLength(3);
+  });
+
+  test('rehire reaches the main process only for a let-go hire, and only from a Hub whose hire bodies carry a title', async () => {
+    putHire(db, HIRE, hireBody({ state: 'let_go', title: '' }));
+    expect(await call('crew:rehire', HIRE)).toEqual({ ok: true });
+    putHire(db, HIRE_B, hireBody({ name: 'Care PO', state: 'let_go' }));
+    expect(await call('crew:rehire', HIRE_B)).toEqual({ ok: false, error: 'Crew Hub needs an update before a hire can be rehired.' });
+    putHire(db, HIRE_B, hireBody({ name: 'Care PO', state: 'active', title: '' }));
+    expect(await call('crew:rehire', HIRE_B)).toEqual({ ok: false, error: 'Only a hire that was let go can be rehired.' });
+    expect(await call('crew:rehire', 'unknown')).toEqual({ ok: false, error: 'This hire has not synced to this machine yet.' });
+    expect(edits).toEqual([{ hireId: HIRE, fields: { rehire: true } }]);
   });
 
   test("a Hub without job descriptions refuses the edit and the hire carries none, so the editor hides", () => {

@@ -29,7 +29,7 @@ import type {
 import type { ClaudeAccountRef } from './account-ref';
 import type { HubStatus } from './hub-client';
 import type { LinkResult, LinkView } from './hub-link';
-import { MAX_JOB_DESCRIPTION, type PersonFields, type UsageFrame } from './protocol';
+import { MAX_JOB_DESCRIPTION, MAX_TITLE, type PersonFields, type UsageFrame } from './protocol';
 import { hireName, MAX_HIRE_REPOS, productsProblem } from './hire';
 import { leadChoices, onTeam, teamHires, teamOf, type TeamHire } from './team';
 import { managerCycle, personFieldsFrom } from './people';
@@ -163,7 +163,7 @@ export function readHires(db: Database.Database, machineId: string | null, resol
     const body = parse(row.data);
     if (!body) continue;
     const { summary } = summaryOf(row, body, machineId, running, resolveAccount, team);
-    if (summary.activity !== 'let-go') hires.push(summary);
+    hires.push(summary);
   }
   return hires.sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -218,6 +218,7 @@ export function readHire(db: Database.Database, hireId: string, machineId: strin
     accountId: account?.id ?? null,
     accountEmail: ref?.email ?? null,
     jobDescription: str(body.jobDescription),
+    title: typeof body.title === 'string' ? body.title : null,
   };
 }
 
@@ -278,6 +279,8 @@ export interface CrewIpcDeps extends UsageReadPort {
   cards(): CrewCardList;
   openCard(raiseId: string): boolean;
   letGo(hireId: string): Promise<CrewEditResult>;
+  /** Asks the Hub to bring a let-go hire back and waits for its answer. */
+  rehire(hireId: string): Promise<CrewEditResult>;
   createHire(input: CrewHireInput): Promise<CrewHireResult>;
   hireAccounts(): Promise<CrewHireAccount[]>;
   beginLink(): Promise<CrewLinkView>;
@@ -304,6 +307,8 @@ export interface CrewIpcDeps extends UsageReadPort {
   people(): Promise<CrewPeople>;
   /** Adds (personId null) or edits a directory entry and waits for the Hub's answer. */
   writePerson(personId: string | null, fields: PersonFields): Promise<CrewEditResult>;
+  /** Sets the hire's title and waits for the Hub's answer. */
+  titleHire(hireId: string, title: string): Promise<CrewEditResult>;
   now(): number;
 }
 
@@ -345,6 +350,16 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
     if (typeof text !== 'string' || text.includes('\0')) return refuse('A job description is plain text.');
     if (text.length > MAX_JOB_DESCRIPTION) return refuse(`A job description holds at most ${MAX_JOB_DESCRIPTION} characters.`);
     return deps.describeHire(hireId, text);
+  });
+
+  deps.handle('crew:setTitle', (hireId, raw) => {
+    const hire = typeof hireId === 'string' ? readHire(deps.db(), hireId, deps.machineId(), deps.resolveAccount) : null;
+    if (!hire) return refuse('This hire has not synced to this machine yet.');
+    if (hire.title === null) return refuse('Crew Hub needs an update before titles can change.');
+    const title = typeof raw === 'string' ? raw.trim() : null;
+    if (title === null || /[\p{Cc}\p{Cf}]/u.test(title)) return refuse('A title is one line of plain text.');
+    if (title.length > MAX_TITLE) return refuse(`A title holds at most ${MAX_TITLE} characters.`);
+    return deps.titleHire(hireId as string, title);
   });
 
   deps.handle('crew:setRepos', (hireId, repos) => {
@@ -410,6 +425,13 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
   });
 
   deps.handle('crew:letGo', (hireId) => (known(hireId) ? deps.letGo(hireId) : Promise.resolve(refuse('This hire has not synced to this machine yet.'))));
+  deps.handle('crew:rehire', (hireId) => {
+    const hire = typeof hireId === 'string' ? readHire(deps.db(), hireId, deps.machineId(), deps.resolveAccount) : null;
+    if (!hire) return refuse('This hire has not synced to this machine yet.');
+    if (hire.activity !== 'let-go') return refuse('Only a hire that was let go can be rehired.');
+    if (hire.title === null) return refuse('Crew Hub needs an update before a hire can be rehired.');
+    return deps.rehire(hireId as string);
+  });
   deps.handle('crew:listRoles', () => readRoles(deps.db()));
   deps.handle('crew:hireAccounts', () => deps.hireAccounts());
   deps.handle('crew:createHire', (input) => {

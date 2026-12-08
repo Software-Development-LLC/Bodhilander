@@ -31,6 +31,7 @@ const detail = (over: Partial<CrewHireDetail> = {}): CrewHireDetail => ({
   leadChoices: [{ hireId: 'lead-1', name: 'Care Lead' }],
   reports: [],
   jobDescription: '',
+  title: '',
   ...over,
 });
 
@@ -69,6 +70,7 @@ function api(over: Partial<HireDetailApi> = {}): HireDetailApi & { edits: unknow
     setDailyCap: async (...args) => (edits.push(['cap', ...args]), ok()),
     setName: async (...args) => (edits.push(['name', ...args]), ok()),
     setJobDescription: async (...args) => (edits.push(['job', ...args]), ok()),
+    setTitle: async (...args) => (edits.push(['title', ...args]), ok()),
     pinSkillBundle: async (...args) => (edits.push(['pin', ...args]), ok()),
     setRepos: async (...args) => (edits.push(['repos', ...args]), ok()),
     setProducts: async (...args) => (edits.push(['products', ...args]), ok()),
@@ -76,6 +78,7 @@ function api(over: Partial<HireDetailApi> = {}): HireDetailApi & { edits: unknow
     listProducts: async () => catalog,
     changeAccount: async (...args) => (edits.push(['account', ...args]), ok()),
     letGo: async (...args) => (edits.push(['letGo', ...args]), ok()),
+    rehire: async (...args) => (edits.push(['rehire', ...args]), ok()),
     signInAgain: async (...args) => (edits.push(['signIn', ...args]), ok()),
     onSignInStarted: () => () => {},
     closeSignIn: async (...args) => void edits.push(['closeSignIn', ...args]),
@@ -281,6 +284,25 @@ describe('the rest of the hire page', () => {
     expect(name.value).toBe('Typing a name');
   });
 
+  test('the title is edited under the name and saved trimmed; a hire whose body has no title shows no editor', async () => {
+    const a = api({ getHire: async () => detail({ title: 'Product Owner' }) });
+    const { unmount } = render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
+    const box = (await screen.findByLabelText('Title')) as HTMLInputElement;
+    expect(box.value).toBe('Product Owner');
+    expect(box.maxLength).toBe(100);
+    expect(screen.getByLabelText('Name').compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const save = screen.getByRole('button', { name: 'Save title' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.change(box, { target: { value: ' Product Owner, Bodhi Fresh ' } });
+    fireEvent.click(save);
+    await screen.findByText('Title saved.');
+    expect(a.edits).toEqual([['title', 'h1', 'Product Owner, Bodhi Fresh']]);
+    unmount();
+    render(<HireDetail hireId="h1" api={api({ getHire: async () => detail({ title: null }) })} now={() => NOW} />);
+    await screen.findByLabelText('Name');
+    expect(screen.queryByLabelText('Title')).toBeNull();
+  });
+
   test('a Hub that cannot store a job description shows no editor', async () => {
     render(<HireDetail hireId="h1" api={api({ getHire: async () => detail({ jobDescription: null }) })} now={() => NOW} />);
     await screen.findByLabelText('Name');
@@ -293,6 +315,26 @@ describe('the rest of the hire page', () => {
     const hint = screen.getByText('Removes this hire for good.');
     expect(hint.nextElementSibling).toBe(button);
     expect(button.closest('section')?.nextElementSibling).toBeNull();
+  });
+
+  test('a let-go hire offers Rehire in place of let go, and only from a Hub whose hire bodies carry a title', async () => {
+    const a = api({ getHire: async () => detail({ activity: 'let-go', state: 'let_go', title: '' }) });
+    const { unmount } = render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Rehire Fresh PO' }));
+    await screen.findByText('Rehired Fresh PO. It is being set up in Teams again.');
+    expect(a.edits).toEqual([['rehire', 'h1']]);
+    expect(screen.queryByRole('button', { name: 'Let go…' })).toBeNull();
+    unmount();
+    render(<HireDetail hireId="h1" api={api({ getHire: async () => detail({ activity: 'let-go', state: 'let_go', title: null }) })} now={() => NOW} />);
+    await screen.findByLabelText('Name');
+    expect(screen.queryByRole('button', { name: /^Rehire/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Let go…' })).toBeNull();
+  });
+
+  test('a hire that is not let go offers no Rehire', async () => {
+    render(<HireDetail hireId="h1" api={api()} now={() => NOW} />);
+    await screen.findByRole('button', { name: 'Let go…' });
+    expect(screen.queryByRole('button', { name: /^Rehire/ })).toBeNull();
   });
 
   test('let go asks first, and a refusal is shown', async () => {

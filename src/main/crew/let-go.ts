@@ -53,7 +53,58 @@ async function cleanUp(deps: LetGoDeps, hireId: string): Promise<void> {
   }
 }
 
+export interface RehireDeps {
+  online(): boolean;
+  sendRehire(hireId: string): string;
+  editResult(id: string): Promise<EditResultFrame | null>;
+  restore(hireId: string): void;
+  onLateResult(id: string, handle: (frame: EditResultFrame) => void): void;
+}
+
+/** Bringing a let-go hire back: the Hub restores it and sets it up in Teams again; its folder comes back here. */
+export async function rehireHire(deps: RehireDeps, hireId: string): Promise<CrewEditResult> {
+  if (!deps.online()) return { ok: false, error: "Crew Hub isn't connected, so the hire can't be rehired now." };
+  let id: string;
+  try {
+    id = deps.sendRehire(hireId);
+  } catch (err) {
+    log.warn('[Crew] could not queue a rehire', err);
+    return { ok: false, error: "The rehire couldn't be queued." };
+  }
+  const answer = await deps.editResult(id);
+  if (!answer) {
+    deps.onLateResult(id, (late) => {
+      if (late.result === 'applied') restoreFolder(deps, hireId);
+    });
+    return { ok: false, error: "Crew Hub hasn't answered yet; check the hire in a minute." };
+  }
+  if (answer.result !== 'applied') return { ok: false, error: editRefusalText(answer, 'Crew Hub refused the rehire.') };
+  restoreFolder(deps, hireId);
+  return { ok: true };
+}
+
+function restoreFolder(deps: RehireDeps, hireId: string): void {
+  try {
+    deps.restore(hireId);
+  } catch (err) {
+    log.warn('[Crew] could not bring a rehired hire folder back', err);
+  }
+}
+
 const letGoRoot = (userData: string) => path.join(userData, 'crew', '.let-go');
+
+/** A let-go hire's folder back in place, unless one is already there or it was swept. */
+export function restoreHireFolder(userData: string, hireId: string): void {
+  const from = path.join(letGoRoot(userData), hireId);
+  const to = path.join(userData, 'crew', hireId);
+  if (!fs.existsSync(from)) return;
+  if (fs.existsSync(to)) {
+    log.warn(`[Crew] ${to} already exists; the let-go folder stays in ${from} until it is swept`);
+    return;
+  }
+  fs.renameSync(from, to);
+  fs.rmSync(path.join(to, STAMP), { force: true });
+}
 
 export function moveHireAside(userData: string, hireId: string, now: number): void {
   const from = path.join(userData, 'crew', hireId);

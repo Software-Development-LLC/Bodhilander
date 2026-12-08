@@ -30,6 +30,7 @@ export interface HireDetailApi {
   setDailyCap(hireId: string, cap: number | null): Promise<CrewEditResult>;
   setName(hireId: string, name: string): Promise<CrewEditResult>;
   setJobDescription(hireId: string, text: string): Promise<CrewEditResult>;
+  setTitle(hireId: string, title: string): Promise<CrewEditResult>;
   pinSkillBundle(hireId: string, bundleId: string): Promise<CrewEditResult>;
   setRepos(hireId: string, repos: string[]): Promise<CrewEditResult>;
   setProducts(hireId: string, products: string[]): Promise<CrewEditResult>;
@@ -40,6 +41,7 @@ export interface HireDetailApi {
   listPeople?(): Promise<CrewPerson[] | null>;
   changeAccount(hireId: string, accountId: string): Promise<CrewEditResult>;
   letGo(hireId: string): Promise<CrewEditResult>;
+  rehire(hireId: string): Promise<CrewEditResult>;
   signInAgain(accountId: string): Promise<CrewEditResult>;
   onSignInStarted(fn: (started: CrewSignInStarted) => void): () => void;
   closeSignIn(ptyId: string): Promise<void>;
@@ -61,6 +63,7 @@ const windowApi = (): HireDetailApi => ({
   setDailyCap: (id, cap) => window.electronAPI.crewSetDailyCap(id, cap),
   setName: (id, name) => window.electronAPI.crewSetName(id, name),
   setJobDescription: (id, text) => window.electronAPI.crewSetJobDescription(id, text),
+  setTitle: (id, title) => window.electronAPI.crewSetTitle(id, title),
   pinSkillBundle: (id, bundleId) => window.electronAPI.crewPinSkillBundle(id, bundleId),
   setRepos: (id, repos) => window.electronAPI.crewSetRepos(id, repos),
   setProducts: (id, products) => window.electronAPI.crewSetProducts(id, products),
@@ -70,6 +73,7 @@ const windowApi = (): HireDetailApi => ({
   listPeople: () => window.electronAPI.crewListPeople().then((d) => d?.people ?? null),
   changeAccount: (id, accountId) => window.electronAPI.crewChangeAccount(id, accountId),
   letGo: (id) => window.electronAPI.crewLetGo(id),
+  rehire: (id) => window.electronAPI.crewRehire(id),
   signInAgain: (accountId) => window.electronAPI.crewSignInAgain(accountId),
   onSignInStarted: (fn) => window.electronAPI.onCrewSignInStarted(fn),
   closeSignIn: (ptyId) => window.electronAPI.cancelAccountLogin(ptyId, false),
@@ -83,6 +87,7 @@ const windowApi = (): HireDetailApi => ({
 });
 
 const JOB_DESCRIPTION_MAX = 8000;
+const TITLE_MAX = 100;
 
 /** A draft that follows the saved value when it changes, unless its field has focus. */
 export function useSavedDraft<T extends HTMLElement>(saved: string) {
@@ -109,6 +114,23 @@ const NameField: React.FC<{ hire: CrewHireDetail; apply(result: Promise<CrewEdit
           Save name
         </button>
       </div>
+    </section>
+  );
+};
+
+const TitleField: React.FC<{ hire: CrewHireDetail & { title: string }; apply(result: Promise<CrewEditResult>, done: string): void; api: HireDetailApi }> = ({ hire, apply, api }) => {
+  const [draft, setDraft, field] = useSavedDraft<HTMLInputElement>(hire.title);
+  const title = draft.trim();
+  return (
+    <section>
+      <div className="crew-detail__row">
+        <label htmlFor="crew-title">Title</label>
+        <input id="crew-title" ref={field} value={draft} maxLength={TITLE_MAX} placeholder="Product Owner, Bodhi Fresh" onChange={(e) => setDraft(e.target.value)} />
+        <button type="button" disabled={title === hire.title} onClick={() => apply(api.setTitle(hire.hireId, title), 'Title saved.')}>
+          Save title
+        </button>
+      </div>
+      <span className="crew-detail__hint">Shown in the hire's Teams profile when its app is next published. Leave empty for none.</span>
     </section>
   );
 };
@@ -566,6 +588,7 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
   const settings = (
     <>
       <NameField hire={hire} api={api} apply={(r, done) => void apply(r, done)} />
+      {typeof hire.title === 'string' && <TitleField hire={{ ...hire, title: hire.title }} api={api} apply={(r, done) => void apply(r, done)} />}
 
       <section>
         <h3>Usage</h3>
@@ -668,23 +691,34 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
         </section>
       )}
 
-      <section>
-        <p className="crew-detail__hint">Removes this hire for good.</p>
-        {confirmingLetGo ? (
-          <div className="crew-detail__row">
-            <button type="button" className="crew-detail__danger" onClick={() => void letGo()}>
-              Let go of {hire.name}
+      {hire.activity === 'let-go' ? (
+        typeof hire.title === 'string' && (
+          <section>
+            <p className="crew-detail__hint">Brings this hire back with its settings, and sets it up in Teams again.</p>
+            <button type="button" onClick={() => void apply(api.rehire(hire.hireId), `Rehired ${hire.name}. It is being set up in Teams again.`)}>
+              Rehire {hire.name}
             </button>
-            <button type="button" onClick={() => setConfirmingLetGo(false)}>
-              Cancel
+          </section>
+        )
+      ) : (
+        <section>
+          <p className="crew-detail__hint">Removes this hire for good.</p>
+          {confirmingLetGo ? (
+            <div className="crew-detail__row">
+              <button type="button" className="crew-detail__danger" onClick={() => void letGo()}>
+                Let go of {hire.name}
+              </button>
+              <button type="button" onClick={() => setConfirmingLetGo(false)}>
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button type="button" className="crew-detail__danger" onClick={() => setConfirmingLetGo(true)}>
+              Let go…
             </button>
-          </div>
-        ) : (
-          <button type="button" className="crew-detail__danger" onClick={() => setConfirmingLetGo(true)}>
-            Let go…
-          </button>
-        )}
-      </section>
+          )}
+        </section>
+      )}
     </>
   );
 

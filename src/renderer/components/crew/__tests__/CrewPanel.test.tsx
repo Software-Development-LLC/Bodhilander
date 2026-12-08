@@ -89,6 +89,22 @@ describe('the Crew sidebar section', () => {
     expect(chosen).toEqual(['h9']);
   });
 
+  test('let-go hires are listed apart from the team and still open', () => {
+    const chosen: string[] = [];
+    panel({ hires: [hire({ hireId: 'h8', name: 'Zed', state: 'let_go', activity: 'let-go', canLead: false }), hire({ hireId: 'h9', name: 'Ada' })], onSelectHire: (id) => chosen.push(id) });
+    const lists = document.querySelectorAll('.crew-panel__hires');
+    expect([...lists].map((l) => l.querySelector('.crew-hire__name')?.textContent)).toEqual(['Ada', 'Zed']);
+    expect(screen.getByText('Former hires')).toBeTruthy();
+    fireEvent.click(screen.getByText('Zed'));
+    expect(chosen).toEqual(['h8']);
+  });
+
+  test('an online machine whose only hires were let go has no hires yet', () => {
+    panel({ hires: [hire({ name: 'Zed', state: 'let_go', activity: 'let-go', canLead: false })] });
+    expect(screen.getByText('No hires yet')).toBeTruthy();
+    expect(screen.getByText('Zed')).toBeTruthy();
+  });
+
   test('the cards inbox is one click away', () => {
     let opened = 0;
     panel({ onOpenCards: () => (opened += 1) });

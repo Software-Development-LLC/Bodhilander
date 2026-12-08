@@ -19,7 +19,7 @@ import { accountsToCheck, createHire, HIRE_ANSWER_MS, hireAccounts, loginEvidenc
 import { crewStatusFrom, KEYCHAIN_NEEDED, linkViewFrom, registerCrewIpc } from './ipc';
 import { registerCrewChatIpc, watchChat } from './chat';
 import { isUuidV4 } from './protocol-parse';
-import { LET_GO_ANSWER_MS, letGoHire as letGo, moveHireAside } from './let-go';
+import { LET_GO_ANSWER_MS, letGoHire as letGo, moveHireAside, rehireHire as rehire, restoreHireFolder } from './let-go';
 import type { EditResultFrame, PersonFields, RefusedFrame, UsageFrame } from './protocol';
 import { findOfficeData, importFromOffice, officeEmployees, type EditOutcome } from './import-office';
 import { cachedNote, parseNotePath } from './notes';
@@ -57,7 +57,7 @@ function onLateEditResult(hub: HubClient, id: string, handle: (frame: EditResult
     try {
       handle(frame);
     } catch (err) {
-      log.warn('[Crew] could not finish a late let go', err);
+      log.warn('[Crew] could not finish a late edit', err);
     }
   };
   hub.on('edit-result', onResult);
@@ -208,6 +208,8 @@ async function writePerson(personId: string | null, fields: PersonFields): Promi
 
 export const describeHire = (hireId: string, text: string): Promise<CrewEditResult> => answeredHireEdit(hireId, { jobDescription: text }, 'job description');
 
+export const titleHire = (hireId: string, title: string): Promise<CrewEditResult> => answeredHireEdit(hireId, { title }, 'title');
+
 export async function pinSkillBundle(hireId: string, bundleId: string): Promise<CrewEditResult> {
   const hub = getCrewHub();
   if (!hub || hub.getStatus() !== 'online') return { ok: false, error: 'Crew is offline; try again once it reconnects.' };
@@ -257,6 +259,21 @@ export async function letGoHire(hireId: string): Promise<CrewEditResult> {
       forget: (id) => hub.forgetHire(id),
       stop: (id) => crewRuntime()?.stopHire(id) ?? Promise.resolve(),
       moveAside: (id) => moveHireAside(app.getPath('userData'), id, Date.now()),
+    },
+    hireId,
+  );
+}
+
+export async function rehireHire(hireId: string): Promise<CrewEditResult> {
+  const hub = getCrewHub();
+  if (!hub) return { ok: false, error: "Crew isn't running on this machine." };
+  return rehire(
+    {
+      online: () => hub.getStatus() === 'online',
+      sendRehire: (id) => hub.sendEdit({ op: 'rehire', kind: 'hire', objectId: id, epoch: null, fields: {} }),
+      editResult: (id) => editResultFrom(hub, id, HIRE_ANSWER_MS),
+      onLateResult: (id, handle) => onLateEditResult(hub, id, handle),
+      restore: (id) => restoreHireFolder(app.getPath('userData'), id),
     },
     hireId,
   );
@@ -379,6 +396,8 @@ export function wireCrewIpc(
     writePerson,
     renameHire: (hireId, name) => renameHire(hireId, name).finally(notify),
     describeHire: (hireId, text) => describeHire(hireId, text).finally(notify),
+    titleHire: (hireId, title) => titleHire(hireId, title).finally(notify),
+    rehire: (hireId) => rehireHire(hireId).finally(notify),
     defaultTimezone: (hireId) => hireTimeZone(cachedHire(getDatabase(), hireId)),
     confirmLinkOwner: (isMe) => {
       const confirmed = link?.confirmOwner(isMe) ?? false;

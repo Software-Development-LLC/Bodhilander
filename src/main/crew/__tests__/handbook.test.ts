@@ -22,6 +22,7 @@ import {
   pinnedSkills,
   restoreSkills,
   signature,
+  hireMarker,
   SteeringUnavailable,
 } from '../handbook';
 import { hirePaths } from '../run/scope';
@@ -564,6 +565,18 @@ describe('a build handbook', () => {
     db.prepare(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state, pr_urls, ended_at) VALUES (?, ?, 'o/app', 12, 'p', 'done', ?, 5)`).run(uuid(5), HIRE, JSON.stringify(['https://github.com/o/app/pull/9']));
     expect(buildHandbookFor(db, HIRE, uuid(5))).toContain('crew/ann-lee-11111111/12-<slug>');
     expect(handbookFor(db, HIRE, null)).toContain('- o/app#12: done, https://github.com/o/app/pull/9.');
+  });
+  test("both handbooks sign with the hire's hidden marker beside the signature, by id so a rename keeps it", () => {
+    const { db } = crewDb();
+    seed(db, { hire: { name: 'Ann Lee' } });
+    db.prepare(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state, pr_urls) VALUES (?, ?, 'o/app', 12, 'p', 'running', '[]')`).run(uuid(5), HIRE);
+    const line = `"${signature('Ann Lee')}" and the hidden marker \`<!-- crew-hire: ${HIRE} -->\`, written as raw HTML and never inside backticks.`;
+    expect(hireMarker(HIRE)).toBe(`<!-- crew-hire: ${HIRE} -->`);
+    expect(handbookFor(db, HIRE, null)).toContain(`End every issue, comment and PR body you write with ${line}`);
+    expect(buildHandbookFor(db, HIRE, uuid(5))).toContain(`- End every issue, comment and PR body you write with ${line}`);
+    const unsigned = generateBuildHandbook({ hireName: 'Ann', roleName: 'Engineer', repo: 'o/app', issue: 12, branchPrefix: 'crew/ann/' });
+    expect(unsigned).toContain(`with "${signature('Ann')}".`);
+    expect(unsigned).not.toContain('crew-hire');
   });
 });
 

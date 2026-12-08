@@ -115,15 +115,22 @@ describe('the Crew IPC wiring', () => {
     expect(await call('crew:setDailyCap', hireId, 1000)).toEqual({ ok: true });
     expect(await call('crew:setJobDescription', hireId, 'Keep Dependabot green.')).toEqual({ ok: true });
     expect(await call('crew:setName', hireId, ' Dave ')).toEqual({ ok: true });
+    raw.query(`UPDATE crew_hire_cache SET data = json_set(data, '$.title', '') WHERE hire_id = ?`).run(hireId);
+    expect(await call('crew:setTitle', hireId, 'Fresh triage')).toEqual({ ok: true });
     expect(sent.map((e) => [e.epoch, e.fields])).toEqual([
       [null, { leadHireId: lead }],
       [null, { dailyTokenCap: 1000 }],
       [null, { jobDescription: 'Keep Dependabot green.' }],
       [null, { name: 'Dave' }],
+      [null, { title: 'Fresh triage' }],
     ]);
     sent.length = 0;
     await call('crew:letGo', hireId);
     expect(sent.map((e) => [e.op, e.epoch])).toEqual([['delete', null]]);
+    sent.length = 0;
+    raw.query(`UPDATE crew_hire_cache SET data = json_set(data, '$.state', 'let_go') WHERE hire_id = ?`).run(hireId);
+    await call('crew:rehire', hireId);
+    expect(sent).toEqual([{ op: 'rehire', kind: 'hire', objectId: hireId, epoch: null, fields: {} }]);
   });
 
   test('a rename or job description the Hub refuses says why, in plain words when it is a name already taken', async () => {
