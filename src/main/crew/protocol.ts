@@ -1,4 +1,4 @@
-// Copied verbatim from bodhi-service-crew src/protocol.ts at e284f037156d875f34b91049ff597f07f3e3b6be.
+// Copied verbatim from bodhi-service-crew src/protocol.ts at c4e3e813e06ca75ae323f6c096e6303bf2d859cb.
 // The machine protocol between the Crew Hub and Bodhilander, which keeps a verbatim copy at
 // src/main/crew/protocol.ts. Frame changes are additive, new keys only, and never bump
 // PROTOCOL_VERSION: both sides compare it exactly, so a bump disconnects every older Bodhilander.
@@ -465,6 +465,7 @@ export type MachineFrame =
 export type ChallengeFrame = { type: 'challenge'; version: number; nonce: string; hubTime: number; features?: string[] };
 // repos: bare repo names in the org; patterns and exclude: case-insensitive whole-name globs, `*` any run.
 // A name in repos is in scope even if exclude matches it. An older Hub sends id and label only.
+// board: the product's org Projects number, absent when it has none.
 export type Product = { id: string; label: string; repos?: string[]; patterns?: string[]; exclude?: string[]; board?: number };
 // products: the catalog a hire is scoped by, 'all' first. An older Hub sends none.
 export type WelcomeFrame = { type: 'welcome'; machineId: string; hubTime: number; ownerName: string; ownerUpn: string; products?: Product[] };
@@ -539,7 +540,8 @@ export type UsageFrame = {
   records: number;
 };
 // access: what was minted. An older Hub sends none, which means read.
-export type TokenFrame = { type: 'token'; id: string; token: string; expiresAt: number; repos: string[]; access?: GithubAccess };
+// boardsToken: an org-wide token carrying organization_projects only, for this request alone.
+export type TokenFrame = { type: 'token'; id: string; token: string; expiresAt: number; repos: string[]; access?: GithubAccess; boardsToken?: string; boardsExpiresAt?: number };
 export type ArtifactFrame = { type: 'artifact'; id: string; name: string; url: string; expiresAt: number };
 // id: the inbound id for an owner message (a chat_send's own id), the outbox row id for a hire's.
 // via is on owner messages only.

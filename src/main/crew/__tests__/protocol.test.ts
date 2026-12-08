@@ -398,3 +398,11 @@ describe('chat frames', () => {
     expect(refused({ type: 'card_answer', id: uuid(1), cardId: uuid(2), decision: 'approved', text: 'x'.repeat(4001) })).toThrow(/malformed/);
   });
 });
+
+describe('advertisedFeatures', () => {
+  test('echoes the features this machine uses, boards among them, and drops the rest', async () => {
+    const { advertisedFeatures } = await import('../hub-client');
+    expect(advertisedFeatures(['chat', 'boards', 'unknown'])).toEqual(['chat', 'boards']);
+    expect(advertisedFeatures('chat')).toEqual([]);
+  });
+});

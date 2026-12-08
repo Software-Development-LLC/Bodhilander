@@ -22,6 +22,7 @@ import { SocketRootError } from './sockets';
 import { buildPaths, cwdFor, hirePaths, settingsPathFor, underTempDir, type HirePaths } from './scope';
 import type { HireDayUsage } from './hire-usage';
 import { freshReason, freshSessionInput, type Turn } from './sessions';
+import { BODHI_API_DOMAIN } from './bodhi-api';
 import { sweepSteering } from './steering-sweep';
 
 export const HOLD_MISSING = 'held:missing';
@@ -295,7 +296,7 @@ function writeRunFiles(deps: PrepareDeps, { job, runId, paths, build, services, 
   const settingsPath = build ? path.join(paths.run, `settings-${fileTag}.json`) : settingsPathFor(paths, job.scope);
   const base = deps.sandbox(paths, job, configDir);
   const sandbox: SandboxInput = {
-    ...base, clones: clonesFor(build, paths, job.scope), sockets: [...base.sockets, ...services.sockets], paths, scope: job.scope, configDir, userData: deps.userData, home: deps.home,
+    ...base, allowedDomains: build ? base.allowedDomains : [...base.allowedDomains, BODHI_API_DOMAIN], clones: clonesFor(build, paths, job.scope), sockets: [...base.sockets, ...services.sockets], paths, scope: job.scope, configDir, userData: deps.userData, home: deps.home,
     ...(build ? { build: { dir: build.dir } } : {}),
   };
   const settings = settingsForRun({ hireId: job.hireId, runId }, () => buildRunSettings(sandbox));

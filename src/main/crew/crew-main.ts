@@ -18,6 +18,7 @@ import { startCrewRuntime, type CrewRuntime } from './crew-runtime';
 import { hostGit } from './gateway/git-exec';
 import { wslGit } from './gateway/wsl-git';
 import { GithubGateway, runGh, WINDOWS_PUSH_MESSAGE, type GatewayRun } from './gateway/github-gateway';
+import { productBoards } from './gateway/board-plan';
 import { branchPrefixFor, buildHandbookFor, handbookFor, pinnedSkills, restoreSkills, roleFetchHosts } from './handbook';
 import { readCheckLog } from './gateway/check-log';
 import { markTainted } from './taint';
@@ -119,7 +120,7 @@ function hireRepos(hireId: string): string[] {
   }
 }
 
-export type HireGithub = Required<Pick<GatewayRun, 'products' | 'access' | 'roleWrites' | 'branchPrefix'>>;
+export type HireGithub = Required<Pick<GatewayRun, 'products' | 'access' | 'roleWrites' | 'branchPrefix' | 'boards' | 'boardRepo'>>;
 
 /** What a hire's role may do on GitHub, the products it covers and its branch prefix, from the cached hire and role. */
 export function hireGithub(hireId: string): HireGithub {
@@ -135,8 +136,11 @@ export function hireGithub(hireId: string): HireGithub {
   const roleId = typeof hire.roleId === 'string' ? hire.roleId : '';
   const role = parse((db.prepare(`SELECT data FROM crew_role_cache WHERE role_id = ?`).get(roleId) as { data: string } | undefined)?.data);
   const products = Array.isArray(hire.products) ? hire.products.filter((p): p is string => typeof p === 'string') : [];
+  const boards = productBoards(products, runtimeHub?.products() ?? null);
   return {
     products,
+    boards: boards.map((b) => b.board),
+    boardRepo: hireRepos(hireId)[0] ?? boards.flatMap((b) => b.repos)[0] ?? null,
     access: roleLevel(role.githubAccess),
     roleWrites: { deploys: role.deploys === true },
     branchPrefix: branchPrefixFor(db, hireId),
@@ -160,9 +164,9 @@ export function autonomyToken(db: ReturnType<typeof getDatabase>, gw: () => Pick
 }
 
 function gatewayRunGh(): ReturnType<typeof runGh> {
-  return (args, env) => {
+  return (args, env, input) => {
     const gh = ghCommand(ghPath(), process.env.PATH, crewResourcePaths().shimDir, process.platform);
-    return runGh(gh.bin, gh.path)(args, env);
+    return runGh(gh.bin, gh.path)(args, env, input);
   };
 }
 

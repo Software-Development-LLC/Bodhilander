@@ -124,6 +124,13 @@ describe('preparing a run', () => {
     expect(s.sandbox.filesystem.allowWrite).toContain(path.join(t.root, 'repos'));
   });
 
+  test('a chat run may reach the Bodhi API and nothing else on the network; a build does not get it', async () => {
+    const t = setup();
+    const p = (await prepareRun(t.deps, job(), 'chat:owner', 'run-1')) as PreparedRun;
+    const s = JSON.parse(fs.readFileSync(p.args[p.args.indexOf('--settings') + 1], 'utf8'));
+    expect(s.sandbox.network.allowedDomains).toEqual(['api.gobodhi.com']);
+  });
+
   test("the broker is handed the run's writable roots exactly as its settings file writes them", async () => {
     const t = setup();
     const handed: unknown[] = [];
@@ -168,6 +175,7 @@ describe('preparing a run', () => {
     expect(s.sandbox.filesystem.allowWrite).toEqual([dir, path.join(t.root, 'git-drop')]);
     expect(s.sandbox.filesystem.denyWrite).toEqual(expect.arrayContaining([path.join(dir, 'CLAUDE.md'), path.join(dir, '.claude')]));
     expect(s.sandbox.network.allowedDomains).toContain('registry.npmjs.org');
+    expect(s.sandbox.network.allowedDomains).not.toContain('api.gobodhi.com');
   });
 
   test('a build with no build handbook is held for setup', async () => {
