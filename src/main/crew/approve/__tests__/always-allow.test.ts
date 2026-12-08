@@ -90,6 +90,12 @@ describe('chatRule and matching', () => {
     expect(covers('Bash(kubectl get:*)', 'kubectl get pods -Ox')).toBe(false);
   });
 
+  test('gh pr status gets no rule: it runs git status in the clone, outside the sandbox', () => {
+    expect(rule(alwaysAllowRule(bash('gh pr status')))).toBe('not-listed');
+    expect(chatRule('gh pr status').ok).toBe(false);
+    expect(isAllowableRule('Bash(gh pr status:*)')).toBe(false);
+  });
+
   test('a program is checked as the shell runs it: unquoted, any case, any path', () => {
     for (const c of ['"git" push', "g''it push", 'GIT push', 'Git status', '/usr/bin/git status', '"ssh" host', 'SSH host']) {
       expect(chatRule(c).ok).toBe(false);

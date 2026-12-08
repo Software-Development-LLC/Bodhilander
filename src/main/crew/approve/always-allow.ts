@@ -33,7 +33,7 @@ interface Cli {
 
 /** The only programs Always allow can write a rule for; everything else is Allow once. */
 export const MULTI_LEVEL_CLIS: Readonly<Record<string, Cli>> = {
-  gh: { depth: 2, verbs: ['list', 'view', 'status', 'diff', 'checks'] },
+  gh: { depth: 2, verbs: ['list', 'view', 'diff', 'checks'] },
   az: { depth: 2, verbs: ['list', 'show'] },
   kubectl: { depth: 1, verbs: ['get', 'describe', 'logs', 'top', 'explain', 'version', 'api-resources'] },
   npm: { depth: 1, verbs: ['ls', 'list', 'view', 'outdated', 'explain'] },
