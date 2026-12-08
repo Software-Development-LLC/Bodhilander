@@ -47,12 +47,12 @@ const readJson = (file: string): Record<string, unknown> | null => {
   }
 };
 
-/** Plugin hooks run outside the sandbox, so a build keeps only PreToolUse guards, which can only deny, and no MCP server. */
+/** Plugin hooks and servers run outside the sandbox, so a build keeps only the plugin's own PreToolUse guards, and no MCP or LSP server. */
 function stripToGuards(plugin: string): void {
-  fs.rmSync(path.join(plugin, '.mcp.json'), { force: true });
+  for (const name of ['.mcp.json', '.lsp.json']) fs.rmSync(path.join(plugin, name), { force: true });
   const manifest = path.join(plugin, '.claude-plugin', 'plugin.json');
   if (fs.existsSync(manifest)) {
-    const { hooks: _hooks, mcpServers: _mcp, ...rest } = readJson(manifest) ?? {};
+    const { hooks: _hooks, mcpServers: _mcp, lspServers: _lsp, ...rest } = readJson(manifest) ?? {};
     fs.writeFileSync(manifest, JSON.stringify(rest, null, 2));
   }
   const hooksFile = path.join(plugin, 'hooks', 'hooks.json');

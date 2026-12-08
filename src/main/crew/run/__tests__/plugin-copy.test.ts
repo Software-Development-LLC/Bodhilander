@@ -83,7 +83,8 @@ describe('copyBodhiPlugin', () => {
         hooks: { SessionStart: [notify], PostToolUse: [notify], Notification: [notify], PermissionRequest: [notify], PreToolUse: [guard] },
       }),
       '.mcp.json': JSON.stringify({ mcpServers: { x: { command: 'x' } } }),
-      '.claude-plugin/plugin.json': JSON.stringify({ name: 'bodhi', hooks: './more-hooks.json', mcpServers: { y: { command: 'y' } } }),
+      '.lsp.json': JSON.stringify({ go: { command: 'gopls' } }),
+      '.claude-plugin/plugin.json': JSON.stringify({ name: 'bodhi', hooks: './more-hooks.json', mcpServers: { y: { command: 'y' } }, lspServers: { z: { command: 'z' } } }),
       'commands/team-up.md': 'x',
     });
     const dest = path.join(tmp(), 'plugin');
@@ -93,6 +94,7 @@ describe('copyBodhiPlugin', () => {
     expect(hooks).toEqual({ description: 'bodhi', hooks: { PreToolUse: [guard] } });
     expect(fs.readFileSync(path.join(dest, 'hooks', 'hooks.json'), 'utf8')).not.toContain('claude-notify');
     expect(fs.existsSync(path.join(dest, '.mcp.json'))).toBe(false);
+    expect(fs.existsSync(path.join(dest, '.lsp.json'))).toBe(false);
     expect(JSON.parse(fs.readFileSync(path.join(dest, '.claude-plugin', 'plugin.json'), 'utf8'))).toEqual({ name: 'bodhi' });
     expect(fs.readFileSync(path.join(dest, 'commands', 'team-up.md'), 'utf8')).toBe('x');
   });
