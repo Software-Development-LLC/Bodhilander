@@ -332,6 +332,11 @@ const TAINTED_PREFIX = 'tainted:';
 const taintRefusal = (why: string | undefined): string => (why?.startsWith(TAINTED_PREFIX) ? why : 'tainted');
 const hubTaintRefusal = (why: string): string =>
   `This run read outside content, and GitHub access was refused: ${why.slice(TAINTED_PREFIX.length).trim()}. Send your owner the change instead: the issue, the labels, assignees or state it needs, and why.`;
+/** What to tell the hire about a Hub refusal for taint, or null when the refusal is not one. */
+function taintRefusalMessage(refused: string): string | null {
+  if (refused === 'tainted') return TAINTED_WRITE_MESSAGE;
+  return refused.startsWith(TAINTED_PREFIX) ? hubTaintRefusal(refused) : null;
+}
 
 /** Null only for GitHub's own answer that the org owns the repo and it is not public; otherwise why not. */
 function ownRepoAnswer(result: GhResult): string | null {
@@ -552,8 +557,10 @@ export class GithubGateway {
   /** A write token for one repo, or what to tell the hire instead. */
   private async writeToken(run: GatewayRun, repo: string): Promise<string | { why: string; taint?: string }> {
     const grant = await this.grantFor(run, [repo], 'write');
-    if (grant && 'refused' in grant && grant.refused === 'tainted') return { why: TAINTED_WRITE_MESSAGE, taint: 'tainted' };
-    if (grant && 'refused' in grant && grant.refused.startsWith(TAINTED_PREFIX)) return { why: hubTaintRefusal(grant.refused), taint: grant.refused };
+    if (grant && 'refused' in grant) {
+      const taint = taintRefusalMessage(grant.refused);
+      if (taint) return { why: taint, taint: grant.refused };
+    }
     return grant && 'token' in grant && grant.repos.includes(repo.toLowerCase()) ? grant.token : { why: `No GitHub write access for ${repo} right now.` };
   }
 
@@ -913,11 +920,12 @@ export class GithubGateway {
     }
     const grant = await this.grantFor(run, [plan.repo], 'read');
     if (grant !== null && 'refused' in grant) {
-      this.audit(run, 'gh.write-refused', { ...detail, reason: 'no read grant', why: grant.refused });
-      return refusedResult(readGrantRefused(grant.refused));
+      const taint = taintRefusalMessage(grant.refused);
+      this.audit(run, 'gh.write-refused', { ...detail, reason: taint ? 'tainted' : 'no read grant', why: grant.refused });
+      return refusedResult(taint ?? readGrantRefused(grant.refused));
     }
     if (!grant?.repos.includes(plan.repo)) {
-      this.audit(run, 'gh.write-refused', { ...detail, reason: 'no read grant', why: grant === null ? 'timeout' : 'repo-not-granted' });
+      this.audit(run, 'gh.write-refused', { ...detail, reason: 'no read grant', why: grant === null ? 'no-answer' : 'repo-not-granted' });
       return refusedResult(NO_READ_GRANT);
     }
     if (await this.notPullRequest(plan.repo, path, grant.token)) return null;

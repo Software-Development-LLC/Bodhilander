@@ -602,12 +602,34 @@ describe('GithubGateway', () => {
 
       test('an issues role with no read grant in time, or one missing the repo, is refused as no read grant and told to try again', async () => {
         const input = '[{"field_id": 19848835, "value": "High"}]';
-        for (const [t, why] of [[fields([fieldPage({ Priority: 'High' })], true, 'none'), 'timeout'], [fields([fieldPage({ Priority: 'High' })], true, 'token', () => []), 'repo-not-granted']] as const) {
+        for (const [t, why] of [[fields([fieldPage({ Priority: 'High' })], true, 'none'), 'no-answer'], [fields([fieldPage({ Priority: 'High' })], true, 'token', () => []), 'repo-not-granted']] as const) {
           const out = await t.gw.handle(writer(t, { access: 'issues' }), { token: T, args: FV, input });
           expect(out.stderr).toBe(`${NO_READ_GRANT}\n`);
           expect(t.asked).toEqual([]);
           expect(t.audits('gh.write-refused').map((d) => [d.reason, d.why])).toEqual([['no read grant', why]]);
         }
+      });
+
+      test('a Hub refusal of the read grant that gives no reason is refused as no read grant and audited as no-answer', async () => {
+        const t = fields([fieldPage({ Priority: 'High' })]);
+        (t.gw as unknown as { deps: GatewayDeps }).deps.requestToken = (_jobId, id) => (queueMicrotask(() => t.gw.onRefused(id)), true);
+        const out = await t.gw.handle(writer(t, { access: 'issues' }), { token: T, args: FV, input: '[{"field_id": 19848835, "value": "High"}]' });
+        expect(out.stderr).toBe(`${NO_READ_GRANT}\n`);
+        expect(t.asked).toEqual([]);
+        expect(t.audits('gh.write-refused').map((d) => [d.reason, d.why])).toEqual([['no read grant', 'no-answer']]);
+      });
+
+      test.each([
+        ['tainted', TAINTED_WRITE_MESSAGE],
+        ['tainted: acme/app is public', 'This run read outside content, and GitHub access was refused: acme/app is public.'],
+      ])('a Hub taint refusal %p of the read grant is told as a write taint refusal and audited as tainted', async (refused, shown) => {
+        const t = fields([fieldPage({ Priority: 'High' })]);
+        t.hub.refuseAll = refused;
+        const out = await t.gw.handle(writer(t, { access: 'issues' }), { token: T, args: FV, input: '[{"field_id": 19848835, "value": "High"}]' });
+        expect(out.stderr).toStartWith(shown);
+        expect(out.stderr).not.toContain('no field was set');
+        expect(t.asked).toEqual([]);
+        expect(t.audits('gh.write-refused').map((d) => [d.reason, d.why])).toEqual([['tainted', refused]]);
       });
 
       test("an issues role the Hub refuses a read grant is told the Hub's reason, not to try again, and the audit keeps it", async () => {
