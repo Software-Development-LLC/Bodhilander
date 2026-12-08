@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { HIRE, MACHINE, PERSON, crewDb, uuid, type Db } from '../../__tests__/crew-db';
-import { CheckInScheduler, CHECK_IN_PROMPT, WRAP_UP_PROMPT, type CheckInHub } from '../check-ins';
+import { CheckInScheduler, CHECK_IN_PROMPT, checkInInterval, MAX_CHECK_IN_EVERY_MS, WRAP_UP_PROMPT, type CheckInHub } from '../check-ins';
 import type { DirectoryHours } from '../working-hours';
 import { zonedToUtc } from '../zoned';
 
@@ -74,6 +74,27 @@ describe('idle check-ins', () => {
     expect(t.tick(at(MON, '09:59'))).toEqual([]);
     expect(t.tick(at(MON, '10:00'))).toEqual([expect.objectContaining({ kind: 'check-in', reason: 'hourly' })]);
     expect(jobs(t.db)).toHaveLength(2);
+  });
+
+  test('each unanswered check-in doubles the wait, up to eight hours, and an owner message resets it', () => {
+    const t = setup({ directory: { workingHours: { days: [1, 2, 3, 4, 5], start: '00:00', end: '23:59' }, timezone: TZ } });
+    const checkInAt = (hhmm: string) => {
+      const [one] = t.tick(at(MON, hhmm));
+      expect(one).toMatchObject({ kind: 'check-in' });
+      finish(t.db, one.jobId, at(MON, hhmm));
+    };
+    checkInAt('00:00');
+    checkInAt('01:00');
+    expect(t.tick(at(MON, '02:59'))).toEqual([]);
+    checkInAt('03:00');
+    expect(t.tick(at(MON, '06:59'))).toEqual([]);
+    checkInAt('07:00');
+    expect(t.tick(at(MON, '14:59'))).toEqual([]);
+    checkInAt('15:00');
+    expect(t.tick(at(MON, '22:59'))).toEqual([]);
+    expect(checkInInterval(9)).toBe(MAX_CHECK_IN_EVERY_MS);
+    t.db.prepare(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text, state, created_at) VALUES (?, ?, 'message', 3, 'owner', ?, 'hi', 'done', ?)`).run(uuid(90), HIRE, PERSON, sqlTime(at(MON, '15:30')));
+    expect(t.tick(at(MON, '16:00'))).toEqual([expect.objectContaining({ kind: 'check-in', reason: 'hourly' })]);
   });
 
   test('nothing outside the owner hours, which come from the directory', () => {

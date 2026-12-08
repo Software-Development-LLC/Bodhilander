@@ -1,6 +1,7 @@
 /**
  * A hire out of work tells its owner so in the owner's working hours: when they start, hourly, and after
- * a build of its own ends. In the shift's last minutes it wraps up and proposes one overnight build.
+ * a build of its own ends. Each check-in the owner leaves unanswered doubles the wait for the next, up to
+ * eight hours. In the shift's last minutes it wraps up and proposes one overnight build.
  */
 import type Database from 'better-sqlite3';
 import { writeAudit } from '../audit';
@@ -9,6 +10,7 @@ import type { HireState } from '../protocol';
 import { inWorkingHours, ownerHours, shiftDate, type DirectoryLookup, type WorkingHours } from './working-hours';
 
 export const IDLE_CHECK_IN_EVERY_MS = 60 * 60_000;
+export const MAX_CHECK_IN_EVERY_MS = 8 * 60 * 60_000;
 export const WRAP_UP_WINDOW_MS = 15 * 60_000;
 
 const BUILD_BY = 'Build By: Bot';
@@ -60,6 +62,11 @@ function parse(data: string): Record<string, unknown> {
 
 const listed = (v: unknown): boolean => Array.isArray(v) && v.length > 0;
 const sqlTime = (ms: number): string => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+
+/** The wait before the next check-in, doubled for each one since the owner last wrote. */
+export function checkInInterval(unanswered: number): number {
+  return Math.min(IDLE_CHECK_IN_EVERY_MS * 2 ** Math.max(unanswered - 1, 0), MAX_CHECK_IN_EVERY_MS);
+}
 
 export class CheckInScheduler {
   private readonly now: () => number;
@@ -115,7 +122,7 @@ export class CheckInScheduler {
 
   private checkIn(h: Hire, now: number): CheckIn | null {
     if (!inWorkingHours(new Date(now), h.hours) || this.busy(h.hireId) || this.spokeWithinTheHour(h.hireId, now)) return null;
-    const reason = this.reason(h.hireId, now);
+    const reason = this.reason(h, now);
     if (!reason) return null;
     const jobId = derivedUuid(`check-in:${h.hireId}:${now}`);
     if (!this.queue(h, jobId, 'check-in', CHECK_IN_PROMPT, now, shiftDate(new Date(now), h.hours))) return null;
@@ -157,13 +164,21 @@ export class CheckInScheduler {
     return !!row;
   }
 
-  private reason(hireId: string, now: number): CheckInReason | null {
+  private reason(h: Hire, now: number): CheckInReason | null {
     const { db } = this.deps;
-    const last = (db.prepare(`SELECT MAX(at) AS at FROM crew_check_in WHERE hire_id = ? AND kind = 'check-in'`).get(hireId) as { at: number | null }).at;
+    const last = (db.prepare(`SELECT MAX(at) AS at FROM crew_check_in WHERE hire_id = ? AND kind = 'check-in'`).get(h.hireId) as { at: number | null }).at;
     if (last === null) return 'first';
-    const ended = (db.prepare(`SELECT MAX(ended_at) AS at FROM crew_build WHERE hire_id = ? AND started_at IS NOT NULL`).get(hireId) as { at: number | null }).at;
+    const ended = (db.prepare(`SELECT MAX(ended_at) AS at FROM crew_build WHERE hire_id = ? AND started_at IS NOT NULL`).get(h.hireId) as { at: number | null }).at;
     if (ended !== null && ended > last) return 'build-ended';
-    return now - last >= IDLE_CHECK_IN_EVERY_MS ? 'hourly' : null;
+    return now - last >= checkInInterval(this.unanswered(h)) ? 'hourly' : null;
+  }
+
+  /** Check-ins since the owner's last message to the hire. */
+  private unanswered(h: Hire): number {
+    const { db } = this.deps;
+    const wrote = (db.prepare(`SELECT MAX(created_at) AS at FROM crew_job WHERE hire_id = ? AND kind = 'message' AND requested_by = ?`).get(h.hireId, h.owner) as { at: string | null }).at;
+    const since = wrote === null ? 0 : Date.parse(`${wrote.replace(' ', 'T')}Z`);
+    return (db.prepare(`SELECT COUNT(*) AS n FROM crew_check_in WHERE hire_id = ? AND kind = 'check-in' AND at > ?`).get(h.hireId, Number.isNaN(since) ? 0 : since) as { n: number }).n;
   }
 
   private queue(h: Hire, jobId: string, kind: 'check-in' | 'wrap-up', text: string, now: number, shiftDate: string): boolean {
