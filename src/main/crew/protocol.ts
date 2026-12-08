@@ -309,7 +309,7 @@ export type MovePayload = { account: 'signed-in' | 'missing' | 'signed-out'; acc
 export type GrantPayload = { repos: string[]; why: string };
 // raise_needs_you: a task for the owner, never a command to run. detail may be ''.
 export type NeedsYouPayload = { title: string; detail: string };
-// start_build: an issue in a repo of the hire's scope. The Hub reads the issue's ready label itself.
+// start_build: an issue in a repo of the hire's scope. The Hub reads the issue's fields and ready label itself.
 export type BuildPayload = { repo: string; issue: number; why: string };
 // request_deploy: a workflow file in .github/workflows; on approval the Hub dispatches it on ref, once.
 export type DeployPayload = { repo: string; workflow: string; ref: string; why: string };

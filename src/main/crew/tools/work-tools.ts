@@ -46,7 +46,8 @@ export function looksLikeCommand(text: string): boolean {
 export const WORK_TOOLS: McpTool[] = [
   {
     name: 'start_build',
-    description: 'Ask the owner to start a build of an issue in your repos, in its own run. Only when the owner asked for it. The report comes back to this conversation when it ends.',
+    description:
+      'Start a build of an issue in your repos, in its own run. Only when the owner asked for it. It needs no card when the issue is Approved for Development with Build By set to Bot; otherwise the owner taps one. The same issue again continues its open PR. The report comes back to this conversation when it ends.',
     inputSchema: {
       type: 'object',
       properties: { repo: { type: 'string', description: 'owner/name, or a bare name in the org' }, issue: { type: 'integer' }, why: { type: 'string' } },
@@ -270,7 +271,7 @@ export function workTools(deps: WorkDeps, job: WorkJob, threadKey: string, newId
       drop: (raised) => deps.db.prepare(`DELETE FROM crew_build WHERE id = ?`).run(raised),
     });
     if (!id) return textResult('The build could not be queued.', true);
-    return textResult(`Asked the owner to build ${repo}#${issue}. If they approve, it runs on its own and the report comes back here.`);
+    return textResult(`Asked to build ${repo}#${issue}. It starts at once if the issue is Approved for Development with Build By set to Bot, or marked crew:ready; otherwise the owner gets a card. The report comes back here.`);
   };
 
   return async (name: string, args: Record<string, unknown>): Promise<McpToolResult | null> => {

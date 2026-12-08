@@ -54,6 +54,20 @@ describe('restVerdict', () => {
     expect(restVerdict(JSON.stringify([{ user: { login: 'alice', type: 'User' } }, { user: { login: 'bodhi-crew[bot]', type: 'Bot' } }]))).toBeNull();
   });
 
+  test("our review bot's reviews and comments read clean, as a person's do", () => {
+    const sonar = { login: 'bodhi-sonarqube[bot]', type: 'Bot' };
+    expect(restVerdict(JSON.stringify([{ user: { login: 'William-Long-II', type: 'User' }, body: 'Changes requested' }, { user: sonar, body: 'Quality Gate passed', performed_via_github_app: { slug: 'bodhi-sonarqube' } }]))).toBeNull();
+    expect(restVerdict(JSON.stringify([{ user: { login: 'app/bodhi-sonarqube', is_bot: true } }]))).toBeNull();
+    expect(restVerdict(JSON.stringify([{ user: { login: 'alice', type: 'User' }, performed_via_github_app: { slug: 'bodhi-sonarqube' } }]))).toBeNull();
+    expect(restVerdict(JSON.stringify([{ user: { login: 'bodhi-sonarqube-fork[bot]', type: 'Bot' } }]))).toBe('bot');
+    expect(restVerdict(JSON.stringify([{ user: { login: 'alice', type: 'User' }, performed_via_github_app: { slug: 'sonarqubecloud' } }]))).toBe('bot');
+  });
+
+  test('a workflow run our review bot started is not a run a person or the Crew App started', () => {
+    const run = JSON.stringify({ actor: { login: 'bodhi-sonarqube[bot]', type: 'Bot' }, triggering_actor: { login: 'alice', type: 'User' }, head_repository: { full_name: R } });
+    expect(ciRunVerdict(run, R)).toBe('bot');
+  });
+
   test('any other bot, at any depth, is named', () => {
     expect(restVerdict(JSON.stringify({ pull: { merged_by: { login: 'mergify[bot]' } } }))).toBe('bot');
     expect(restVerdict(JSON.stringify({ user: { login: 'x', is_bot: true } }))).toBe('bot');
@@ -124,6 +138,7 @@ describe('listVerdict', () => {
     expect(listVerdict(JSON.stringify([item({ id: 1 })]), [R], check)).toBe('unnamed-author');
     expect(listVerdict(JSON.stringify([item(null)]), [R], { authors: true, bots: 'any' })).toBeNull();
     expect(listVerdict(JSON.stringify([item({ login: 'app/bodhi-crew', is_bot: true })]), [R], check)).toBeNull();
+    expect(listVerdict(JSON.stringify([item({ login: 'app/bodhi-sonarqube', is_bot: true })]), [R], check)).toBeNull();
   });
 
   test('an answer that is not a JSON array is unreadable', () => {
@@ -148,6 +163,7 @@ describe('postedVerdict', () => {
   test('only one JSON object, posted by no app or by the Crew App, reads clean', () => {
     expect(postedVerdict(JSON.stringify({ user: { login: 'alice' }, performed_via_github_app: null }))).toBeNull();
     expect(postedVerdict(JSON.stringify({ performed_via_github_app: { slug: 'bodhi-crew' } }))).toBeNull();
+    expect(postedVerdict(JSON.stringify({ performed_via_github_app: { slug: 'bodhi-sonarqube' } }))).toBeNull();
     expect(postedVerdict(JSON.stringify({ performed_via_github_app: { slug: 'jira-sync' } }))).toBe('via-app');
     for (const out of ['', 'x', '[]', '{}{}', 'null']) expect([out, postedVerdict(out)]).toEqual([out, 'unreadable']);
   });
@@ -160,6 +176,7 @@ describe('pull and check reads', () => {
 
   test('pullHead gives the head sha only for a 40-hex head a person pushed to this repo', () => {
     expect(pullHead(pull(), R)).toEqual({ sha: SHA });
+    expect(pullHead(pull({ user: { login: 'bodhi-sonarqube[bot]', type: 'Bot' } }), R)).toEqual({ why: 'bot' });
     expect(pullHead(pull({ head: { sha: 'A'.repeat(40), repo: { full_name: R } } }), R)).toEqual({ why: 'unreadable' });
     expect(pullHead(pull({ head: { sha: SHA.slice(1), repo: { full_name: R } } }), R)).toEqual({ why: 'unreadable' });
     expect(pullHead(pull({ head: null }), R)).toEqual({ why: 'unreadable' });
