@@ -14,6 +14,8 @@ import {
   hireSlug,
   KNOWLEDGE_LINE,
   KNOWLEDGE_MAX,
+  knowledgeProducts,
+  SNAPSHOT_LINE,
   parseFetchHosts,
   parseRoleMd,
   roleFetchHosts,
@@ -263,6 +265,36 @@ describe('the handbook on product knowledge and product facts', () => {
     expect(md).toContain('- Bodhi Fresh was left out for length; ask for what you need in one line.');
   });
 
+  const snap = (product: string, files: { path: string; text: string; truncated?: boolean }[]) => ({ product, ref: 'r', checkedAt: 0, files: files.map((f) => ({ truncated: false, ...f })) });
+
+  test('a product with a snapshot is listed file by file in knowledge/; one without falls back to its grounding', () => {
+    const knowledge = [snap('care', [{ path: 'README.md', text: '# Care overview' }, { path: 'Roadmap/R1.md', text: '---\ndescription: The first item\n---\nbody', truncated: true }, { path: 'CLAUDE.md', text: 'x' }])];
+    const md = generateHandbook({ ...base, products: ['care', 'fresh'], catalog, knowledge });
+    expect(md).toContain(SNAPSHOT_LINE);
+    expect(md).not.toContain(KNOWLEDGE_LINE);
+    expect(md).toContain('### Bodhi Care\n\n- `knowledge/care/README.md`: Care overview\n- `knowledge/care/Roadmap/R1.md`: The first item (cut short)\n');
+    expect(md).not.toContain('knowledge/care/CLAUDE.md');
+    expect(md).not.toContain('Maintenance for hotels.');
+    expect(md).toContain('### Bodhi Fresh\n\nFresh is food safety.');
+  });
+
+  test('an empty snapshot, or one for a product the hire does not hold, leaves the grounding', () => {
+    const md = generateHandbook({ ...base, products: ['care'], catalog, knowledge: [snap('care', []), snap('fresh', [{ path: 'a.md', text: 'a' }])] });
+    expect(md).toContain(KNOWLEDGE_LINE);
+    expect(md).toContain('Maintenance for hotels.');
+    expect(md).not.toContain('knowledge/fresh');
+  });
+
+  test('past the length cap the rest of a listing is counted, not listed', () => {
+    const files = Array.from({ length: 2000 }, (_, i) => ({ path: `f${String(i).padStart(4, '0')}.md`, text: `# File ${i}` }));
+    const md = generateHandbook({ ...base, products: ['care'], catalog, knowledge: [snap('care', files)] });
+    const listed = md.split('\n').filter((l) => l.startsWith('- `knowledge/care/')).length;
+    expect(listed).toBeGreaterThan(100);
+    expect(listed).toBeLessThan(2000);
+    expect(md).toContain(`- ${2000 - listed} more files are in \`knowledge/care/\`; list the folder for them.`);
+    expect(md.length).toBeLessThan(KNOWLEDGE_MAX + 10_000);
+  });
+
   test('with boards, each board and the org issue fields with their ids and options, and what Approved means', () => {
     const md = generateHandbook({ ...base, products: ['care', 'iot'], catalog, has: boards });
     expect(md).toContain('## Board and issue fields');
@@ -323,6 +355,18 @@ describe('reading the handbook and skills for a hire', () => {
     expect(handbookFor(db, HIRE, null)).toContain('you can file, edit, label and comment on issues');
     db.prepare(`UPDATE crew_role_cache SET data = json_set(data, '$.githubAccess', 'admin')`).run();
     expect(handbookFor(db, HIRE, null)).toContain('answers reads only');
+  });
+
+  test("a hire's runs carry its own products' knowledge, none for Everything or an unsynced hire, and handbookFor lists it", () => {
+    const { db } = crewDb();
+    expect(knowledgeProducts(db, HIRE)).toEqual([]);
+    seed(db, { hire: { products: ['care', 'fresh'] } });
+    expect(knowledgeProducts(db, HIRE)).toEqual(['care', 'fresh']);
+    const catalog = [{ id: 'care', label: 'Bodhi Care' }];
+    const knowledge = [{ product: 'care', ref: 'r', checkedAt: 0, files: [{ path: 'README.md', text: '# Care', truncated: false }] }];
+    expect(handbookFor(db, HIRE, catalog, undefined, 'darwin', knowledge)).toContain('- `knowledge/care/README.md`: Care');
+    db.prepare(`UPDATE crew_hire_cache SET data = json_set(data, '$.products', json('["all","care"]'))`).run();
+    expect(knowledgeProducts(db, HIRE)).toEqual([]);
   });
 
   test('the handbook comes from the hire and its synced role', () => {

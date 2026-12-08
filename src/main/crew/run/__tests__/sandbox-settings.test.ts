@@ -55,6 +55,17 @@ describe('run settings', () => {
     expect(s.sandbox.network).toEqual({ allowedDomains: ['api.anthropic.com'], allowUnixSockets: ['/tmp/cr-501/h1.sock'] });
   });
 
+  posixOnly("each cwd's knowledge/ is read with the cwd and never written, by Bash or the file tools", () => {
+    for (const scope of ['owner', 'circle'] as const) {
+      const s = buildRunSettings(input(scope));
+      const k = `${scope === 'owner' ? paths.owner : paths.circle}/knowledge`;
+      expect(s.sandbox.filesystem.allowRead.some((r) => isUnder(k, r))).toBe(true);
+      expect(s.sandbox.filesystem.denyRead.some((d) => isUnder(k, d))).toBe(false);
+      expect(s.sandbox.filesystem.denyWrite).toEqual(expect.arrayContaining([`${paths.owner}/knowledge`, `${paths.circle}/knowledge`]));
+      expect(s.permissions.deny).toEqual(expect.arrayContaining([`Write(/${k}/**)`, `Edit(/${k}/**)`]));
+    }
+  });
+
   posixOnly('a build writes its own folder and the drop only, keeps off workflows and force-push, and alone reaches the registries', () => {
     const dir = '/ud/crew/h1/builds/b1';
     const s = buildRunSettings({ ...input('owner'), build: { dir } });
@@ -285,7 +296,7 @@ describe('reads denied by default on macOS', () => {
     const accts = { configDir: `${UD}/claude-accounts/a1`, accountDirs: [`${UD}/claude-accounts/a1`, `${UD}/claude-accounts/a2`] };
     for (const scope of ['owner', 'circle'] as const) {
       const { deny } = buildRunSettings(homeInput(scope, { listDir: twice, foldCase: true, ...accts })).permissions;
-      const steering = [homePaths.root, homePaths.owner, homePaths.circle].flatMap((d) => [`${d}/.claude`, `${d}/CLAUDE.md`]);
+      const steering = [homePaths.root, homePaths.owner, homePaths.circle].flatMap((d) => [`${d}/.claude`, `${d}/CLAUDE.md`]).concat(`${homePaths.owner}/knowledge`, `${homePaths.circle}/knowledge`);
       const scoped = scope === 'circle' ? [homePaths.owner, projectsEntry(accts.configDir, homePaths.owner)] : [];
       const written = [...accts.accountDirs, `${UD}/crew/h2`, ...steering, homePaths.skills, homePaths.run, homePaths.shell, homePaths.ghConfig, homePaths.git, homePaths.mirrors, ...scoped];
       for (const p of written) {

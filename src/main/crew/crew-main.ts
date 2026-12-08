@@ -18,7 +18,8 @@ import { startCrewRuntime, type CrewRuntime } from './crew-runtime';
 import { hostGit } from './gateway/git-exec';
 import { wslGit } from './gateway/wsl-git';
 import { GithubGateway, runGh, WINDOWS_PUSH_MESSAGE, type GatewayRun } from './gateway/github-gateway';
-import { branchPrefixFor, buildHandbookFor, handbookFor, pinnedSkills, restoreSkills, roleFetchHosts } from './handbook';
+import { branchPrefixFor, buildHandbookFor, handbookFor, knowledgeProducts, pinnedSkills, restoreSkills, roleFetchHosts } from './handbook';
+import { KnowledgeCache, type KnowledgeSnapshot } from './knowledge';
 import { readCheckLog } from './gateway/check-log';
 import { markTainted } from './taint';
 import { inScope } from './gateway/argv';
@@ -55,6 +56,16 @@ import { takeLeftoverRuns, type LeftoverRun } from './wsl-reap';
 
 let runtime: CrewRuntime | null = null;
 let runtimeHub: HubClient | null = null;
+let knowledgeCache: KnowledgeCache | null = null;
+
+/** The hire's own products' snapshots, each re-read from the Hub only when its check is due. */
+function hireKnowledge(job: CrewJob): Promise<KnowledgeSnapshot[]> {
+  knowledgeCache ??= new KnowledgeCache(path.join(app.getPath('userData'), 'crew-knowledge'));
+  const cache = knowledgeCache;
+  const read = (product: string, after?: string) => runtimeHub?.knowledgeRead(job.hireId, job.epoch, product, after) ?? Promise.resolve(null);
+  const snaps = knowledgeProducts(getDatabase(), job.hireId).map((p) => cache.refresh(p, read));
+  return Promise.all(snaps).then((all) => all.filter((s): s is KnowledgeSnapshot => s !== null));
+}
 let host: McpHost | null = null;
 let gateway: GithubGateway | null = null;
 let services: RunServiceManager | null = null;
@@ -280,7 +291,8 @@ function ensureWindowsCrew(signIn: CrewSignIn): WindowsCrew | null {
     repos: hireRepos,
     github: hireGithub,
     onLost: (hireId) => runtime?.interrupt(hireId, { builds: true }),
-    handbook: (hireId) => handbookFor(db, hireId, runtimeHub?.products() ?? null, (f) => runtimeHub?.has(f) ?? false),
+    handbook: (hireId, knowledge) => handbookFor(db, hireId, runtimeHub?.products() ?? null, (f) => runtimeHub?.has(f) ?? false, process.platform, knowledge),
+    knowledge: hireKnowledge,
     skills: (hireId) => pinnedSkills(db, hireId),
     timeZone: (hireId) => hireTimeZone(cachedHire(db, hireId)),
     audit: (event, detail) => writeAudit(db, null, event, detail),
@@ -338,7 +350,8 @@ export function crewPrepareDeps(signIn: CrewSignIn): PrepareDeps {
     claudePath: runClaude(),
     env: process.env,
     timeZone: (hireId) => hireTimeZone(cachedHire(getDatabase(), hireId)),
-    handbook: (hireId) => handbookFor(getDatabase(), hireId, runtimeHub?.products() ?? null, (f) => runtimeHub?.has(f) ?? false),
+    handbook: (hireId, knowledge) => handbookFor(getDatabase(), hireId, runtimeHub?.products() ?? null, (f) => runtimeHub?.has(f) ?? false, process.platform, knowledge),
+    knowledge: hireKnowledge,
     buildHandbook: (hireId, buildId) => buildHandbookFor(getDatabase(), hireId, buildId),
     restoreSkills: (paths, hireId) => restoreSkills(paths, pinnedSkills(getDatabase(), hireId)),
     holds,

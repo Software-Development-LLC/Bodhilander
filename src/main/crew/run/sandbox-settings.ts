@@ -3,6 +3,7 @@
  * permission rules that hold the file tools, which run outside it.
  */
 import * as path from 'path';
+import { KNOWLEDGE_DIR } from '../knowledge';
 import { CREW_TOOL_NAMES, type RunScope } from '../protocol';
 import { trimTrailingSlashes } from '../protocol-parse';
 import { TOOLS_SERVER } from './mcp-config';
@@ -127,7 +128,13 @@ export function projectsEntry(configDir: string, cwd: string): string {
 
 /** The paths no run may write, because they configure the next run. */
 export function steeringPaths(paths: HirePaths): string[] {
-  return [paths.root, paths.owner, paths.circle].flatMap((dir) => [path.join(dir, '.claude'), path.join(dir, 'CLAUDE.md')]).concat(paths.skills, paths.run, paths.shell, paths.ghConfig, paths.git, paths.mirrors);
+  return [paths.root, paths.owner, paths.circle].flatMap((dir) => [path.join(dir, '.claude'), path.join(dir, 'CLAUDE.md')])
+    .concat(knowledgeDirs(paths, path.join), paths.skills, paths.run, paths.shell, paths.ghConfig, paths.git, paths.mirrors);
+}
+
+/** The run's product knowledge, one per cwd: read with the cwd, never written. */
+export function knowledgeDirs(paths: Pick<HirePaths, 'owner' | 'circle'>, join: (...p: string[]) => string): string[] {
+  return [join(paths.owner, KNOWLEDGE_DIR), join(paths.circle, KNOWLEDGE_DIR)];
 }
 
 function assertAbsolute(label: string, p: string): void {
@@ -352,7 +359,8 @@ export function buildWslRunSettings(input: WslSandboxInput): WslRunSettings {
   const drop = input.scope === 'circle' ? [] : [paths.drop];
   const mirrors = input.scope === 'circle' ? [] : [paths.mirrors];
   const allowRead = [...scoped, ...drop, paths.skills, paths.shell, paths.ghConfig, paths.git, ...mirrors, WSL_NODE_DIR, WSL_BIN_DIR, input.runDir];
-  const steering = [paths.root, paths.owner, paths.circle].flatMap((d) => [posix.join(d, '.claude'), posix.join(d, 'CLAUDE.md')]).concat(paths.skills, paths.run, paths.shell, paths.ghConfig, paths.git, paths.mirrors);
+  const steering = [paths.root, paths.owner, paths.circle].flatMap((d) => [posix.join(d, '.claude'), posix.join(d, 'CLAUDE.md')])
+    .concat(knowledgeDirs(paths, posix.join), paths.skills, paths.run, paths.shell, paths.ghConfig, paths.git, paths.mirrors);
   const denyWrite = [...new Set(['/mnt', '/run/WSL', '/init', WSL_NODE_DIR, WSL_BIN_DIR, sockRoot, ...accounts, ...steering])];
   const fileDenies = [...new Set([...wslLevelDenies(paths.root, input.levels), '/mnt', ...WSL_HIDDEN, sockRoot, ...accounts, ...(input.scope === 'circle' ? [paths.owner, paths.mirrors, paths.repos] : []), paths.run, paths.drop])];
   return {

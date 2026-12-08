@@ -50,6 +50,8 @@ import {
   type SyncRef,
   type TokenRequestFrame,
   type ReposReadFrame,
+  type KnowledgePageFrame,
+  type KnowledgeReadFrame,
   type GithubAccess,
   type TypingFrame,
   type ArtifactRequestFrame,
@@ -183,6 +185,7 @@ export const BACKOFF_CAP_MS = 30_000;
 export const BACKOFF_PENDING_CAP_MS = 3000;
 export const SKEW_LIMIT_MS = 2 * 60_000;
 export const USAGE_READ_TIMEOUT_MS = 10_000;
+export const KNOWLEDGE_READ_TIMEOUT_MS = 90_000;
 /** Heartbeats left unrenewed before the socket is treated as dead: the Hub's own offline window. */
 export const MISSED_RENEWS_LIMIT = OFFLINE_AFTER_MS / HEARTBEAT_MS;
 
@@ -249,6 +252,7 @@ export class HubClient extends EventEmitter {
   readonly sync: CrewSync;
   private readonly clocks: Clocks;
   private readonly usageWaiters = new Map<string, (frame: UsageFrame | null) => void>();
+  private readonly knowledgeWaiters = new Map<string, (frame: KnowledgePageFrame | null) => void>();
   private readonly timers: Timers;
   private readonly random: () => number;
   private readonly hubHost: string;
@@ -362,6 +366,7 @@ export class HubClient extends EventEmitter {
     this.phase = 'challenge';
     this.features = [];
     for (const settle of [...this.usageWaiters.values()]) settle(null);
+    for (const settle of [...this.knowledgeWaiters.values()]) settle(null);
     for (const waiter of [...this.chatWaiters.values()]) waiter.settle({ state: 'no-answer' });
     this.lease.onConnectionClosed();
     this.outbox.onConnectionClosed();
@@ -549,6 +554,9 @@ export class HubClient extends EventEmitter {
       case 'repos_page':
         this.emit('repos-page', frame);
         return;
+      case 'knowledge_page':
+        this.knowledgeWaiters.get(frame.id)?.(frame);
+        return;
       case 'chat_page':
         return this.onChatPage(frame);
       case 'chat_message':
@@ -712,12 +720,14 @@ export class HubClient extends EventEmitter {
   private onRefused(frame: RefusedFrame): void {
     const chat = this.chatWaiters.get(frame.id);
     const result = this.outbox.onRefused(frame.id, frame.reason);
-    if (chat && !result && !this.answerWaiters.has(frame.id) && !this.usageWaiters.has(frame.id)) {
+    if (chat && !result && !this.answerWaiters.has(frame.id) && !this.usageWaiters.has(frame.id) && !this.knowledgeWaiters.has(frame.id)) {
       return chat.settle({ state: 'refused', reason: frame.reason, ...(frame.why ? { why: frame.why } : {}) });
     }
     this.answerWaiters.get(frame.id)?.({ state: 'refused', reason: frame.reason, ...(frame.why ? { why: frame.why } : {}) });
     const usageWaiter = this.usageWaiters.get(frame.id);
     if (usageWaiter) return usageWaiter(null);
+    const knowledgeWaiter = this.knowledgeWaiters.get(frame.id);
+    if (knowledgeWaiter) return knowledgeWaiter(null);
     if (!result) {
       this.emit('refused', frame);
       return;
@@ -974,6 +984,23 @@ export class HubClient extends EventEmitter {
     });
   }
 
+  /** One page of a product's knowledge for a hire, live only and only with `knowledge`. Null when unsent, refused, closed or unanswered. */
+  knowledgeRead(hireId: string, epoch: number, product: string, after?: string, timeoutMs = KNOWLEDGE_READ_TIMEOUT_MS): Promise<KnowledgePageFrame | null> {
+    if (this.phase !== 'open' || !this.has('knowledge')) return Promise.resolve(null);
+    const id = this.newId();
+    return new Promise((resolve) => {
+      const timer = this.timers.setTimeout(() => settle(null), timeoutMs);
+      const settle = (frame: KnowledgePageFrame | null) => {
+        this.knowledgeWaiters.delete(id);
+        this.timers.clearTimeout(timer);
+        resolve(frame);
+      };
+      this.knowledgeWaiters.set(id, settle);
+      const frame: KnowledgeReadFrame = { type: 'knowledge_read', id, hireId, epoch, product, ...(after === undefined ? {} : { after }) };
+      this.send(frame);
+    });
+  }
+
   /** Chat frames go only to a Hub whose challenge advertised `chat`: an older one counts them as bad frames and closes. */
   chatReady(): boolean {
     return this.phase === 'open' && this.has('chat');
@@ -1005,7 +1032,7 @@ export class HubClient extends EventEmitter {
   }
 
   private idHeld(id: string): boolean {
-    return this.answerWaiters.has(id) || this.usageWaiters.has(id) || this.outbox.frameOf(id) !== null;
+    return this.answerWaiters.has(id) || this.usageWaiters.has(id) || this.knowledgeWaiters.has(id) || this.outbox.frameOf(id) !== null;
   }
 
   /** One page of the owner's conversation with a hire, the newest unless `before` names the oldest message held. */

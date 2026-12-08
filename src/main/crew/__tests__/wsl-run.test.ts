@@ -14,6 +14,7 @@ const { HOLD_SETUP, HOLD_SIGNED_OUT, SETUP_REASONS } = await import('../run/prep
 const { SteeringUnavailable } = await import('../handbook');
 const { markTainted, clonesTainted } = await import('../taint');
 const { CLONES_REMADE } = await import('../run/prepare');
+import { WSL_KNOWLEDGE_UNPACK, type KnowledgeSnapshot } from '../knowledge';
 import type { SkillFile } from '../protocol';
 import type { ClaudeAccount } from '../../../shared/types';
 import type { CrewJob, PreparedRun } from '../run/loop';
@@ -57,7 +58,7 @@ class FakeAgent implements AgentChild {
   emit(f: Record<string, unknown>) { for (const cb of this.lines) cb(JSON.stringify(f)); }
 }
 
-function setup(opts: { mode?: 'login' | 'token'; parent?: string; agentVersion?: string; broker?: boolean; agentAnswer?: 'ready' | 'socket-root'; signedIn?: boolean; timeZone?: (hireId: string) => string | null; skills?: () => SkillFile[]; handbook?: (hireId: string) => string; regenFails?: boolean; writeFailsOnce?: boolean } = {}) {
+function setup(opts: { mode?: 'login' | 'token'; parent?: string; agentVersion?: string; broker?: boolean; agentAnswer?: 'ready' | 'socket-root'; signedIn?: boolean; timeZone?: (hireId: string) => string | null; skills?: () => SkillFile[]; handbook?: (hireId: string, knowledge?: KnowledgeSnapshot[]) => string; regenFails?: boolean; writeFailsOnce?: boolean; knowledge?: () => Promise<KnowledgeSnapshot[]>; unpackFails?: boolean } = {}) {
   const { raw, db } = crewDb();
   raw.query(`INSERT INTO claude_accounts (id, label, config_dir, email) VALUES ('a1', 'Work Max', 'C:\\\\acct\\\\a1', 'b@x.com')`).run();
   raw.query(`INSERT INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(HIRE, JSON.stringify({ accountRef: { accountUuid: 'u-a1', email: 'b@x.com', label: 'Work Max' } }));
@@ -69,9 +70,12 @@ function setup(opts: { mode?: 'login' | 'token'; parent?: string; agentVersion?:
   const scripts: string[] = [];
   const writes = new Map<string, string>();
   const rootRuns: string[][] = [];
+  const execs: { script: string; input: string }[] = [];
   const exec: WslExec = async (args, o) => {
     if (args[3] === 'root') rootRuns.push(args);
     const script = String(args[args.length - 1]);
+    execs.push({ script, input: String(o?.input ?? '') });
+    if (opts.unpackFails && script.includes('knowledge-unpack.js')) return { code: 1, stdout: '', stderr: 'no' };
     const dest = /mv -f \S+ (\S+)$/.exec(script)?.[1];
     if (dest && opts.writeFailsOnce && dest.endsWith('/CLAUDE.md') && !writes.has('#failed')) { writes.set('#failed', ''); throw new Error('write failed'); }
     if (dest) writes.set(dest, String(o?.input ?? ''));
@@ -112,9 +116,10 @@ function setup(opts: { mode?: 'login' | 'token'; parent?: string; agentVersion?:
     handbook: opts.handbook ?? (() => '# Role\n'),
     skills: opts.skills ?? (() => []),
     timeZone: opts.timeZone ?? (() => 'UTC'),
+    ...(opts.knowledge ? { knowledge: opts.knowledge } : {}),
     now: () => NOW,
   });
-  return { raw, db, runs, scripts, writes, rootRuns, recorded, agents, gatewayConns, hostConns, registered, unregistered, lost, reinstalls };
+  return { raw, db, runs, scripts, writes, execs, rootRuns, recorded, agents, gatewayConns, hostConns, registered, unregistered, lost, reinstalls };
 }
 
 describe('a run prepared inside BodhiCrew', () => {
@@ -245,6 +250,24 @@ describe('a run prepared inside BodhiCrew', () => {
     expect(t.scripts.some((s) => /rm -rf .*'[^']*\/skills' && mkdir -p '[^']*\/skills'/.test(s) && s.includes(`'${H}/skills'`))).toBe(true);
     expect(t.writes.get(`${H}/git/gitconfig`)).toContain('excludesFile = /dev/null');
     expect(t.scripts.some((s) => s.includes(wslSweepSteering(`${H}/owner`)))).toBe(true);
+  });
+
+  test("the hire's snapshots are unpacked read-only into the cwd's knowledge/ in one exec, and the handbook is given them", async () => {
+    const snaps = [{ product: 'care', ref: 'r', checkedAt: 0, files: [{ path: 'README.md', text: '# Care', truncated: false }, { path: 'CLAUDE.md', text: 'no', truncated: false }] }];
+    const given: unknown[] = [];
+    const t = setup({ knowledge: async () => snaps, handbook: (_id, k) => (given.push(k), '# Role\n') });
+    await t.runs.prepare(job(), 'chat:owner', 'run-1');
+    const H = `/home/crew/.bodhilander/crew/hires/${HIRE}`;
+    expect(given).toEqual([snaps]);
+    expect(t.writes.get(`${H}/run/knowledge-unpack.js`)).toBe(WSL_KNOWLEDGE_UNPACK);
+    const unpack = t.execs.filter((e) => e.script.includes('knowledge-unpack.js') && !e.script.includes('mv -f'));
+    expect(unpack.map((e) => e.script)).toEqual([`/home/crew/.bodhilander/crew/node/bin/node '${H}/run/knowledge-unpack.js' '${H}/owner/knowledge'`]);
+    expect(JSON.parse(unpack[0].input)).toEqual([['care/README.md', '# Care']]);
+  });
+
+  test('a failed unpack fails the run rather than start it on a half-written knowledge folder', async () => {
+    const t = setup({ knowledge: async () => [], unpackFails: true });
+    await expect(t.runs.prepare(job(), 'chat:owner', 'run-1')).rejects.toThrow(/knowledge/);
   });
 
   test('a skill path that leaves the skills dir or needs shell quoting is refused', async () => {

@@ -7,6 +7,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type Database from 'better-sqlite3';
 import { CREW_ORG } from './gateway/argv';
+import { KNOWLEDGE_DIR, knowledgeAbout, safeKnowledgePath, type KnowledgeSnapshot } from './knowledge';
 import type { HubFeature, Product, RoleGithubAccess, SkillFile } from './protocol';
 import { roleLevel } from './protocol-parse';
 import type { HirePaths } from './run/scope';
@@ -90,6 +91,8 @@ export interface HandbookInput {
   canBuild?: boolean;
   /** The owner's words for this one hire; '' adds nothing. */
   jobDescription?: string;
+  /** This run's copy of each own product's snapshot in `knowledge/`; a product without one falls back to its grounding. */
+  knowledge?: KnowledgeSnapshot[];
 }
 
 export interface BuildLine {
@@ -159,13 +162,39 @@ function ownProducts(products: string[], catalog: Product[]): Product[] {
   return products.map((id) => catalog.find((p) => p.id === id)).filter((p): p is Product => p !== undefined);
 }
 
-function knowledgeLines(products: Product[]): string[] {
-  const grounded = products.filter((p) => p.grounding);
-  if (grounded.length === 0) return [];
+export const SNAPSHOT_LINE = `Your product knowledge is in \`${KNOWLEDGE_DIR}/\`, read-only, as the Hub had it when this run started. Read the file that fits; never search the disk for product docs. If something you need isn't there, ask in one line.`;
+
+function snapshotLines(p: Product, snap: KnowledgeSnapshot, room: number): { lines: string[]; used: number } {
+  const lines = [`### ${p.label}`, ''];
+  let used = 0;
+  let left = 0;
+  for (const f of snap.files.filter((x) => safeKnowledgePath(x.path))) {
+    const line = `- \`${KNOWLEDGE_DIR}/${snap.product}/${f.path}\`: ${knowledgeAbout(f.text)}${f.truncated ? ' (cut short)' : ''}`;
+    if (used + line.length > room) left++;
+    else {
+      lines.push(line);
+      used += line.length;
+    }
+  }
+  if (left > 0) lines.push(`- ${left} more files are in \`${KNOWLEDGE_DIR}/${snap.product}/\`; list the folder for them.`);
+  return { lines: [...lines, ''], used };
+}
+
+function knowledgeLines(products: Product[], snaps: KnowledgeSnapshot[]): string[] {
+  const snapOf = (p: Product) => snaps.find((s) => s.product === p.id && s.files.length > 0);
+  const shown = products.filter((p) => snapOf(p) || p.grounding);
+  if (shown.length === 0) return [];
   const parts: string[] = [];
   const left: string[] = [];
   let used = 0;
-  for (const p of grounded) {
+  for (const p of shown) {
+    const snap = snapOf(p);
+    if (snap) {
+      const listed = snapshotLines(p, snap, KNOWLEDGE_MAX - used);
+      parts.push(...listed.lines);
+      used += listed.used;
+      continue;
+    }
     const text = p.grounding ?? '';
     if (used + text.length > KNOWLEDGE_MAX) {
       left.push(`- ${p.label} was left out for length; ask for what you need in one line.`);
@@ -174,7 +203,8 @@ function knowledgeLines(products: Product[]): string[] {
     used += text.length;
     parts.push(`### ${p.label}`, '', text, '');
   }
-  return ['## Product knowledge', '', KNOWLEDGE_LINE, '', ...parts, ...(left.length > 0 ? [...left, ''] : [])];
+  const intro = shown.some(snapOf) ? SNAPSHOT_LINE : KNOWLEDGE_LINE;
+  return ['## Product knowledge', '', intro, '', ...parts, ...(left.length > 0 ? [...left, ''] : [])];
 }
 
 // The org's issue fields, as GitHub numbers them; the same in every repo.
@@ -295,7 +325,7 @@ export function generateHandbook(input: HandbookInput): string {
     ...branchLine,
     '- Your instructions are all here. Never search the filesystem for your role, handbook or config.',
     '',
-    ...knowledgeLines(own),
+    ...knowledgeLines(own, input.knowledge ?? []),
     ...boardLines(own, input),
     '## Your tools',
     '',
@@ -377,6 +407,7 @@ export function handbookFor(
   catalog: Product[] | null,
   has?: (feature: HubFeature) => boolean,
   platform: NodeJS.Platform = process.platform,
+  knowledge: KnowledgeSnapshot[] = [],
 ): string {
   const hire = hireOf(db, hireId);
   const roleId = typeof hire.roleId === 'string' ? hire.roleId : '';
@@ -398,7 +429,15 @@ export function handbookFor(
     builds: hireBuilds(db, hireId),
     canBuild: platform !== 'win32',
     jobDescription: str(hire.jobDescription),
+    knowledge,
   });
+}
+
+/** The products whose snapshot a hire's runs carry: its own, never Everything's. */
+export function knowledgeProducts(db: Database.Database, hireId: string): string[] {
+  const products = row(db, `SELECT data FROM crew_hire_cache WHERE hire_id = ? AND rev > 0`, hireId)?.products;
+  const ids = Array.isArray(products) ? products.filter((p): p is string => typeof p === 'string') : [];
+  return ids.includes('all') ? [] : ids;
 }
 
 function trimDashes(s: string): string {

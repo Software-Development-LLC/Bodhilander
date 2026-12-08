@@ -170,6 +170,37 @@ describe('preparing a run', () => {
     expect(s.sandbox.network.allowedDomains).toContain('registry.npmjs.org');
   });
 
+  posixOnly("the hire's product snapshots go read-only into the cwd's knowledge/ and the handbook that lists them; a build gets none", async () => {
+    const t = setup();
+    const snaps = [{ product: 'care', ref: 'r', checkedAt: 0, files: [{ path: 'Roadmap/x.md', text: '# X', truncated: false }] }];
+    const given: unknown[] = [];
+    const asked: string[] = [];
+    const deps = {
+      ...t.deps,
+      knowledge: async (j: CrewJob) => (asked.push(j.kind), snaps),
+      handbook: (_h: string, k?: unknown) => (given.push(k), '# Role\n'),
+      buildHandbook: () => '# Build\n',
+    };
+    await prepareRun(deps, job(), 'chat:owner', 'run-1');
+    const file = path.join(t.root, 'owner', 'knowledge', 'care', 'Roadmap', 'x.md');
+    expect(fs.readFileSync(file, 'utf8')).toBe('# X');
+    expect(fs.statSync(file).mode & 0o222).toBe(0);
+    expect(given).toEqual([snaps]);
+    await prepareRun(deps, job({ kind: 'build', id: uuid(9) }), `build:${uuid(9)}`, 'run-2');
+    expect(asked).toEqual(['message']);
+    expect(fs.existsSync(path.join(t.root, 'builds', uuid(9), 'knowledge'))).toBe(false);
+  });
+
+  posixOnly('a knowledge read that throws never holds the run, and leaves no stale copy behind', async () => {
+    const t = setup();
+    fs.mkdirSync(path.join(t.root, 'owner', 'knowledge', 'care'), { recursive: true });
+    fs.writeFileSync(path.join(t.root, 'owner', 'knowledge', 'care', 'old.md'), 'old');
+    const deps = { ...t.deps, knowledge: async () => { throw new Error('hub gone'); } };
+    const p = (await prepareRun(deps, job(), 'chat:owner', 'run-1')) as PreparedRun;
+    expect(p.cwd).toBe(path.join(t.root, 'owner'));
+    expect(fs.existsSync(path.join(t.root, 'owner', 'knowledge'))).toBe(false);
+  });
+
   test('a build with no build handbook is held for setup', async () => {
     const t = setup();
     expect(await prepareRun(t.deps, job({ kind: 'build', id: uuid(9) }), `build:${uuid(9)}`, 'run-1')).toMatchObject({ hold: HOLD_SETUP, reason: SETUP_REASONS.steering });

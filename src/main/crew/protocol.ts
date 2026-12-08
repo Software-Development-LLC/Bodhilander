@@ -1,4 +1,4 @@
-// Copied verbatim from bodhi-service-crew src/protocol.ts at e284f037156d875f34b91049ff597f07f3e3b6be.
+// Copied verbatim from bodhi-service-crew src/protocol.ts at c0be52ed0804385df8ea70f2f3e2485d5f06b7c3.
 // The machine protocol between the Crew Hub and Bodhilander, which keeps a verbatim copy at
 // src/main/crew/protocol.ts. Frame changes are additive, new keys only, and never bump
 // PROTOCOL_VERSION: both sides compare it exactly, so a bump disconnects every older Bodhilander.
@@ -56,6 +56,7 @@ export const MACHINE_FRAME_TYPES = [
   'chat_send',
   'card_answer',
   'repos_read',
+  'knowledge_read',
 ] as const;
 export type MachineFrameType = (typeof MACHINE_FRAME_TYPES)[number];
 
@@ -79,6 +80,7 @@ export const HUB_FRAME_TYPES = [
   'chat_message',
   'chat_card',
   'repos_page',
+  'knowledge_page',
 ] as const;
 export type HubFrameType = (typeof HUB_FRAME_TYPES)[number];
 
@@ -193,7 +195,7 @@ export const ROLE_GITHUB_ACCESS = ['read', 'issues', 'write'] as const;
 export type RoleGithubAccess = (typeof ROLE_GITHUB_ACCESS)[number];
 
 // What a Hub advertises on `challenge`; a machine echoes on `auth` the ones it understands.
-export const HUB_FEATURES = ['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy', 'chat', 'repo-list', 'job-description', 'tainted-upkeep'] as const;
+export const HUB_FEATURES = ['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy', 'chat', 'repo-list', 'job-description', 'tainted-upkeep', 'knowledge'] as const;
 export type HubFeature = (typeof HUB_FEATURES)[number];
 export const MAX_FEATURES = 32;
 
@@ -434,6 +436,8 @@ export type ChatSendFrame = { type: 'chat_send'; id: string; hireId: string; tex
 export type CardAnswerFrame = { type: 'card_answer'; id: string; cardId: string; decision: CardDecision; choice?: NeedsYouChoice; text?: string };
 // With `repo-list`: the repos a hire's scope covers, addressed as token_request is. Mints nothing.
 export type ReposReadFrame = { type: 'repos_read'; id: string; hireId: string; epoch: number; requestedBy: string };
+// With `knowledge`: one page of a product's knowledge snapshot. after: the last path of the page before.
+export type KnowledgeReadFrame = { type: 'knowledge_read'; id: string; hireId: string; epoch: number; product: string; after?: string };
 
 export type MachineFrame =
   | AuthFrame
@@ -458,7 +462,8 @@ export type MachineFrame =
   | ChatReadFrame
   | ChatSendFrame
   | CardAnswerFrame
-  | ReposReadFrame;
+  | ReposReadFrame
+  | KnowledgeReadFrame;
 
 // ---- Hub -> machine frames -----------------------------------------------------------------------
 
@@ -557,6 +562,10 @@ export type ChatMessageFrame = { type: 'chat_message'; hireId: string; message: 
 export type ChatCardFrame = { type: 'chat_card'; hireId: string; card: ChatCard };
 // The answer to repos_read: owner/name, sorted, possibly empty. Names only, never a token.
 export type ReposPageFrame = { type: 'repos_page'; id: string; hireId: string; repos: string[] };
+// path: under the product's folder. truncated: the Hub cut the text to fit one page; a file is never split.
+export type KnowledgeFile = { path: string; text: string; truncated: boolean };
+// The answer to knowledge_read: files sorted by path; ref: the tree sha of bodhi-code's products/; more: a later page exists.
+export type KnowledgePageFrame = { type: 'knowledge_page'; id: string; hireId: string; product: string; ref: string; files: KnowledgeFile[]; more: boolean };
 
 export type HubFrame =
   | ChallengeFrame
@@ -577,7 +586,8 @@ export type HubFrame =
   | ChatPageFrame
   | ChatMessageFrame
   | ChatCardFrame
-  | ReposPageFrame;
+  | ReposPageFrame
+  | KnowledgePageFrame;
 
 // ---- parsing -------------------------------------------------------------------------------------
 
@@ -709,6 +719,7 @@ const SPECS: Record<MachineFrameType, Spec> = {
   chat_send: { type: [bool], id: [uuid], hireId: [uuid], text: [nonEmpty(MAX_TEXT)] },
   card_answer: { type: [bool], id: [uuid], cardId: [uuid], decision: [oneOf(CARD_DECISIONS)], choice: [oneOf(NEEDS_YOU_CHOICES), OPT], text: [text(MAX_ANSWER_TEXT), OPT] },
   repos_read: { type: [bool], id: [uuid], ...hireFrame, requestedBy: [uuid] },
+  knowledge_read: { type: [bool], id: [uuid], ...hireFrame, product: [nonEmpty(40)], after: [nonEmpty(300), OPT] },
 };
 // `type` is checked by the switch, not by the spec.
 for (const spec of Object.values(SPECS)) spec.type = [v => typeof v === 'string'];
