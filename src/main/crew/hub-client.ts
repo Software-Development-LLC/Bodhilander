@@ -100,10 +100,13 @@ const CARD_FEATURE: Partial<Record<CardRaiseFrame['kind'], HubFeature>> = { gran
 
 type TokenKindExtra = { logs?: boolean; buildId?: string };
 
+// The gateway does not yet use a boards token, so this machine does not ask the Hub to mint one.
+const WITHHELD: ReadonlySet<HubFeature> = new Set(['boards']);
+
 /** The features this machine understands, of those the challenge advertised. */
 export function advertisedFeatures(raw: unknown): HubFeature[] {
   if (!Array.isArray(raw)) return [];
-  return HUB_FEATURES.filter((f) => raw.includes(f));
+  return HUB_FEATURES.filter((f) => raw.includes(f) && !WITHHELD.has(f));
 }
 
 function withoutProducts(fields: Record<string, unknown>): Record<string, unknown> {

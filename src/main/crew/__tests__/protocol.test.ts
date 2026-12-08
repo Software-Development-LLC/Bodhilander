@@ -76,7 +76,7 @@ describe('the copied protocol', () => {
   });
 
   test('the people, grant, needs-you, build and check-log additions match the contract', () => {
-    expect([...HUB_FEATURES]).toEqual(['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy', 'chat', 'repo-list', 'job-description', 'tainted-upkeep']);
+    expect([...HUB_FEATURES]).toEqual(['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy', 'chat', 'repo-list', 'job-description', 'tainted-upkeep', 'boards']);
     expect([...CHAT_FROM]).toEqual(['owner', 'hire']);
     expect([...CHAT_VIA]).toEqual(['teams', 'bodhilander']);
     expect([...MACHINE_CARD_KINDS]).toEqual(['permission', 'skill_change', 'note_patch', 'move', 'grant', 'needs_you', 'build', 'deploy']);
@@ -396,5 +396,13 @@ describe('chat frames', () => {
     expect(refused({ type: 'card_answer', id: uuid(1), cardId: uuid(2), decision: 'approved', personId: PERSON })).toThrow(/malformed/);
     expect(refused({ type: 'card_answer', id: uuid(1), cardId: uuid(2), decision: 'yes' })).toThrow(/malformed/);
     expect(refused({ type: 'card_answer', id: uuid(1), cardId: uuid(2), decision: 'approved', text: 'x'.repeat(4001) })).toThrow(/malformed/);
+  });
+});
+
+describe('advertisedFeatures', () => {
+  test('echoes the features this machine uses, and withholds boards until the gateway reads boards tokens', async () => {
+    const { advertisedFeatures } = await import('../hub-client');
+    expect(advertisedFeatures(['chat', 'boards', 'unknown'])).toEqual(['chat']);
+    expect(advertisedFeatures('chat')).toEqual([]);
   });
 });
