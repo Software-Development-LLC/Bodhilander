@@ -29,6 +29,7 @@ export interface HireDetailApi {
   setDailyCap(hireId: string, cap: number | null): Promise<CrewEditResult>;
   setName(hireId: string, name: string): Promise<CrewEditResult>;
   setJobDescription(hireId: string, text: string): Promise<CrewEditResult>;
+  setTitle(hireId: string, title: string): Promise<CrewEditResult>;
   pinSkillBundle(hireId: string, bundleId: string): Promise<CrewEditResult>;
   setRepos(hireId: string, repos: string[]): Promise<CrewEditResult>;
   setProducts(hireId: string, products: string[]): Promise<CrewEditResult>;
@@ -57,6 +58,7 @@ const windowApi = (): HireDetailApi => ({
   setDailyCap: (id, cap) => window.electronAPI.crewSetDailyCap(id, cap),
   setName: (id, name) => window.electronAPI.crewSetName(id, name),
   setJobDescription: (id, text) => window.electronAPI.crewSetJobDescription(id, text),
+  setTitle: (id, title) => window.electronAPI.crewSetTitle(id, title),
   pinSkillBundle: (id, bundleId) => window.electronAPI.crewPinSkillBundle(id, bundleId),
   setRepos: (id, repos) => window.electronAPI.crewSetRepos(id, repos),
   setProducts: (id, products) => window.electronAPI.crewSetProducts(id, products),
@@ -77,6 +79,7 @@ const windowApi = (): HireDetailApi => ({
 });
 
 const JOB_DESCRIPTION_MAX = 8000;
+const TITLE_MAX = 100;
 
 /** A draft that follows the saved value when it changes, unless its field has focus. */
 export function useSavedDraft<T extends HTMLElement>(saved: string) {
@@ -103,6 +106,23 @@ const NameField: React.FC<{ hire: CrewHireDetail; apply(result: Promise<CrewEdit
           Save name
         </button>
       </div>
+    </section>
+  );
+};
+
+const TitleField: React.FC<{ hire: CrewHireDetail & { title: string }; apply(result: Promise<CrewEditResult>, done: string): void; api: HireDetailApi }> = ({ hire, apply, api }) => {
+  const [draft, setDraft, field] = useSavedDraft<HTMLInputElement>(hire.title);
+  const title = draft.trim();
+  return (
+    <section>
+      <div className="crew-detail__row">
+        <label htmlFor="crew-title">Title</label>
+        <input id="crew-title" ref={field} value={draft} maxLength={TITLE_MAX} placeholder="Product Owner, Bodhi Fresh" onChange={(e) => setDraft(e.target.value)} />
+        <button type="button" disabled={title === hire.title} onClick={() => apply(api.setTitle(hire.hireId, title), 'Title saved.')}>
+          Save title
+        </button>
+      </div>
+      <span className="crew-detail__hint">Shown in the hire's Teams profile when its app is next published. Leave empty for none.</span>
     </section>
   );
 };
@@ -530,6 +550,7 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
   const settings = (
     <>
       <NameField hire={hire} api={api} apply={(r, done) => void apply(r, done)} />
+      {typeof hire.title === 'string' && <TitleField hire={{ ...hire, title: hire.title }} api={api} apply={(r, done) => void apply(r, done)} />}
 
       <section>
         <h3>Usage</h3>

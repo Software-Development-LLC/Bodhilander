@@ -4,7 +4,7 @@ mock.module('electron-log', () => ({ default: { info() {}, warn() {}, error() {}
 
 const { activityFor, crewStatusFrom, readHire, readHires, readHireUsage, registerCrewIpc, USAGE_WINDOW_MS } = await import('../ipc');
 import type { ClaudeAccount } from '../../../shared/types';
-import { MAX_JOB_DESCRIPTION, type UsageFrame } from '../protocol';
+import { MAX_JOB_DESCRIPTION, MAX_TITLE, type UsageFrame } from '../protocol';
 import { crewDb, HIRE, HIRE_B, MACHINE, type Db } from './crew-db';
 
 const OTHER_MACHINE = '55555555-5555-4555-8555-555555555555';
@@ -285,6 +285,10 @@ describe('the channels', () => {
         renamed.push({ hireId, name });
         return renameAnswer;
       },
+      titleHire: async (hireId: string, title: string) => {
+        edits.push({ hireId, fields: { title } });
+        return { ok: true };
+      },
       now: () => NOW,
     });
   });
@@ -319,6 +323,7 @@ describe('the channels', () => {
       'crew:setName',
       'crew:setProducts',
       'crew:setRepos',
+      'crew:setTitle',
       'crew:unlink',
       'crew:updateRoutine',
     ]);
@@ -365,6 +370,23 @@ describe('the channels', () => {
     } finally {
       describeAnswer = { ok: true };
     }
+  });
+
+  test('a title is one trimmed line up to the cap, sent only for a hire whose synced body carries one', async () => {
+    putHire(db, HIRE, hireBody({ title: 'Product Owner' }));
+    expect((call('crew:getHire', HIRE) as { title: string | null }).title).toBe('Product Owner');
+    expect(await call('crew:setTitle', HIRE, '  Product Owner, Bodhi Fresh ')).toEqual({ ok: true });
+    expect(await call('crew:setTitle', HIRE, '')).toEqual({ ok: true });
+    expect(await call('crew:setTitle', HIRE, 'x'.repeat(MAX_TITLE))).toEqual({ ok: true });
+    expect(edits.map((e) => e.fields)).toEqual([{ title: 'Product Owner, Bodhi Fresh' }, { title: '' }, { title: 'x'.repeat(MAX_TITLE) }]);
+    for (const bad of ['x'.repeat(MAX_TITLE + 1), 'two\nlines', 'a\tb', 42, null]) {
+      expect(await call('crew:setTitle', HIRE, bad)).toEqual({ ok: false, error: expect.stringMatching(/^A title /) });
+    }
+    expect(await call('crew:setTitle', 'unknown', 'x')).toEqual({ ok: false, error: 'This hire has not synced to this machine yet.' });
+    putHire(db, HIRE_B, hireBody({ name: 'Care PO' }));
+    expect((call('crew:getHire', HIRE_B) as { title: string | null }).title).toBeNull();
+    expect(await call('crew:setTitle', HIRE_B, 'x')).toEqual({ ok: false, error: 'Crew Hub needs an update before titles can change.' });
+    expect(edits).toHaveLength(3);
   });
 
   test("a Hub without job descriptions refuses the edit and the hire carries none, so the editor hides", () => {

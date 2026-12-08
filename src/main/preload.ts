@@ -429,6 +429,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   crewSetDailyCap: (hireId: string, cap: number | null): Promise<CrewEditResult> => ipcRenderer.invoke('crew:setDailyCap', hireId, cap),
   crewSetName: (hireId: string, name: string): Promise<CrewEditResult> => ipcRenderer.invoke('crew:setName', hireId, name),
   crewSetJobDescription: (hireId: string, text: string): Promise<CrewEditResult> => ipcRenderer.invoke('crew:setJobDescription', hireId, text),
+  crewSetTitle: (hireId: string, title: string): Promise<CrewEditResult> => ipcRenderer.invoke('crew:setTitle', hireId, title),
   crewSetRepos: (hireId: string, repos: string[]): Promise<CrewEditResult> => ipcRenderer.invoke('crew:setRepos', hireId, repos),
   crewSetProducts: (hireId: string, products: string[]): Promise<CrewEditResult> => ipcRenderer.invoke('crew:setProducts', hireId, products),
   crewSetLead: (hireId: string, leadHireId: string | null): Promise<CrewEditResult> => ipcRenderer.invoke('crew:setLead', hireId, leadHireId),

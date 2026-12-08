@@ -70,8 +70,15 @@ export function parseFetchHosts(md: string): string[] {
 
 export const signature = (hireName: string): string => `— ${hireName}, AI assistant (${CREW_NAME})`;
 
+/** Hidden in what the hire writes on GitHub, so its own words can be found again after a rename. */
+export const hireMarker = (hireId: string): string => `<!-- crew-hire: ${hireId} -->`;
+
+const signOff = (hireName: string, hireId: string | undefined): string =>
+  `End every issue, comment and PR body you write with "${signature(hireName)}"${hireId ? ` and the hidden marker ${code(hireMarker(hireId))}` : ''}.`;
+
 export interface HandbookInput {
   hireName: string;
+  hireId?: string;
   role: RoleText;
   repos: string[];
   products?: string[];
@@ -270,7 +277,7 @@ export function generateHandbook(input: HandbookInput): string {
     ...teamLines(input.team ?? []),
     '## GitHub',
     '',
-    `End every issue, comment and PR body you write with "${signature(hireName)}".`,
+    signOff(hireName, input.hireId),
     '',
   ].join('\n');
 }
@@ -328,6 +335,7 @@ export function handbookFor(
   const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((r): r is string => typeof r === 'string') : []);
   return generateHandbook({
     hireName: typeof hire.name === 'string' ? hire.name : hireId,
+    hireId,
     role: parseRoleMd(role.roleMd),
     repos: strings(hire.repos),
     products: strings(hire.products),
@@ -367,6 +375,7 @@ export function branchPrefixFor(db: Database.Database, hireId: string): string {
 
 export interface BuildHandbookInput {
   hireName: string;
+  hireId?: string;
   roleName: string;
   repo: string;
   issue: number;
@@ -401,7 +410,7 @@ export function generateBuildHandbook(input: BuildHandbookInput): string {
     '',
     '## The end',
     '',
-    `- End every issue, comment and PR body you write with "${signature(input.hireName)}".`,
+    `- ${signOff(input.hireName, input.hireId)}`,
     "- Your final reply goes to whoever asked for the build: every PR's full URL, or exactly why it stopped and what it needs.",
     '',
   ].join('\n');
@@ -416,6 +425,7 @@ export function buildHandbookFor(db: Database.Database, hireId: string, buildId:
   if (!role || role.deleted || typeof role.roleMd !== 'string') throw new SteeringUnavailable(`the role ${roleId || '(none)'} has not synced`);
   return generateBuildHandbook({
     hireName: typeof hire.name === 'string' ? hire.name : hireId,
+    hireId,
     roleName: parseRoleMd(role.roleMd).name ?? 'Crew hire',
     repo: build.repo,
     issue: build.issue,

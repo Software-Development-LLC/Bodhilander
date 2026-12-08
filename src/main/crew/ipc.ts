@@ -28,7 +28,7 @@ import type {
 import type { ClaudeAccountRef } from './account-ref';
 import type { HubStatus } from './hub-client';
 import type { LinkResult, LinkView } from './hub-link';
-import { MAX_JOB_DESCRIPTION, type UsageFrame } from './protocol';
+import { MAX_JOB_DESCRIPTION, MAX_TITLE, type UsageFrame } from './protocol';
 import { hireName, MAX_HIRE_REPOS, productsProblem } from './hire';
 import { leadChoices, onTeam, teamHires, teamOf, type TeamHire } from './team';
 
@@ -215,6 +215,7 @@ export function readHire(db: Database.Database, hireId: string, machineId: strin
     accountId: account?.id ?? null,
     accountEmail: ref?.email ?? null,
     jobDescription: str(body.jobDescription),
+    title: typeof body.title === 'string' ? body.title : null,
   };
 }
 
@@ -297,6 +298,8 @@ export interface CrewIpcDeps extends UsageReadPort {
   describeHire(hireId: string, text: string): Promise<CrewEditResult>;
   /** Whether the connected Hub stores a hire's job description. */
   jobDescriptions(): boolean;
+  /** Sets the hire's title and waits for the Hub's answer. */
+  titleHire(hireId: string, title: string): Promise<CrewEditResult>;
   now(): number;
 }
 
@@ -338,6 +341,16 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
     if (typeof text !== 'string' || text.includes('\0')) return refuse('A job description is plain text.');
     if (text.length > MAX_JOB_DESCRIPTION) return refuse(`A job description holds at most ${MAX_JOB_DESCRIPTION} characters.`);
     return deps.describeHire(hireId, text);
+  });
+
+  deps.handle('crew:setTitle', (hireId, raw) => {
+    const hire = typeof hireId === 'string' ? readHire(deps.db(), hireId, deps.machineId(), deps.resolveAccount) : null;
+    if (!hire) return refuse('This hire has not synced to this machine yet.');
+    if (hire.title === null) return refuse('Crew Hub needs an update before titles can change.');
+    const title = typeof raw === 'string' ? raw.trim() : null;
+    if (title === null || /\p{Cc}/u.test(title)) return refuse('A title is one line of plain text.');
+    if (title.length > MAX_TITLE) return refuse(`A title holds at most ${MAX_TITLE} characters.`);
+    return deps.titleHire(hireId as string, title);
   });
 
   deps.handle('crew:setRepos', (hireId, repos) => {

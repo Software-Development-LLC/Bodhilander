@@ -213,6 +213,7 @@ interface ElectronAPI {
   crewSetDailyCap: (hireId: string, cap: number | null) => Promise<CrewEditResult>;
   crewSetName: (hireId: string, name: string) => Promise<CrewEditResult>;
   crewSetJobDescription: (hireId: string, text: string) => Promise<CrewEditResult>;
+  crewSetTitle: (hireId: string, title: string) => Promise<CrewEditResult>;
   crewSetRepos: (hireId: string, repos: string[]) => Promise<CrewEditResult>;
   crewSetProducts: (hireId: string, products: string[]) => Promise<CrewEditResult>;
   crewSetLead: (hireId: string, leadHireId: string | null) => Promise<CrewEditResult>;

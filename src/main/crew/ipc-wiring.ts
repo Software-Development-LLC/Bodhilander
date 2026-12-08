@@ -155,6 +155,8 @@ export const renameHire = (hireId: string, name: string): Promise<CrewEditResult
 
 export const describeHire = (hireId: string, text: string): Promise<CrewEditResult> => answeredHireEdit(hireId, { jobDescription: text }, 'job description');
 
+export const titleHire = (hireId: string, title: string): Promise<CrewEditResult> => answeredHireEdit(hireId, { title }, 'title');
+
 export async function pinSkillBundle(hireId: string, bundleId: string): Promise<CrewEditResult> {
   const hub = getCrewHub();
   if (!hub || hub.getStatus() !== 'online') return { ok: false, error: 'Crew is offline; try again once it reconnects.' };
@@ -324,6 +326,7 @@ export function wireCrewIpc(
     jobDescriptions: () => hub()?.has('job-description') ?? false,
     renameHire: (hireId, name) => renameHire(hireId, name).finally(notify),
     describeHire: (hireId, text) => describeHire(hireId, text).finally(notify),
+    titleHire: (hireId, title) => titleHire(hireId, title).finally(notify),
     defaultTimezone: (hireId) => hireTimeZone(cachedHire(getDatabase(), hireId)),
     confirmLinkOwner: (isMe) => {
       const confirmed = link?.confirmOwner(isMe) ?? false;

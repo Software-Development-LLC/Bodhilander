@@ -1103,6 +1103,8 @@ export interface CrewHireDetail extends CrewHireSummary {
   accountEmail: string | null;
   /** The owner's words for this hire, added to every run's instructions; null when the Hub can't store them yet. */
   jobDescription: string | null;
+  /** The owner's title for this hire; null when the Hub does not send one yet. */
+  title: string | null;
 }
 
 /** The hire's tokens over the last 7 days, summed by the Hub. A failed read is a reason, never a zero. */

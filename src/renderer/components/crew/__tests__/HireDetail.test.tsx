@@ -31,6 +31,7 @@ const detail = (over: Partial<CrewHireDetail> = {}): CrewHireDetail => ({
   leadChoices: [{ hireId: 'lead-1', name: 'Care Lead' }],
   reports: [],
   jobDescription: '',
+  title: '',
   ...over,
 });
 
@@ -69,6 +70,7 @@ function api(over: Partial<HireDetailApi> = {}): HireDetailApi & { edits: unknow
     setDailyCap: async (...args) => (edits.push(['cap', ...args]), ok()),
     setName: async (...args) => (edits.push(['name', ...args]), ok()),
     setJobDescription: async (...args) => (edits.push(['job', ...args]), ok()),
+    setTitle: async (...args) => (edits.push(['title', ...args]), ok()),
     pinSkillBundle: async (...args) => (edits.push(['pin', ...args]), ok()),
     setRepos: async (...args) => (edits.push(['repos', ...args]), ok()),
     setProducts: async (...args) => (edits.push(['products', ...args]), ok()),
@@ -279,6 +281,25 @@ describe('the rest of the hire page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save cap' }));
     await waitFor(() => expect(box.value).toBe('Changed a third time.'));
     expect(name.value).toBe('Typing a name');
+  });
+
+  test('the title is edited under the name and saved trimmed; a hire whose body has no title shows no editor', async () => {
+    const a = api({ getHire: async () => detail({ title: 'Product Owner' }) });
+    const { unmount } = render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
+    const box = (await screen.findByLabelText('Title')) as HTMLInputElement;
+    expect(box.value).toBe('Product Owner');
+    expect(box.maxLength).toBe(100);
+    expect(screen.getByLabelText('Name').compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const save = screen.getByRole('button', { name: 'Save title' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.change(box, { target: { value: ' Product Owner, Bodhi Fresh ' } });
+    fireEvent.click(save);
+    await screen.findByText('Title saved.');
+    expect(a.edits).toEqual([['title', 'h1', 'Product Owner, Bodhi Fresh']]);
+    unmount();
+    render(<HireDetail hireId="h1" api={api({ getHire: async () => detail({ title: null }) })} now={() => NOW} />);
+    await screen.findByLabelText('Name');
+    expect(screen.queryByLabelText('Title')).toBeNull();
   });
 
   test('a Hub that cannot store a job description shows no editor', async () => {
