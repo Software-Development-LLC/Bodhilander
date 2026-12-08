@@ -30,11 +30,12 @@ export type BotsAllowed = 'any' | 'templated' | 'none';
  */
 export const CREW_APP_SLUG = 'bodhi-crew';
 export const CREW_APP_LOGINS = new Set([`${CREW_APP_SLUG}[bot]`, `app/${CREW_APP_SLUG}`]);
-/** Our own review bots: their reviews and comments are trusted like an org member's, but they never start a clean CI run. */
+/** Our own review bots, trusted like an org member though their comments can quote the code they analysed; they never start a clean CI run. */
 export const REVIEW_APP_SLUGS = new Set(['bodhi-sonarqube']);
 const REVIEW_APP_LOGINS = new Set([...REVIEW_APP_SLUGS].flatMap((slug) => [`${slug}[bot]`, `app/${slug}`]));
 const WRITER_LOGINS = new Set([...CREW_APP_LOGINS, ...REVIEW_APP_LOGINS]);
 const WRITER_SLUGS = new Set([CREW_APP_SLUG, ...REVIEW_APP_SLUGS]);
+const CREW_SLUGS = new Set([CREW_APP_SLUG]);
 
 const REPO_PATH = String.raw`^\/?repos\/([^/?#]+\/[^/?#]+)\/`;
 const PATH_END = String.raw`\/?(?:[?#].*)?$`;
@@ -301,7 +302,6 @@ function holds(value: unknown, found: (o: Record<string, unknown>) => boolean): 
 }
 
 const holdsBot = (value: unknown): boolean => holds(value, (o) => untrustedBot(o) || viaOtherApp(o));
-const CREW_SLUGS = new Set([CREW_APP_SLUG]);
 const holdsNonCrewBot = (value: unknown): boolean => holds(value, (o) => untrustedBot(o, CREW_APP_LOGINS) || viaOtherApp(o, CREW_SLUGS));
 
 /** Why a REST answer may hold outside text; with `ownCommits`, its commits were pushed to this repo, so only a writer made them. */

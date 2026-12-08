@@ -47,7 +47,7 @@ export const WORK_TOOLS: McpTool[] = [
   {
     name: 'start_build',
     description:
-      'Start a build of an issue in your repos, in its own run. Only when the owner asked for it. It needs no card when the issue is Approved for Development with Build By set to Bot; otherwise the owner taps one. The same issue again continues its open PR. The report comes back to this conversation when it ends.',
+      'Start a build of an issue in your repos, in its own run. Only when the owner asked for it. It needs no card when the issue is Approved for Development with Build By set to Bot, or marked crew:ready; otherwise the owner taps one. The same issue again continues its open PR. The report comes back to this conversation when it ends.',
     inputSchema: {
       type: 'object',
       properties: { repo: { type: 'string', description: 'owner/name, or a bare name in the org' }, issue: { type: 'integer' }, why: { type: 'string' } },

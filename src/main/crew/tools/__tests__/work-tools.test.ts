@@ -39,7 +39,7 @@ function setup(o: { features?: readonly HubFeature[]; access?: RoleGithubAccess;
     const r = await tools.call(name, args);
     return { text: r.content[0].text, error: r.isError === true };
   };
-  return { raw, db, cards, sends, logs, call, atRaise };
+  return { raw, db, cards, sends, logs, call, atRaise, tools };
 }
 
 describe('tools that need a newer Hub', () => {
@@ -152,6 +152,7 @@ describe('start_build', () => {
     const t = setup();
     const started = await t.call('start_build', ok);
     expect(started.error).toBe(false);
+    expect(t.tools.tools().find((x) => x.name === 'start_build')?.description).toContain('Build By set to Bot, or marked crew:ready; otherwise the owner taps one.');
     expect(started.text).toBe(`Asked to build ${ORG}/app#12. It starts at once if the issue is Approved for Development with Build By set to Bot, or marked crew:ready; otherwise the owner gets a card. The report comes back here.`);
     expect(t.cards).toEqual([{ id: uuid(51), kind: 'build', tainted: false, payload: { repo: `${ORG}/app`, issue: 12, why: 'the owner asked' }, inboundId: uuid(1) }]);
     expect(t.raw.query(`SELECT hire_id, repo, issue, state, parent_job, parent_thread, parent_inbound, requested_by FROM crew_build WHERE id = ?`).get(uuid(51))).toEqual({

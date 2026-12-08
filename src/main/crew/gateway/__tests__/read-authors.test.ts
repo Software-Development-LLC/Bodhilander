@@ -139,6 +139,7 @@ describe('listVerdict', () => {
     expect(listVerdict(JSON.stringify([item(null)]), [R], { authors: true, bots: 'any' })).toBeNull();
     expect(listVerdict(JSON.stringify([item({ login: 'app/bodhi-crew', is_bot: true })]), [R], check)).toBeNull();
     expect(listVerdict(JSON.stringify([item({ login: 'app/bodhi-sonarqube', is_bot: true })]), [R], check)).toBeNull();
+    expect(listVerdict(JSON.stringify([item({ login: 'bodhi-sonarqube[bot]', type: 'Bot' })]), [R], { authors: true, bots: 'none' })).toBeNull();
   });
 
   test('an answer that is not a JSON array is unreadable', () => {

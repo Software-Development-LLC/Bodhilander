@@ -432,7 +432,7 @@ describe('a build handbook', () => {
   test("continues the issue's open PR on the hire's own branch, answering every review and inline comment", () => {
     const md = generateBuildHandbook({ hireName: 'Ann', roleName: 'Engineer', repo: 'o/app', issue: 12, branchPrefix: 'crew/ann/' });
     expect(md).not.toContain('This folder is yours for this build only.');
-    expect(md).toContain('gh pr list -R o/app --state open --json number,headRefName,url');
+    expect(md).toContain('gh pr list -R o/app --state open -L 200 --json number,headRefName,url');
     expect(md).toContain('a branch starting `crew/ann/12-`');
     expect(md).toContain('git switch <branch>');
     expect(md).toContain('never open a second PR');
@@ -450,6 +450,7 @@ describe('a build handbook', () => {
     const md = generateHandbook({ hireName: 'Eng', role: parseRoleMd('Body'), repos: [], githubAccess: 'write', has: (f) => f === 'build' });
     expect(md).toContain('Approved for Development and its `Build By` field is Bot');
     expect(md).toContain('`start_build` on the same issue again');
+    expect(md).toContain('or it is marked `crew:ready`; otherwise the owner gets a card');
   });
 
   test("is read from the hire's build and role, and the hire's handbook lists its builds", () => {
