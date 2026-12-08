@@ -276,6 +276,8 @@ describe('the handbook on product knowledge and product facts', () => {
     expect(md).not.toContain(KNOWLEDGE_LINE);
     expect(md).toContain('### Bodhi Care\n\n- `knowledge/care/README.md`: Care overview\n- `knowledge/care/Roadmap/R1.md`: The first item (cut short)\n');
     expect(md).not.toContain('knowledge/care/CLAUDE.md');
+    const ticked = generateHandbook({ ...base, products: ['care'], catalog, knowledge: [snap('care', [{ path: 'a`b.md', text: '# AB' }])] });
+    expect(ticked).toContain('- ``knowledge/care/a`b.md``: AB\n');
     expect(md).not.toContain('Maintenance for hotels.');
     expect(md).toContain('### Bodhi Fresh\n\nFresh is food safety.');
   });
