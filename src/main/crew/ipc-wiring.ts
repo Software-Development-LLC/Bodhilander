@@ -296,8 +296,10 @@ export function wireCrewIpc(
     interruptedRuns: interruptedRunsHere,
     decideInterrupted: (jobId, resume) => {
       try {
-        const decided = decideInterrupted(getDatabase(), jobId, resume);
-        if (decided && resume) crewRuntime()?.loop.tick().catch((err) => log.warn('[Crew] could not start a resumed run', err));
+        const runtime = crewRuntime();
+        if (!runtime && !resume) return false;
+        const decided = decideInterrupted(getDatabase(), jobId, resume, (id, text) => runtime?.reply(id, text) ?? false);
+        if (decided && resume) runtime?.loop.tick().catch((err) => log.warn('[Crew] could not start a resumed run', err));
         return decided;
       } catch (err) {
         log.warn('[Crew] could not decide an interrupted run', err);
