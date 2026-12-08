@@ -367,7 +367,7 @@ export function handbookFor(
     builds: hireBuilds(db, hireId),
     canBuild: platform !== 'win32',
     jobDescription: str(hire.jobDescription),
-    bodhiApi: platform !== 'win32',
+    bodhiApi: platform !== 'win32' && hire.bodhiApi === true,
   });
 }
 

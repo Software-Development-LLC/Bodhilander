@@ -22,7 +22,7 @@ import { SocketRootError } from './sockets';
 import { buildPaths, cwdFor, hirePaths, settingsPathFor, underTempDir, type HirePaths } from './scope';
 import type { HireDayUsage } from './hire-usage';
 import { freshReason, freshSessionInput, type Turn } from './sessions';
-import { BODHI_API_DOMAIN } from './bodhi-api';
+import { BODHI_API_DOMAIN, hireUsesBodhiApi } from './bodhi-api';
 import { sweepSteering } from './steering-sweep';
 
 export const HOLD_MISSING = 'held:missing';
@@ -288,15 +288,16 @@ interface RunFilesInput {
   build: { id: string; dir: string; repos: string } | null;
   services: RunServices;
   configDir: string;
+  bodhiApi: boolean;
 }
 
 /** The run's sandbox settings and MCP config, each written owner-only, named per scope or per build. */
-function writeRunFiles(deps: PrepareDeps, { job, runId, paths, build, services, configDir }: RunFilesInput) {
+function writeRunFiles(deps: PrepareDeps, { job, runId, paths, build, services, configDir, bodhiApi }: RunFilesInput) {
   const fileTag = build ? `build-${build.id}` : job.scope;
   const settingsPath = build ? path.join(paths.run, `settings-${fileTag}.json`) : settingsPathFor(paths, job.scope);
   const base = deps.sandbox(paths, job, configDir);
   const sandbox: SandboxInput = {
-    ...base, allowedDomains: build ? base.allowedDomains : [...base.allowedDomains, BODHI_API_DOMAIN], clones: clonesFor(build, paths, job.scope), sockets: [...base.sockets, ...services.sockets], paths, scope: job.scope, configDir, userData: deps.userData, home: deps.home,
+    ...base, allowedDomains: bodhiApi ? [...base.allowedDomains, BODHI_API_DOMAIN] : base.allowedDomains, clones: clonesFor(build, paths, job.scope), sockets: [...base.sockets, ...services.sockets], paths, scope: job.scope, configDir, userData: deps.userData, home: deps.home,
     ...(build ? { build: { dir: build.dir } } : {}),
   };
   const settings = settingsForRun({ hireId: job.hireId, runId }, () => buildRunSettings(sandbox));
@@ -328,10 +329,11 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
   const cwd = build?.dir ?? cwdFor(paths, job.scope);
   const unsteered = steer(deps, job.hireId, paths, cwd, build);
   if (unsteered) return unsteered;
-  const { settings, settingsPath, mcpConfigPath } = writeRunFiles(deps, { job, runId, paths, build, services, configDir: account.configDir });
+  const bodhiApi = !build && hireUsesBodhiApi(deps.db, job.hireId);
+  const { settings, settingsPath, mcpConfigPath } = writeRunFiles(deps, { job, runId, paths, build, services, configDir: account.configDir, bodhiApi });
 
   const { sessionId, input } = chooseSession(deps.db, job, threadKey, now, deps.timeZone(job.hireId), account.id);
-  if (!build) markApiTainted(deps.db, job.hireId, threadKey);
+  if (bodhiApi) markApiTainted(deps.db, job.hireId, threadKey);
   return {
     command: deps.claudePath,
     args: runArgs({ sessionId, settingsPath, mcpConfigPath, model: deps.model?.(job.hireId) }),

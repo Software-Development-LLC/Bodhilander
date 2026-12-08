@@ -13,8 +13,6 @@ import { writeAudit } from '../audit';
 import { CREW_JOB_MAX_ATTEMPTS } from '../crew-tables-sql';
 import { isAuthFailure } from '../crew-token';
 import type { RunScope } from '../protocol';
-import { markApiTainted } from '../taint';
-import { callsBodhiApi } from './bodhi-api';
 import { sessionLost } from './sessions';
 import type { RunSlots, SlotKind } from './slots';
 import { parseRateLimitEvent, parseRejection, runUsage, type RunUsage } from './usage-stream';
@@ -462,8 +460,6 @@ export class RunLoop {
     }
     if (!isRecord(event)) return;
     if (event.type === 'system' && event.subtype === 'init' && typeof event.model === 'string') run.model = event.model;
-    // The answer reaches the model only on its next turn, so marking here is in time for anything it could steer.
-    if (run.job.kind !== 'build' && callsBodhiApi(event)) markApiTainted(this.deps.db, run.job.hireId, run.threadKey);
     const observation = parseRateLimitEvent(event, this.now());
     if (observation) {
       run.observation = observation;

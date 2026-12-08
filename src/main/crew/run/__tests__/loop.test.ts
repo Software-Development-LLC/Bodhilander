@@ -141,25 +141,6 @@ describe('run loop', () => {
     expect(t.loop.running()).toEqual([]);
   });
 
-  test('a chat run calling a tool that names the Bodhi API taints its thread before the answer is read; a build or other host does not', async () => {
-    const t = setup();
-    const call = (input: unknown) => ({ type: 'assistant', message: { content: [{ type: 'text', text: 'api.gobodhi.com' }, { type: 'tool_use', name: 'Bash', input }] } });
-    const taint = () => t.raw.query(`SELECT thread_key, source FROM crew_taint WHERE thread_key NOT LIKE '#%'`).all();
-    t.job(1);
-    await t.loop.tick();
-    t.children[0].out(call({ command: 'curl -s https://bodhi.example.com/v1/sites' }));
-    t.children[0].out({ type: 'assistant', message: { content: [{ type: 'text', text: 'I will try https://api.gobodhi.com' }] } });
-    expect(taint()).toEqual([]);
-    t.children[0].out(call({ command: 'curl -s https://API.GoBodhi.com/v1/sites' }));
-    expect(taint()).toEqual([{ thread_key: 'chat:owner', source: 'bodhi-api:api.gobodhi.com' }]);
-    t.children[0].finish();
-    const b = setup();
-    b.job(2, HIRE, 'build');
-    await b.loop.tick();
-    b.children[0].out(call({ command: 'curl https://api.gobodhi.com' }));
-    expect(b.raw.query(`SELECT 1 FROM crew_taint`).all()).toEqual([]);
-  });
-
   test('a reply the Hub would refuse falls back to the error reply, and a failing report loses nothing', async () => {
     const t = setup({ replyThrows: 'bad', finishedThrows: true });
     t.job(1);
