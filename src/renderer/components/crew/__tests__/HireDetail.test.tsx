@@ -599,6 +599,12 @@ describe("the hire's products and lead", () => {
     await waitFor(() => expect(a.edits).toContainEqual(['manager', 'h1', null]));
   });
 
+  test('a person manager stays selected when the directory cannot be read', async () => {
+    render(<HireDetail hireId="h1" api={api({ getHire: async () => detail({ reportsToPersonId: 'p-ada' }), listPeople: async () => null, setManager: async () => ({ ok: true }) })} now={() => NOW} />);
+    const select = (await screen.findByRole('combobox', { name: 'Reports to' })) as HTMLSelectElement;
+    expect(select.value).toBe('person:p-ada');
+  });
+
   test('read only, a person manager is shown by name', async () => {
     render(<HireDetail hireId="h1" api={api({ listProducts: async () => null, listPeople: async () => [ada], getHire: async () => detail({ reportsToPersonId: 'p-ada' }) })} now={() => NOW} />);
     await screen.findByText('Ada Ops');

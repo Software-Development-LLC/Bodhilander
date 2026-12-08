@@ -202,7 +202,7 @@ async function writePerson(personId: string | null, fields: PersonFields): Promi
   }
   if (!id) return { ok: false, error: 'Crew Hub needs an update before people can be edited here.' };
   const answer = await personWriteAnswer(hub, id, HIRE_ANSWER_MS);
-  if (answer.ok) await hub.readDirectory();
+  if (answer.ok) await hub.readDirectory().catch((err) => log.warn('[Crew] could not re-read the directory after a write', err));
   return answer;
 }
 

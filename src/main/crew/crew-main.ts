@@ -407,7 +407,7 @@ function attach(hub: HubClient): CrewRuntime {
       hub,
       machineId: () => getPreference(MACHINE_ID_PREF),
       tellOwner: tellOwnerHere,
-      ...{ directory: hoursLookup(() => hub.directory()) },
+      directory: hoursLookup(() => hub.directory()),
     },
     home: crewHomeDeps(hub, signIn),
     buildDirs: {

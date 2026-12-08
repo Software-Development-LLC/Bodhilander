@@ -14,6 +14,7 @@ import type { CrewSignIn, Reminder } from './crew-token';
 import type { Holds } from './holds';
 import type { UsageInput } from './hub-client';
 import { hireBody, isMoveRaisedHere, moveDecided, type HomeDeps } from './home';
+import type { PersonHoursLookup } from './people';
 import type { CardDecisionFrame, CardRaiseFrame, EditResultFrame, SendFrame } from './protocol';
 import type { Unstamped } from './protocol-parse';
 import { deliverHoldNotice, deliverReply, isRoutineJob } from './routine-reply';
@@ -66,7 +67,7 @@ export interface CrewRuntimeDeps {
   setInterval?(fn: () => void, ms: number): unknown;
   clearInterval?(handle: unknown): void;
   /** Routines fire only where this is given: the Hub client, this machine's id, and a way to tell the owner. */
-  schedule?: { hub: SchedulerHub; machineId(): string | null; tellOwner(text: string): void };
+  schedule?: { hub: SchedulerHub; machineId(): string | null; tellOwner(text: string): void; directory?: PersonHoursLookup };
   /** Tells the owner how a move card raised here was decided. */
   home?: HomeDeps;
   /** Build folders: one removed as its build ends, and the rest swept against the builds still live. */

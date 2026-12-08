@@ -77,7 +77,9 @@ export function peersOf(hires: TeamHire[], hireId: string, managerOf: (hireId: s
 }
 
 /** Each person's working hours and zone for the scheduler; undefined while there is no directory or no such person. */
-export function hoursLookup(people: () => DirectoryPerson[] | null): (personId: string) => { workingHours: WorkingHours | null; timezone: string | null } | undefined {
+export type PersonHoursLookup = (personId: string) => { workingHours: WorkingHours | null; timezone: string | null } | undefined;
+
+export function hoursLookup(people: () => DirectoryPerson[] | null): PersonHoursLookup {
   return (personId) => {
     const person = people()?.find((p) => p.id === personId);
     return person ? { workingHours: person.workingHours, timezone: person.timezone || null } : undefined;

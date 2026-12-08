@@ -370,6 +370,9 @@ export const HireTeam: React.FC<{
                 </option>
               ))}
             </optgroup>
+            {hire.reportsToPersonId && !personChoices?.some((p) => p.id === hire.reportsToPersonId) && (
+              <option value={`person:${hire.reportsToPersonId}`}>{personName(hire.reportsToPersonId)}</option>
+            )}
             {personChoices && personChoices.length > 0 && (
               <optgroup label="People">
                 {personChoices.map((p) => (
