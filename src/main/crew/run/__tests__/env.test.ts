@@ -59,6 +59,14 @@ describe('runArgs', () => {
   });
 });
 
+describe('runArgs for a build', () => {
+  test('loads the plugin copy only when one is named', () => {
+    const args = runArgs({ sessionId: null, settingsPath: 'x', mcpConfigPath: 'y', pluginDir: '/hire/plugin' });
+    expect(args.slice(args.indexOf('--plugin-dir'), args.indexOf('--plugin-dir') + 2)).toEqual(['--plugin-dir', '/hire/plugin']);
+    expect(runArgs({ sessionId: null, settingsPath: 'x', mcpConfigPath: 'y' })).not.toContain('--plugin-dir');
+  });
+});
+
 describe('a run inside BodhiCrew', () => {
   const { wslRunEnv, WSL_PATH } = require('../env') as typeof import('../env');
   const env = wslRunEnv({ configDir: '/home/crew/.bodhilander/crew/accounts/a1', ghConfigDir: '/g', shellDir: '/s', tokenOnFd: true, tmpDir: '/tmp/crt-1000/x', home: '/home/crew', user: 'crew', extra: { WSLENV: 'X', WSL_INTEROP: '/run/WSL/1_interop' } });

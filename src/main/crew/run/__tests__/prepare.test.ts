@@ -172,12 +172,18 @@ describe('preparing a run', () => {
     const t = setup({ bodhiApi: true });
     const build = { ...job({ kind: 'build', id: uuid(9) }) };
     const asked: string[] = [];
-    const deps = { ...t.deps, buildHandbook: (_h: string, id: string) => (asked.push(id), '# Build\n') };
+    const copied: [string, string][] = [];
+    const deps = { ...t.deps, buildHandbook: (_h: string, id: string) => (asked.push(id), '# Build\n'), buildPlugin: (config: string, dest: string) => void copied.push([config, dest]) };
     const p = (await prepareRun(deps, build, `build:${uuid(9)}`, 'run-1')) as PreparedRun;
     const dir = path.join(t.root, 'builds', uuid(9));
-    expect(p.cwd).toBe(dir);
+    const bodhiRoot = path.join(dir, 'repos', 'software-development-llc');
+    expect(p.cwd).toBe(path.join(bodhiRoot, 'bodhi-code'));
+    expect(p.env.BODHI_ROOT).toBe(bodhiRoot);
+    expect(copied).toEqual([['/acct/a1', path.join(t.root, 'plugin')]]);
+    expect(p.args.slice(p.args.indexOf('--plugin-dir'), p.args.indexOf('--plugin-dir') + 2)).toEqual(['--plugin-dir', path.join(t.root, 'plugin')]);
     expect(asked).toEqual([uuid(9)]);
-    expect(fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8')).toBe('# Build\n');
+    expect(fs.readFileSync(path.join(p.cwd, 'CLAUDE.md'), 'utf8')).toBe('# Build\n');
+    expect(fs.existsSync(path.join(dir, 'CLAUDE.md'))).toBe(false);
     expect(fs.existsSync(path.join(dir, 'repos'))).toBe(true);
     const settingsFile = p.args[p.args.indexOf('--settings') + 1];
     expect(settingsFile).toBe(path.join(t.root, 'run', `settings-build-${uuid(9)}.json`));
@@ -220,6 +226,26 @@ describe('preparing a run', () => {
     const p = (await prepareRun(deps, job(), 'chat:owner', 'run-1')) as PreparedRun;
     expect(p.cwd).toBe(path.join(t.root, 'owner'));
     expect(fs.existsSync(path.join(t.root, 'owner', 'knowledge'))).toBe(false);
+  });
+
+  posixOnly('a chat run copies no plugin and gets no BODHI_ROOT or --plugin-dir', async () => {
+    const t = setup();
+    const copied: string[] = [];
+    const p = (await prepareRun({ ...t.deps, buildPlugin: (_c: string, dest: string) => void copied.push(dest) }, job(), 'chat:owner', 'run-1')) as PreparedRun;
+    expect(copied).toEqual([]);
+    expect(p.env.BODHI_ROOT).toBeUndefined();
+    expect(p.args).not.toContain('--plugin-dir');
+  });
+
+  posixOnly('a build whose account has no bodhi plugin is held for setup, and so is one on a machine that cannot copy it', async () => {
+    const t = setup();
+    const { PluginUnavailable } = await import('../plugin-copy');
+    const base = { ...t.deps, buildHandbook: () => '# Build\n' };
+    const missing = { ...base, buildPlugin: () => { throw new PluginUnavailable('no bodhi plugin is installed under /acct/a1/plugins/cache/bodhi-marketplace/bodhi'); } };
+    expect(await prepareRun(missing, job({ kind: 'build', id: uuid(9) }), `build:${uuid(9)}`, 'run-1')).toMatchObject({ hold: HOLD_SETUP, reason: SETUP_REASONS.plugin, detail: expect.stringContaining('/acct/a1') });
+    expect(await prepareRun(base, job({ kind: 'build', id: uuid(9) }), `build:${uuid(9)}`, 'run-2')).toMatchObject({ hold: HOLD_SETUP, reason: SETUP_REASONS.plugin });
+    const broken = { ...base, buildPlugin: () => { throw new Error('disk full'); } };
+    await expect(prepareRun(broken, job({ kind: 'build', id: uuid(9) }), `build:${uuid(9)}`, 'run-3')).rejects.toThrow('disk full');
   });
 
   test('a build with no build handbook is held for setup', async () => {

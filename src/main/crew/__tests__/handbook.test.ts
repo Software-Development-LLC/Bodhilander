@@ -574,7 +574,7 @@ describe('a build handbook', () => {
     expect(md).not.toContain('This folder is yours for this build only.');
     expect(md).toContain('gh pr list -R o/app --state open -L 200 --json number,headRefName,url');
     expect(md).toContain('a branch starting `crew/ann/12-`');
-    expect(md).toContain('git switch <branch>');
+    expect(md).toContain('cut the worktree on that branch, `git -C "$BODHI_ROOT/app" worktree add "$BODHI_ROOT/_wt-<initiative>-<repo without bodhi->" <branch>`');
     expect(md).toContain('never open a second PR');
     expect(md).toContain('A PR on any other branch is not yours');
     expect(md).toContain('`gh pr view <n> -R o/app --comments`');
@@ -582,8 +582,8 @@ describe('a build handbook', () => {
     expect(md).toContain('`gh api -X POST repos/o/app/pulls/<n>/comments/<id>/replies -f body=...`');
     expect(md).toContain('ask the same reviewers again');
     expect(md).toContain('A branch of yours with no PR');
-    expect(md).toContain("`git branch -r --list 'origin/crew/ann/12-*'`");
-    expect(md.indexOf('git switch <branch>')).toBeLessThan(md.indexOf('Branch `crew/ann/12-<slug>`'));
+    expect(md).toContain("`git -C \"$BODHI_ROOT/app\" branch -r --list 'origin/crew/ann/12-*'`");
+    expect(md.indexOf('cut the worktree on that branch')).toBeLessThan(md.indexOf('-b crew/ann/12-<slug>'));
   });
 
   test("start_build tells the hire when it needs no card, and that the same issue again continues its PR", () => {
@@ -591,6 +591,18 @@ describe('a build handbook', () => {
     expect(md).toContain('Approved for Development and its `Build By` field is Bot');
     expect(md).toContain('`start_build` on the same issue again');
     expect(md).toContain('or it is marked `crew:ready`; otherwise the owner gets a card');
+  });
+
+  test('runs team-up from BODHI_ROOT, cuts the worktree on the hire\'s prefix, and pushes from the clone', () => {
+    const md = generateBuildHandbook({ hireName: 'Ann', roleName: 'Engineer', repo: 'software-development-llc/bodhi-app', issue: 12, branchPrefix: 'crew/ann/' });
+    expect(md).toContain('Run `/bodhi:team-up` for software-development-llc/bodhi-app#12, gates included.');
+    expect(md).toContain('`BODHI_ROOT` is set for you. You start in its `bodhi-code` folder');
+    expect(md).toContain('`gh repo clone software-development-llc/bodhi-app`; it lands at "$BODHI_ROOT/bodhi-app"');
+    expect(md).toContain('git -C "$BODHI_ROOT/bodhi-app" worktree add "$BODHI_ROOT/_wt-<initiative>-<repo without bodhi->" -b crew/ann/12-<slug>');
+    expect(md).toContain('`git -C "$BODHI_ROOT/bodhi-app" push origin <branch>`');
+    expect(md).toContain('record it as NOT VERIFIED');
+    expect(md).toContain('run `sleep 110` in Bash');
+    expect(md).not.toContain('open one PR');
   });
 
   test("is read from the hire's build and role, and the hire's handbook lists its builds", () => {
