@@ -768,9 +768,9 @@ export class GithubGateway {
     if ('why' in token) return refusedResult(token.why);
     const result = await this.runGh(plan.args, token.token);
     if (!plan.items) return wrapped(result);
-    // Item answers carry no author, so any item may be a bot's text and taints the thread.
+    // Issues in the org's repos are org content; a draft, a pull request or another owner's issue taints the thread.
     const repos = result.code === 0 ? itemRepos(result.stdout) : null;
-    if (repos?.length !== 0) markTainted(this.deps.db, run.hireId, run.threadKey, result.code === 0 ? 'github:board-items' : 'github:board-read-failed');
+    if (repos === null || repos.some((r) => !r.startsWith(`${CREW_ORG}/`))) markTainted(this.deps.db, run.hireId, run.threadKey, result.code === 0 ? 'github:board-items' : 'github:board-read-failed');
     return wrapped(result);
   }
 

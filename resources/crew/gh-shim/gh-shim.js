@@ -59,14 +59,38 @@ let buffered = '';
 conn.setEncoding('utf8');
 const argv = process.argv.slice(2);
 const dropped = argv[0] === '--git' && argv[1] === 'push' ? pushBundle(argv.slice(2)) : null;
+const MAX_INPUT = 65536;
+// A pipe can be non-blocking and still empty when the shim starts, so EAGAIN waits rather than ends the body.
+function readStdin() {
+  const buf = Buffer.alloc(MAX_INPUT);
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  let size = 0;
+  while (size < MAX_INPUT) {
+    let n;
+    try {
+      n = fs.readSync(0, buf, size, MAX_INPUT - size, null);
+    } catch (err) {
+      if (err.code === 'EAGAIN') {
+        Atomics.wait(pause, 0, 0, 10);
+        continue;
+      }
+      if (err.code === 'EOF') break;
+      throw err;
+    }
+    if (n === 0) break;
+    size += n;
+  }
+  return buf.subarray(0, size).toString('utf8');
+}
 // `--input -` is the one stdin gh reads for a run; the gateway decides whether the body is allowed.
 function stdinInput(args) {
   const i = args.indexOf('--input');
-  if (process.stdin.isTTY || (!(i >= 0 && args[i + 1] === '-') && !args.includes('--input=-'))) return {};
+  if (require('tty').isatty(0) || (!(i >= 0 && args[i + 1] === '-') && !args.includes('--input=-'))) return {};
   try {
-    return { input: fs.readFileSync(0, 'utf8').slice(0, 65536) };
-  } catch {
-    return {};
+    return { input: readStdin() };
+  } catch (err) {
+    fs.writeSync(2, `gh: could not read --input - from stdin${err && err.code ? ` (${err.code})` : ''}\n`);
+    process.exit(1);
   }
 }
 const request = argv[0] === '--git' ? { token, git: argv.slice(1), cwd: process.cwd(), ...(dropped ? { bundle: dropped.name } : {}) } : { token, args: argv, ...stdinInput(argv) };

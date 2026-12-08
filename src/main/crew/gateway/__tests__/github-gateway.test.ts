@@ -314,6 +314,33 @@ describe('GithubGateway', () => {
     expect(answer).toEqual({ status: 1, stdout: '', stderr: `${WRITE_MESSAGE}\n` });
   }, 30_000);
 
+  posixOnly('the shim sends a piped --input - body that arrives after it starts, whole, even on a non-blocking stdin', async () => {
+    const dir = fs.mkdtempSync('/tmp/crg-');
+    dirs.push(dir);
+    const sock = path.join(dir, 'gh.sock');
+    const sent: string[] = [];
+    const server = net.createServer((c) => {
+      let line = '';
+      c.on('data', (d) => {
+        line += String(d);
+        if (!line.includes('\n')) return;
+        sent.push(line);
+        c.end(JSON.stringify({ code: 0, stdout: 'ok\n', stderr: '' }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(sock, resolve));
+    const env = { PATH: process.env.PATH ?? '', CREW_NODE: 'node', CREW_GH_SHIM_JS: path.join(SHIM_DIR, 'gh-shim.js'), CREW_GH_SOCKET: sock, CREW_GH_TOKEN: 'a'.repeat(64) };
+    const body = JSON.stringify({ issue_field_values: [{ field_id: 1, value: 'x'.repeat(70_000) }] });
+    fs.writeFileSync(path.join(dir, 'body.json'), body);
+    fs.writeFileSync(path.join(dir, 'nonblocking.js'), 'void process.stdin;');
+    const piped = `{ sleep 0.5; cat body.json; } | "${path.join(SHIM_DIR, 'gh')}" api -X POST repos/acme/app/issues/7/issue-field-values --input -`;
+    for (const extra of [{}, { NODE_OPTIONS: `--require ${path.join(dir, 'nonblocking.js')}` }]) {
+      expect(await runToEnd(['sh', '-c', piped], { cwd: dir, env: { ...env, ...extra } })).toEqual({ status: 0, stdout: 'ok\n', stderr: '' });
+    }
+    server.close();
+    expect(sent.map((l) => (JSON.parse(l) as { input?: string }).input)).toEqual([body.slice(0, 65536), body.slice(0, 65536)]);
+  }, 30_000);
+
   posixOnly("the shim names why it could not reach the gateway, so a removed socket reads apart from a refused one", async () => {
     const dir = fs.mkdtempSync('/tmp/crg-');
     dirs.push(dir);
@@ -2010,14 +2037,16 @@ describe('boards', () => {
     expect(await t.gw.tokenFor(t.br, [OWN])).toBe('tok-3');
   });
 
-  test('an empty board leaves the thread clean; any item, a draft, a pull request or an unreadable answer taints it', async () => {
-    const clean = board();
-    const gw = withItems(clean, items());
-    clean.gw.onToken = gw.onToken.bind(gw);
-    expect((await gw.handle(clean.br, { token: T, args: LIST })).stdout).toBe(wrapUntrusted('github', items()));
-    expect(isTainted(clean.db, HIRE, 'chat:owner')).toBe(false);
+  test("an empty board or issues from the org's repos leave the thread clean; a draft, a pull request, another owner's issue or an unreadable answer taints it", async () => {
+    for (const out of [items(), items(OWN), items('Software-Development-LLC/Bodhi-Care', 'software-development-llc/bodhi-service-api')]) {
+      const clean = board();
+      const gw = withItems(clean, out);
+      clean.gw.onToken = gw.onToken.bind(gw);
+      expect((await gw.handle(clean.br, { token: T, args: LIST })).stdout).toBe(wrapUntrusted('github', out));
+      expect(isTainted(clean.db, HIRE, 'chat:owner')).toBe(false);
+    }
     const pr = JSON.stringify({ items: [{ content: { type: 'PullRequest', repository: OWN, title: 'Bump x', body: 'release notes' } }] });
-    for (const out of [items(OWN), items(OWN, null), items('octo/public'), 'not json', pr]) {
+    for (const out of [items(OWN, null), items('octo/public'), items(OWN, 'octo/public'), items('software-development-llc-x/app'), 'not json', pr]) {
       const t = board();
       const g = withItems(t, out);
       t.gw.onToken = g.onToken.bind(g);
