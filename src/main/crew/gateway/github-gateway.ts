@@ -916,7 +916,7 @@ export class GithubGateway {
       this.audit(run, 'gh.write-refused', { ...detail, reason: 'no read grant', why: grant.refused });
       return refusedResult(readGrantRefused(grant.refused));
     }
-    if (grant === null || !grant.repos.includes(plan.repo)) {
+    if (!grant?.repos.includes(plan.repo)) {
       this.audit(run, 'gh.write-refused', { ...detail, reason: 'no read grant', why: grant === null ? 'timeout' : 'repo-not-granted' });
       return refusedResult(NO_READ_GRANT);
     }
