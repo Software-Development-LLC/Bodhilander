@@ -599,6 +599,17 @@ describe('permission card choices', () => {
     expect(t.raised).toHaveLength(2);
   });
 
+  test('an Always chosen in an owner run is not matched in a circle run', async () => {
+    const t = setup(true, true);
+    const first = t.broker.ask(RUN, GH(12));
+    t.broker.decide(choose(t, uuid(101), 'approved', 'always'));
+    expect((await first).behavior).toBe('allow');
+    expect((await t.broker.ask(RUN, GH(13))).behavior).toBe('allow');
+    expect(t.raised).toHaveLength(1);
+    void t.broker.ask({ ...RUN, scope: 'circle' }, GH(14));
+    expect(t.raised).toHaveLength(2);
+  });
+
   test('Allow for this chat keeps the rule for its thread alone', async () => {
     const t = setup(true, true);
     const first = t.broker.ask(RUN, { tool_name: 'Bash', input: { command: 'ls src', dangerouslyDisableSandbox: true } });
@@ -641,7 +652,7 @@ describe('permission card choices', () => {
 
   test('a tainted thread neither matches a rule nor is offered one', () => {
     const t = setup(true, true);
-    addAllowRule(t.db, HIRE, 'Bash(gh pr view:*)', uuid(9));
+    addAllowRule(t.db, HIRE, 'owner', 'Bash(gh pr view:*)', uuid(9));
     markTainted(t.db, HIRE, 'chat:owner', 'web_fetch');
     void t.broker.ask(RUN, GH(12));
     expect(t.raised).toHaveLength(1);
@@ -651,7 +662,7 @@ describe('permission card choices', () => {
   test('the keychain, production writes and rules the writer would never produce are not matched', () => {
     const t = setup(true, true);
     for (const rule of ['Bash(git credential:*)', 'Bash(az vm:*)', 'Bash(bash:*)']) t.raw.query(`INSERT INTO crew_allow_rule (hire_id, rule, created_at) VALUES (?, ?, 1)`).run(HIRE, rule);
-    addAllowRule(t.db, HIRE, 'Bash(kubectl get:*)', uuid(9));
+    addAllowRule(t.db, HIRE, 'owner', 'Bash(kubectl get:*)', uuid(9));
     void t.broker.ask(RUN, { tool_name: 'Bash', input: { command: 'git credential fill', dangerouslyDisableSandbox: true } });
     void t.broker.ask(RUN, { tool_name: 'Bash', input: { command: 'az vm delete -n x', dangerouslyDisableSandbox: true } });
     void t.broker.ask(RUN, { tool_name: 'Bash', input: { command: 'bash -c x', dangerouslyDisableSandbox: true } });
@@ -662,7 +673,7 @@ describe('permission card choices', () => {
 
   test('a hire keeps at most MAX_ALLOW_RULES; Always past it allows the call once', async () => {
     const t = setup(true, true);
-    for (let i = 0; i < MAX_ALLOW_RULES; i++) addAllowRule(t.db, HIRE, `Read(//r/${i})`, uuid(9), i);
+    for (let i = 0; i < MAX_ALLOW_RULES; i++) addAllowRule(t.db, HIRE, 'owner', `Read(//r/${i})`, uuid(9), i);
     const call = t.broker.ask(RUN, GH(12));
     t.broker.decide(choose(t, uuid(101), 'approved', 'always'));
     expect((await call).behavior).toBe('allow');

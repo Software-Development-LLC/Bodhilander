@@ -232,7 +232,7 @@ export class ApproveBroker {
     const call: ToolCall = { tool, input };
     const clean = !writeTainted(this.deps.db, run.hireId, run.threadKey);
     const command = commandText(call);
-    const matched = clean && !usesKeychain(command) && !changesProduction(command) ? ruleFor(call, rulesInForce(this.deps.db, run.hireId, run.threadKey)) : undefined;
+    const matched = clean && !usesKeychain(command) && !changesProduction(command) ? ruleFor(call, rulesInForce(this.deps.db, run.hireId, run.threadKey, run.scope)) : undefined;
     if (matched) {
       writeAudit(this.deps.db, run.hireId, 'permission-rule-match', { jobId: run.jobId, tool, rule: matched });
       return Promise.resolve({ behavior: 'allow', updatedInput: input });
@@ -326,7 +326,7 @@ export class ApproveBroker {
       writeAudit(this.deps.db, card.hire_id, 'permission-allow-chat', { raiseId: card.raise_id, rule: card.chat_rule });
     }
     if (frame.choice === 'always' && card.rule) {
-      const kept = addAllowRule(this.deps.db, card.hire_id, card.rule, card.raise_id);
+      const kept = addAllowRule(this.deps.db, card.hire_id, card.scope, card.rule, card.raise_id);
       writeAudit(this.deps.db, card.hire_id, kept === 'full' ? 'permission-always-full' : 'permission-always-allow', { raiseId: card.raise_id, rule: card.rule });
     }
     return undefined;

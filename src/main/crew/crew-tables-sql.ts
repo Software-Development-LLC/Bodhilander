@@ -277,13 +277,14 @@ export const CREW_TABLES_SQL = `
       value TEXT NOT NULL
     );
 
-    -- Always allow rules the owner chose on permission cards. Kept on this machine, never synced.
+    -- Always allow rules the owner chose on permission cards, each held for the run scope it was chosen in. Kept on this machine, never synced.
     CREATE TABLE IF NOT EXISTS crew_allow_rule (
       hire_id TEXT NOT NULL,
+      scope TEXT NOT NULL DEFAULT 'owner',
       rule TEXT NOT NULL,
       raise_id TEXT DEFAULT NULL,
       created_at INTEGER NOT NULL,
-      PRIMARY KEY (hire_id, rule)
+      PRIMARY KEY (hire_id, scope, rule)
     );
 
     -- Allow for this chat: a rule held for one thread of one hire.
@@ -330,6 +331,7 @@ export function initializeCrewTables(database: Database.Database): void {
   addColumn('crew_job', 'resume_lead', 'resume_lead TEXT DEFAULT NULL');
   addColumn('crew_job', 'resume_ask', 'resume_ask INTEGER NOT NULL DEFAULT 0');
   rebuildJobKinds(database);
+  rebuildAllowRuleScope(database);
 
   // A job left running by a quit or crash was interrupted: one waiting on a card parks, so the decision resumes it.
   // The rest run again. A crash's attempt counts, so a job that crashes the app stops at the limit and owes
@@ -361,6 +363,20 @@ export function initializeCrewTables(database: Database.Database): void {
     database.prepare(`UPDATE crew_job SET resume_lead = 'restart' WHERE state = 'running' AND kind = 'message'`).run();
     database.prepare(`UPDATE crew_job SET state = 'queued', updated_at = CURRENT_TIMESTAMP WHERE state = 'running'`).run();
     database.prepare(`UPDATE crew_job SET quit_clean = 0 WHERE quit_clean = 1`).run();
+  })();
+}
+
+// An older crew_allow_rule has no scope in its key; its rules were chosen before scopes were kept and hold for owner runs only.
+function rebuildAllowRuleScope(database: Database.Database): void {
+  const cols = database.prepare(`PRAGMA table_info(crew_allow_rule)`).all() as { name: string }[];
+  if (cols.some((c) => c.name === 'scope')) return;
+  const create = /CREATE TABLE IF NOT EXISTS crew_allow_rule \(([\s\S]*?)\n {4}\);/.exec(CREW_TABLES_SQL)?.[1];
+  if (!create) throw new Error('crew_allow_rule is missing from CREW_TABLES_SQL');
+  database.transaction(() => {
+    database.exec(`CREATE TABLE crew_allow_rule_next (${create})`);
+    database.exec(`INSERT INTO crew_allow_rule_next (hire_id, scope, rule, raise_id, created_at) SELECT hire_id, 'owner', rule, raise_id, created_at FROM crew_allow_rule`);
+    database.exec(`DROP TABLE crew_allow_rule`);
+    database.exec(`ALTER TABLE crew_allow_rule_next RENAME TO crew_allow_rule`);
   })();
 }
 

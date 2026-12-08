@@ -374,8 +374,8 @@ describe('the channels', () => {
   });
 
   test('an Always rule kept on this machine shows on the hire and is removed only for a known hire and a held rule', async () => {
-    addAllowRule(db, HIRE, 'Bash(gh pr view:*)', 'r');
-    addAllowRule(db, 'unknown', 'Bash(gh pr view:*)', 'r');
+    addAllowRule(db, HIRE, 'owner', 'Bash(gh pr view:*)', 'r');
+    addAllowRule(db, 'unknown', 'owner', 'Bash(gh pr view:*)', 'r');
     expect(((await call('crew:getHire', HIRE)) as { allowRules: string[] }).allowRules).toEqual(['Bash(gh pr view:*)']);
     for (const bad of [call('crew:removeAllowRule', 'unknown', 'Bash(gh pr view:*)'), call('crew:removeAllowRule', HIRE, 'Bash(git status:*)'), call('crew:removeAllowRule', HIRE, 7)]) {
       expect(((await bad) as { ok: boolean }).ok).toBe(false);

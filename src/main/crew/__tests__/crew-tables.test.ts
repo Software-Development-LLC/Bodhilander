@@ -101,6 +101,18 @@ describe('crew tables', () => {
     expect(raw.query(`SELECT state, reply_owed FROM crew_job WHERE id = 'j1'`).get()).toEqual({ state: 'queued', reply_owed: 0 });
   });
 
+  test('an older crew_allow_rule gains scope in its key, and its rules hold for owner runs', () => {
+    const raw = new Database(':memory:');
+    raw.exec(`CREATE TABLE claude_accounts (id TEXT PRIMARY KEY, label TEXT NOT NULL, config_dir TEXT NOT NULL UNIQUE, email TEXT)`);
+    raw.exec(`CREATE TABLE crew_allow_rule (hire_id TEXT NOT NULL, rule TEXT NOT NULL, raise_id TEXT DEFAULT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (hire_id, rule))`);
+    raw.exec(`INSERT INTO crew_allow_rule (hire_id, rule, raise_id, created_at) VALUES ('h', 'Bash(gh pr view:*)', 'r', 5)`);
+    initializeCrewTables(raw as unknown as Db);
+    expect(raw.query(`SELECT hire_id, scope, rule, raise_id, created_at FROM crew_allow_rule`).all()).toEqual([{ hire_id: 'h', scope: 'owner', rule: 'Bash(gh pr view:*)', raise_id: 'r', created_at: 5 }]);
+    raw.exec(`INSERT INTO crew_allow_rule (hire_id, scope, rule, created_at) VALUES ('h', 'circle', 'Bash(gh pr view:*)', 6)`);
+    initializeCrewTables(raw as unknown as Db);
+    expect(raw.query(`SELECT COUNT(*) AS n FROM crew_allow_rule`).get()).toEqual({ n: 2 });
+  });
+
   test('a job a clean quit left running is queued again at start, never capped', () => {
     const { raw, db } = crewDb();
     raw.exec(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, state, attempts, quit_clean) VALUES ('j1', 'h', 1, 'owner', 'p', 'running', ${MAX_ATTEMPTS}, 1)`);
