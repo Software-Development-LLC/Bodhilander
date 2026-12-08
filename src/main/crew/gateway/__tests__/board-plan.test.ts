@@ -107,7 +107,9 @@ describe('planBoard graphql', () => {
 
 describe('itemRepos', () => {
   test("names each item's repo, and refuses an answer it cannot read", () => {
-    expect(itemRepos(JSON.stringify({ items: [{ content: { repository: `${ORG}/App` } }, { content: { repository: `${ORG}/app` } }] }))).toEqual(['software-development-llc/app']);
+    expect(itemRepos(JSON.stringify({ items: [{ content: { type: 'Issue', repository: `${ORG}/App` } }, { content: { type: 'Issue', repository: `${ORG}/app` } }] }))).toEqual(['software-development-llc/app']);
+    expect(itemRepos(JSON.stringify({ items: [{ content: { type: 'PullRequest', repository: `${ORG}/app` } }] }))).toBeNull();
+    expect(itemRepos(JSON.stringify({ items: [{ content: { repository: `${ORG}/app` } }] }))).toBeNull();
     expect(itemRepos(JSON.stringify({ items: [] }))).toEqual([]);
     expect(itemRepos(JSON.stringify({ items: [{ content: {} }] }))).toBeNull();
     expect(itemRepos(JSON.stringify({ items: [{ content: { type: 'DraftIssue', title: 't' } }] }))).toBeNull();

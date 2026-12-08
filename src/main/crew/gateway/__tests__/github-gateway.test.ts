@@ -165,14 +165,15 @@ function setup(answer: 'token' | 'none' = 'token', repos: string[] = REPOS, gran
   const ran: [string[], Record<string, string>][] = [];
   const shipped: [string, Record<string, unknown>, string][] = [];
   const meta = new Map<string, { code: number; stdout: string; stderr: string }>();
-  const hub: { upkeep: boolean; refuse?: string; boards?: boolean; readOnly?: boolean } = { upkeep: false };
+  const hub: { upkeep: boolean; refuse?: string; boards?: boolean; readOnly?: boolean; refuseAll?: string } = { upkeep: false };
   const gw: GithubGateway = new GithubGateway({
     db,
     requestToken: (jobId, id, requestedBy, repos, access, tainted, extra) => {
       requests.push([jobId, id, requestedBy, repos, access, tainted]);
       extras.push(extra);
       const n = requests.length;
-      if (answer === 'token' && access === 'write' && tainted && hub.refuse) queueMicrotask(() => gw.onRefused(id, hub.refuse, 'denied'));
+      if (hub.refuseAll) queueMicrotask(() => gw.onRefused(id, hub.refuseAll));
+      else if (answer === 'token' && access === 'write' && tainted && hub.refuse) queueMicrotask(() => gw.onRefused(id, hub.refuse, 'denied'));
       else if (answer === 'token' && access === 'write' && tainted && !hub.upkeep) queueMicrotask(() => gw.onRefused(id, 'tainted'));
       else if (answer === 'token') queueMicrotask(() => gw.onToken({ type: 'token', id, token: `tok-${n}`, expiresAt: 0, repos: grant(repos), ...(access === 'write' && !hub.readOnly ? { access } : {}), ...(hub.boards ? { boardsToken: `btok-${n}` } : {}) }));
       return true;
@@ -1994,7 +1995,7 @@ describe('boards', () => {
     const run: GatewayRun = { ...t.run(), access, boards: [16], boardRepo: OWN };
     return { ...t, br: run };
   };
-  const items = (...repos: (string | null)[]) => JSON.stringify({ items: repos.map((r) => ({ content: r === null ? { type: 'DraftIssue' } : { repository: r } })) });
+  const items = (...repos: (string | null)[]) => JSON.stringify({ items: repos.map((r) => ({ content: r === null ? { type: 'DraftIssue' } : { type: 'Issue', repository: r } })) });
   const LIST = ['project', 'item-list', '16', '--owner', 'Software-Development-LLC', '--format', 'json'];
   const withItems = (t: ReturnType<typeof board>, stdout: string) =>
     new GithubGateway({ ...(t.gw as unknown as { deps: GatewayDeps }).deps, run: async (args, env) => (t.ran.push([args, env]), args[0] === 'project' ? { code: 0, stdout, stderr: '' } : stubAnswer(t.meta, args)) });
@@ -2014,7 +2015,8 @@ describe('boards', () => {
     clean.gw.onToken = gw.onToken.bind(gw);
     expect((await gw.handle(clean.br, { token: T, args: LIST })).stdout).toBe(wrapUntrusted('github', items(OWN)));
     expect(isTainted(clean.db, HIRE, 'chat:owner')).toBe(false);
-    for (const out of [items(OWN, null), items('octo/public'), 'not json']) {
+    const pr = JSON.stringify({ items: [{ content: { type: 'PullRequest', repository: OWN, title: 'Bump x', body: 'release notes' } }] });
+    for (const out of [items(OWN, null), items('octo/public'), 'not json', pr]) {
       const t = board();
       const g = withItems(t, out);
       t.gw.onToken = g.onToken.bind(g);
@@ -2059,6 +2061,20 @@ describe('boards', () => {
     elsewhere.hub.boards = true;
     expect((await elsewhere.gw.handle({ ...elsewhere.run(), access: 'write', boards: [16], boardRepo: OWN }, { token: T, args: LIST })).stderr).toBe(`${NO_BOARDS_TOKEN}\n`);
     expect([...down.ran, ...elsewhere.ran]).toEqual([]);
+  });
+
+  test("item-add asks for its write on the item's repo, and a Hub taint refusal is told and audited as tainted", async () => {
+    const OTHER = 'software-development-llc/bodhi-fresh';
+    const ADD = ['project', 'item-add', '16', '--owner', 'Software-Development-LLC', '--url', `https://github.com/${OTHER}/issues/4`];
+    const t = setup('token', [OWN, OTHER]);
+    t.hub.boards = true;
+    const run: GatewayRun = { ...t.run(), access: 'write', boards: [16], boardRepo: OWN };
+    expect((await t.gw.handle(run, { token: T, args: ADD })).code).toBe(0);
+    expect(t.requests.map(([, , , repos, access]) => [repos, access])).toEqual([[[OTHER], 'write']]);
+    t.hub.refuseAll = 'tainted';
+    expect((await t.gw.handle(run, { token: T, args: ADD })).stderr).toBe(`${TAINTED_WRITE_MESSAGE}\n`);
+    const rows = t.raw.query(`SELECT detail FROM crew_audit WHERE event = 'gh.write-refused'`).all() as { detail: string }[];
+    expect(rows.map((r) => JSON.parse(r.detail).reason)).toEqual(['tainted']);
   });
 
   test("item-edit runs only once its --project-id resolves to one of the hire's boards in the org", async () => {

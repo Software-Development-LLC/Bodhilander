@@ -62,7 +62,7 @@ const dropped = argv[0] === '--git' && argv[1] === 'push' ? pushBundle(argv.slic
 // `--input -` is the one stdin gh reads for a run; the gateway decides whether the body is allowed.
 function stdinInput(args) {
   const i = args.indexOf('--input');
-  if (!(i >= 0 && args[i + 1] === '-') && !args.includes('--input=-')) return {};
+  if (process.stdin.isTTY || (!(i >= 0 && args[i + 1] === '-') && !args.includes('--input=-'))) return {};
   try {
     return { input: fs.readFileSync(0, 'utf8').slice(0, 65536) };
   } catch {

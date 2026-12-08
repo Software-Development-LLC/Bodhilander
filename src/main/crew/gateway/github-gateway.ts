@@ -694,14 +694,16 @@ export class GithubGateway {
   }
 
   /** A boards token minted for this command alone, or what to tell the hire. The Hub mints none for a tainted run. */
-  private async boardsToken(run: GatewayRun, access: GithubAccess): Promise<{ token: string } | { why: string }> {
+  private async boardsToken(run: GatewayRun, access: GithubAccess, repo = run.boardRepo): Promise<{ token: string } | { why: string; tainted?: true }> {
     const tainted = access === 'write' ? this.writeTainted(run) : isTainted(this.deps.db, run.hireId, run.threadKey);
-    if (tainted) return { why: access === 'write' ? TAINTED_WRITE_MESSAGE : BOARDS_TAINTED };
-    if (!run.boardRepo) return { why: NO_BOARD_REPO };
-    const grant = await this.mint(run, [run.boardRepo], access, false, undefined);
+    if (tainted) return { why: access === 'write' ? TAINTED_WRITE_MESSAGE : BOARDS_TAINTED, tainted: true };
+    if (!repo) return { why: NO_BOARD_REPO };
+    const grant = await this.mint(run, [repo], access, false, undefined);
     if (grant === null) return { why: 'No answer from Crew Hub; try again.' };
+    if ('refused' in grant && grant.refused === 'tainted') return { why: access === 'write' ? TAINTED_WRITE_MESSAGE : BOARDS_TAINTED, tainted: true };
+    if ('refused' in grant && grant.refused.startsWith(TAINTED_PREFIX)) return { why: hubTaintRefusal(grant.refused), tainted: true };
     if ('refused' in grant) return { why: grant.refused || 'Crew Hub refused a boards token for this request.' };
-    const granted = grant.access === access && grant.repos.includes(run.boardRepo);
+    const granted = grant.access === access && grant.repos.includes(repo);
     return granted && grant.boardsToken ? { token: grant.boardsToken } : { why: NO_BOARDS_TOKEN };
   }
 
@@ -738,9 +740,9 @@ export class GithubGateway {
       this.audit(run, 'gh.write-refused', { ...detail, reason: 'role' });
       return refusedResult(WRITE_MESSAGE);
     }
-    const token = await this.boardsToken(run, 'write');
+    const token = await this.boardsToken(run, 'write', plan.kind === 'write' ? plan.repo : run.boardRepo);
     if ('why' in token) {
-      this.audit(run, 'gh.write-refused', { ...detail, reason: token.why === TAINTED_WRITE_MESSAGE ? 'tainted' : 'no boards grant' });
+      this.audit(run, 'gh.write-refused', { ...detail, reason: token.tainted ? 'tainted' : 'no boards grant' });
       return refusedResult(token.why);
     }
     if (plan.kind === 'edit') {

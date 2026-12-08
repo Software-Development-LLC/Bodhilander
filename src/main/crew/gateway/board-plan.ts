@@ -103,15 +103,15 @@ export function planBoard(argv: string[], boards: readonly number[], scope: Repo
   return projectPlan(argv, boards, scope);
 }
 
-/** The repos behind an item-list answer, or null when an item names none (a draft) or the answer cannot be read. */
+/** The repos behind an item-list answer of issues only, or null for a draft, a pull request or an answer it cannot read. */
 export function itemRepos(stdout: string): string[] | null {
   try {
-    const body = JSON.parse(stdout) as { items?: { content?: { repository?: unknown } | null }[] };
+    const body = JSON.parse(stdout) as { items?: { content?: { type?: unknown; repository?: unknown } | null }[] };
     if (!Array.isArray(body.items)) return null;
     const repos = new Set<string>();
     for (const item of body.items) {
       const repo = item.content?.repository;
-      if (typeof repo !== 'string' || endpointRepo(`repos/${repo}/x`) === null) return null;
+      if (item.content?.type !== 'Issue' || typeof repo !== 'string' || endpointRepo(`repos/${repo}/x`) === null) return null;
       repos.add(repo.toLowerCase());
     }
     return [...repos];
