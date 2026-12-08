@@ -96,6 +96,8 @@ describe('chatRule and matching', () => {
       expect(alwaysAllowRule(bash(c)).ok).toBe(false);
     }
     for (const c of ['"make" build', 'MAKE build', '"python3" x.py', 'Python3 x.py', 'BASH -c x']) expect(chatRule(c).ok).toBe(false);
+    for (const c of ['"git" push', 'GIT push', '"ssh" host']) expect(rule(alwaysAllowRule(bash(c)))).toBe('denied');
+    for (const c of ['"python3" x.py', 'BASH -c x', 'Node x.js']) expect(rule(chatRule(c))).toBe('runner');
     expect(chatRule('"ls" src').ok).toBe(false);
     expect(chatRule('LS src').ok).toBe(false);
     expect(alwaysAllowRule(bash('"gh" pr list')).ok).toBe(false);

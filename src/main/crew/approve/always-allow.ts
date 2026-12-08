@@ -105,7 +105,7 @@ const words = (command: string): string[] => command.trim().split(/\s+/).filter(
 /** What Allow for this chat holds: the Always rule where one exists, else the exact command. */
 export function chatRule(command: string): AllowRuleResult {
   const written = bashRule(command);
-  const program = programName(words(command)[0] ?? '');
+  const program = words(command)[0] ?? '';
   if (written.ok || MULTI_LEVEL_CLIS[program] || written.reason !== 'not-listed') return written;
   if (TASK_RUNNERS.includes(program)) return refuse('runner');
   const exact = command.trim();
