@@ -15,7 +15,7 @@ export type BoardPlan =
 export const NOT_A_BOARD_COMMAND = 'A hire reads its board with gh project view, field-list or item-list, adds an issue with item-add and moves an item with item-edit. Nothing else on boards.';
 export const NO_BOARD = "This hire's products have no project board.";
 export const ITEMS_AS_JSON = 'Read board items with --format json.';
-export const NO_GRAPHQL = 'gh api graphql is not available on boards: read a board with gh project view, field-list or item-list.';
+export const NO_GRAPHQL = 'gh api graphql is not available, for boards or anything else: read a board with gh project view, field-list or item-list, and issues, pull requests and repos with gh issue, gh pr or gh api REST paths.';
 export const notYourBoard = (n: string): string => `Board ${n} is not one of this hire's boards.`;
 
 const OUTPUT = ['--format', '-L', '--limit'];

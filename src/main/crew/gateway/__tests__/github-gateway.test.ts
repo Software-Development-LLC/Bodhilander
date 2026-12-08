@@ -20,6 +20,7 @@ const { BOARDS_TAINTED, ISSUES_ROLE_NO_PR, NO_BOARD_ANSWER, NO_BOARDS_HUB, Githu
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { clearCloneTaint, clonesTainted, isTainted, markTainted, wrapUntrusted } from '../../taint';
 import { HUMAN_FIELDS, ISSUES_ONLY, NO_WORKFLOWS, UPKEEP_ONLY, upkeepPublicRepo } from '../write-plan';
+import { NO_GRAPHQL } from '../board-plan';
 
 // Runs inside WSL2 on Windows, never natively, so native Windows CI skips it.
 const posixOnly = test.skipIf(process.platform === 'win32');
@@ -502,6 +503,13 @@ describe('GithubGateway', () => {
       expect(await t.gw.handle(writer(t), { token: T, args: ['issue', 'comment', '5', '-b', 'hi', '-R', 'acme/app'] })).toEqual({ code: 1, stdout: '', stderr: `${GH_MISSING_MESSAGE}\n` });
       const rows = t.raw.query(`SELECT detail FROM crew_audit WHERE event = 'gh.write-refused'`).all() as { detail: string }[];
       expect(rows.map((r) => JSON.parse(r.detail).reason)).toEqual(['gh missing']);
+    });
+
+    test('a GraphQL read that is not about boards is refused with what to use instead, and runs nothing', async () => {
+      const t = setup('token', ['acme/app']);
+      const args = ['api', 'graphql', '-f', 'query={ repository(owner: "acme", name: "app") { issues(first: 5) { nodes { title } } } }'];
+      expect(await t.gw.handle(writer(t), { token: T, args })).toEqual({ code: 1, stdout: '', stderr: `${NO_GRAPHQL}\n` });
+      expect([t.ran, t.requests]).toEqual([[], []]);
     });
 
     describe('issue fields, set by the Hub', () => {
@@ -2283,5 +2291,57 @@ describe("a hire's own read grant, for machine-side work", () => {
     expect(await hireSetup((gw, id) => gw.onToken({ type: 'token', id, token: 't', expiresAt: 0, repos: [REPOS[0]], access: 'write' })).gw.hireGrant(HIRE, 4, PERSON, [REPOS[0]])).toBeNull();
     expect(await hireSetup(() => {}).gw.hireGrant(HIRE, 4, PERSON, [REPOS[0]])).toBeNull();
     expect(await hireSetup(() => {}, false).gw.hireGrant(HIRE, 4, PERSON, [REPOS[0]])).toBeNull();
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('runGh', () => {
+  const made: string[] = [];
+  const configDir = () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-gh-test-'));
+    made.push(dir);
+    return dir;
+  };
+  afterAll(() => {
+    for (const dir of made.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('a gh that cannot be started fails loudly, naming the path tried', async () => {
+    errored.length = 0;
+    const missing = path.join(configDir(), 'no-such-gh');
+    const failure = await runGh(missing, '/usr/bin')(['api', 'repos/acme/app'], { GH_CONFIG_DIR: configDir() }).then(() => null, (err: unknown) => err);
+    expect(failure).toBeInstanceOf(GhMissingError);
+    expect(JSON.stringify(errored)).toContain(missing);
+  });
+
+  test('gh runs under the PATH it was given, not the one the gateway was handed', async () => {
+    const out = await runGh('/usr/bin/printenv', '/usr/bin:/bin')(['PATH'], { GH_CONFIG_DIR: configDir(), PATH: '/app/gh-shim:/usr/bin' });
+    expect(out).toEqual({ code: 0, stdout: '/usr/bin:/bin\n', stderr: '' });
+  });
+
+  test('a missing gh is logged once until it runs again, not once per call', async () => {
+    errored.length = 0;
+    const missing = path.join(configDir(), 'no-such-gh');
+    const run = runGh(missing, '/usr/bin');
+    await run([], { GH_CONFIG_DIR: configDir() }).catch(() => {});
+    await run([], { GH_CONFIG_DIR: configDir() }).catch(() => {});
+    expect(errored).toHaveLength(1);
+  });
+
+  test('a gh without execute permission fails as EACCES, not as missing', async () => {
+    const gh = path.join(configDir(), 'gh');
+    fs.writeFileSync(gh, '#!/bin/sh\n', { mode: 0o644 });
+    const failure = await runGh(gh, '/usr/bin')([], { GH_CONFIG_DIR: configDir() }).then(() => null, (err: unknown) => err);
+    expect(failure).toBeInstanceOf(GhMissingError);
+    expect((failure as InstanceType<typeof GhMissingError>).code).toBe('EACCES');
+  });
+
+  test('a gh that ran and failed is still an ordinary failure', async () => {
+    const out = await runGh('/usr/bin/false', '/usr/bin:/bin')([], { GH_CONFIG_DIR: configDir() });
+    expect(out.code).toBe(1);
+  });
+
+  test("input reaches gh's stdin, and stdin is closed when there is none", async () => {
+    expect(await runGh('/bin/cat', '/usr/bin:/bin')([], { GH_CONFIG_DIR: configDir() }, '[{"field_id":1}]')).toEqual({ code: 0, stdout: '[{"field_id":1}]', stderr: '' });
+    expect(await runGh('/bin/cat', '/usr/bin:/bin')([], { GH_CONFIG_DIR: configDir() })).toEqual({ code: 0, stdout: '', stderr: '' });
   });
 });

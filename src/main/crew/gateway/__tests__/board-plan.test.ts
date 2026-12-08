@@ -129,7 +129,8 @@ describe('planBoard graphql', () => {
     ['a read of a hire board', `query { organization(login: "${ORG}") { projectV2(number: 16) { items(first: 100) { nodes { id } } } } }`],
     ['a traversal into other boards', `{ organization(login: "${ORG}") { projectV2(number: 16) { items(first: 100) { nodes { content { ... on Issue { projectItems(first: 20) { nodes { project { number items(first: 100) { nodes { id } } } } } } } } } } } }`],
     ['a mutation', `mutation { addProjectV2ItemById(input: {}) { item { id } } }`],
-  ])('%s is refused: boards are read with gh project', (_, query) => {
+    ['a read that is not about boards', `{ repository(owner: "${ORG}", name: "app") { issues(first: 5) { nodes { title } } } }`],
+  ])('%s is refused, and the hire is told what to use instead', (_, query) => {
     expect(why(q(query))).toBe(NO_GRAPHQL);
     expect(why(['api', '-X', 'POST', 'graphql', '-f', `query=${query}`])).toBe(NO_GRAPHQL);
   });
