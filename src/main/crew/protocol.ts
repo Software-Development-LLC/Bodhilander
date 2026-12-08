@@ -1,4 +1,4 @@
-// Copied verbatim from bodhi-service-crew src/protocol.ts at e284f037156d875f34b91049ff597f07f3e3b6be.
+// Copied verbatim from bodhi-service-crew src/protocol.ts at 16208d41394b74fdaef8559f9273ba55c3534694.
 // The machine protocol between the Crew Hub and Bodhilander, which keeps a verbatim copy at
 // src/main/crew/protocol.ts. Frame changes are additive, new keys only, and never bump
 // PROTOCOL_VERSION: both sides compare it exactly, so a bump disconnects every older Bodhilander.
@@ -135,11 +135,6 @@ export type NeedsYouChoice = (typeof NEEDS_YOU_CHOICES)[number];
 export const PERMISSION_CHOICES = ['once', 'chat', 'always', 'reply'] as const;
 export type PermissionChoice = (typeof PERMISSION_CHOICES)[number];
 export type CardChoice = NeedsYouChoice | PermissionChoice;
-// An Always allow rule as Claude Code writes one: a tool name, or a tool and its specifier.
-export const MAX_ALLOW_RULE = 300;
-export const MAX_ALLOW_RULES = 50;
-export const ALLOW_RULE = /^[A-Za-z0-9_]+(\([^\p{Cc}]+\))?$/u;
-export const isAllowRule = (v: unknown): v is string => typeof v === 'string' && v.length <= MAX_ALLOW_RULE && ALLOW_RULE.test(v);
 export const MAX_OPEN_NEEDS_YOU = 5;
 export const MAX_GRANT_REPOS = 10;
 // An ask stays answerable this long; a build card's write tokens are minted this long after its decision.
@@ -308,8 +303,7 @@ export type FileFrame = {
 // tainted run, or outside the circle, the Hub raises an `outbound` card first. ask (recipient only)
 // marks a question: its answer comes back as a deliver whose askId is this send's id.
 export type SendFrame = { type: 'send'; id: string; hireId: string; epoch: number; text: string; tainted: boolean; inboundId?: string; recipient?: string; toHireId?: string; ask?: boolean };
-// rule: what Always allow would store on the hire, sent only with `permission-choices`.
-export type PermissionPayload = { tool: string; summary: string; rule?: string };
+export type PermissionPayload = { tool: string; summary: string };
 export type SkillFile = { path: string; content: string };
 export type SkillChangePayload = { baseBundle: string; files: SkillFile[] };
 export type NotePatchPayload = { path: string; rev: number; baseContent: string; newContent: string };
@@ -359,7 +353,7 @@ export type SyncRef = { kind: SyncKind; objectId: string };
 export type SyncPullFrame = { type: 'sync_pull'; id: string; since: number; fetch?: SyncRef[] };
 export type AccountRef = { accountUuid: string; email: string; label: string };
 // repos is the explicit list; products are catalog ids resolved at token time. The scope is both.
-export type HireBody = { name: string; roleId: string; skillBundleId: string; skillBundleHash: string; repos: string[]; sharedWith: string[]; accountRef: AccountRef; homeMachineId: string | null; epoch: number; state: HireState; dailyTokenCap: number | null; ownerTimezone: string | null; ownerId: string; products: string[]; leadHireId: string | null; jobDescription: string; allowRules: string[] };
+export type HireBody = { name: string; roleId: string; skillBundleId: string; skillBundleHash: string; repos: string[]; sharedWith: string[]; accountRef: AccountRef; homeMachineId: string | null; epoch: number; state: HireState; dailyTokenCap: number | null; ownerTimezone: string | null; ownerId: string; products: string[]; leadHireId: string | null; jobDescription: string };
 // skillBundleId and skillBundleHash pin the hire's bundle: an update only, and only together.
 export type HireFields = { name?: string; roleId?: string; repos?: string[]; accountRef?: AccountRef; dailyTokenCap?: number | null; skillBundleId?: string; skillBundleHash?: string; products?: string[]; leadHireId?: string | null; jobDescription?: string };
 export type RoutineBody = { hireId: string; cron: string; timezone: string; prompt: string; lastFired: number | null; lastRun: number | null };
@@ -627,7 +621,7 @@ const OPT = true;
 const hireFrame: Spec = { hireId: [uuid], epoch: [int] };
 
 const PAYLOADS: Record<MachineCardKind, Spec> = {
-  permission: { tool: [nonEmpty(200)], summary: [text(4000)], rule: [isAllowRule, OPT] },
+  permission: { tool: [nonEmpty(200)], summary: [text(4000)] },
   skill_change: { baseBundle: [sha256Hex], files: [list(shape({ path: [nonEmpty(300)], content: [text(MAX_SKILL_BYTES)] }), 500)] },
   note_patch: { path: [nonEmpty(300)], rev: [int], baseContent: [text(100_000)], newContent: [text(100_000)] },
   move: { account: [oneOf(['signed-in', 'missing', 'signed-out'])], accountLabel: [text(200)] },
