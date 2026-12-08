@@ -301,7 +301,7 @@ const hubTainted = (r: BoardRefusal): boolean => r.reason === 'denied' && (r.why
 function boardRefusal(r: BoardRefusal, write: boolean, edit: boolean): { reason: string; why: string } {
   if (hubTainted(r)) return { reason: 'tainted', why: write ? TAINTED_WRITE_MESSAGE : BOARDS_TAINTED };
   if (r.reason === 'denied' && edit) return { reason: 'human field', why: HUMAN_FIELDS };
-  return { reason: r.reason, why: r.why || `Crew Hub refused the board request (${r.reason}).` };
+  return { reason: r.reason, why: r.why?.length ? r.why : `Crew Hub refused the board request (${r.reason}).` };
 }
 
 /** gh's item-list JSON key for a field: its name with the first letter lowercased. */

@@ -94,7 +94,7 @@ function editPlan(argv: string[], command: string): BoardPlan {
   const fields = flagValues(argv, new Set(['--field-id']));
   if (fields.length !== 1 || !NODE_ID.test(fields[0])) return refuse('Name the field with one --field-id from gh project field-list.');
   const value = editValue(argv);
-  if ('why' in value) return refuse(value.why as string);
+  if ('why' in value) return refuse(value.why);
   return { kind: 'edit', request: { op: 'item-edit', projectId: ids[0], itemId: items[0], fieldId: fields[0], ...value }, command, projectId: ids[0], fieldId: fields[0] };
 }
 
