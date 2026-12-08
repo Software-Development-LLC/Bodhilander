@@ -20,7 +20,7 @@ import { isBoardCommand, itemRepos, notYourBoard, planBoard, type BoardPlan } fr
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
 import { authorCheck, checkRunsVerdict, ciRunVerdict, headRunsVerdict, jobRunId, listVerdict, postedCalls, postedVerdict, pullHead, reshapes, restVerdict, runCalls, statusesVerdict, type AuthorCheck } from './read-authors';
 import { cleanNames, listPlan, renderList, type ListPlan } from './repo-list';
-import { ISSUES_ONLY, planUpkeep, planWrite, TAINTED_WRITE_MESSAGE, UPKEEP_ONLY, upkeepPublicRepo, type RoleWrites, type WritePlan } from './write-plan';
+import { HUMAN_FIELDS, humanField, ISSUES_ONLY, planUpkeep, planWrite, TAINTED_WRITE_MESSAGE, UPKEEP_ONLY, upkeepPublicRepo, type RoleWrites, type WritePlan } from './write-plan';
 
 export const TOKEN_REUSE_MS = 5 * 60_000;
 export const VISIBILITY_REUSE_MS = 60_000;
@@ -714,16 +714,19 @@ export class GithubGateway {
     return granted && grant.boardsToken ? { token: grant.boardsToken } : { why: NO_BOARDS_TOKEN };
   }
 
-  /** The board number of a project node, if it is one of the org's. */
-  private async projectNumber(projectId: string, token: string): Promise<number | null | 'failed'> {
-    const query = `query{node(id:"${projectId}"){... on ProjectV2{number owner{... on Organization{login}}}}}`;
+  /** The board number of a project node, if it is one of the org's, and the name of the field being edited. */
+  private async projectNumber(projectId: string, fieldId: string, token: string): Promise<{ board: number | null; field: string | null } | 'failed'> {
+    const query = `query{project:node(id:"${projectId}"){... on ProjectV2{number owner{... on Organization{login}}}} field:node(id:"${fieldId}"){... on ProjectV2FieldCommon{name}}}`;
     const out = await this.runGh(['api', 'graphql', '-f', `query=${query}`], token).catch(failedRun);
     if (out.code !== 0) return 'failed';
     try {
-      const node = (JSON.parse(out.stdout) as { data?: { node?: { number?: unknown; owner?: { login?: unknown } } | null } }).data?.node;
-      return typeof node?.number === 'number' && String(node.owner?.login).toLowerCase() === CREW_ORG ? node.number : null;
+      type Node = { number?: unknown; owner?: { login?: unknown }; name?: unknown } | null;
+      const data = (JSON.parse(out.stdout) as { data?: { project?: Node; field?: Node } }).data;
+      const node = data?.project;
+      const board = typeof node?.number === 'number' && String(node.owner?.login).toLowerCase() === CREW_ORG ? node.number : null;
+      return { board, field: typeof data?.field?.name === 'string' ? data.field.name : null };
     } catch {
-      return null;
+      return { board: null, field: null };
     }
   }
 
@@ -740,7 +743,7 @@ export class GithubGateway {
     if (role) return refuse('role', role);
     const token = await this.boardsToken(run, 'write', plan.kind === 'write' ? plan.repo : run.boardRepo);
     if ('why' in token) return refuse(token.tainted ? 'tainted' : 'no boards grant', token.why);
-    const edit = plan.kind === 'edit' ? await this.editRefusal(run, plan.projectId, token.token) : null;
+    const edit = plan.kind === 'edit' ? await this.editRefusal(run, plan.projectId, plan.fieldId, token.token) : null;
     if (edit) return refuse(edit.reason, edit.why);
     if (this.writeTainted(run)) return refuse('tainted', TAINTED_WRITE_MESSAGE);
     const result = await this.runGh(plan.args, token.token);
@@ -749,11 +752,14 @@ export class GithubGateway {
   }
 
   /** An item-edit runs only on a project that resolves to one of the hire's boards in the org. */
-  private async editRefusal(run: GatewayRun, projectId: string, token: string): Promise<{ reason: string; why: string } | null> {
-    const board = await this.projectNumber(projectId, token);
-    if (board === 'failed') return { reason: 'lookup failed', why: `Could not look up ${projectId} on GitHub; try again.` };
+  private async editRefusal(run: GatewayRun, projectId: string, fieldId: string, token: string): Promise<{ reason: string; why: string } | null> {
+    const found = await this.projectNumber(projectId, fieldId, token);
+    if (found === 'failed') return { reason: 'lookup failed', why: `Could not look up ${projectId} on GitHub; try again.` };
+    const { board, field } = found;
     if (board === null) return { reason: 'not a board of this hire', why: `${projectId} is not a board of this org.` };
-    return (run.boards ?? []).includes(board) ? null : { reason: 'not a board of this hire', why: notYourBoard(String(board)) };
+    if (!(run.boards ?? []).includes(board)) return { reason: 'not a board of this hire', why: notYourBoard(String(board)) };
+    if (field === null) return { reason: 'field lookup failed', why: `Could not tell which field ${fieldId} is, so it was not changed.` };
+    return humanField(field) ? { reason: 'human field', why: HUMAN_FIELDS } : null;
   }
 
   /** A board's own fields are the org's; its items carry their issues' text. */

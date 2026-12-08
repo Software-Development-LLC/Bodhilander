@@ -25,7 +25,7 @@ export const FIELD_VALUES_INPUT = 'Set issue fields with gh api -X POST repos/<o
 export const HUMAN_FIELDS = "Approved for Development and Build By are a person's approval for a build. A hire never sets them; ask your owner.";
 const HUMAN_FIELD_IDS = new Set([46800985, 50331898]);
 const HUMAN_FIELD_NAMES = new Set(['approvedfordevelopment', 'buildby']);
-const humanField = (s: string): boolean => HUMAN_FIELD_NAMES.has(s.toLowerCase().replace(/[^a-z]/g, '')) || (s.trim() !== '' && HUMAN_FIELD_IDS.has(Number(s)));
+export const humanField = (s: string): boolean => HUMAN_FIELD_NAMES.has(s.toLowerCase().replace(/[^a-z]/g, '')) || (s.trim() !== '' && HUMAN_FIELD_IDS.has(Number(s)));
 /** Whether any key or value anywhere in the body, or any -f field, names a human field. */
 function namesHumanField(input: unknown, fields: readonly string[]): boolean {
   if (fields.some((f) => f.split('=').some(humanField))) return true;
@@ -255,6 +255,13 @@ export function fieldValuesBody(input: unknown): string | null {
   return clean.every((c) => c !== null) ? JSON.stringify(clean) : null;
 }
 
+/** An issue-field-values write takes its validated body from stdin and never names a human field. */
+function fieldValuesPlan(input: unknown, fields: readonly string[], stdin: boolean): { why: string } | { input: string } {
+  if (namesHumanField(input, fields)) return { why: HUMAN_FIELDS };
+  const body = stdin && fields.length === 0 ? fieldValuesBody(input) : null;
+  return body === null ? { why: FIELD_VALUES_INPUT } : { input: body };
+}
+
 function apiShapeRefusal(method: string, tail: string, role: RoleWrites): string | null {
   if (!(API_WRITES[method] ?? []).some((re) => re.test(tail))) {
     return method === 'DELETE' || method === 'PUT' ? HARD_LINE : `gh api ${method} ${tail || '/'} is not one of the GitHub writes a hire makes.`;
@@ -286,12 +293,12 @@ function apiWrite(raw: string[], scope: RepoScope, role: RoleWrites, input?: unk
   if (why !== null) return refuse(why, command);
   if (botAssigned(assigneeFields(fields))) return refuse(BOT_REFUSED, command);
   const fieldValues = FIELD_VALUES.test(tail);
-  if (fieldValues && namesHumanField(input, fields)) return refuse(HUMAN_FIELDS, command);
-  const body = fieldValues && stdin && fields.length === 0 ? fieldValuesBody(input) : null;
-  if (stdin !== fieldValues || (fieldValues && body === null)) return refuse(fieldValues ? FIELD_VALUES_INPUT : FILE_FLAG, command);
+  const body = fieldValues ? fieldValuesPlan(input, fields, stdin) : null;
+  if (body !== null && 'why' in body) return refuse(body.why, command);
+  if (stdin && !fieldValues) return refuse(FILE_FLAG, command);
   const pr = /^(?:pulls|issues)\/(\d+)/.exec(tail)?.[1];
   const issue = role.level === 'issues' ? ISSUE_TARGET.exec(tail)?.[0] : undefined;
-  if (body !== null) return { ...written(['api', ...rest], repo.toLowerCase(), `api ${method} ${tail.replace(/\d+/g, 'N')}`, pr ? Number(pr) : undefined, issue), input: body };
+  if (body !== null) return { ...written(['api', ...rest], repo.toLowerCase(), `api ${method} ${tail.replace(/\d+/g, 'N')}`, pr ? Number(pr) : undefined, issue), input: body.input };
   return written(['api', ...rest], repo.toLowerCase(), `api ${method} ${tail.replace(/\/labels\/[\w.-]+$/, '/labels/NAME').replace(/\d+/g, 'N')}`, pr ? Number(pr) : undefined, issue);
 }
 

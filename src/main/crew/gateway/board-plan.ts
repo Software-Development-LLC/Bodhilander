@@ -8,7 +8,7 @@ import { CREW_ORG, endpointRepo, flagValues, hasFlag, inScope, positionals, read
 export type BoardPlan =
   | { kind: 'read'; args: string[]; board: number; items: boolean; command: string }
   | { kind: 'write'; args: string[]; command: string; board: number; repo: string }
-  | { kind: 'edit'; args: string[]; command: string; projectId: string }
+  | { kind: 'edit'; args: string[]; command: string; projectId: string; fieldId: string }
   | { kind: 'refused'; why: string };
 
 export const NOT_A_BOARD_COMMAND = 'A hire reads its board with gh project view, field-list or item-list, adds an issue with item-add and moves an item with item-edit. Nothing else on boards.';
@@ -65,7 +65,9 @@ function projectPlan(raw: string[], boards: readonly number[], scope: RepoScope)
   if (sub === 'item-edit') {
     const ids = flagValues(argv, new Set(['--project-id']));
     if (positionals(argv, VALUE_FLAGS).length > 0 || ids.length !== 1 || !/^PVT_[\w-]{1,100}$/.test(ids[0])) return refuse('Name the board with one --project-id PVT_...');
-    return { kind: 'edit', args: ['project', sub, ...argv], command, projectId: ids[0] };
+    const fields = flagValues(argv, new Set(['--field-id']));
+    if (fields.length !== 1 || !/^[A-Za-z]{1,10}_[\w-]{1,100}$/.test(fields[0])) return refuse('Name the field with one --field-id from gh project field-list.');
+    return { kind: 'edit', args: ['project', sub, ...argv], command, projectId: ids[0], fieldId: fields[0] };
   }
   const owner = ownerRefusal(argv);
   if (owner) return refuse(owner);

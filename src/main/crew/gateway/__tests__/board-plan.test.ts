@@ -68,7 +68,10 @@ describe('planBoard writes', () => {
 
   test('item-edit names its board by project id, which the gateway resolves', () => {
     const argv = ['project', 'item-edit', '--id', 'PVTI_1', '--project-id', 'PVT_kw1', '--field-id', 'PVTF_2', '--single-select-option-id', 'abc'];
-    expect(planBoard(argv, BOARDS, SCOPE)).toEqual({ kind: 'edit', args: argv, command: 'project item-edit', projectId: 'PVT_kw1' });
+    expect(planBoard(argv, BOARDS, SCOPE)).toEqual({ kind: 'edit', args: argv, command: 'project item-edit', projectId: 'PVT_kw1', fieldId: 'PVTF_2' });
+    expect(why(['project', 'item-edit', '--id', 'PVTI_1', '--project-id', 'PVT_a', '--text', 't'])).toMatch(/--field-id/);
+    expect(why(['project', 'item-edit', '--id', 'PVTI_1', '--project-id', 'PVT_a', '--field-id', 'x")}}', '--text', 't'])).toMatch(/--field-id/);
+    expect(why(['project', 'item-edit', '--id', 'PVTI_1', '--project-id', 'PVT_a', '--field-id', 'PVTF_1', '--field-id', 'PVTF_2', '--text', 't'])).toMatch(/--field-id/);
     expect(why(['project', 'item-edit', '--id', 'PVTI_1', '--field-id', 'F'])).toMatch(/--project-id/);
     expect(why(['project', 'item-edit', '--id', 'PVTI_1', '--project-id', 'nope'])).toMatch(/--project-id/);
     expect(why(['project', 'item-edit', '--id', 'PVTI_1', '--project-id', 'PVT_a', '--project-id', 'PVT_b'])).toMatch(/--project-id/);

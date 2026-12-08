@@ -17,7 +17,7 @@ mock.module('electron-log', () => ({ default: { warn: (...a: unknown[]) => warne
 const { BOARDS_TAINTED, ISSUES_ROLE_NO_PR, NO_BOARD_REPO, NO_BOARDS_TOKEN, GithubGateway, GH_MISSING_MESSAGE, GH_UNSTARTABLE_MESSAGE, GhMissingError, runGh, ITEM_CHECK_CONCURRENCY, Slots, TAINTED_WRITE_MESSAGE, TOKEN_REUSE_MS, VISIBILITY_REUSE_MS, FAILED_LOOKUP_REUSE_MS, WINDOWS_PUSH_MESSAGE, WRITE_MESSAGE, planGh } = await import('../github-gateway');
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { clearCloneTaint, clonesTainted, isTainted, markTainted, wrapUntrusted } from '../../taint';
-import { ISSUES_ONLY, NO_WORKFLOWS, UPKEEP_ONLY, upkeepPublicRepo } from '../write-plan';
+import { HUMAN_FIELDS, ISSUES_ONLY, NO_WORKFLOWS, UPKEEP_ONLY, upkeepPublicRepo } from '../write-plan';
 
 // Runs inside WSL2 on Windows, never natively, so native Windows CI skips it.
 const posixOnly = test.skipIf(process.platform === 'win32');
@@ -2087,16 +2087,28 @@ describe('boards', () => {
   });
 
   test("item-edit runs only once its --project-id resolves to one of the hire's boards in the org", async () => {
-    const EDIT = ['project', 'item-edit', '--project-id', 'PVT_abc', '--id', 'PVTI_1', '--field-id', 'F', '--single-select-option-id', 'O'];
+    const EDIT = ['project', 'item-edit', '--project-id', 'PVT_abc', '--id', 'PVTI_1', '--field-id', 'PVTSSF_1', '--single-select-option-id', 'O'];
     for (const [node, ran] of [[{ number: 16, owner: { login: 'Software-Development-LLC' } }, true], [{ number: 15, owner: { login: 'Software-Development-LLC' } }, false], [{ number: 16, owner: { login: 'other' } }, false], [null, false], ['fail', false]] as const) {
       const t = board();
-      const g = new GithubGateway({ ...(t.gw as unknown as { deps: GatewayDeps }).deps, run: async (args, env) => (t.ran.push([args, env]), args[1] === 'graphql' ? (node === 'fail' ? { code: 1, stdout: '', stderr: 'timeout' } : { code: 0, stdout: JSON.stringify({ data: { node } }), stderr: '' }) : { code: 0, stdout: '', stderr: '' }) });
+      const g = new GithubGateway({ ...(t.gw as unknown as { deps: GatewayDeps }).deps, run: async (args, env) => (t.ran.push([args, env]), args[1] === 'graphql' ? (node === 'fail' ? { code: 1, stdout: '', stderr: 'timeout' } : { code: 0, stdout: JSON.stringify({ data: { project: node, field: { name: 'Status' } } }), stderr: '' }) : { code: 0, stdout: '', stderr: '' }) });
       t.gw.onToken = g.onToken.bind(g);
       const out = await g.handle(t.br, { token: T, args: EDIT });
       expect(out.code).toBe(ran ? 0 : 1);
       if (node === 'fail') expect(out.stderr).toBe('Could not look up PVT_abc on GitHub; try again.\n');
       expect(t.ran.some(([a]) => a[1] === 'item-edit')).toBe(ran);
       expect(t.ran.every(([, env]) => env.GH_TOKEN === 'btok-1')).toBe(true);
+    }
+  });
+  test('item-edit never sets a human field on a board, and an unnamed field is not edited', async () => {
+    const EDIT = ['project', 'item-edit', '--project-id', 'PVT_abc', '--id', 'PVTI_1', '--field-id', 'PVTSSF_9', '--single-select-option-id', 'O'];
+    const project = { number: 16, owner: { login: 'Software-Development-LLC' } };
+    for (const [field, why] of [[{ name: 'Approved for Development' }, `${HUMAN_FIELDS}\n`], [{ name: 'build by' }, `${HUMAN_FIELDS}\n`], [null, 'Could not tell which field PVTSSF_9 is, so it was not changed.\n'], [{}, 'Could not tell which field PVTSSF_9 is, so it was not changed.\n']] as const) {
+      const t = board();
+      const g = new GithubGateway({ ...(t.gw as unknown as { deps: GatewayDeps }).deps, run: async (args, env) => (t.ran.push([args, env]), args[1] === 'graphql' ? { code: 0, stdout: JSON.stringify({ data: { project, field } }), stderr: '' } : { code: 0, stdout: '', stderr: '' }) });
+      t.gw.onToken = g.onToken.bind(g);
+      expect((await g.handle(t.br, { token: T, args: EDIT })).stderr).toBe(why);
+      expect(t.ran.some(([a]) => a[1] === 'item-edit')).toBe(false);
+      expect(String(t.ran.find(([a]) => a[1] === 'graphql')?.[0].at(-1))).toContain('node(id:"PVTSSF_9")');
     }
   });
 });
