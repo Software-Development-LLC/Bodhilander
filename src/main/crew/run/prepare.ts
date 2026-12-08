@@ -15,7 +15,7 @@ import { SteeringUnavailable } from '../handbook';
 import { KNOWLEDGE_DIR, writeKnowledge, type KnowledgeSnapshot } from '../knowledge';
 import { writeAudit } from '../audit';
 import { clearChatRules } from '../approve/rules';
-import { apiTainted, clearCloneTaint, cloneRemakeDue, consumeTaint, markApiTainted, markClonesTainted, markTainted, sessionTainted, takeRemadeNotice } from '../taint';
+import { apiTaintedThreads, clearCloneTaint, cloneRemakeDue, consumeTaint, markApiTainted, markClonesTainted, markTainted, sessionTainted, takeRemadeNotice } from '../taint';
 import { runArgs, runEnv } from './env';
 import type { CrewJob, Prepared } from './loop';
 import { buildRunSettings, settingsForRun, type SandboxInput } from './sandbox-settings';
@@ -374,9 +374,9 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
   const { services } = started;
   const build: RunBuild | null = job.kind === 'build' ? { id: job.id, ...buildPaths(paths, job.id) } : null;
   const bodhiApi = !build && hireUsesBodhiApi(deps.db, job.hireId);
-  if (!bodhiApi && !build && apiTainted(deps.db, job.hireId, threadKey)) {
-    markClonesTainted(deps.db, job.hireId, threadKey);
-    forgetTaintedSession(deps.db, job.hireId, threadKey);
+  for (const apiThread of !bodhiApi && !build ? apiTaintedThreads(deps.db, job.hireId) : []) {
+    markClonesTainted(deps.db, job.hireId, apiThread);
+    forgetTaintedSession(deps.db, job.hireId, apiThread);
   }
   if (!build) remakeTaintedClones(deps.db, job, threadKey, paths.repos, now);
   const cwd = build?.cwd ?? cwdFor(paths, job.scope);

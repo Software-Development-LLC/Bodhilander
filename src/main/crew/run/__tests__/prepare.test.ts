@@ -515,6 +515,23 @@ describe('a run of a hire opted in to the Bodhi API', () => {
     expect(writeTainted(t.db, HIRE, 'chat:owner')).toBe(false);
   });
 
+  test('once access is turned off, a run on another thread also finds the clones re-made', async () => {
+    const t = setup({ bodhiApi: true });
+    await prepareRun(t.deps, job(), 'chat:owner', 'run-1');
+    const repos = hirePaths(t.deps.userData, HIRE).repos;
+    fs.mkdirSync(path.join(repos, 'app'), { recursive: true });
+    t.raw.query(`UPDATE crew_hire_cache SET data = json_set(data, '$.bodhiApi', json('false')) WHERE hire_id = ?`).run(HIRE);
+    const other = (await prepareRun(t.deps, job(), 'check-in:owner', 'run-2')) as PreparedRun;
+    expect(fs.existsSync(path.join(repos, 'app'))).toBe(false);
+    expect(other.input).toContain(CLONES_REMADE);
+    expect(writeTainted(t.db, HIRE, 'check-in:owner')).toBe(false);
+    expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
+    fs.mkdirSync(path.join(repos, 'app'), { recursive: true });
+    const again = (await prepareRun(t.deps, job(), 'chat:owner', 'run-3')) as PreparedRun;
+    expect(again.sessionId).toBeNull();
+    expect(fs.existsSync(path.join(repos, 'app'))).toBe(true);
+  });
+
   test('does not hide an earlier taint, which still resets the session', async () => {
     const t = setup({ bodhiApi: true });
     t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 'old', 'a1', '2026-11-27 11:00:00')`).run(HIRE);

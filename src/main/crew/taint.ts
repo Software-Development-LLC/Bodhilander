@@ -25,9 +25,9 @@ export function markApiTainted(db: Database.Database, hireId: string, threadKey:
   if (added) writeAudit(db, hireId, 'tainted', { threadKey, source: BODHI_API_TAINT });
 }
 
-/** Tainted because its runs could reach the Bodhi API, whatever else also tainted it. */
-export function apiTainted(db: Database.Database, hireId: string, threadKey: string): boolean {
-  return !!db.prepare(`SELECT 1 FROM crew_taint WHERE hire_id = ? AND thread_key = ? AND source = ?`).get(hireId, threadKey, BODHI_API_TAINT);
+/** The hire's threads whose runs could reach the Bodhi API: the clones they shared may hold what they read. */
+export function apiTaintedThreads(db: Database.Database, hireId: string): string[] {
+  return (db.prepare(`SELECT thread_key FROM crew_taint WHERE hire_id = ? AND source = ? ORDER BY thread_key`).all(hireId, BODHI_API_TAINT) as { thread_key: string }[]).map((r) => r.thread_key);
 }
 
 /** Tainted by a source that costs the thread its session. */
