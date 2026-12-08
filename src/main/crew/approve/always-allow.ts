@@ -44,8 +44,19 @@ const NEVER_ALLOWED: readonly string[] = ['gh api', 'gh alias', 'gh extension'];
 /** Post words the model chose under the hire's name; each needs its own look. */
 const FREE_TEXT_WRITES: readonly string[] = ['gh issue comment', 'gh issue create', 'gh issue edit', 'gh pr comment', 'gh pr create', 'gh pr edit', 'gh pr review'];
 /** Flags that make a read verb write a file, run a program, load config that can name one, or send credentials elsewhere; no stored rule covers a command carrying one. */
-const WRITE_FLAGS = /^(?:--output|--upload-pack|--receive-pack|--exec|--ext-diff|--textconv|--open-files-in-pager|-O|--kubeconfig|--context|--cluster|--user|--cwd|--userconfig|--globalconfig|--config|--server|-s(?:=|$)|--insecure-skip-tls-verify|--tls-server-name|--as(?:[-=]|$))/;
+const WRITE_FLAGS: readonly RegExp[] = [
+  /^--(?:output|upload-pack|receive-pack|exec|ext-diff|textconv|open-files-in-pager)/,
+  /^--(?:kubeconfig|context|cluster|user|cwd|userconfig|globalconfig|config)/,
+  /^--(?:server|insecure-skip-tls-verify|tls-server-name)/,
+  /^--as(?:[-=]|$)/,
+  /^-[Os]/,
+];
 const VERSIONED_INTERPRETER = /^(python|ruby|perl|php|lua|node)[0-9.]+$/;
+/** Only a program written this way may get a rule: anything else is matched against the lists as the shell would run it. */
+const PLAIN_PROGRAM = /^[a-z0-9][a-z0-9._+-]*$/;
+
+/** The program the shell runs: quotes removed, case folded as APFS folds it, directory dropped. */
+const programName = (word: string): string => word.replace(/["']/g, '').toLowerCase().split('/').pop() ?? '';
 
 export type RefusalReason = 'not-granted' | 'bare-program' | 'runner' | 'wildcard' | 'compound' | 'denied' | 'unparsed' | 'not-listed' | 'free-text' | 'protected-path';
 export type AllowRuleResult = { ok: true; rule: string } | { ok: false; reason: RefusalReason };
@@ -66,17 +77,19 @@ const startsWith = (words: string[], prefixes: readonly string[]) =>
 
 function bashRule(command: string): AllowRuleResult {
   const tokens = command.trim().split(/\s+/).filter(Boolean);
-  const program = tokens[0];
-  if (!program) return refuse('unparsed');
+  const written = tokens[0];
+  if (!written) return refuse('unparsed');
   if (COMPOUND.test(command)) return refuse('compound');
-  if (GLOB.test(program)) return refuse('wildcard');
-  if (isRunner(program)) return refuse('runner');
+  if (GLOB.test(written)) return refuse('wildcard');
+  const program = programName(written);
+  if (isRunner(written) || isRunner(program)) return refuse('runner');
   const words = [program];
   for (const t of tokens.slice(1)) {
     if (!SUBCOMMAND.test(t)) break;
     words.push(t);
   }
   if (startsWith(words, DENIED_COMMAND_PREFIXES)) return refuse('denied');
+  if (!PLAIN_PROGRAM.test(written)) return refuse('unparsed');
   const cli = MULTI_LEVEL_CLIS[program];
   if (!cli) return refuse('not-listed');
   if (startsWith(words, NEVER_ALLOWED)) return refuse('denied');
@@ -92,7 +105,7 @@ const words = (command: string): string[] => command.trim().split(/\s+/).filter(
 /** What Allow for this chat holds: the Always rule where one exists, else the exact command. */
 export function chatRule(command: string): AllowRuleResult {
   const written = bashRule(command);
-  const program = words(command)[0] ?? '';
+  const program = programName(words(command)[0] ?? '');
   if (written.ok || MULTI_LEVEL_CLIS[program] || written.reason !== 'not-listed') return written;
   if (TASK_RUNNERS.includes(program)) return refuse('runner');
   const exact = command.trim();
@@ -154,7 +167,7 @@ export function covers(rule: string, command: string): boolean {
   const said = words(command);
   const prefix = /^Bash\((.+):\*\)$/.exec(rule)?.[1];
   if (prefix === undefined) return rule === `Bash(${command.trim()})`;
-  if (said.some((w) => WRITE_FLAGS.test(w))) return false;
+  if (said.some((w) => WRITE_FLAGS.some((flag) => flag.test(w)))) return false;
   return prefix.split(' ').every((w, i) => said[i] === w);
 }
 

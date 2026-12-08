@@ -32,11 +32,14 @@ export function scriptPath(command: string): string | null {
   return SCRIPT_FILE.test(target) || RELATIVE.test(target) ? target : null;
 }
 
-const KEYCHAIN = /(?:^|[\s;&|()`'"/])security(?=$|[\s;&|()`'"])/m;
+const KEYCHAIN = /(?:^|[\s;&|()`/])security(?=$|[\s;&|()`])/im;
 /** git credential hands out whatever the credential helper holds, the login keychain included. */
-const GIT_CREDENTIAL = /(?:^|[\s;&|()`'"/])git\s(?:[^\n;&|]*\s)?credential(?=$|[\s-])/m;
+const GIT_CREDENTIAL = /(?:^|[\s;&|()`/])git\s(?:[^\n;&|]*\s)?credential(?=$|[\s-])/im;
 
-export const usesKeychain = (text: string): boolean => KEYCHAIN.test(text) || GIT_CREDENTIAL.test(text);
+/** Quotes inside a word do not change the program the shell runs. */
+const unquoted = (text: string): string => text.replace(/["']/g, '');
+
+export const usesKeychain = (text: string): boolean => KEYCHAIN.test(unquoted(text)) || GIT_CREDENTIAL.test(unquoted(text));
 
 /** A program and the later words in its command that change what it manages. */
 const PRODUCTION_VERBS: Readonly<Record<string, readonly string[]>> = {
@@ -46,7 +49,7 @@ const PRODUCTION_VERBS: Readonly<Record<string, readonly string[]>> = {
   helm: ['install', 'upgrade', 'uninstall', 'delete', 'rollback'],
 };
 const TERRAFORM_STATE_WRITES: readonly string[] = ['rm', 'mv', 'push'];
-const REMOTE_SHELL = /(?:^|[\s;&|(])(?:ssh|scp)\s/;
+const REMOTE_SHELL = /(?:^|[\s;&|(])(?:ssh|scp)\s/i;
 
 function segmentChangesProduction(words: string[]): boolean {
   return words.some((w, i) => {
@@ -60,7 +63,7 @@ function segmentChangesProduction(words: string[]): boolean {
 }
 
 export function changesProduction(text: string): boolean {
-  if (REMOTE_SHELL.test(text)) return true;
+  if (REMOTE_SHELL.test(unquoted(text))) return true;
   return text.split(/[;&|()\n]/).some((segment) => segmentChangesProduction(segment.trim().split(/\s+/)));
 }
 
