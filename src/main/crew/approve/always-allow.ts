@@ -1,4 +1,6 @@
 /** The rules Allow for this chat and Always allow keep on this machine, and which calls they cover. */
+import * as fs from 'fs';
+import { basename, dirname, join, resolve } from 'path';
 
 /** Commands no allow rule may reach; git always goes through the relay and the sandbox. */
 export const DENIED_COMMAND_PREFIXES: readonly string[] = ['gh auth', 'gh pr merge', 'security', '/usr/bin/security', 'ssh', 'scp', 'git'];
@@ -118,6 +120,27 @@ export function isProtectedPath(path: string): boolean {
   return path.split('/').some((seg) => seg.startsWith('.') || STEERING_FILES.includes(seg.toLowerCase()));
 }
 
+/** The path with every symlink resolved, a dangling one included; a part that does not exist yet is kept under its resolved parent. */
+function realPath(path: string, hops = 0): string {
+  try {
+    return fs.realpathSync(path);
+  } catch {
+    const parent = dirname(path);
+    if (parent === path) return path;
+    const here = join(realPath(parent, hops), basename(path));
+    const target = hops < 40 ? linkTarget(here) : null;
+    return target === null ? here : realPath(resolve(dirname(here), target), hops + 1);
+  }
+}
+
+function linkTarget(path: string): string | null {
+  try {
+    return fs.readlinkSync(path);
+  } catch {
+    return null;
+  }
+}
+
 /** `//` marks an absolute path in a permission rule; a single `/` would be relative to the settings file. */
 export const absoluteRulePath = (path: string): string => `/${path}`;
 
@@ -131,8 +154,9 @@ export function alwaysAllowRule(call: ToolCall, grantedTools: readonly string[] 
     const path = call.input.file_path ?? call.input.notebook_path;
     if (typeof path !== 'string' || !path.startsWith('/')) return refuse('unparsed');
     if (GLOB.test(path)) return refuse('wildcard');
-    if (isProtectedPath(path)) return refuse('protected-path');
-    return { ok: true, rule: `${call.tool}(${absoluteRulePath(path)})` };
+    const real = realPath(path);
+    if (isProtectedPath(path) || isProtectedPath(real)) return refuse('protected-path');
+    return { ok: true, rule: `${call.tool}(${absoluteRulePath(real)})` };
   }
   if (call.tool === 'WebFetch') {
     try {

@@ -69,8 +69,8 @@ export function inputHash(tool: string, input: unknown): string {
   return createHash('sha256').update(JSON.stringify([tool, input ?? null])).digest('hex');
 }
 
-export function permissionSummary(tool: string, input: unknown, requested: CardRequest | null = null, offers: CardOffers | null = null): string {
-  const text = cardLines({ tool, input: isRecord(input) ? input : {} }, requested, offers).join('\n');
+export function permissionSummary(tool: string, input: unknown, requested: CardRequest | null = null, offers: CardOffers | null = null, tainted = false): string {
+  const text = cardLines({ tool, input: isRecord(input) ? input : {} }, requested, offers, tainted).join('\n');
   if (text.length <= SUMMARY_MAX) return text;
   const cut = text.slice(0, SUMMARY_MAX - 1);
   return `${/[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut}…`;
@@ -248,7 +248,7 @@ export class ApproveBroker {
       .run(raiseId, run.jobId, run.hireId, run.threadKey, run.scope, run.requestedBy, tool, hash, offers?.rule ?? null, offers?.chatRule ?? null);
     let raised = false;
     try {
-      const summary = permissionSummary(tool, input, this.takeRequested(run, command), offers);
+      const summary = permissionSummary(tool, input, this.takeRequested(run, command), offers, !clean);
       raised = this.deps.raiseCard(run.jobId, raiseId, { kind: 'permission', payload: { tool, summary }, tainted });
     } catch (err) {
       writeAudit(this.deps.db, run.hireId, 'permission-raise-failed', { jobId: run.jobId, tool: tool.slice(0, 200), error: String(err).slice(0, 200) });

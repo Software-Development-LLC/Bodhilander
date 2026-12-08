@@ -1,4 +1,7 @@
 import { describe, expect, test } from 'bun:test';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { alwaysAllowRule, chatRule, covers, isAllowableRule, isProtectedPath, ruleFor } from '../always-allow';
 import { cardLines, changesProduction, scriptPath, usesKeychain } from '../card';
 
@@ -97,6 +100,26 @@ describe('chatRule and matching', () => {
       expect(isAllowableRule(`Edit(/${p})`)).toBe(false);
     }
     expect(isProtectedPath('/Users/a/notes.md')).toBe(false);
+  });
+
+  test('a file rule names the real path, so a file swapped for a symlink is no longer covered', () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'allow-real-')));
+    try {
+      fs.writeFileSync(path.join(dir, 'notes.md'), 'mine');
+      fs.writeFileSync(path.join(dir, 'secret.txt'), 'theirs');
+      fs.symlinkSync(dir, path.join(dir, 'via'));
+      const edit = (p: string) => ({ tool: 'Edit', input: { file_path: p } });
+      const stored = rule(alwaysAllowRule(edit(path.join(dir, 'via', 'notes.md'))));
+      expect(stored).toBe(`Edit(/${path.join(dir, 'notes.md')})`);
+      expect(ruleFor(edit(path.join(dir, 'notes.md')), [stored])).toBe(stored);
+      fs.rmSync(path.join(dir, 'notes.md'));
+      fs.symlinkSync(path.join(dir, 'secret.txt'), path.join(dir, 'notes.md'));
+      expect(ruleFor(edit(path.join(dir, 'notes.md')), [stored])).toBeUndefined();
+      fs.symlinkSync(path.join(dir, 'CLAUDE.md'), path.join(dir, 'steer.md'));
+      expect(rule(alwaysAllowRule(edit(path.join(dir, 'steer.md'))))).toBe('protected-path');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test('gh pr status gets no rule: it runs git status in the clone, outside the sandbox', () => {

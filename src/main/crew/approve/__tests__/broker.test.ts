@@ -6,6 +6,7 @@ import * as path from 'path';
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 
 const { ApproveBroker, buildInput, CARD_HOLD_MS, decisionText, deployDecisionText, DENIED_MESSAGE, PARKED_MESSAGE, UNRAISED_MESSAGE, inputHash, permissionSummary, repliedMessage, REQUEST_NEEDS_WORDS, REQUEST_NOTED, MAX_REQUESTED } = await import('../broker');
+const { TAINTED_WORDS } = await import('../card');
 const { allowRules, addAllowRule } = await import('../rules');
 const { MAX_ALLOW_RULES } = await import('../always-allow');
 import type { CardRaise } from '../broker';
@@ -680,6 +681,21 @@ describe('permission card choices', () => {
     expect(summaryOf(t).split('\n').slice(0, 4)).toEqual(['Run a command: gh', 'The hire calls it: Read PR 12', 'Why: To review it', 'Effect: Reads only']);
     void t.broker.ask(RUN, GH(12));
     expect(summaryOf(t, 1)).toContain("didn't say why");
+  });
+
+  test('on a tainted thread the hire\'s words are quoted and labelled as its own', async () => {
+    const t = setup(true, true);
+    markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
+    const tool = t.broker.handler(RUN);
+    await tool.call('request_approval', { title: 'Read PR 12', why: 'To review it', effect: 'Reads only', command: 'gh pr view 12' });
+    void t.broker.ask(RUN, GH(12));
+    expect(summaryOf(t).split('\n').slice(0, 5)).toEqual([
+      'Run a command: gh',
+      TAINTED_WORDS,
+      'The hire calls it: "Read PR 12"',
+      'The hire says why: "To review it"',
+      'The hire says the effect: "Reads only"',
+    ]);
   });
 
   test('request_approval keeps the latest requests on a thread, so unused ones never lock it out', async () => {

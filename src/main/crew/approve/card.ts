@@ -106,9 +106,17 @@ export function cardTitle(call: ToolCall): string {
 
 export const HIGH_RISK_BADGE = 'HIGH RISK: uses the keychain or git credentials';
 export const PRODUCTION_LINE = 'CHANGES PRODUCTION';
+export const TAINTED_WORDS = "The hire's own words, from a run that read outside content; they may not be true:";
+
+const taintedWords = (title: string, why: string, effect: string): string[] => [
+  TAINTED_WORDS,
+  ...(title ? [`The hire calls it: "${title}"`] : []),
+  ...(why ? [`The hire says why: "${why}"`] : []),
+  ...(effect ? [`The hire says the effect: "${effect}"`] : []),
+];
 
 /** The card's lines: badges, the hire's words when it asked first, what each choice would keep, then the exact command. */
-export function cardLines(call: ToolCall, requested: CardRequest | null, offers: CardOffers | null): string[] {
+export function cardLines(call: ToolCall, requested: CardRequest | null, offers: CardOffers | null, tainted = false): string[] {
   const command = commandText(call);
   const title = requested ? modelText(requested.title) : '';
   const why = requested ? modelText(requested.why) : '';
@@ -117,9 +125,11 @@ export function cardLines(call: ToolCall, requested: CardRequest | null, offers:
     ...(usesKeychain(command) ? [HIGH_RISK_BADGE] : []),
     ...(changesProduction(command) ? [PRODUCTION_LINE] : []),
     cardTitle(call),
-    ...(title ? [`The hire calls it: ${title}`] : []),
-    ...(why ? [`Why: ${why}`] : ["The hire didn't say why. Reply in words to ask."]),
-    ...(effect ? [`Effect: ${effect}`] : []),
+    ...(tainted && requested ? taintedWords(title, why, effect) : []),
+    ...(!tainted && title ? [`The hire calls it: ${title}`] : []),
+    ...(!tainted && why ? [`Why: ${why}`] : []),
+    ...(why ? [] : ["The hire didn't say why. Reply in words to ask."]),
+    ...(!tainted && effect ? [`Effect: ${effect}`] : []),
     ...(offers ? [offers.rule ? `Always allow would add ${offers.rule}` : 'Always allow: not offered for this call; it allows this call once'] : []),
     ...(offers?.chatRule ? [`Allow for this chat would allow ${offers.chatRule}`] : []),
     `Command: ${commandLine(command)}`,
