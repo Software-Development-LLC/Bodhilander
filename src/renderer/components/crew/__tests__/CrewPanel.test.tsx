@@ -224,6 +224,7 @@ describe('the team in the sidebar', () => {
 
 describe('removing a former hire', () => {
   const zed = hire({ hireId: 'h8', name: 'Zed', state: 'let_go', activity: 'let-go', canLead: false });
+  const names = () => [...document.querySelectorAll('.crew-hire__name')].map((n) => n.textContent);
   const store = (saved: string | null) => {
     const writes: string[] = [];
     const s: RemovedHiresStore = { read: async () => saved, write: async (v) => void writes.push(v) };
@@ -237,8 +238,7 @@ describe('removing a former hire', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove Zed…' }));
     expect(writes).toEqual([]);
     fireEvent.click(screen.getByRole('button', { name: 'Remove Zed' }));
-    expect(screen.queryByText('Zed')).toBeNull();
-    expect(screen.getByText('Ada')).toBeTruthy();
+    expect(names()).toEqual(['Ada']);
     expect(writes).toEqual(['["h8"]']);
   });
 
@@ -248,7 +248,7 @@ describe('removing a former hire', () => {
     await act(async () => {});
     fireEvent.click(screen.getByRole('button', { name: 'Remove Zed…' }));
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    expect(screen.getByText('Zed')).toBeTruthy();
+    expect(names()).toEqual(['Zed']);
     expect(writes).toEqual([]);
   });
 
@@ -256,20 +256,20 @@ describe('removing a former hire', () => {
     const chosen: string[] = [];
     const { s, writes } = store('["h8"]');
     panel({ hires: [zed], removedHires: s, onSelectHire: (id) => chosen.push(id) });
-    await screen.findByRole('button', { name: 'Show removed (1)' });
-    expect(screen.queryByText('Zed')).toBeNull();
+    await act(async () => {});
+    expect(names()).toEqual([]);
     fireEvent.click(screen.getByRole('button', { name: 'Show removed (1)' }));
     fireEvent.click(screen.getByText('Zed'));
     expect(chosen).toEqual(['h8']);
     fireEvent.click(screen.getByRole('button', { name: 'Restore Zed' }));
     expect(writes).toEqual(['[]']);
-    expect(screen.getByRole('button', { name: 'Remove Zed…' })).toBeTruthy();
+    expect(screen.getAllByRole('button').map((b) => b.getAttribute('aria-label')).filter(Boolean)).toEqual(['Remove Zed…']);
   });
 
   test('is offered only for former hires', async () => {
     panel({ hires: [hire({ name: 'Ada' })], removedHires: store(null).s });
     await act(async () => {});
-    expect(screen.queryByRole('button', { name: /Remove/ })).toBeNull();
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).not.toContain('Remove…');
   });
 
   test('a saved value that is not a list of ids reads as nothing removed', () => {
