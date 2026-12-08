@@ -229,6 +229,12 @@ export const CREW_TABLES_SQL = `
       PRIMARY KEY (repo, number, review_id)
     );
 
+    -- The conversation a turn the machine queued is answered in, when it is not the owner directly.
+    CREATE TABLE IF NOT EXISTS crew_turn_inbound (
+      job_id TEXT PRIMARY KEY,
+      inbound_id TEXT NOT NULL
+    );
+
     -- An issue the automatic builder handed to a hire; it is never handed over again.
     CREATE TABLE IF NOT EXISTS crew_auto_build (
       repo TEXT NOT NULL,

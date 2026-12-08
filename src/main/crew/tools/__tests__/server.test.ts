@@ -102,6 +102,14 @@ describe('Crew tools', () => {
     expect((await t.tools.call('send', { recipient: 'a@b.c', text: 'x'.repeat(28_001) })).isError).toBe(true);
   });
 
+  test("a turn given the conversation that asked for a build answers into it, as a message would", async () => {
+    const t = setup();
+    t.raw.query(`UPDATE crew_job SET kind = 'routine' WHERE id = ?`).run(uuid(1));
+    t.raw.query(`INSERT INTO crew_turn_inbound (job_id, inbound_id) VALUES (?, ?)`).run(uuid(1), uuid(30));
+    await t.tools.call('send', { text: 'on it' });
+    expect(t.sends).toEqual([[uuid(1), { id: uuid(51), text: 'on it', tainted: false, inboundId: uuid(30) }]]);
+  });
+
   test('a send with no recipient from a routine names nobody, so it is refused', async () => {
     const t = setup();
     t.raw.query(`UPDATE crew_job SET kind = 'routine' WHERE id = ?`).run(uuid(1));

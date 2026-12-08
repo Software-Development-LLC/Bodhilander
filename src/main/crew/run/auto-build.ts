@@ -97,6 +97,8 @@ export interface AutoBuildDeps {
   enabled(): boolean;
   hires(): AutoHire[];
   token(hireId: string, repos: string[]): Promise<string | null>;
+  /** The org boards token minted beside a repo token for `repos`; a repo token never reads a board. */
+  boardsToken(hireId: string, repos: string[]): Promise<string | null>;
   /** Queues a turn for the hire once per key: its job id, or null when it cannot run here now. */
   queue(hireId: string, key: string, text: string): string | null;
   maxBuildRuns?: number;
@@ -151,10 +153,10 @@ export class AutoBuilder {
   /** True when an issue was handed over. */
   private async forHire(hire: AutoHire): Promise<boolean> {
     if (hire.repos.length === 0 || (await this.held(hire.hireId)) || this.machineFull()) return false;
-    const token = await this.deps.token(hire.hireId, hire.repos);
-    if (!token) return false;
+    const boardsToken = await this.deps.boardsToken(hire.hireId, hire.repos);
+    if (!boardsToken) return false;
     for (const board of hire.boards) {
-      const issues = await this.deps.reads.boardIssues(token, board);
+      const issues = await this.deps.reads.boardIssues(boardsToken, board);
       for (const i of issues) {
         if (!hire.buildable(i.repo) || this.everBuilt(i.repo, i.number)) continue;
         const fields = await this.fieldsOf(hire.hireId, i.repo, i.number);

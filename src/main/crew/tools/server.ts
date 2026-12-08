@@ -11,6 +11,7 @@ import { NOTE_MAX_CHARS, cachedNote, parseNotePath, snapshotShared } from '../no
 import { MAX_FRAME_BYTES, MAX_SKILL_BYTES, MAX_TEXT, type CardRaiseFrame, type NoteWriteFrame, type RunScope, type SendFrame, type SkillFile } from '../protocol';
 import type { Unstamped } from '../protocol-parse';
 import type { HubAnswer, FileInput } from '../hub-client';
+import { turnInbound } from '../run/owner-turn';
 import { isTainted, markTainted, wrapUntrusted } from '../taint';
 import { findTeammate, teamHires, teamOf } from '../team';
 import { checkAndRead, type FileAccess, type FileCheckHooks } from './send-file';
@@ -123,10 +124,7 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
   const fitsFrame = (type: string, body: object): boolean =>
     Buffer.byteLength(JSON.stringify({ type, ...body, hireId: job.hireId, epoch: Number.MAX_SAFE_INTEGER }), 'utf8') <= MAX_FRAME_BYTES;
 
-  const inbound = (): { inboundId?: string } => {
-    const row = deps.db.prepare(`SELECT kind FROM crew_job WHERE id = ?`).get(job.id) as { kind: string } | undefined;
-    return row?.kind === 'message' ? { inboundId: job.id } : {};
-  };
+  const inbound = (): { inboundId?: string } => turnInbound(deps.db, job.id);
 
   const queueSend = async (send: Unstamped<SendFrame>, sent: string) => {
     if (!deps.sendMessage(job.id, send)) return textResult('The message could not be queued.', true);

@@ -10,11 +10,11 @@ const BUILD = uuid(7);
 
 const rev = (id: number, state: string, login: string | null = 'william-long-ii', at = '2026-12-01T11:00:00Z', association = 'MEMBER'): PrReview => ({ id, state, login, submittedAt: at, association });
 
-function setup(o: { snap?: Partial<PrSnapshot>; queue?: boolean; enabled?: boolean; home?: boolean; token?: string | null; read?: () => Promise<PrSnapshot> } = {}) {
+function setup(o: { snap?: Partial<PrSnapshot>; queue?: boolean; enabled?: boolean; home?: boolean; token?: string | null; read?: () => Promise<PrSnapshot>; inbound?: string } = {}) {
   const { raw, db } = crewDb();
-  raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state) VALUES (?, ?, ?, 12, ?, 'done')`).run(BUILD, HIRE, REPO, PERSON);
+  raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state, parent_inbound) VALUES (?, ?, ?, 12, ?, 'done', ?)`).run(BUILD, HIRE, REPO, PERSON, o.inbound ?? null);
   followBuildPrs(db, { id: BUILD, hire_id: HIRE, repo: REPO, issue: 12 }, [URL_4], FOLLOWED_AT);
-  const queued: { hireId: string; key: string; text: string }[] = [];
+  const queued: { hireId: string; key: string; text: string; inbound?: string | null }[] = [];
   const reads: string[] = [];
   const snap: PrSnapshot = { closed: false, merged: false, author: 'crew-app[bot]', headSha: 'abc', reviews: [], ...o.snap };
   const follower = new BuildPrFollower({
@@ -28,9 +28,9 @@ function setup(o: { snap?: Partial<PrSnapshot>; queue?: boolean; enabled?: boole
     enabled: () => o.enabled ?? true,
     runsHere: () => o.home ?? true,
     token: async () => (o.token === undefined ? 'tok' : o.token),
-    queue: (hireId, key, text) => {
+    queue: (hireId, key, text, inbound) => {
       if (o.queue === false) return false;
-      queued.push({ hireId, key, text });
+      queued.push({ hireId, key, text, ...(inbound === undefined ? {} : { inbound }) });
       return true;
     },
     now: () => FOLLOWED_AT + 1,
@@ -70,6 +70,18 @@ describe('BuildPrFollower', () => {
     expect(queued[0].text).toContain(`start a build of ${REPO}#12 now with \`start_build\`, without asking the owner`);
     expect(row()).toEqual({ closed_at: null });
     expect(told()).toEqual([5]);
+  });
+
+  test('a follow-up goes into the conversation that asked for the build', async () => {
+    const { follower, queued } = setup({ inbound: uuid(30), snap: { closed: true, merged: true, reviews: [rev(9, 'APPROVED')] } });
+    await follower.poll();
+    expect(queued.map((q) => q.inbound)).toEqual([uuid(30), uuid(30)]);
+  });
+
+  test('a follow-up of a build no conversation asked for, such as an automatic one, goes to the owner', async () => {
+    const { follower, queued } = setup({ snap: { closed: true, merged: true, reviews: [rev(9, 'APPROVED')] } });
+    await follower.poll();
+    expect(queued.map((q) => q.inbound)).toEqual([null, null]);
   });
 
   test("the PR author's own reviews, reviews before the follow and pending ones are not news", async () => {

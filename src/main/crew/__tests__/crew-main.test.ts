@@ -14,7 +14,7 @@ mock.module('electron', () => ({
   safeStorage: { isEncryptionAvailable: () => false, encryptString: () => Buffer.alloc(0), decryptString: () => '' },
   shell: { openExternal: async () => {} },
 }));
-const { crewDb, HIRE, PERSON, uuid } = await import('./crew-db');
+const { crewDb, HIRE, MACHINE, PERSON, uuid } = await import('./crew-db');
 const { db, raw } = crewDb();
 mock.module('../../database', () => ({ getDatabase: () => db }));
 mock.module('../../repositories/accounts', () => ({ getAllAccounts: () => [] }));
@@ -72,7 +72,7 @@ mock.module('../gateway/github-gateway', () => ({
   runGh: (bin: string, pathEnv: string) => (ghStarted.push([bin, pathEnv]), async () => ({ code: 0, stdout: '', stderr: '' })),
 }));
 
-const { startCrew, stopCrew, tokenRequester, forwardRefused, hireGithub, crewPrepareDeps } = await import('../crew-main');
+const { startCrew, stopCrew, tokenRequester, hireTokenRequester, autonomyToken, forwardRefused, hireGithub, crewPrepareDeps } = await import('../crew-main');
 
 async function onPlatform(platform: NodeJS.Platform, fn: () => Promise<void>): Promise<void> {
   const real = Object.getOwnPropertyDescriptor(process, 'platform');
@@ -168,6 +168,31 @@ describe('the gateway token request', () => {
     expect(request('j', 'i2', 'p', ['o/r'], 'write', false)).toBe(true);
     expect(sent).toEqual([['j', 'i', 'p', ['o/r'], 'write', true], ['j', 'i2', 'p', ['o/r'], 'write', false]]);
     expect(tokenRequester(() => null)('j', 'i', 'p', [], 'read', true)).toBe(false);
+  });
+});
+
+describe('machine-side tokens', () => {
+  test('a hire token request reaches the Hub as given, and is false with no Hub', () => {
+    const sent: unknown[][] = [];
+    const live = { sendHireTokenRequest: (...a: unknown[]) => (sent.push(a), true) };
+    expect(hireTokenRequester(() => live as never)(HIRE, 3, 'i', 'p', ['o/r'])).toBe(true);
+    expect(sent).toEqual([[HIRE, 3, 'i', 'p', ['o/r']]]);
+    expect(hireTokenRequester(() => null)(HIRE, 3, 'i', 'p', ['o/r'])).toBe(false);
+  });
+
+  test('need no job: after a restart they are asked for under the epoch of a hire at home here, for its owner', async () => {
+    const hireId = uuid(77);
+    raw.query(`INSERT OR REPLACE INTO crew_hire_cache (hire_id, rev, epoch, data) VALUES (?, 1, 3, ?)`).run(hireId, JSON.stringify({ state: 'active', homeMachineId: MACHINE, ownerId: PERSON, epoch: 3 }));
+    expect(raw.query(`SELECT COUNT(*) AS n FROM crew_job WHERE hire_id = ?`).get(hireId)).toEqual({ n: 0 });
+    const asked: unknown[][] = [];
+    const gw = { hireGrant: async (...a: unknown[]) => (asked.push(a), { token: 'repo-tok', repos: ['o/r'], access: 'read' as const, boardsToken: 'boards-tok' }) };
+    const hub = { canStart: () => true, knownEpoch: () => 3 };
+    const tokens = autonomyToken(db, hub, () => MACHINE, () => gw);
+    expect(await tokens.repo(hireId, ['o/r'])).toBe('repo-tok');
+    expect(await tokens.boards(hireId, ['o/r'])).toBe('boards-tok');
+    expect(asked).toEqual([[hireId, 3, PERSON, ['o/r']], [hireId, 3, PERSON, ['o/r']]]);
+    expect(await autonomyToken(db, hub, () => uuid(9), () => gw).repo(hireId, ['o/r'])).toBeNull();
+    expect(await autonomyToken(db, hub, () => MACHINE, () => null).repo(hireId, ['o/r'])).toBeNull();
   });
 });
 

@@ -24,6 +24,7 @@ interface World {
   enabled?: boolean;
   queue?: boolean;
   hires?: AutoHire[];
+  boardsToken?: string | null;
 }
 
 const hire = (o: Partial<AutoHire> = {}): AutoHire => ({ hireId: HIRE, boards: [16], repos: [APP, LIB], buildable: (r) => r === APP || r === LIB, ...o });
@@ -32,9 +33,10 @@ function setup(w: World = {}) {
   const { raw, db } = crewDb();
   const queued: { hireId: string; key: string; text: string }[] = [];
   const calls: string[] = [];
+  const tokens: string[] = [];
   const reads: GithubReads = {
-    boardIssues: async (_t, board) => (calls.push(`board ${board}`), w.board ?? [{ repo: APP, number: 1 }]),
-    issueFields: async (_t, repo, issue) => (calls.push(`fields ${repo}#${issue}`), w.fields?.[`${repo}#${issue}`] ?? ready),
+    boardIssues: async (t, board) => (calls.push(`board ${board}`), tokens.push(`board ${t}`), w.board ?? [{ repo: APP, number: 1 }]),
+    issueFields: async (t, repo, issue) => (calls.push(`fields ${repo}#${issue}`), tokens.push(`fields ${t}`), w.fields?.[`${repo}#${issue}`] ?? ready),
     pr: async (_t, repo, number) => (calls.push(`pr ${repo}#${number}`), { closed: false, merged: false, author: null, headSha: 'sha', reviews: [rev(1, 'APPROVED')], ...w.pr }),
     checksGreen: async () => (calls.push('checks'), w.green ?? true),
   };
@@ -44,7 +46,8 @@ function setup(w: World = {}) {
     reads,
     enabled: () => w.enabled ?? true,
     hires: () => w.hires ?? [hire()],
-    token: async () => 'tok',
+    token: async () => 'repo-tok',
+    boardsToken: async () => (w.boardsToken === undefined ? 'boards-tok' : w.boardsToken),
     queue: (hireId, key, text) => {
       if (w.queue === false) return null;
       queued.push({ hireId, key, text });
@@ -56,7 +59,7 @@ function setup(w: World = {}) {
   });
   const build = (repo: string, issue: number, state: string, hireId = HIRE) =>
     raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state, job_id) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(uuid(200 + issue), hireId, repo, issue, PERSON, state, uuid(200 + issue));
-  return { raw, db, builder, queued, calls, build };
+  return { raw, db, builder, queued, calls, tokens, build };
 }
 
 describe('AutoBuilder', () => {
@@ -87,6 +90,20 @@ describe('AutoBuilder', () => {
     raw.query(`INSERT INTO crew_auto_build (repo, issue, hire_id, job_id, created_at) VALUES (?, 2, ?, ?, 0)`).run(APP, HIRE_B, uuid(5));
     await builder.poll();
     expect(queued.map((q) => q.key)).toEqual([`auto-build:${APP}#3`]);
+  });
+
+  test('reads the board with the boards token, never a repo token, and the issue fields with the repo token', async () => {
+    const { builder, queued, tokens } = setup();
+    await builder.poll();
+    expect(tokens).toEqual(['board boards-tok', 'fields repo-tok']);
+    expect(queued).toHaveLength(1);
+  });
+
+  test('with no boards token the board is not read and nothing is handed over', async () => {
+    const { builder, queued, calls } = setup({ boardsToken: null });
+    expect(await builder.poll()).toBe(0);
+    expect(calls).toEqual([]);
+    expect(queued).toEqual([]);
   });
 
   test('one at a time: the handed issue holds the next poll until its job has run', async () => {
@@ -182,6 +199,7 @@ describe('AutoBuilder', () => {
       enabled: () => true,
       hires: () => [hire({ boards: [1] }), hire({ hireId: HIRE_B, boards: [2] })],
       token: async () => 'tok',
+      boardsToken: async () => 'btok',
       queue: (hireId, key) => (queued.push(`${hireId} ${key}`), uuid(1)),
     });
     await builder.poll();

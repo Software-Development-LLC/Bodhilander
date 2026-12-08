@@ -1,9 +1,9 @@
 /**
- * A turn this machine gives a hire on its own: queued like a routine, in the owner's scope, so the
- * hire's answer goes to the owner. Only on the hire's home machine, while it may run and holds a lease.
+ * A turn this machine gives a hire on its own: queued like a routine, in the owner's scope. Its answer
+ * goes into the conversation it was given, else to the owner. Only on the hire's home machine, while it
+ * may run and holds a lease.
  */
 import type Database from 'better-sqlite3';
-import { EpochFence } from '../epoch';
 import { derivedUuid } from '../hub-client';
 import { ownerPersonId, RUNS_ROUTINES } from '../schedule/scheduler';
 
@@ -32,22 +32,25 @@ export function hireRunsHere(db: Database.Database, hub: TurnHub, machineId: str
   return epoch !== null && hub.canStart(hireId, epoch) ? epoch : null;
 }
 
-/** The newest job of the hire the fence still stamps, so a frame for the hire can be sent outside any run. */
-export function stampingJob(db: Database.Database, hireId: string): string | null {
-  const fence = new EpochFence(db);
-  const jobs = db.prepare(`SELECT id FROM crew_job WHERE hire_id = ? AND state != 'dropped' ORDER BY epoch DESC, rowid DESC LIMIT 20`).all(hireId) as { id: string }[];
-  return jobs.find((job) => fence.stampFor(job.id) !== null)?.id ?? null;
-}
-
 /** Queues the turn once per key: its job id, whether queued now or before; null when the hire cannot run here. */
-export function queueOwnerTurn(db: Database.Database, hub: TurnHub, machineId: string | null, hireId: string, key: string, text: string): string | null {
+export function queueOwnerTurn(db: Database.Database, hub: TurnHub, machineId: string | null, hireId: string, key: string, text: string, inboundId: string | null = null): string | null {
   const epoch = hireRunsHere(db, hub, machineId, hireId);
   const requestedBy = ownerPersonId(db, hireId);
   if (epoch === null || !requestedBy) return null;
   const id = derivedUuid(`owner-turn:${hireId}:${key}`);
-  db.prepare(
-    `INSERT OR IGNORE INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text, state)
-     VALUES (?, ?, 'routine', ?, 'owner', ?, ?, 'queued')`,
-  ).run(id, hireId, epoch, requestedBy, text);
+  db.transaction(() => {
+    db.prepare(
+      `INSERT OR IGNORE INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text, state)
+       VALUES (?, ?, 'routine', ?, 'owner', ?, ?, 'queued')`,
+    ).run(id, hireId, epoch, requestedBy, text);
+    if (inboundId) db.prepare(`INSERT OR IGNORE INTO crew_turn_inbound (job_id, inbound_id) VALUES (?, ?)`).run(id, inboundId);
+  })();
   return id;
+}
+
+/** The conversation a job answers into: a message its own, a turn the one it was given; none for the rest. */
+export function turnInbound(db: Database.Database, jobId: string): { inboundId?: string } {
+  const row = db.prepare(`SELECT j.kind, t.inbound_id FROM crew_job j LEFT JOIN crew_turn_inbound t ON t.job_id = j.id WHERE j.id = ?`).get(jobId) as { kind: string; inbound_id: string | null } | undefined;
+  if (row?.kind === 'message') return { inboundId: jobId };
+  return row?.inbound_id ? { inboundId: row.inbound_id } : {};
 }

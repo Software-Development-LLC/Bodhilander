@@ -26,8 +26,9 @@ import { answerThreadKey, askAnswered } from './asks';
 import { buildEnded, buildLive, buildStarted, expireHeldBuilds, expireParkedBuilds, expireStaleBuilds, reportCutOffBuilds } from './run/build';
 import { AUTO_BUILD_EVERY_MS, AutoBuilder, autoHires } from './run/auto-build';
 import { BuildPrFollower, PR_FOLLOW_EVERY_MS } from './run/build-prs';
+import type { AutonomyTokens } from './run/autonomy-token';
 import type { GithubReads } from './run/github-reads';
-import { hireRunsHere, queueOwnerTurn } from './run/owner-turn';
+import { hireRunsHere, queueOwnerTurn, turnInbound } from './run/owner-turn';
 
 export const REMINDER_CHECK_MS = 60 * 60_000;
 /** Just over the Hub's 3 s floor per conversation, so network jitter never makes it drop one. */
@@ -75,7 +76,7 @@ export interface CrewRuntimeDeps {
   /** The PR follower and automatic builds; they run only where `schedule` is given too. */
   autonomy?: {
     reads: GithubReads;
-    token(hireId: string, repos: string[]): Promise<string | null>;
+    tokens: AutonomyTokens;
     has(feature: HubFeature): boolean;
     catalog(): Product[] | null;
     hireGithub(hireId: string): { access: string; repos: string[]; products: string[] };
@@ -128,10 +129,7 @@ export function replyForCrashCapped(db: Database.Database, reply: (jobId: string
 export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
   const now = deps.now ?? Date.now;
   const accountOf = (id: string) => deps.accounts().find((a) => a.id === id) ?? null;
-  const inboundOf = (jobId: string): { inboundId?: string } => {
-    const row = deps.db.prepare(`SELECT kind FROM crew_job WHERE id = ?`).get(jobId) as { kind: string } | undefined;
-    return row?.kind === 'message' ? { inboundId: jobId } : {};
-  };
+  const inboundOf = (jobId: string): { inboundId?: string } => turnInbound(deps.db, jobId);
   let loop: RunLoop | null = null;
   const setInt = deps.setInterval ?? ((fn: () => void, ms: number) => setInterval(fn, ms));
   const clearInt = deps.clearInterval ?? ((h: unknown) => clearInterval(h as NodeJS.Timeout));
@@ -302,16 +300,16 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
   if (scheduler) listeners.push(['renewed', fireRoutines]);
   const scheduleTimer = scheduler ? setInt(fireRoutines, SCHEDULE_TICK_MS) : null;
   const auto = schedule && deps.autonomy ? { ...deps.autonomy, schedule } : null;
-  const queueTurn = (hireId: string, key: string, text: string): string | null => {
+  const queueTurn = (hireId: string, key: string, text: string, inboundId: string | null = null): string | null => {
     if (!schedule) return null;
-    const id = queueOwnerTurn(deps.db, schedule.hub, schedule.machineId(), hireId, key, text);
+    const id = queueOwnerTurn(deps.db, schedule.hub, schedule.machineId(), hireId, key, text, inboundId);
     if (id) void tick();
     return id;
   };
   const autonomyOn = (): boolean => !!auto && auto.has('boards') && auto.has('build');
   const runsHere = (hireId: string): boolean => !!auto && hireRunsHere(deps.db, auto.schedule.hub, auto.schedule.machineId(), hireId) !== null;
   const follower = auto
-    ? new BuildPrFollower({ db: deps.db, reads: auto.reads, enabled: autonomyOn, runsHere, token: auto.token, queue: (hireId, key, text) => queueTurn(hireId, key, text) !== null, now })
+    ? new BuildPrFollower({ db: deps.db, reads: auto.reads, enabled: autonomyOn, runsHere, token: auto.tokens.repo, queue: (hireId, key, text, inboundId) => queueTurn(hireId, key, text, inboundId) !== null, now })
     : null;
   const autoBuilder = auto
     ? new AutoBuilder({
@@ -319,7 +317,8 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
         reads: auto.reads,
         enabled: () => autonomyOn() && (auto.platform ?? process.platform) !== 'win32',
         hires: () => autoHires(deps.db, auto.catalog(), auto.hireGithub, runsHere),
-        token: auto.token,
+        token: auto.tokens.repo,
+        boardsToken: auto.tokens.boards,
         queue: queueTurn,
         now,
       })

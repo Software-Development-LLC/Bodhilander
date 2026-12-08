@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { HIRE, MACHINE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
-import { hireRunsHere, queueOwnerTurn, stampingJob } from '../owner-turn';
+import { hireRunsHere, queueOwnerTurn, turnInbound } from '../owner-turn';
 
 function setup(o: { home?: string | null; state?: string; lease?: boolean; owner?: string | null } = {}) {
   const { raw, db } = crewDb();
@@ -48,16 +48,19 @@ describe('queueOwnerTurn', () => {
   });
 });
 
-describe('stampingJob', () => {
-  test('the newest job the fence stamps, never a dropped or fenced one', () => {
+describe('where an owner turn is answered', () => {
+  test('a turn given a conversation is answered there; without one, to the owner', () => {
+    const { db } = setup();
+    const inChat = queueOwnerTurn(db, setup().hub, MACHINE, HIRE, 'chat', 'x', uuid(30)) as string;
+    const toOwner = queueOwnerTurn(db, setup().hub, MACHINE, HIRE, 'owner', 'x', null) as string;
+    expect(turnInbound(db, inChat)).toEqual({ inboundId: uuid(30) });
+    expect(turnInbound(db, toOwner)).toEqual({});
+  });
+
+  test("a message job is answered in its own conversation, and an unknown job nowhere", () => {
     const { raw, db } = setup();
-    const insert = (id: string, epoch: number, state: string) =>
-      raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text, state) VALUES (?, ?, 'message', ?, 'owner', ?, 't', ?)`).run(id, HIRE, epoch, PERSON, state);
-    expect(stampingJob(db, HIRE)).toBeNull();
-    insert(uuid(1), 2, 'done');
-    expect(stampingJob(db, HIRE)).toBeNull();
-    insert(uuid(2), 3, 'done');
-    insert(uuid(3), 3, 'dropped');
-    expect(stampingJob(db, HIRE)).toBe(uuid(2));
+    raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text, state) VALUES (?, ?, 'message', 3, 'owner', ?, 't', 'queued')`).run(uuid(40), HIRE, PERSON);
+    expect(turnInbound(db, uuid(40))).toEqual({ inboundId: uuid(40) });
+    expect(turnInbound(db, uuid(41))).toEqual({});
   });
 });

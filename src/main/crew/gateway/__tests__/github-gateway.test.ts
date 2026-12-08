@@ -2164,3 +2164,42 @@ describe.skipIf(process.platform === 'win32')('runGh', () => {
     expect(out.code).toBe(1);
   });
 });
+
+describe("a hire's own read grant, for machine-side work", () => {
+  function hireSetup(answer: (gw: GithubGateway, id: string) => void, wired = true) {
+    const { db } = crewDb();
+    const sent: [string, number, string, string, string[]][] = [];
+    const gw: GithubGateway = new GithubGateway({
+      db,
+      requestToken: () => {
+        throw new Error('a hire grant never goes through a job');
+      },
+      ...(wired
+        ? {
+            requestHireToken: (hireId: string, epoch: number, id: string, requestedBy: string, repos: string[]) => {
+              sent.push([hireId, epoch, id, requestedBy, repos]);
+              queueMicrotask(() => answer(gw, id));
+              return true;
+            },
+          }
+        : {}),
+      run: async () => ({ code: 0, stdout: '', stderr: '' }),
+      newId: () => uuid(400),
+      tokenWaitMs: 20,
+    });
+    return { gw, sent };
+  }
+
+  test('asks with the epoch given and keeps the boards token beside the repo token', async () => {
+    const t = hireSetup((gw, id) => gw.onToken({ type: 'token', id, token: 'repo-tok', expiresAt: 0, repos: [REPOS[0]], boardsToken: 'boards-tok' }));
+    expect(await t.gw.hireGrant(HIRE, 4, PERSON, [REPOS[0]])).toEqual({ token: 'repo-tok', repos: [REPOS[0]], access: 'read', boardsToken: 'boards-tok' });
+    expect(t.sent).toEqual([[HIRE, 4, uuid(400), PERSON, [REPOS[0]]]]);
+  });
+
+  test('null on a refusal, a write grant, no answer, or with nothing wired to ask', async () => {
+    expect(await hireSetup((gw, id) => gw.onRefused(id, 'scope')).gw.hireGrant(HIRE, 4, PERSON, [REPOS[0]])).toBeNull();
+    expect(await hireSetup((gw, id) => gw.onToken({ type: 'token', id, token: 't', expiresAt: 0, repos: [REPOS[0]], access: 'write' })).gw.hireGrant(HIRE, 4, PERSON, [REPOS[0]])).toBeNull();
+    expect(await hireSetup(() => {}).gw.hireGrant(HIRE, 4, PERSON, [REPOS[0]])).toBeNull();
+    expect(await hireSetup(() => {}, false).gw.hireGrant(HIRE, 4, PERSON, [REPOS[0]])).toBeNull();
+  });
+});

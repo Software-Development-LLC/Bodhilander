@@ -927,6 +927,14 @@ export class HubClient extends EventEmitter {
     return true;
   }
 
+  /** A read token for machine-side work, stamped with the hire's epoch rather than a job's. Live only. */
+  sendHireTokenRequest(hireId: string, epoch: number, id: string, requestedBy: string, repos: string[]): boolean {
+    const known = this.fence.known(hireId);
+    if (this.phase !== 'open' || (known !== null && epoch < known)) return false;
+    this.send({ type: 'token_request', id, hireId, epoch, requestedBy, repos, ...(this.features.includes('token-taint') ? { tainted: false } : {}) });
+    return true;
+  }
+
   /** Ask which repos a job's hire may list; answered as a `repos-page` or `refused` event with this id. Live only. */
   sendReposRead(jobId: string, id: string, requestedBy: string): boolean {
     const stamp = this.fence.stampFor(jobId);

@@ -88,10 +88,14 @@ export interface FollowDeps {
   /** Whether the hire is at home here and may run now. */
   runsHere(hireId: string): boolean;
   token(hireId: string, repos: string[]): Promise<string | null>;
-  /** Queues a turn for the hire once per key; false when it cannot run here now. */
-  queue(hireId: string, key: string, text: string): boolean;
+  /** Queues a turn for the hire once per key, answered into `inboundId` or else to the owner; false when it cannot run here now. */
+  queue(hireId: string, key: string, text: string, inboundId: string | null): boolean;
   now?(): number;
 }
+
+/** The conversation that asked for the build; null for one started without one, such as an automatic build. */
+const askedFrom = (db: Database.Database, pr: FollowedPr): string | null =>
+  (db.prepare(`SELECT parent_inbound FROM crew_build WHERE id = ?`).get(pr.build_id) as { parent_inbound: string | null } | undefined)?.parent_inbound ?? null;
 
 const buildOpen = (db: Database.Database, pr: FollowedPr): boolean =>
   !!db.prepare(`SELECT 1 FROM crew_build WHERE lower(repo) = ? AND issue = ? AND state IN ('queued', 'running')`).get(pr.repo, pr.issue);
@@ -114,13 +118,14 @@ export class BuildPrFollower {
     const author = snap.author?.toLowerCase() ?? null;
     const before = (r: PrReview) => r.submittedAt !== null && Date.parse(r.submittedAt) < pr.followed_at;
     const news = fresh.filter((r) => r.login?.toLowerCase() !== author && !before(r));
-    if (news.length > 0 && !this.deps.queue(pr.hire_id, `pr-reviews:${pr.repo}#${pr.number}:${news.at(-1)?.id}`, reviewsTurn(pr, news))) return;
+    const inbound = askedFrom(db, pr);
+    if (news.length > 0 && !this.deps.queue(pr.hire_id, `pr-reviews:${pr.repo}#${pr.number}:${news.at(-1)?.id}`, reviewsTurn(pr, news), inbound)) return;
     const tell = db.prepare(`INSERT OR IGNORE INTO crew_build_pr_review (repo, number, review_id) VALUES (?, ?, ?)`);
     db.transaction(() => {
       for (const r of fresh) tell.run(pr.repo, pr.number, r.id);
     })();
     if (!snap.closed) return;
-    if (!this.deps.queue(pr.hire_id, `pr-ended:${pr.repo}#${pr.number}:${pr.build_id}`, endedTurn(pr, snap.merged))) return;
+    if (!this.deps.queue(pr.hire_id, `pr-ended:${pr.repo}#${pr.number}:${pr.build_id}`, endedTurn(pr, snap.merged), inbound)) return;
     db.prepare(`UPDATE crew_build_pr SET closed_at = ? WHERE repo = ? AND number = ?`).run((this.deps.now ?? Date.now)(), pr.repo, pr.number);
   }
 

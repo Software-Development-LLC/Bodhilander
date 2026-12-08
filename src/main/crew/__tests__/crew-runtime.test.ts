@@ -200,7 +200,7 @@ describe('crew runtime', () => {
     const reads: GithubReads = {
       pr: async () => (asked.push('pr'), { closed: true, merged: true, author: null, headSha: null, reviews: [] }),
       checksGreen: async () => true,
-      boardIssues: async () => (asked.push('board'), [{ repo: 'software-development-llc/app', number: 5 }]),
+      boardIssues: async (token) => (asked.push(token === 'boards-tok' ? 'board' : `board read with ${token}`), [{ repo: 'software-development-llc/app', number: 5 }]),
       issueFields: async () => [{ name: 'Build By', option: 'Bot' }, { name: 'Approved for Development', option: 'Approved' }],
     };
     const features = new Set(o.features ?? ['boards', 'build']);
@@ -210,7 +210,7 @@ describe('crew runtime', () => {
       schedule: { hub, machineId: () => MACHINE, tellOwner: () => {} },
       autonomy: {
         reads,
-        token: async () => 'tok',
+        tokens: { repo: async () => 'repo-tok', boards: async () => 'boards-tok' },
         has: (f) => features.has(f),
         catalog: () => [{ id: 'care', label: 'Care', repos: ['app'], board: 16 }],
         hireGithub: () => ({ access: 'write', repos: [], products: ['care'] }),
@@ -234,6 +234,18 @@ describe('crew runtime', () => {
     rt.stop();
     expect(timer(PR_FOLLOW_EVERY_MS)).toBeUndefined();
     expect(timer(AUTO_BUILD_EVERY_MS)).toBeUndefined();
+  });
+
+  test('a follow-up of a build asked for in a conversation is queued to answer there', async () => {
+    const { t, rt, timer } = autonomous();
+    t.raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state, parent_inbound) VALUES (?, ?, 'software-development-llc/app', 5, ?, 'done', ?)`).run(uuid(60), HIRE, PERSON, uuid(61));
+    followBuildPrs(t.db, { id: uuid(60), hire_id: HIRE, repo: 'software-development-llc/app', issue: 5 }, ['https://github.com/software-development-llc/app/pull/8'], 1);
+    timer(PR_FOLLOW_EVERY_MS)?.fn();
+    await flush();
+    await flush();
+    const turn = t.raw.query(`SELECT j.id, t.inbound_id FROM crew_job j JOIN crew_turn_inbound t ON t.job_id = j.id WHERE j.hire_id = ?`).get(HIRE) as { id: string; inbound_id: string };
+    expect(turn.inbound_id).toBe(uuid(61));
+    rt.stop();
   });
 
   test('automatic builds poll on their timer and hand an approved Bot issue to the hire', async () => {

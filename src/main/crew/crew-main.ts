@@ -35,8 +35,8 @@ import { cachedHire, type HomeDeps } from './home';
 import { signedInHere } from './hire';
 import { McpHost, hostSocketPath } from './mcp/host';
 import { githubReads } from './run/github-reads';
-import { stampingJob } from './run/owner-turn';
-import { ownerPersonId } from './schedule/scheduler';
+import { autonomyTokens, type AutonomyTokens } from './run/autonomy-token';
+import { hireRunsHere, type TurnHub } from './run/owner-turn';
 import { resolveAccountRef } from './account-ref';
 import { HireDayUsage } from './run/hire-usage';
 import { hireAccountRef, prepareRun, type PrepareDeps } from './run/prepare';
@@ -106,6 +106,10 @@ export function forwardRefused(gw: Pick<GithubGateway, 'onRefused'>, frame: Refu
 }
 
 /** The gateway's token request, sent on whichever Hub is live, carrying the thread's taint as given. */
+export function hireTokenRequester(hub: () => Pick<HubClient, 'sendHireTokenRequest'> | null): NonNullable<ConstructorParameters<typeof GithubGateway>[0]['requestHireToken']> {
+  return (hireId, epoch, id, requestedBy, repos) => hub()?.sendHireTokenRequest(hireId, epoch, id, requestedBy, repos) ?? false;
+}
+
 export function tokenRequester(hub: () => Pick<HubClient, 'sendTokenRequest'> | null): ConstructorParameters<typeof GithubGateway>[0]['requestToken'] {
   return (jobId, id, requestedBy, repos, access, tainted, extra) => hub()?.sendTokenRequest(jobId, id, requestedBy, repos, access, tainted, extra) ?? false;
 }
@@ -147,20 +151,13 @@ export function hireGithub(hireId: string): HireGithub {
   };
 }
 
-/** A read token for machine-side polling, stamped by any live job of the hire and asked for its owner. */
-export function autonomyToken(db: ReturnType<typeof getDatabase>, gw: () => Pick<GithubGateway, 'tokenFor'> | null) {
-  const warned = new Set<string>();
-  return async (hireId: string, repos: string[]): Promise<string | null> => {
-    const jobId = stampingJob(db, hireId);
-    const requestedBy = ownerPersonId(db, hireId);
-    const g = gw();
-    if (!jobId && !warned.has(hireId)) {
-      warned.add(hireId);
-      log.info(`[Crew] ${hireId} has run nothing this epoch, so its PRs and board wait for its next job`);
-    }
-    if (!jobId || !requestedBy || !g || repos.length === 0) return null;
-    return g.tokenFor({ jobId, hireId, threadKey: `autonomy:${hireId}`, requestedBy, repos, token: '' }, repos, 'read');
-  };
+/** Tokens for machine-side polling, asked for under the hire's epoch while it is at home here. */
+export function autonomyToken(db: ReturnType<typeof getDatabase>, hub: TurnHub, machineId: () => string | null, gw: () => Pick<GithubGateway, 'hireGrant'> | null): AutonomyTokens {
+  return autonomyTokens({
+    db,
+    epoch: (hireId) => hireRunsHere(db, hub, machineId(), hireId),
+    grant: async (hireId, epoch, requestedBy, repos) => (await gw()?.hireGrant(hireId, epoch, requestedBy, repos)) ?? null,
+  });
 }
 
 function gatewayRunGh(): ReturnType<typeof runGh> {
@@ -177,6 +174,7 @@ function ensureServices(): RunServiceManager {
   gateway ??= new GithubGateway({
     db,
     requestToken: tokenRequester(() => runtimeHub),
+    requestHireToken: hireTokenRequester(() => runtimeHub),
     requestRepos: (jobId, id, requestedBy) => runtimeHub?.sendReposRead(jobId, id, requestedBy) ?? false,
     listsRepos: () => runtimeHub?.has('repo-list') ?? false,
     run: gatewayRunGh(),
@@ -429,7 +427,7 @@ function attach(hub: HubClient): CrewRuntime {
     home: crewHomeDeps(hub, signIn),
     autonomy: {
       reads: githubReads(),
-      token: autonomyToken(db, () => {
+      tokens: autonomyToken(db, hub, () => getPreference(MACHINE_ID_PREF), () => {
         ensureServices();
         return gateway;
       }),
