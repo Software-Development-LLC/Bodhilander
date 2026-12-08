@@ -246,6 +246,7 @@ describe('the handbook on product knowledge and product facts', () => {
 
   test('no product knowledge for Everything, for no products, or from a Hub that sends none', () => {
     expect(generateHandbook({ ...base, products: ['all'], catalog })).not.toContain('## Product knowledge');
+    expect(generateHandbook({ ...base, products: ['all', 'care'], catalog })).not.toContain('## Product knowledge');
     expect(generateHandbook({ ...base, catalog })).not.toContain('## Product knowledge');
     expect(generateHandbook({ ...base, products: ['iot'], catalog })).not.toContain('## Product knowledge');
     expect(generateHandbook({ ...base, products: ['care'], catalog: null })).not.toContain('## Product knowledge');
