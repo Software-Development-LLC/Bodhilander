@@ -2032,8 +2032,8 @@ describe('GithubGateway', () => {
 describe('boards', () => {
   const T = 'a'.repeat(64);
   const OWN = 'software-development-llc/bodhi-care';
-  const board = (access: GatewayRun['access'] = 'write') => {
-    const t = setup('token', [OWN]);
+  const board = (access: GatewayRun['access'] = 'write', grant = (asked: string[]) => asked) => {
+    const t = setup('token', [OWN], grant);
     t.hub.boards = true;
     t.meta.set(`repos/${OWN}`, { code: 0, stdout: JSON.stringify({ owner: 'Software-Development-LLC', visibility: 'private' }), stderr: '' });
     const run: GatewayRun = { ...t.run(), access, boards: [16], boardRepo: OWN };
@@ -2061,6 +2061,14 @@ describe('boards', () => {
     t.meta.set('repos/software-development-llc/unknown', { code: 1, stdout: '', stderr: 'HTTP 404' });
     return t;
   };
+
+  test("board items taint when the Hub will not grant a read of every item's repo, so their visibility cannot be asked", async () => {
+    const t = visible(board('write', (asked) => asked.filter((r) => r === OWN)));
+    const g = withItems(t, items(OWN, API));
+    t.gw.onToken = g.onToken.bind(g);
+    expect((await g.handle(t.br, { token: T, args: LIST })).code).toBe(0);
+    expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
+  });
 
   test("an empty board or issues from the org's private repos leave the thread clean; a draft, a pull request, a public or unknown repo's issue, another owner's issue or an unreadable answer taints it", async () => {
     for (const out of [items(), items(OWN), items('Software-Development-LLC/Bodhi-Care', API)]) {
