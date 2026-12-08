@@ -241,12 +241,14 @@ describe('machine-side tokens', () => {
     raw.query(`INSERT OR REPLACE INTO crew_hire_cache (hire_id, rev, epoch, data) VALUES (?, 1, 3, ?)`).run(hireId, JSON.stringify({ state: 'active', homeMachineId: MACHINE, ownerId: PERSON, epoch: 3 }));
     expect(raw.query(`SELECT COUNT(*) AS n FROM crew_job WHERE hire_id = ?`).get(hireId)).toEqual({ n: 0 });
     const asked: unknown[][] = [];
-    const gw = { hireGrant: async (...a: unknown[]) => (asked.push(a), { token: 'repo-tok', repos: ['o/r'], access: 'read' as const, boardsToken: 'boards-tok' }) };
-    const hub = { canStart: () => true, knownEpoch: () => 3 };
+    const gw = { hireGrant: async (...a: unknown[]) => (asked.push(a), { token: 'repo-tok', repos: ['o/r'], access: 'read' as const }) };
+    const boards: unknown[][] = [];
+    const hub = { canStart: () => true, knownEpoch: () => 3, requestBoard: async (...a: unknown[]) => (boards.push(a), { state: 'no-answer' as const }) };
     const tokens = autonomyToken(db, hub, () => MACHINE, () => gw);
     expect(await tokens.repo(hireId, ['o/r'])).toBe('repo-tok');
-    expect(await tokens.boards(hireId, ['o/r'])).toBe('boards-tok');
-    expect(asked).toEqual([[hireId, 3, PERSON, ['o/r']], [hireId, 3, PERSON, ['o/r']]]);
+    expect(await tokens.board(hireId, 16, 'c1')).toEqual({ state: 'no-answer' });
+    expect(asked).toEqual([[hireId, 3, PERSON, ['o/r']]]);
+    expect(boards).toEqual([[{ hireId, epoch: 3 }, PERSON, false, { op: 'item-list', board: 16, after: 'c1' }]]);
     expect(await autonomyToken(db, hub, () => uuid(9), () => gw).repo(hireId, ['o/r'])).toBeNull();
     expect(await autonomyToken(db, hub, () => MACHINE, () => null).repo(hireId, ['o/r'])).toBeNull();
   });

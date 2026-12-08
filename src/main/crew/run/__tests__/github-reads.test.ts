@@ -16,10 +16,6 @@ function fake(answers: Record<string, Answer | Answer[]>) {
   return { reads: githubReads(fetchImpl), seen };
 }
 
-const item = (number: number, createdAt: string, o: { state?: string; owner?: string; name?: string } = {}) => ({
-  content: { number, state: o.state ?? 'OPEN', createdAt, repository: { name: o.name ?? 'App', owner: { login: o.owner ?? 'Software-Development-LLC' } } },
-});
-
 describe('githubReads', () => {
   test('a PR: its state, author, head and every page of reviews', async () => {
     const page1 = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, state: 'COMMENTED', user: { login: 'a' }, submitted_at: null }));
@@ -66,41 +62,6 @@ describe('githubReads', () => {
     });
     expect(await reads.checksGreen('tok', 'app', 'abc')).toBe(true);
     expect(await reads.checksGreen('tok', 'app', 'abc')).toBe(false);
-  });
-
-  test("a board's open org issues, oldest first, across pages", async () => {
-    const { reads, seen } = fake({
-      graphql: [
-        { body: { data: { organization: { projectV2: { items: { pageInfo: { hasNextPage: true, endCursor: 'c1' }, nodes: [item(2, '2026-02-01'), item(3, '2026-01-01', { state: 'CLOSED' }), { content: null }] } } } } } },
-        { body: { data: { organization: { projectV2: { items: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [item(1, '2026-01-15'), item(9, '2026-01-01', { owner: 'someone-else' })] } } } } } },
-      ],
-    });
-    expect(await reads.boardIssues('tok', 16)).toEqual({
-      issues: [
-        { repo: 'software-development-llc/app', number: 1 },
-        { repo: 'software-development-llc/app', number: 2 },
-      ],
-      redacted: 0,
-    });
-    expect(seen.map((s) => JSON.parse(s.body ?? '{}').variables)).toEqual([
-      { o: 'software-development-llc', n: 16, after: null },
-      { o: 'software-development-llc', n: 16, after: 'c1' },
-    ]);
-  });
-
-  test('items in repos the boards token cannot read come back redacted: counted, never guessed at', async () => {
-    const redactedItem = { type: 'REDACTED', content: null };
-    const { reads } = fake({
-      graphql: { body: { data: { organization: { projectV2: { items: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ type: 'ISSUE', ...item(4, '2026-01-01', { name: 'Private-Api' }) }, redactedItem, redactedItem, { type: 'DRAFT_ISSUE', content: {} }] } } } } } },
-    });
-    expect(await reads.boardIssues('tok', 16)).toEqual({ issues: [{ repo: 'software-development-llc/private-api', number: 4 }], redacted: 2 });
-  });
-
-  test('a board GraphQL error or a missing board throws', async () => {
-    const errored = fake({ graphql: { body: { errors: [{ message: 'no access' }], data: null } } });
-    await expect(errored.reads.boardIssues('tok', 16)).rejects.toThrow('board 16 could not be read');
-    const missing = fake({ graphql: { body: { data: { organization: { projectV2: null } } } } });
-    await expect(missing.reads.boardIssues('tok', 16)).rejects.toThrow('board 16 could not be read');
   });
 
   test("an issue's field values by name", async () => {

@@ -68,6 +68,18 @@ describe('deliverReply', () => {
     expect(t.sends).toEqual([]);
   });
 
+  test("a reply carries its run's taint: clean when the run's thread is clean, tainted when it is not or no run is on record", () => {
+    const t = setup(OWNER);
+    const taints: boolean[] = [];
+    const hub = { ...t.hub, sendReply: (_id: string, _text: string, tainted: boolean) => (taints.push(tainted), true) };
+    t.db.prepare(`INSERT INTO crew_run (id, job_id, hire_id, thread_key) VALUES ('r2', ?, ?, 'chat:owner')`).run(uuid(2), HIRE);
+    expect(deliverReply(t.db, hub, uuid(2), uuid(2), 'ok')).toBe(true);
+    markTainted(t.db, HIRE, 'chat:owner', 'github:outside-org');
+    expect(deliverReply(t.db, hub, uuid(2), uuid(2), 'ok')).toBe(true);
+    expect(deliverReply(t.db, hub, uuid(9), uuid(9), 'ok')).toBe(true);
+    expect(taints).toEqual([false, true, true]);
+  });
+
   test('a turn given the conversation that asked for its build is answered there, unheaded', () => {
     const t = setup(OWNER);
     t.db.prepare(`INSERT INTO crew_turn_inbound (job_id, inbound_id) VALUES (?, ?)`).run(uuid(1), uuid(30));

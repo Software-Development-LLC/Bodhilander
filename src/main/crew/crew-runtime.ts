@@ -38,7 +38,7 @@ export const TYPING_EVERY_MS = 3_500;
 
 export interface CrewHubPort extends Pick<EventEmitter, 'on' | 'off'> {
   canStart(hireId: string, epoch: number): boolean;
-  sendReply(jobId: string, text: string): boolean;
+  sendReply(jobId: string, text: string, tainted: boolean): boolean;
   sendUsage(jobId: string, usage: UsageInput): boolean;
   sendAudit(event: string, detail: Record<string, unknown>, hireId?: string): string;
   sendEdit(input: EditInput): string;
@@ -331,7 +331,7 @@ export function startCrewRuntime(deps: CrewRuntimeDeps): CrewRuntime {
         enabled: () => autonomyOn() && (auto.platform ?? process.platform) !== 'win32',
         hires: () => autoHires(deps.db, auto.catalog(), auto.hireGithub, runsHere),
         token: auto.tokens.repo,
-        boardsToken: auto.tokens.boards,
+        board: auto.tokens.board,
         queue: queueTurn,
         now,
       })

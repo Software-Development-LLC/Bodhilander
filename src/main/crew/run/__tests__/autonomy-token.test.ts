@@ -9,6 +9,7 @@ function setup(o: { epoch?: number | null; owner?: string | null; grant?: Partia
   const { raw, db } = crewDb();
   raw.query(`INSERT INTO crew_hire_cache (hire_id, rev, epoch, data) VALUES (?, 1, 3, ?)`).run(HIRE, JSON.stringify({ ownerId: o.owner === undefined ? PERSON : o.owner }));
   const asked: [string, number, string, string[]][] = [];
+  const boards: unknown[][] = [];
   let clock = 1_000;
   let n = 0;
   const tokens = autonomyTokens({
@@ -17,11 +18,12 @@ function setup(o: { epoch?: number | null; owner?: string | null; grant?: Partia
     grant: async (hireId, epoch, requestedBy, repos) => {
       asked.push([hireId, epoch, requestedBy, repos]);
       n += 1;
-      return o.grant === null ? null : { token: `repo-${n}`, repos, access: 'read', boardsToken: `boards-${n}`, ...o.grant };
+      return o.grant === null ? null : { token: `repo-${n}`, repos, access: 'read', ...o.grant };
     },
+    requestBoard: async (...a) => (boards.push(a), { state: 'no-answer' }),
     now: () => clock,
   });
-  return { raw, tokens, asked, advance: (ms: number) => (clock += ms) };
+  return { raw, tokens, asked, boards, advance: (ms: number) => (clock += ms) };
 }
 
 describe('autonomyTokens', () => {
@@ -32,32 +34,32 @@ describe('autonomyTokens', () => {
     expect(asked).toEqual([[HIRE, 3, PERSON, [APP]]]);
   });
 
-  test("boards is the grant's boards token, never its repo token", async () => {
-    expect(await setup().tokens.boards(HIRE, [APP])).toBe('boards-1');
-    expect(await setup({ grant: { boardsToken: undefined } }).tokens.boards(HIRE, [APP])).toBeNull();
-    expect(await setup({ grant: null }).tokens.boards(HIRE, [APP])).toBeNull();
+  test('a board page is an item-list the Hub reads for the owner under the epoch, with no token asked for', async () => {
+    const t = setup();
+    expect(await t.tokens.board(HIRE, 16)).toEqual({ state: 'no-answer' });
+    expect(await t.tokens.board(HIRE, 16, 'c1')).toEqual({ state: 'no-answer' });
+    expect(t.boards).toEqual([[HIRE, 3, PERSON, { op: 'item-list', board: 16 }], [HIRE, 3, PERSON, { op: 'item-list', board: 16, after: 'c1' }]]);
+    expect(t.asked).toEqual([]);
   });
 
   test('nothing is asked when the hire is not this machine\'s to run, has no owner, or no repo is named', async () => {
     for (const t of [setup({ epoch: null }), setup({ owner: null })]) {
       expect(await t.tokens.repo(HIRE, [APP])).toBeNull();
-      expect(await t.tokens.boards(HIRE, [APP])).toBeNull();
-      expect(t.asked).toEqual([]);
+      expect(await t.tokens.board(HIRE, 16)).toEqual({ state: 'unavailable' });
+      expect([t.asked, t.boards]).toEqual([[], []]);
     }
     const none = setup();
     expect(await none.tokens.repo(HIRE, [])).toBeNull();
     expect(none.asked).toEqual([]);
   });
 
-  test('a repo token is reused for the same repos for a while; a boards token is asked for each time', async () => {
+  test('a repo token is reused for the same repos for a while', async () => {
     const { tokens, asked, advance } = setup();
     expect(await tokens.repo(HIRE, [APP])).toBe('repo-1');
     expect(await tokens.repo(HIRE, [APP.toUpperCase()])).toBe('repo-1');
     advance(TOKEN_REUSE_MS);
     expect(await tokens.repo(HIRE, [APP])).toBe('repo-2');
-    expect(await tokens.boards(HIRE, [APP])).toBe('boards-3');
-    expect(await tokens.boards(HIRE, [APP])).toBe('boards-4');
-    expect(asked).toHaveLength(4);
+    expect(asked).toHaveLength(2);
   });
 
   test('a refused repo token is not kept', async () => {

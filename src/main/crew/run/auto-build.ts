@@ -6,7 +6,8 @@
 import type Database from 'better-sqlite3';
 import { writeAudit } from '../audit';
 import { CREW_ORG } from '../gateway/argv';
-import { MAX_TOKEN_REPOS, type Product } from '../protocol';
+import type { BoardAnswer } from '../hub-client';
+import { MAX_TOKEN_REPOS, type BoardItem, type Product } from '../protocol';
 import { openPrsOf } from './build-prs';
 import { trustedReview, type GithubReads, type IssueField, type PrReview } from './github-reads';
 import { MAX_BUILD_RUNS } from './slots';
@@ -21,7 +22,7 @@ const NEVER_BUILT = new Set([`${CREW_ORG}/bodhi-code`]);
 export interface AutoHire {
   hireId: string;
   boards: number[];
-  /** The repos its board token is asked for. */
+  /** The repos its PR and field reads are asked for. */
   repos: string[];
   buildable(repo: string): boolean;
 }
@@ -97,13 +98,18 @@ export interface AutoBuildDeps {
   enabled(): boolean;
   hires(): AutoHire[];
   token(hireId: string, repos: string[]): Promise<string | null>;
-  /** The org boards token minted beside a repo token for `repos`; a repo token never reads a board. */
-  boardsToken(hireId: string, repos: string[]): Promise<string | null>;
+  /** One item-list page of a board, read by the Hub; `after` is the previous page's cursor. */
+  board(hireId: string, board: number, after?: string): Promise<BoardAnswer>;
   /** Queues a turn for the hire once per key: its job id, or null when it cannot run here now. */
   queue(hireId: string, key: string, text: string): string | null;
   maxBuildRuns?: number;
   now?(): number;
 }
+
+/** Pages a board read for one hire takes at most. */
+export const MAX_BOARD_PAGES = 10;
+
+type BoardIssue = { repo: string; number: number };
 
 export class AutoBuilder {
   private busy = false;
@@ -150,14 +156,31 @@ export class AutoBuilder {
     return token ? this.deps.reads.issueFields(token, repo, issue).catch(() => null) : null;
   }
 
+  /** A board's open issues, oldest first, or null when this Hub does not read boards for the hire. */
+  private async boardIssues(hireId: string, board: number): Promise<BoardIssue[] | null> {
+    const found: BoardItem[] = [];
+    let withheld = 0;
+    let after: string | undefined;
+    for (let page = 0; page < MAX_BOARD_PAGES; page += 1) {
+      const answer = await this.deps.board(hireId, board, after);
+      if (answer.state === 'unavailable') return null;
+      if (answer.state !== 'page') throw new Error(`board ${board} could not be read: ${answer.state === 'refused' ? answer.reason : 'no answer'}`);
+      found.push(...(answer.frame.items ?? []).filter((i) => i.type === 'Issue' && i.state.toUpperCase() === 'OPEN'));
+      withheld += answer.frame.withheld ?? 0;
+      if (!answer.frame.more || !answer.frame.cursor) break;
+      after = answer.frame.cursor;
+    }
+    if (withheld > 0) writeAudit(this.deps.db, hireId, 'auto-build-board-redacted', { board, redacted: withheld });
+    found.sort((x, y) => x.createdAt.localeCompare(y.createdAt));
+    return found.map((i) => ({ repo: i.repo.toLowerCase(), number: i.number }));
+  }
+
   /** True when an issue was handed over. */
   private async forHire(hire: AutoHire): Promise<boolean> {
     if (hire.repos.length === 0 || (await this.held(hire.hireId)) || this.machineFull()) return false;
-    const boardsToken = await this.deps.boardsToken(hire.hireId, hire.repos);
-    if (!boardsToken) return false;
     for (const board of hire.boards) {
-      const { issues, redacted } = await this.deps.reads.boardIssues(boardsToken, board);
-      if (redacted > 0) writeAudit(this.deps.db, hire.hireId, 'auto-build-board-redacted', { board, redacted });
+      const issues = await this.boardIssues(hire.hireId, board);
+      if (issues === null) return false;
       for (const i of issues) {
         if (!hire.buildable(i.repo) || this.everBuilt(i.repo, i.number)) continue;
         const fields = await this.fieldsOf(hire.hireId, i.repo, i.number);

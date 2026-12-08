@@ -52,6 +52,8 @@ import {
   type ReposReadFrame,
   type KnowledgePageFrame,
   type KnowledgeReadFrame,
+  type BoardPageFrame,
+  type BoardRequestFrame,
   type DirectoryPerson,
   type PeoplePageFrame,
   type PeopleReadFrame,
@@ -68,6 +70,12 @@ import {
   type UsageRecordFrame,
   type WelcomeFrame,
 } from './protocol';
+
+/** A board_request's own keys: everything but its address and the run's taint. */
+export type BoardRequestKeys = Omit<BoardRequestFrame, 'type' | 'id' | 'hireId' | 'epoch' | 'requestedBy' | 'tainted'>;
+/** Who a board_request is for: a job's hire at its stamp, or a hire at `epoch` with no job behind it. */
+export type BoardAsker = { jobId: string } | { hireId: string; epoch: number };
+export type BoardAnswer = { state: 'page'; frame: BoardPageFrame } | { state: 'refused'; reason: string; why?: string } | { state: 'no-answer' } | { state: 'unavailable' };
 
 export type UsageInput = Omit<UsageRecordFrame, 'type' | 'id' | 'hireId' | 'epoch'>;
 
@@ -194,6 +202,7 @@ export const BACKOFF_PENDING_CAP_MS = 3000;
 export const SKEW_LIMIT_MS = 2 * 60_000;
 export const USAGE_READ_TIMEOUT_MS = 10_000;
 export const KNOWLEDGE_READ_TIMEOUT_MS = 90_000;
+export const BOARD_WAIT_MS = 30_000;
 /** Heartbeats left unrenewed before the socket is treated as dead: the Hub's own offline window. */
 export const MISSED_RENEWS_LIMIT = OFFLINE_AFTER_MS / HEARTBEAT_MS;
 
@@ -261,6 +270,7 @@ export class HubClient extends EventEmitter {
   private readonly clocks: Clocks;
   private readonly usageWaiters = new Map<string, (frame: UsageFrame | null) => void>();
   private readonly knowledgeWaiters = new Map<string, (frame: KnowledgePageFrame | null) => void>();
+  private readonly boardWaiters = new Map<string, (answer: BoardAnswer) => void>();
   private readonly timers: Timers;
   private readonly random: () => number;
   private readonly hubHost: string;
@@ -377,6 +387,7 @@ export class HubClient extends EventEmitter {
     this.features = [];
     for (const settle of [...this.usageWaiters.values()]) settle(null);
     for (const settle of [...this.knowledgeWaiters.values()]) settle(null);
+    for (const settle of [...this.boardWaiters.values()]) settle({ state: 'no-answer' });
     for (const settle of [...this.peopleWaiters.values()]) settle(null);
     for (const waiter of [...this.chatWaiters.values()]) waiter.settle({ state: 'no-answer' });
     this.lease.onConnectionClosed();
@@ -571,6 +582,9 @@ export class HubClient extends EventEmitter {
       case 'people_page':
         this.peopleWaiters.get(frame.id)?.(frame);
         return;
+      case 'board_page':
+        this.boardWaiters.get(frame.id)?.({ state: 'page', frame });
+        return;
       case 'chat_page':
         return this.onChatPage(frame);
       case 'chat_message':
@@ -735,7 +749,7 @@ export class HubClient extends EventEmitter {
   private onRefused(frame: RefusedFrame): void {
     const chat = this.chatWaiters.get(frame.id);
     const result = this.outbox.onRefused(frame.id, frame.reason);
-    if (chat && !result && !this.answerWaiters.has(frame.id) && !this.usageWaiters.has(frame.id) && !this.knowledgeWaiters.has(frame.id)) {
+    if (chat && !result && !this.answerWaiters.has(frame.id) && !this.usageWaiters.has(frame.id) && !this.knowledgeWaiters.has(frame.id) && !this.boardWaiters.has(frame.id)) {
       return chat.settle({ state: 'refused', reason: frame.reason, ...(frame.why ? { why: frame.why } : {}) });
     }
     this.answerWaiters.get(frame.id)?.({ state: 'refused', reason: frame.reason, ...(frame.why ? { why: frame.why } : {}) });
@@ -745,6 +759,8 @@ export class HubClient extends EventEmitter {
     if (knowledgeWaiter) return knowledgeWaiter(null);
     const peopleWaiter = this.peopleWaiters.get(frame.id);
     if (peopleWaiter) return peopleWaiter(null);
+    const boardWaiter = this.boardWaiters.get(frame.id);
+    if (boardWaiter) return boardWaiter({ state: 'refused', reason: frame.reason, ...(frame.why ? { why: frame.why } : {}) });
     if (!result) {
       this.emit('refused', frame);
       return;
@@ -786,11 +802,11 @@ export class HubClient extends EventEmitter {
     this.audit('hire-let-go', { hireId });
   }
 
-  /** Queue a run's reply, cut to MAX_TEXT and stamped with its job's epoch. False when fenced or already queued. */
-  sendReply(jobId: string, text: string): boolean {
+  /** Queue a run's reply, cut to MAX_TEXT, stamped with its job's epoch and carrying the run's taint. False when fenced or already queued. */
+  sendReply(jobId: string, text: string, tainted: boolean): boolean {
     const stamp = this.fence.stampFor(jobId);
     if (!stamp) return false;
-    const frame: ReplyFrame = { type: 'reply', id: jobId, hireId: stamp.hireId, epoch: stamp.epoch, text: cutText(text) };
+    const frame: ReplyFrame = { type: 'reply', id: jobId, hireId: stamp.hireId, epoch: stamp.epoch, text: cutText(text), tainted };
     return this.queue(frame, { hireId: stamp.hireId, epoch: stamp.epoch, jobId });
   }
 
@@ -975,6 +991,36 @@ export class HubClient extends EventEmitter {
     return true;
   }
 
+  /** The hire and epoch a board_request goes under, or null when it may not go. */
+  private boardStamp(who: BoardAsker): { hireId: string; epoch: number } | null {
+    if ('jobId' in who) return this.fence.stampFor(who.jobId);
+    const known = this.fence.known(who.hireId);
+    return known !== null && who.epoch < known ? null : who;
+  }
+
+  /** A board read or write done by the Hub, live only and only with `boards`; answered by board_page or refused. */
+  requestBoard(who: BoardAsker, requestedBy: string, tainted: boolean, request: BoardRequestKeys, waitMs = BOARD_WAIT_MS): Promise<BoardAnswer> {
+    const stamp = this.boardStamp(who);
+    if (!stamp || this.phase !== 'open' || !this.has('boards')) return Promise.resolve({ state: 'unavailable' });
+    const id = this.newId();
+    return new Promise((resolve) => {
+      const timer = this.timers.setTimeout(() => settle({ state: 'no-answer' }), waitMs);
+      const settle = (answer: BoardAnswer) => {
+        this.boardWaiters.delete(id);
+        this.timers.clearTimeout(timer);
+        resolve(answer);
+      };
+      this.boardWaiters.set(id, settle);
+      const frame: BoardRequestFrame = { type: 'board_request', id, hireId: stamp.hireId, epoch: stamp.epoch, requestedBy, tainted, ...request };
+      try {
+        this.send(frame);
+      } catch (err) {
+        log.warn('[Crew] refused to send a board_request frame', err);
+        settle({ state: 'unavailable' });
+      }
+    });
+  }
+
   /** The typing indicator in a message job's conversation: live only, never queued, never answered. */
   sendTyping(jobId: string): boolean {
     const stamp = this.fence.stampFor(jobId);
@@ -1061,7 +1107,7 @@ export class HubClient extends EventEmitter {
   }
 
   private idHeld(id: string): boolean {
-    return this.answerWaiters.has(id) || this.usageWaiters.has(id) || this.knowledgeWaiters.has(id) || this.peopleWaiters.has(id) || this.outbox.frameOf(id) !== null;
+    return this.answerWaiters.has(id) || this.usageWaiters.has(id) || this.knowledgeWaiters.has(id) || this.peopleWaiters.has(id) || this.boardWaiters.has(id) || this.outbox.frameOf(id) !== null;
   }
 
   /** The org directory as last read whole; null before the first read, or from a Hub without `directory`. */

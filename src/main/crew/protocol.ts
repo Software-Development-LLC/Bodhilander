@@ -67,6 +67,7 @@ export const MACHINE_FRAME_TYPES = [
   'knowledge_read',
   'people_read',
   'person_write',
+  'board_request',
 ] as const;
 export type MachineFrameType = (typeof MACHINE_FRAME_TYPES)[number];
 
@@ -92,6 +93,7 @@ export const HUB_FRAME_TYPES = [
   'repos_page',
   'knowledge_page',
   'people_page',
+  'board_page',
 ] as const;
 export type HubFrameType = (typeof HUB_FRAME_TYPES)[number];
 
@@ -215,6 +217,15 @@ export const HUB_FEATURES = ['hire-send', 'token-taint', 'products', 'repo-grant
 export type HubFeature = (typeof HUB_FEATURES)[number];
 export const MAX_FEATURES = 32;
 
+// With `boards`: the gh project subcommands a hire may run, done by the Hub. No other board op exists.
+export const BOARD_OPS = ['view', 'field-list', 'item-list', 'item-add', 'item-edit'] as const;
+export type BoardOp = (typeof BOARD_OPS)[number];
+// A board item's content. Draft and redacted items are never returned: board_page.withheld counts them.
+export const BOARD_ITEM_TYPES = ['Issue', 'PullRequest'] as const;
+export type BoardItemType = (typeof BOARD_ITEM_TYPES)[number];
+// The values item-edit sets, one per request, or `clear`.
+export const BOARD_EDIT_VALUES = ['text', 'number', 'date', 'singleSelectOptionId', 'iterationId'] as const;
+
 // The audit events a gateway sends per GitHub write, and the only detail keys they may carry.
 export const GH_WRITE_EVENTS = ['gh.write', 'gh.write-refused'] as const;
 export const GH_WRITE_DETAIL_KEYS = ['jobId', 'repo', 'command', 'branch', 'pr'] as const;
@@ -296,7 +307,7 @@ export type AuthFrame = { type: 'auth'; version: number; machineId: string; sig:
 // Both directions: the machine acks a deliver or card_decision; the Hub acks a committed machine frame.
 export type AckFrame = { type: 'ack'; id: string };
 export type HeartbeatFrame = { type: 'heartbeat'; seq: number };
-export type ReplyFrame = { type: 'reply'; id: string; hireId: string; epoch: number; text: string };
+export type ReplyFrame = { type: 'reply'; id: string; hireId: string; epoch: number; text: string; tainted?: boolean };
 // Best effort, no answer: the typing indicator in the conversation of inbound row inboundId.
 export type TypingFrame = { type: 'typing'; hireId: string; epoch: number; inboundId: string };
 // Live only, never through the outbox, never answered.
@@ -478,6 +489,30 @@ export type PersonFields = {
   email?: string | null;
 };
 export type PersonWriteFrame = { type: 'person_write'; id: string; personId?: string; fields: PersonFields };
+// With `boards`: a hire's board read or write, addressed as token_request is. tainted is the run's.
+// view and field-list take board; item-list board and after; item-add board and url;
+// item-edit projectId, itemId, fieldId and exactly one value or clear.
+export type BoardRequestFrame = {
+  type: 'board_request';
+  id: string;
+  hireId: string;
+  epoch: number;
+  requestedBy: string;
+  op: BoardOp;
+  tainted: boolean;
+  board?: number;
+  after?: string;
+  url?: string;
+  projectId?: string;
+  itemId?: string;
+  fieldId?: string;
+  text?: string;
+  number?: number;
+  date?: string;
+  singleSelectOptionId?: string;
+  iterationId?: string;
+  clear?: true;
+};
 
 export type MachineFrame =
   | AuthFrame
@@ -505,7 +540,8 @@ export type MachineFrame =
   | ReposReadFrame
   | KnowledgeReadFrame
   | PeopleReadFrame
-  | PersonWriteFrame;
+  | PersonWriteFrame
+  | BoardRequestFrame;
 
 // ---- Hub -> machine frames -----------------------------------------------------------------------
 
@@ -587,8 +623,7 @@ export type UsageFrame = {
   records: number;
 };
 // access: what was minted. An older Hub sends none, which means read.
-// boardsToken: organization_projects plus issues read, limited to the owner's readable repos, for this request alone.
-export type TokenFrame = { type: 'token'; id: string; token: string; expiresAt: number; repos: string[]; access?: GithubAccess; boardsToken?: string; boardsExpiresAt?: number };
+export type TokenFrame = { type: 'token'; id: string; token: string; expiresAt: number; repos: string[]; access?: GithubAccess };
 export type ArtifactFrame = { type: 'artifact'; id: string; name: string; url: string; expiresAt: number };
 // id: the inbound id for an owner message (a chat_send's own id), the outbox row id for a hire's.
 // via is on owner messages only.
@@ -625,6 +660,40 @@ export type DirectoryPerson = {
 };
 // people sorted by name; more when a later page exists.
 export type PeoplePageFrame = { type: 'people_page'; id: string; people: DirectoryPerson[]; more: boolean };
+export type BoardProject = { id: string; number: number; title: string; url: string; shortDescription: string; closed: boolean };
+export type BoardFieldOption = { id: string; name: string };
+// options: a single-select field's; iterations: an iteration field's. Absent on other types.
+export type BoardField = { id: string; name: string; type: string; options?: BoardFieldOption[]; iterations?: BoardFieldOption[] };
+// repo: owner/name, lowercase. fields: each board field's value by name, null when unset.
+export type BoardItem = {
+  id: string;
+  type: BoardItemType;
+  repo: string;
+  number: number;
+  title: string;
+  state: string;
+  url: string;
+  createdAt: string;
+  fields: Record<string, string | number | null>;
+};
+// The answer to board_request. op and board echo it (item-edit: the board projectId resolved to). Exactly one
+// of project, fields, items or item. item-list: more and cursor page it, withheld counts items not returned,
+// outside is true when an item is a pull request or in a repo not known private or internal.
+export type BoardPageFrame = {
+  type: 'board_page';
+  id: string;
+  hireId: string;
+  op: BoardOp;
+  board: number;
+  project?: BoardProject;
+  fields?: BoardField[];
+  items?: BoardItem[];
+  item?: BoardItem;
+  more?: boolean;
+  cursor?: string;
+  withheld?: number;
+  outside?: boolean;
+};
 
 export type HubFrame =
   | ChallengeFrame
@@ -647,7 +716,8 @@ export type HubFrame =
   | ChatCardFrame
   | ReposPageFrame
   | KnowledgePageFrame
-  | PeoplePageFrame;
+  | PeoplePageFrame
+  | BoardPageFrame;
 
 // ---- parsing -------------------------------------------------------------------------------------
 
@@ -702,7 +772,7 @@ const SPECS: Record<MachineFrameType, Spec> = {
   auth: { type: [bool], version: [int], machineId: [nonEmpty(64)], sig: [nonEmpty(200)], features: [list(nonEmpty(64), MAX_FEATURES), OPT] },
   ack: { type: [bool], id: [uuid] },
   heartbeat: { type: [bool], seq: [int] },
-  reply: { type: [bool], id: [uuid], ...hireFrame, text: [text(MAX_TEXT)] },
+  reply: { type: [bool], id: [uuid], ...hireFrame, text: [text(MAX_TEXT)], tainted: [bool, OPT] },
   typing: { type: [bool], ...hireFrame, inboundId: [uuid] },
   lease_revoked: { type: [bool], ...hireFrame },
   file: {
@@ -782,6 +852,26 @@ const SPECS: Record<MachineFrameType, Spec> = {
   knowledge_read: { type: [bool], id: [uuid], ...hireFrame, product: [nonEmpty(40)], after: [nonEmpty(300), OPT] },
   people_read: { type: [bool], id: [uuid], after: [uuid, OPT] },
   person_write: { type: [bool], id: [uuid], personId: [uuid, OPT], fields: [record] },
+  board_request: {
+    type: [bool],
+    id: [uuid],
+    ...hireFrame,
+    requestedBy: [uuid],
+    op: [oneOf(BOARD_OPS)],
+    tainted: [bool],
+    board: [v => Number.isSafeInteger(v) && (v as number) > 0, OPT],
+    after: [nonEmpty(300), OPT],
+    url: [nonEmpty(300), OPT],
+    projectId: [nonEmpty(200), OPT],
+    itemId: [nonEmpty(200), OPT],
+    fieldId: [nonEmpty(200), OPT],
+    text: [text(1024), OPT],
+    number: [v => typeof v === 'number' && Number.isFinite(v), OPT],
+    date: [v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v), OPT],
+    singleSelectOptionId: [nonEmpty(200), OPT],
+    iterationId: [nonEmpty(200), OPT],
+    clear: [v => v === true, OPT],
+  },
 };
 // `type` is checked by the switch, not by the spec.
 for (const spec of Object.values(SPECS)) spec.type = [v => typeof v === 'string'];
@@ -819,6 +909,7 @@ export function parseMachineFrame(raw: string): Parsed {
   if (o.type === 'token_request' && !tokenKindFits(o)) return malformed;
   if (o.type === 'audit' && (GH_WRITE_EVENTS as readonly unknown[]).includes(o.event) && !ghWriteDetailFits(o.event, o.detail as Record<string, unknown>)) return malformed;
   if (o.type === 'edit' && o.op !== 'create' && (o.objectId === undefined || o.rev === undefined)) return malformed;
+  if (o.type === 'board_request' && !boardKeysFit(o)) return malformed;
   return { ok: true, frame: o as unknown as MachineFrame };
 }
 
@@ -845,6 +936,22 @@ const GH_WRITE_DETAIL: Spec = {
 const GH_WRITE_REFUSED_DETAIL: Spec = { ...GH_WRITE_DETAIL, repo: [ghText, OPT] };
 function ghWriteDetailFits(event: unknown, d: Record<string, unknown>): boolean {
   return fits(d, event === 'gh.write-refused' ? GH_WRITE_REFUSED_DETAIL : GH_WRITE_DETAIL);
+}
+
+// Each op takes its own keys and no other; item-edit sets exactly one value or clears.
+const BOARD_KEYS: Record<BoardOp, { need: string[]; may: string[] }> = {
+  view: { need: ['board'], may: [] },
+  'field-list': { need: ['board'], may: [] },
+  'item-list': { need: ['board'], may: ['after'] },
+  'item-add': { need: ['board', 'url'], may: [] },
+  'item-edit': { need: ['projectId', 'itemId', 'fieldId'], may: [...BOARD_EDIT_VALUES, 'clear'] },
+};
+const BOARD_BASE = new Set(['type', 'id', 'hireId', 'epoch', 'requestedBy', 'op', 'tainted']);
+function boardKeysFit(o: Record<string, unknown>): boolean {
+  const { need, may } = BOARD_KEYS[o.op as BoardOp];
+  const keys = Object.keys(o).filter(k => !BOARD_BASE.has(k) && o[k] !== undefined);
+  if (!need.every(k => keys.includes(k)) || !keys.every(k => need.includes(k) || may.includes(k))) return false;
+  return o.op !== 'item-edit' || keys.filter(k => may.includes(k)).length === 1;
 }
 
 // A logs token reads one repo and is never a write or a build's; a buildId is only on a write.

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { isBoardCommand, ITEMS_AS_JSON, itemRepos, NO_BOARD, NO_GRAPHQL, NOT_A_BOARD_COMMAND, notYourBoard, planBoard } from '../board-plan';
+import { GH_DEFAULT_LIMIT, isBoardCommand, ITEMS_AS_JSON, NO_BOARD, NO_GRAPHQL, NOT_A_BOARD_COMMAND, notYourBoard, planBoard } from '../board-plan';
 import type { RepoScope } from '../argv';
 
 const ORG = 'Software-Development-LLC';
@@ -24,9 +24,14 @@ describe('isBoardCommand', () => {
 
 describe('planBoard reads', () => {
   test("view, field-list and item-list read one of the hire's boards in the org", () => {
-    expect(planBoard(['project', 'view', '16', '--owner', ORG], BOARDS, SCOPE)).toEqual({ kind: 'read', args: ['project', 'view', '16', '--owner', ORG], board: 16, items: false, command: 'project view' });
-    expect(planBoard(['project', 'field-list', '15', '--owner=' + ORG, '--format', 'json'], BOARDS, SCOPE)).toMatchObject({ kind: 'read', board: 15, items: false });
-    expect(planBoard(['project', 'item-list', '16', '--owner', ORG, '--format', 'json', '--limit', '400'], BOARDS, OPEN)).toMatchObject({ kind: 'read', board: 16, items: true });
+    expect(planBoard(['project', 'view', '16', '--owner', ORG], BOARDS, SCOPE)).toEqual({ kind: 'read', request: { op: 'view', board: 16 }, command: 'project view', limit: GH_DEFAULT_LIMIT });
+    expect(planBoard(['project', 'field-list', '15', '--owner=' + ORG, '--format', 'json'], BOARDS, SCOPE)).toMatchObject({ kind: 'read', request: { op: 'field-list', board: 15 } });
+    expect(planBoard(['project', 'item-list', '16', '--owner', ORG, '--format', 'json', '--limit', '400'], BOARDS, OPEN)).toEqual({ kind: 'read', request: { op: 'item-list', board: 16 }, command: 'project item-list', limit: 400 });
+  });
+
+  test('--limit is one whole number up to the most a board read pages, and any format but json is refused', () => {
+    for (const bad of ['0', 'x', '1.5', '100000']) expect(why(['project', 'item-list', '16', '--owner', ORG, '--format', 'json', '-L', bad])).toMatch(/--limit/);
+    expect(why(['project', 'field-list', '16', '--owner', ORG, '--format', 'csv'])).toMatch(/--format json/);
   });
 
   test('a board outside the hire is refused, and so is any other owner', () => {
@@ -59,22 +64,44 @@ describe('planBoard reads', () => {
 describe('planBoard writes', () => {
   test("item-add puts an issue of the hire's repos on one of its boards", () => {
     const url = `https://github.com/${ORG}/app/issues/7`;
-    expect(planBoard(['project', 'item-add', '16', '--owner', ORG, '--url', url], BOARDS, SCOPE)).toEqual({ kind: 'write', args: ['project', 'item-add', '16', '--owner', ORG, '--url', url], command: 'project item-add', board: 16, repo: 'software-development-llc/app' });
+    expect(planBoard(['project', 'item-add', '16', '--owner', ORG, '--url', url], BOARDS, SCOPE)).toEqual({ kind: 'write', request: { op: 'item-add', board: 16, url }, command: 'project item-add', board: 16, repo: 'software-development-llc/app' });
     expect(why(['project', 'item-add', '19', '--owner', ORG, '--url', url])).toBe(notYourBoard('19'));
     expect(why(['project', 'item-add', '16', '--owner', ORG, '--url', `https://github.com/${ORG}/other/issues/7`])).toMatch(/not one of this hire's repos/);
     expect(why(['project', 'item-add', '16', '--owner', ORG, '--url', `https://evil.example/${ORG}/app/issues/7`])).toMatch(/--url/);
     expect(why(['project', 'item-add', '16', '--owner', ORG])).toMatch(/--url/);
   });
 
-  test('item-edit names its board by project id, which the gateway resolves', () => {
-    const argv = ['project', 'item-edit', '--id', 'PVTI_1', '--project-id', 'PVT_kw1', '--field-id', 'PVTF_2', '--single-select-option-id', 'abc'];
-    expect(planBoard(argv, BOARDS, SCOPE)).toEqual({ kind: 'edit', args: argv, command: 'project item-edit', projectId: 'PVT_kw1', fieldId: 'PVTF_2' });
+  test('item-edit names its board by project id, which the Hub resolves, and its item by --id', () => {
+    const argv = ['project', 'item-edit', '--id', 'PVTI_1', '--project-id', 'PVT_kw1', '--field-id', 'PVTF_2', '--single-select-option-id', 'PVTSSO_abc'];
+    expect(planBoard(argv, BOARDS, SCOPE)).toEqual({
+      kind: 'edit', request: { op: 'item-edit', projectId: 'PVT_kw1', itemId: 'PVTI_1', fieldId: 'PVTF_2', singleSelectOptionId: 'PVTSSO_abc' }, command: 'project item-edit', projectId: 'PVT_kw1', fieldId: 'PVTF_2',
+    });
+    expect(why(['project', 'item-edit', '--project-id', 'PVT_a', '--field-id', 'PVTF_1', '--text', 't'])).toMatch(/--id PVTI_/);
+    expect(why(['project', 'item-edit', '--id', 'PVTI_1', '--id', 'PVTI_2', '--project-id', 'PVT_a', '--field-id', 'PVTF_1', '--text', 't'])).toMatch(/--id PVTI_/);
     expect(why(['project', 'item-edit', '--id', 'PVTI_1', '--project-id', 'PVT_a', '--text', 't'])).toMatch(/--field-id/);
     expect(why(['project', 'item-edit', '--id', 'PVTI_1', '--project-id', 'PVT_a', '--field-id', 'x")}}', '--text', 't'])).toMatch(/--field-id/);
     expect(why(['project', 'item-edit', '--id', 'PVTI_1', '--project-id', 'PVT_a', '--field-id', 'PVTF_1', '--field-id', 'PVTF_2', '--text', 't'])).toMatch(/--field-id/);
     expect(why(['project', 'item-edit', '--id', 'PVTI_1', '--field-id', 'F'])).toMatch(/--project-id/);
     expect(why(['project', 'item-edit', '--id', 'PVTI_1', '--project-id', 'nope'])).toMatch(/--project-id/);
     expect(why(['project', 'item-edit', '--id', 'PVTI_1', '--project-id', 'PVT_a', '--project-id', 'PVT_b'])).toMatch(/--project-id/);
+  });
+});
+
+describe('planBoard item-edit values', () => {
+  const edit = (...value: string[]) => planBoard(['project', 'item-edit', '--id', 'PVTI_1', '--project-id', 'PVT_a', '--field-id', 'PVTF_1', ...value], BOARDS, SCOPE);
+  const keys = (...value: string[]) => {
+    const p = edit(...value);
+    return p.kind === 'edit' ? Object.fromEntries(Object.entries(p.request).filter(([k]) => !['op', 'projectId', 'itemId', 'fieldId'].includes(k))) : p;
+  };
+  test('exactly one value, typed, or --clear', () => {
+    expect(keys('--text', 'hello')).toEqual({ text: 'hello' });
+    expect(keys('--number', '2.5')).toEqual({ number: 2.5 });
+    expect(keys('--date', '2026-12-08')).toEqual({ date: '2026-12-08' });
+    expect(keys('--iteration-id', 'it_1')).toEqual({ iterationId: 'it_1' });
+    expect(keys('--clear')).toEqual({ clear: true });
+    for (const bad of [[], ['--text', 'a', '--number', '1'], ['--text', 'a', '--clear'], ['--number', 'x'], ['--number', ''], ['--date', '12/08/2026'], ['--single-select-option-id', 'x")}'], ['--text', 'x'.repeat(1025)]]) {
+      expect(edit(...bad).kind).toBe('refused');
+    }
   });
 });
 
@@ -105,19 +132,5 @@ describe('planBoard graphql', () => {
   ])('%s is refused: boards are read with gh project', (_, query) => {
     expect(why(q(query))).toBe(NO_GRAPHQL);
     expect(why(['api', '-X', 'POST', 'graphql', '-f', `query=${query}`])).toBe(NO_GRAPHQL);
-  });
-});
-
-describe('itemRepos', () => {
-  test("names each item's repo, and refuses an answer it cannot read", () => {
-    expect(itemRepos(JSON.stringify({ items: [{ content: { type: 'Issue', repository: `${ORG}/App` } }, { content: { type: 'Issue', repository: `${ORG}/app` } }] }))).toEqual(['software-development-llc/app']);
-    expect(itemRepos(JSON.stringify({ items: [{ content: { type: 'PullRequest', repository: `${ORG}/app` } }] }))).toBeNull();
-    expect(itemRepos(JSON.stringify({ items: [{ content: { repository: `${ORG}/app` } }] }))).toBeNull();
-    expect(itemRepos(JSON.stringify({ items: [] }))).toEqual([]);
-    expect(itemRepos(JSON.stringify({ items: [{ content: {} }] }))).toBeNull();
-    expect(itemRepos(JSON.stringify({ items: [{ content: { type: 'DraftIssue', title: 't' } }] }))).toBeNull();
-    expect(itemRepos(JSON.stringify({ items: [{ content: null }] }))).toBeNull();
-    expect(itemRepos('[1]')).toBeNull();
-    expect(itemRepos('not json')).toBeNull();
   });
 });

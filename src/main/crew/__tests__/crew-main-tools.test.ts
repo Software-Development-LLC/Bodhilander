@@ -206,7 +206,7 @@ describe('the work tools as the main process wires them', () => {
     withCrew(async () => {
       await engineer('job-w4');
       const deps = servicesDeps as Record<string, (...a: string[]) => unknown>;
-      expect(deps.github(HIRE)).toEqual({ products: [], boards: [], boardRepo: `${ORG}/app`, access: 'write', roleWrites: { deploys: true }, branchPrefix: 'crew/ann-lee-11111111/' });
+      expect(deps.github(HIRE)).toEqual({ products: [], boards: [], access: 'write', roleWrites: { deploys: true }, branchPrefix: 'crew/ann-lee-11111111/' });
       expect(deps.buildClones(HIRE, BUILD)).toBe(path.join(hirePaths(userData, HIRE).root, 'builds', BUILD, 'repos'));
       expect(deps.buildRepo(BUILD)).toBeNull();
       raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by) VALUES (?, ?, ?, 12, 'owner-1')`).run(BUILD, HIRE, `${ORG}/app`);

@@ -208,7 +208,6 @@ describe('crew runtime', () => {
     const reads: GithubReads = {
       pr: async () => (asked.push('pr'), { closed: true, merged: true, author: null, headSha: null, reviews: [] }),
       checksGreen: async () => true,
-      boardIssues: async (token) => (asked.push(token === 'boards-tok' ? 'board' : `board read with ${token}`), ({ issues: [{ repo: 'software-development-llc/app', number: 5 }], redacted: 0 })),
       issueFields: async () => [{ name: 'Build By', option: 'Bot' }, { name: 'Approved for Development', option: 'Approved' }],
     };
     const features = new Set(o.features ?? ['boards', 'build']);
@@ -218,7 +217,14 @@ describe('crew runtime', () => {
       schedule: { hub, machineId: () => MACHINE, tellOwner: () => {} },
       autonomy: {
         reads,
-        tokens: { repo: async () => 'repo-tok', boards: async () => 'boards-tok' },
+        tokens: {
+          repo: async () => 'repo-tok',
+          board: async (_hireId: string, board: number) => {
+            asked.push('board');
+            const item = { id: 'PVTI_5', type: 'Issue' as const, repo: 'software-development-llc/app', number: 5, title: 't', state: 'OPEN', url: 'https://github.com/software-development-llc/app/issues/5', createdAt: '2026-01-01T00:00:00Z', fields: {} };
+            return { state: 'page' as const, frame: { type: 'board_page' as const, id: uuid(90), hireId: HIRE, op: 'item-list' as const, board, items: [item], more: false, withheld: 0, outside: false } };
+          },
+        },
         has: (f) => features.has(f),
         catalog: () => [{ id: 'care', label: 'Care', repos: ['app'], board: 16 }],
         hireGithub: () => ({ access: 'write', repos: [], products: ['care'] }),

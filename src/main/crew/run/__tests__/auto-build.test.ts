@@ -1,9 +1,10 @@
 import { describe, expect, test } from 'bun:test';
 import { HIRE, HIRE_B, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
-import type { Product } from '../../protocol';
+import type { BoardAnswer } from '../../hub-client';
+import type { BoardItem, Product } from '../../protocol';
 import { AutoBuilder, approvedByOrg, autoHires, type AutoHire } from '../auto-build';
 import { followBuildPrs } from '../build-prs';
-import type { BoardIssue, GithubReads, IssueField, PrReview, PrSnapshot } from '../github-reads';
+import type { GithubReads, IssueField, PrReview, PrSnapshot } from '../github-reads';
 
 const ORG = 'software-development-llc';
 const APP = `${ORG}/app`;
@@ -16,8 +17,18 @@ const ready: IssueField[] = [
 ];
 const rev = (id: number, state: string, login = 'william-long-ii', association = 'MEMBER'): PrReview => ({ id, state, login, submittedAt: null, association });
 
+type BoardIssue = { repo: string; number: number };
+const boardItem = (i: BoardIssue & Partial<BoardItem>, day = 1): BoardItem => ({
+  id: `PVTI_${i.number}`, type: 'Issue', title: 't', state: 'OPEN', url: `https://github.com/${i.repo}/issues/${i.number}`, createdAt: `2026-01-${String(day).padStart(2, '0')}T00:00:00Z`, fields: {}, ...i,
+});
+const pageOf = (items: BoardItem[], o: { cursor?: string; withheld?: number } = {}): BoardAnswer => ({
+  state: 'page',
+  frame: { type: 'board_page', id: uuid(90), hireId: HIRE, op: 'item-list', board: 16, items, more: o.cursor !== undefined, ...(o.cursor ? { cursor: o.cursor } : {}), withheld: o.withheld ?? 0, outside: false },
+});
+
 interface World {
   board?: BoardIssue[];
+  pages?: BoardAnswer[];
   redacted?: number;
   fields?: Record<string, IssueField[]>;
   pr?: Partial<PrSnapshot>;
@@ -25,7 +36,6 @@ interface World {
   enabled?: boolean;
   queue?: boolean;
   hires?: AutoHire[];
-  boardsToken?: string | null;
 }
 
 const hire = (o: Partial<AutoHire> = {}): AutoHire => ({ hireId: HIRE, boards: [16], repos: [APP, LIB], buildable: (r) => r === APP || r === LIB, ...o });
@@ -35,8 +45,10 @@ function setup(w: World = {}) {
   const queued: { hireId: string; key: string; text: string }[] = [];
   const calls: string[] = [];
   const tokens: string[] = [];
+  const asked: [string, number, string | undefined][] = [];
+  const whole = pageOf((w.board ?? [{ repo: APP, number: 1 }]).map((i, n) => boardItem(i, n + 1)), { withheld: w.redacted });
+  const pages = w.pages ? [...w.pages] : null;
   const reads: GithubReads = {
-    boardIssues: async (t, board) => (calls.push(`board ${board}`), tokens.push(`board ${t}`), ({ issues: w.board ?? [{ repo: APP, number: 1 }], redacted: w.redacted ?? 0 })),
     issueFields: async (t, repo, issue) => (calls.push(`fields ${repo}#${issue}`), tokens.push(`fields ${t}`), w.fields?.[`${repo}#${issue}`] ?? ready),
     pr: async (_t, repo, number) => (calls.push(`pr ${repo}#${number}`), { closed: false, merged: false, author: null, headSha: 'sha', reviews: [rev(1, 'APPROVED')], ...w.pr }),
     checksGreen: async () => (calls.push('checks'), w.green ?? true),
@@ -48,7 +60,7 @@ function setup(w: World = {}) {
     enabled: () => w.enabled ?? true,
     hires: () => w.hires ?? [hire()],
     token: async () => 'repo-tok',
-    boardsToken: async () => (w.boardsToken === undefined ? 'boards-tok' : w.boardsToken),
+    board: async (hireId, board, after) => (calls.push(`board ${board}`), asked.push([hireId, board, after]), pages ? (pages.shift() ?? { state: 'unavailable' }) : whole),
     queue: (hireId, key, text) => {
       if (w.queue === false) return null;
       queued.push({ hireId, key, text });
@@ -60,7 +72,7 @@ function setup(w: World = {}) {
   });
   const build = (repo: string, issue: number, state: string, hireId = HIRE) =>
     raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state, job_id) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(uuid(200 + issue), hireId, repo, issue, PERSON, state, uuid(200 + issue));
-  return { raw, db, builder, queued, calls, tokens, build };
+  return { raw, db, builder, queued, calls, tokens, asked, build };
 }
 
 describe('AutoBuilder', () => {
@@ -93,14 +105,29 @@ describe('AutoBuilder', () => {
     expect(queued.map((q) => q.key)).toEqual([`auto-build:${APP}#3`]);
   });
 
-  test('reads the board with the boards token, never a repo token, and the issue fields with the repo token', async () => {
-    const { builder, queued, tokens } = setup();
+  test('reads the board through the Hub with no token, and the issue fields with the repo token', async () => {
+    const { builder, queued, tokens, asked } = setup();
     await builder.poll();
-    expect(tokens).toEqual(['board boards-tok', 'fields repo-tok']);
+    expect(asked).toEqual([[HIRE, 16, undefined]]);
+    expect(tokens).toEqual(['fields repo-tok']);
     expect(queued).toHaveLength(1);
   });
 
-  test('a board with items the boards token cannot see still hands over what it can, and audits the rest', async () => {
+  test('pages item-list with the cursor and hands over only open Issues, oldest first', async () => {
+    const pr = boardItem({ repo: APP, number: 4, type: 'PullRequest' }, 1);
+    const { builder, queued, asked, calls } = setup({
+      pages: [
+        pageOf([boardItem({ repo: APP, number: 3 }, 20), pr, boardItem({ repo: APP, number: 5, state: 'CLOSED' }, 1)], { cursor: 'c1' }),
+        pageOf([boardItem({ repo: 'Software-Development-LLC/App', number: 2 }, 10)]),
+      ],
+    });
+    expect(await builder.poll()).toBe(1);
+    expect(asked).toEqual([[HIRE, 16, undefined], [HIRE, 16, 'c1']]);
+    expect(calls.filter((c) => c.startsWith('fields'))).toEqual([`fields ${APP}#2`]);
+    expect(queued.map((q) => q.key)).toEqual([`auto-build:${APP}#2`]);
+  });
+
+  test('a board with items the Hub withheld still hands over what it can, and audits the rest', async () => {
     const { builder, queued, raw } = setup({ redacted: 3 });
     expect(await builder.poll()).toBe(1);
     expect(queued).toHaveLength(1);
@@ -108,11 +135,12 @@ describe('AutoBuilder', () => {
     expect(JSON.parse(audit.detail)).toEqual({ board: 16, redacted: 3 });
   });
 
-  test('with no boards token the board is not read and nothing is handed over', async () => {
-    const { builder, queued, calls } = setup({ boardsToken: null });
+  test('with no boards proxy on the Hub nothing is handed over and nothing is audited as failed', async () => {
+    const { raw, builder, queued, calls } = setup({ pages: [{ state: 'unavailable' }] });
     expect(await builder.poll()).toBe(0);
-    expect(calls).toEqual([]);
+    expect(calls).toEqual(['board 16']);
     expect(queued).toEqual([]);
+    expect(raw.query(`SELECT COUNT(*) AS n FROM crew_audit WHERE event = 'auto-build-read-failed'`).get()).toEqual({ n: 0 });
   });
 
   test('one at a time: the handed issue holds the next poll until its job has run', async () => {
@@ -200,7 +228,6 @@ describe('AutoBuilder', () => {
     const builder = new AutoBuilder({
       db,
       reads: {
-        boardIssues: async (_t, board) => (board === 1 ? Promise.reject(new Error('board 1 could not be read')) : { issues: [{ repo: APP, number: 1 }], redacted: 0 }),
         issueFields: async () => ready,
         pr: async () => Promise.reject(new Error('unused')),
         checksGreen: async () => true,
@@ -208,7 +235,7 @@ describe('AutoBuilder', () => {
       enabled: () => true,
       hires: () => [hire({ boards: [1] }), hire({ hireId: HIRE_B, boards: [2] })],
       token: async () => 'tok',
-      boardsToken: async () => 'btok',
+      board: async (_hireId, board) => (board === 1 ? { state: 'refused', reason: 'scope' } : pageOf([boardItem({ repo: APP, number: 1 })])),
       queue: (hireId, key) => (queued.push(`${hireId} ${key}`), uuid(1)),
     });
     await builder.poll();

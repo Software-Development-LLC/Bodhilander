@@ -124,6 +124,11 @@ export function hireTokenRequester(hub: () => Pick<HubClient, 'sendHireTokenRequ
   return (hireId, epoch, id, requestedBy, repos) => hub()?.sendHireTokenRequest(hireId, epoch, id, requestedBy, repos) ?? false;
 }
 
+/** The gateway's board request, sent on whichever Hub is live under the job's stamp. */
+export function boardRequester(hub: () => Pick<HubClient, 'requestBoard'> | null): NonNullable<ConstructorParameters<typeof GithubGateway>[0]['requestBoard']> {
+  return (jobId, requestedBy, tainted, request) => hub()?.requestBoard({ jobId }, requestedBy, tainted, request) ?? Promise.resolve({ state: 'unavailable' });
+}
+
 /** The gateway's token request, sent on whichever Hub is live, carrying the thread's taint as given. */
 export function tokenRequester(hub: () => Pick<HubClient, 'sendTokenRequest'> | null): ConstructorParameters<typeof GithubGateway>[0]['requestToken'] {
   return (jobId, id, requestedBy, repos, access, tainted, extra) => hub()?.sendTokenRequest(jobId, id, requestedBy, repos, access, tainted, extra) ?? false;
@@ -139,7 +144,7 @@ function hireRepos(hireId: string): string[] {
   }
 }
 
-export type HireGithub = Required<Pick<GatewayRun, 'products' | 'access' | 'roleWrites' | 'branchPrefix' | 'boards' | 'boardRepo'>>;
+export type HireGithub = Required<Pick<GatewayRun, 'products' | 'access' | 'roleWrites' | 'branchPrefix' | 'boards'>>;
 
 /** What a hire's role may do on GitHub, the products it covers and its branch prefix, from the cached hire and role. */
 export function hireGithub(hireId: string): HireGithub {
@@ -159,7 +164,6 @@ export function hireGithub(hireId: string): HireGithub {
   return {
     products,
     boards: boards.map((b) => b.board),
-    boardRepo: hireRepos(hireId)[0] ?? boards.flatMap((b) => b.repos)[0] ?? null,
     access: roleLevel(role.githubAccess),
     roleWrites: { deploys: role.deploys === true },
     branchPrefix: branchPrefixFor(db, hireId),
@@ -167,11 +171,12 @@ export function hireGithub(hireId: string): HireGithub {
 }
 
 /** Tokens for machine-side polling, asked for under the hire's epoch while it is at home here. */
-export function autonomyToken(db: ReturnType<typeof getDatabase>, hub: TurnHub, machineId: () => string | null, gw: () => Pick<GithubGateway, 'hireGrant'> | null): AutonomyTokens {
+export function autonomyToken(db: ReturnType<typeof getDatabase>, hub: TurnHub & Pick<HubClient, 'requestBoard'>, machineId: () => string | null, gw: () => Pick<GithubGateway, 'hireGrant'> | null): AutonomyTokens {
   return autonomyTokens({
     db,
     epoch: (hireId) => hireRunsHere(db, hub, machineId(), hireId),
     grant: async (hireId, epoch, requestedBy, repos) => (await gw()?.hireGrant(hireId, epoch, requestedBy, repos)) ?? null,
+    requestBoard: (hireId, epoch, requestedBy, request) => hub.requestBoard({ hireId, epoch }, requestedBy, false, request),
   });
 }
 
@@ -192,6 +197,7 @@ function ensureServices(): RunServiceManager {
     requestHireToken: hireTokenRequester(() => runtimeHub),
     requestRepos: (jobId, id, requestedBy) => runtimeHub?.sendReposRead(jobId, id, requestedBy) ?? false,
     listsRepos: () => runtimeHub?.has('repo-list') ?? false,
+    requestBoard: boardRequester(() => runtimeHub),
     run: gatewayRunGh(),
     git: process.platform === 'win32' ? wslGit(realWslExec()) : hostGit(app.getPath('userData'), runGit(process.env.PATH, [crewResourcePaths().shimDir, os.homedir()])),
     pushOff: process.platform === 'win32' ? WINDOWS_PUSH_MESSAGE : undefined,

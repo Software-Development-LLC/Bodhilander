@@ -3,6 +3,8 @@
  * or mistyped field drops the whole frame rather than defaulting it.
  */
 import {
+  BOARD_ITEM_TYPES,
+  BOARD_OPS,
   CARD_DECISIONS,
   CHAT_FROM,
   CHAT_VIA,
@@ -136,6 +138,49 @@ export function isDirectoryPerson(v: unknown): boolean {
   );
 }
 
+const isBoardNumber = (v: unknown): v is number => isInt(v) && v > 0;
+const isOption = (v: unknown): boolean => isObj(v) && isNonEmpty(v.id) && isStr(v.name);
+const isFieldValue = (v: unknown): boolean => v === null || isStr(v) || (typeof v === 'number' && Number.isFinite(v));
+
+/** A draft, a redacted item or any type outside BOARD_ITEM_TYPES fails the whole page. */
+export function isBoardItem(v: unknown): boolean {
+  return (
+    isObj(v) &&
+    isNonEmpty(v.id) &&
+    isIn(BOARD_ITEM_TYPES)(v.type) &&
+    isStr(v.repo) && /^[a-z0-9-]{1,39}\/[a-z0-9_.-]{1,100}$/i.test(v.repo) &&
+    isInt(v.number) && v.number > 0 &&
+    isStr(v.title) &&
+    isStr(v.state) &&
+    isStr(v.url) &&
+    isStr(v.createdAt) &&
+    isObj(v.fields) && Object.values(v.fields).every(isFieldValue)
+  );
+}
+
+function isBoardField(v: unknown): boolean {
+  return (
+    isObj(v) && isNonEmpty(v.id) && isStr(v.name) && isStr(v.type) &&
+    (v.options === undefined || (Array.isArray(v.options) && v.options.every(isOption))) &&
+    (v.iterations === undefined || (Array.isArray(v.iterations) && v.iterations.every(isOption)))
+  );
+}
+
+const isBoardProject = (v: unknown): boolean =>
+  isObj(v) && isNonEmpty(v.id) && isBoardNumber(v.number) && isStr(v.title) && isStr(v.url) && isStr(v.shortDescription) && typeof v.closed === 'boolean';
+
+/** Exactly the answer its op asks for. */
+function isBoardAnswer(f: Obj): boolean {
+  const present = ['project', 'fields', 'items', 'item'].filter((k) => f[k] !== undefined);
+  if (present.length !== 1) return false;
+  const want = { view: 'project', 'field-list': 'fields', 'item-list': 'items', 'item-add': 'item', 'item-edit': 'item' }[f.op as string];
+  if (present[0] !== want) return false;
+  if (f.project !== undefined && !isBoardProject(f.project)) return false;
+  if (f.fields !== undefined && !(Array.isArray(f.fields) && f.fields.every(isBoardField))) return false;
+  if (f.items !== undefined && !(Array.isArray(f.items) && f.items.every(isBoardItem))) return false;
+  return f.item === undefined || isBoardItem(f.item);
+}
+
 const SHAPES: Partial<Record<HubFrameType, (f: Obj) => boolean>> = {
   challenge: (f) => isInt(f.version) && isNonEmpty(f.nonce) && isEpoch(f.hubTime),
   welcome: (f) => isUuidV4(f.machineId) && isEpoch(f.hubTime) && isStr(f.ownerName) && isStr(f.ownerUpn),
@@ -189,6 +234,12 @@ const SHAPES: Partial<Record<HubFrameType, (f: Obj) => boolean>> = {
     isUuidV4(f.id) && isUuidV4(f.hireId) && isNonEmpty(f.product) && isNonEmpty(f.ref) && typeof f.more === 'boolean' &&
     Array.isArray(f.files) && f.files.every((x) => isObj(x) && isNonEmpty(x.path) && typeof x.text === 'string' && typeof x.truncated === 'boolean'),
   people_page: (f) => isUuidV4(f.id) && Array.isArray(f.people) && f.people.every(isDirectoryPerson) && typeof f.more === 'boolean',
+  board_page: (f) =>
+    isUuidV4(f.id) && isUuidV4(f.hireId) && isIn(BOARD_OPS)(f.op) && isBoardNumber(f.board) && isBoardAnswer(f) &&
+    (f.more === undefined || typeof f.more === 'boolean') &&
+    (f.cursor === undefined || isNonEmpty(f.cursor)) &&
+    (f.withheld === undefined || isEpoch(f.withheld)) &&
+    (f.outside === undefined || typeof f.outside === 'boolean'),
 };
 
 /**

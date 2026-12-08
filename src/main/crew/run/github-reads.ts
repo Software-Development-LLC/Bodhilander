@@ -24,17 +24,6 @@ export interface PrSnapshot {
   reviews: PrReview[];
 }
 
-export interface BoardIssue {
-  repo: string;
-  number: number;
-}
-
-/** A board's readable issues, and how many items the token could not see: GitHub redacts an item in a repo the token cannot read. */
-export interface BoardRead {
-  issues: BoardIssue[];
-  redacted: number;
-}
-
 export interface IssueField {
   name: string;
   option: string | null;
@@ -45,7 +34,6 @@ export type GithubFetch = (url: string, init: { method: string; headers: Record<
 export interface GithubReads {
   pr(token: string, repo: string, number: number): Promise<PrSnapshot>;
   checksGreen(token: string, repo: string, sha: string): Promise<boolean>;
-  boardIssues(token: string, board: number): Promise<BoardRead>;
   issueFields(token: string, repo: string, issue: number): Promise<IssueField[]>;
 }
 
@@ -60,9 +48,6 @@ const repoPath = (repo: string): string => {
 
 const PASSING = new Set(['success', 'neutral', 'skipped']);
 
-const BOARD_ITEMS = `query($o:String!,$n:Int!,$after:String){organization(login:$o){projectV2(number:$n){items(first:100,after:$after){
-  pageInfo{hasNextPage endCursor} nodes{type content{... on Issue{number state createdAt repository{name owner{login}}}}}}}}}`;
-
 function review(raw: unknown): PrReview | null {
   if (!isRecord(raw) || !Number.isSafeInteger(raw.id) || typeof raw.state !== 'string') return null;
   const user = isRecord(raw.user) ? str(raw.user.login) : null;
@@ -72,25 +57,6 @@ function review(raw: unknown): PrReview | null {
 /** Org members, owners and collaborators: the reviewers whose word a hire acts on. */
 const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 export const trustedReview = (r: PrReview): boolean => TRUSTED_ASSOCIATIONS.has(r.association ?? '');
-
-type BoardFound = BoardIssue & { createdAt: string };
-
-function boardNode(node: unknown): BoardFound | null {
-  const c = isRecord(node) && isRecord(node.content) ? node.content : null;
-  if (!c || c.state !== 'OPEN' || !Number.isSafeInteger(c.number)) return null;
-  const repo = isRecord(c.repository) ? c.repository : null;
-  const owner = repo && isRecord(repo.owner) ? str(repo.owner.login) : null;
-  if (!repo || typeof repo.name !== 'string' || owner?.toLowerCase() !== CREW_ORG) return null;
-  return { repo: `${CREW_ORG}/${repo.name.toLowerCase()}`, number: c.number as number, createdAt: str(c.createdAt) ?? '' };
-}
-
-function boardItems(answer: unknown, board: number): { nodes: unknown[]; pageInfo: Record<string, unknown> } {
-  if (isRecord(answer) && Array.isArray(answer.errors) && answer.errors.length > 0) throw new Error(`board ${board} could not be read`);
-  const org = isRecord(answer) && isRecord(answer.data) && isRecord(answer.data.organization) ? answer.data.organization : null;
-  const items = org && isRecord(org.projectV2) && isRecord(org.projectV2.items) ? org.projectV2.items : null;
-  if (!items || !Array.isArray(items.nodes) || !isRecord(items.pageInfo)) throw new Error(`board ${board} could not be read`);
-  return { nodes: items.nodes, pageInfo: items.pageInfo };
-}
 
 export function githubReads(fetchImpl: GithubFetch = fetch as unknown as GithubFetch): GithubReads {
   const call = async (token: string, path: string, body?: unknown): Promise<unknown> => {
@@ -142,22 +108,6 @@ export function githubReads(fetchImpl: GithubFetch = fetch as unknown as GithubF
     return runs.every((r) => isRecord(r) && r.status === 'completed' && PASSING.has(String(r.conclusion)));
   };
 
-  /** Open issues on an org board, oldest first. */
-  const boardIssues = async (token: string, board: number): Promise<BoardRead> => {
-    const found: BoardFound[] = [];
-    let redacted = 0;
-    let after: string | null = null;
-    for (let page = 0; page < MAX_PAGES; page++) {
-      const items = boardItems(await call(token, 'graphql', { query: BOARD_ITEMS, variables: { o: CREW_ORG, n: board, after } }), board);
-      found.push(...items.nodes.map(boardNode).filter((i): i is BoardFound => i !== null));
-      redacted += items.nodes.filter((n) => isRecord(n) && n.type === 'REDACTED').length;
-      if (items.pageInfo.hasNextPage !== true) break;
-      after = str(items.pageInfo.endCursor);
-    }
-    found.sort((x, y) => x.createdAt.localeCompare(y.createdAt));
-    return { issues: found.map(({ repo, number }) => ({ repo, number })), redacted };
-  };
-
   const issueFields = async (token: string, repo: string, issue: number): Promise<IssueField[]> => {
     const body = await call(token, `repos/${repoPath(repo)}/issues/${issue}/issue-field-values`);
     if (!Array.isArray(body)) throw new Error('GitHub returned no field list');
@@ -167,5 +117,5 @@ export function githubReads(fetchImpl: GithubFetch = fetch as unknown as GithubF
     }));
   };
 
-  return { pr, checksGreen, boardIssues, issueFields };
+  return { pr, checksGreen, issueFields };
 }

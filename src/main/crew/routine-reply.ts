@@ -17,7 +17,7 @@ import { turnInbound } from './run/owner-turn';
 const HEADING_CHARS = 80;
 
 export interface ReplyHub {
-  sendReply(jobId: string, text: string): boolean;
+  sendReply(jobId: string, text: string, tainted: boolean): boolean;
   sendMessage(jobId: string, send: Unstamped<SendFrame>): boolean;
   owner(): { name: string; upn: string } | null;
 }
@@ -90,16 +90,18 @@ export function deliverReply(db: Database.Database, hub: ReplyHub, replyId: stri
     return replyToOwner(db, hub, { replyId, runJobId, hireId: job.hire_id }, text, runTainted(db, job.hire_id, runJobId));
   }
   if (!job) {
-    if (hub.sendReply(replyId, text)) return true;
+    const hireId = runHire();
+    if (hub.sendReply(replyId, text, hireId === undefined || runTainted(db, hireId, runJobId))) return true;
     log.warn(`[Crew] the reply from job ${runJobId} was meant for job ${replyId}, which this machine no longer has; it is not sent`);
-    writeAudit(db, runHire() ?? null, 'reply-dropped', { jobId: runJobId, replyTo: replyId });
+    writeAudit(db, hireId ?? null, 'reply-dropped', { jobId: runJobId, replyTo: replyId });
     return false;
   }
   const ids = { replyId, runJobId, hireId: job.hire_id };
   if (job.kind !== 'routine') {
-    if (hub.sendReply(replyId, text)) return true;
+    const tainted = runTainted(db, job.hire_id, runJobId);
+    if (hub.sendReply(replyId, text, tainted)) return true;
     if (alreadyQueued(db, replyId)) return false;
-    return replyToOwner(db, hub, ids, text, runTainted(db, job.hire_id, runJobId));
+    return replyToOwner(db, hub, ids, text, tainted);
   }
   return replyFromRoutine(db, hub, ids, job.text, text);
 }
