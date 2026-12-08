@@ -576,6 +576,14 @@ describe('GithubGateway', () => {
         expect(out).toEqual({ code: 1, stdout: '', stderr: `${NO_BOARD_ANSWER}\nField ids 19848835 were already set; the issue's fields now read {"Priority":"High"}.\n` });
       });
 
+      test('a first field answered outside stops the second: it is not sent untainted', async () => {
+        const t = fields([fieldPage({ Priority: 'High' }, true), { state: 'refused', reason: 'denied', why: 'tainted' }]);
+        const out = await t.gw.handle(writer(t), { token: T, args: FV, input: '[{"field_id": 19848835, "value": "High"}, {"field_id": 7, "value": 3}]' });
+        expect(out.code).toBe(1);
+        expect(out.stderr).toStartWith(TAINTED_WRITE_MESSAGE);
+        expect(t.asked.map(([, , tainted, r]) => [r.issueFieldId, tainted])).toEqual([[19848835, false]]);
+      });
+
       test("the Hub's outside taints the thread", async () => {
         const t = fields([fieldPage({ Priority: 'High' }, true)]);
         expect((await t.gw.handle(writer(t), { token: T, args: FV, input: '[{"field_id": 19848835, "value": "High"}]' })).code).toBe(0);

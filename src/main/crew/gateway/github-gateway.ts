@@ -866,8 +866,9 @@ export class GithubGateway {
         if (applied.length === 0) return refusedResult(why);
         return refusedResult(`${why}\nField ids ${applied.join(', ')} were already set; the issue's fields now read ${JSON.stringify(read)}.`);
       };
-      if (this.writeTainted(run)) return refuse('tainted', TAINTED_WRITE_MESSAGE);
-      const answer = await this.askBoard(run, false, issueFieldSet(plan, { issueFieldId, value }));
+      const tainted = this.writeTainted(run);
+      if (tainted) return refuse('tainted', TAINTED_WRITE_MESSAGE);
+      const answer = await this.askBoard(run, tainted, issueFieldSet(plan, { issueFieldId, value }));
       if (answer.state === 'unavailable') return refuse('no boards proxy', NO_BOARDS_HUB);
       if (answer.state === 'no-answer') return refuse('no answer', NO_BOARD_ANSWER);
       if (answer.state === 'refused') {
