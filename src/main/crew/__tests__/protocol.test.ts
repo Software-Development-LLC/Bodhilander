@@ -400,9 +400,9 @@ describe('chat frames', () => {
 });
 
 describe('advertisedFeatures', () => {
-  test('echoes the features this machine uses, and withholds boards until the gateway reads boards tokens', async () => {
+  test('echoes the features this machine uses, boards among them, and drops the rest', async () => {
     const { advertisedFeatures } = await import('../hub-client');
-    expect(advertisedFeatures(['chat', 'boards', 'unknown'])).toEqual(['chat']);
+    expect(advertisedFeatures(['chat', 'boards', 'unknown'])).toEqual(['chat', 'boards']);
     expect(advertisedFeatures('chat')).toEqual([]);
   });
 });

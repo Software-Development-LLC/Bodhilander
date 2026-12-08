@@ -14,7 +14,7 @@ import { spawnSync } from 'node:child_process';
 const warned: unknown[][] = [];
 const errored: unknown[][] = [];
 mock.module('electron-log', () => ({ default: { warn: (...a: unknown[]) => warned.push(a), info: () => {}, error: (...a: unknown[]) => errored.push(a), debug: () => {} } }));
-const { GithubGateway, GH_MISSING_MESSAGE, GH_UNSTARTABLE_MESSAGE, GhMissingError, runGh, ITEM_CHECK_CONCURRENCY, Slots, TAINTED_WRITE_MESSAGE, TOKEN_REUSE_MS, VISIBILITY_REUSE_MS, FAILED_LOOKUP_REUSE_MS, WINDOWS_PUSH_MESSAGE, WRITE_MESSAGE, planGh } = await import('../github-gateway');
+const { BOARDS_TAINTED, NO_BOARD_REPO, NO_BOARDS_TOKEN, GithubGateway, GH_MISSING_MESSAGE, GH_UNSTARTABLE_MESSAGE, GhMissingError, runGh, ITEM_CHECK_CONCURRENCY, Slots, TAINTED_WRITE_MESSAGE, TOKEN_REUSE_MS, VISIBILITY_REUSE_MS, FAILED_LOOKUP_REUSE_MS, WINDOWS_PUSH_MESSAGE, WRITE_MESSAGE, planGh } = await import('../github-gateway');
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 import { clearCloneTaint, clonesTainted, isTainted, markTainted, wrapUntrusted } from '../../taint';
 import { ISSUES_ONLY, NO_WORKFLOWS, UPKEEP_ONLY, upkeepPublicRepo } from '../write-plan';
@@ -165,7 +165,7 @@ function setup(answer: 'token' | 'none' = 'token', repos: string[] = REPOS, gran
   const ran: [string[], Record<string, string>][] = [];
   const shipped: [string, Record<string, unknown>, string][] = [];
   const meta = new Map<string, { code: number; stdout: string; stderr: string }>();
-  const hub: { upkeep: boolean; refuse?: string } = { upkeep: false };
+  const hub: { upkeep: boolean; refuse?: string; boards?: boolean } = { upkeep: false };
   const gw: GithubGateway = new GithubGateway({
     db,
     requestToken: (jobId, id, requestedBy, repos, access, tainted, extra) => {
@@ -174,7 +174,7 @@ function setup(answer: 'token' | 'none' = 'token', repos: string[] = REPOS, gran
       const n = requests.length;
       if (answer === 'token' && access === 'write' && tainted && hub.refuse) queueMicrotask(() => gw.onRefused(id, hub.refuse, 'denied'));
       else if (answer === 'token' && access === 'write' && tainted && !hub.upkeep) queueMicrotask(() => gw.onRefused(id, 'tainted'));
-      else if (answer === 'token') queueMicrotask(() => gw.onToken({ type: 'token', id, token: `tok-${n}`, expiresAt: 0, repos: grant(repos), ...(access === 'write' ? { access } : {}) }));
+      else if (answer === 'token') queueMicrotask(() => gw.onToken({ type: 'token', id, token: `tok-${n}`, expiresAt: 0, repos: grant(repos), ...(access === 'write' ? { access } : {}), ...(hub.boards ? { boardsToken: `btok-${n}` } : {}) }));
       return true;
     },
     sendAudit: (event, detail, hireId) => shipped.push([event, detail, hireId]),
@@ -544,6 +544,26 @@ describe('GithubGateway', () => {
       expect(await t.gw.tokenFor(t.run(), ['acme/app'])).toBe('tok-2');
       expect(await t.gw.logsToken(t.run(), 'acme/app')).toBe('tok-1');
       expect(t.extras).toEqual([{ logs: true }, undefined]);
+    });
+
+    test('gh run view --log and --log-failed run under a logs token, wrapped; a plain run view does not', async () => {
+      const t = setup('token', ['acme/app']);
+      for (const flag of ['--log', '--log-failed']) {
+        const out = await t.gw.handle(t.run(), { token: T, args: ['run', 'view', '12', flag] });
+        expect(out.stdout).toBe(wrapUntrusted('github', 'out\n'));
+      }
+      await t.gw.handle(t.run(), { token: T, args: ['run', 'view', '12'] });
+      expect(t.extras).toEqual([{ logs: true }, undefined]);
+      const logRuns = t.ran.filter(([a]) => a[0] === 'run' && a.some((x) => x.startsWith('--log')));
+      expect(logRuns.map(([, env]) => env.GH_TOKEN)).toEqual(['tok-1', 'tok-1']);
+      expect(t.ran.find(([a]) => a[0] === 'run' && !a.some((x) => x.startsWith('--log')))?.[1].GH_TOKEN).toBe('tok-2');
+      const refused = setup('none', ['acme/app']);
+      const asked = refused.gw.handle(refused.run(), { token: T, args: ['run', 'view', '12', '--log'] });
+      await Promise.resolve();
+      await Promise.resolve();
+      refused.gw.onRefused(uuid(301), 'The Crew GitHub App does not have Actions: read', 'scope');
+      expect((await asked).stderr).toBe('The Crew GitHub App does not have Actions: read\n');
+      expect(refused.ran).toEqual([]);
     });
 
     test("a refused logs token carries the Hub's reason", async () => {
@@ -1961,6 +1981,86 @@ describe('GithubGateway', () => {
       const t = setup('token', ['acme/app']);
       expect((await t.gw.handle(writer(t), { token: T, git: ['commit', '-m', 'x'], cwd: '/tmp' })).code).toBe(1);
     });
+  });
+});
+
+describe('boards', () => {
+  const T = 'a'.repeat(64);
+  const OWN = 'software-development-llc/bodhi-care';
+  const board = (access: GatewayRun['access'] = 'write') => {
+    const t = setup('token', [OWN]);
+    t.hub.boards = true;
+    t.meta.set(`repos/${OWN}`, { code: 0, stdout: JSON.stringify({ owner: 'Software-Development-LLC', visibility: 'private' }), stderr: '' });
+    const run: GatewayRun = { ...t.run(), access, boards: [16], boardRepo: OWN };
+    return { ...t, br: run };
+  };
+  const items = (...repos: (string | null)[]) => JSON.stringify({ items: repos.map((r) => ({ content: r === null ? { type: 'DraftIssue' } : { repository: r } })) });
+  const LIST = ['project', 'item-list', '16', '--owner', 'Software-Development-LLC', '--format', 'json'];
+  const withItems = (t: ReturnType<typeof board>, stdout: string) =>
+    new GithubGateway({ ...(t.gw as unknown as { deps: GatewayDeps }).deps, run: async (args, env) => (t.ran.push([args, env]), args[0] === 'project' ? { code: 0, stdout, stderr: '' } : stubAnswer(t.meta, args)) });
+
+  test("a board read runs under a fresh boards token minted beside a read of the hire's board repo, never cached", async () => {
+    const t = board();
+    for (let i = 0; i < 2; i += 1) expect((await t.gw.handle(t.br, { token: T, args: ['project', 'view', '16', '--owner', 'Software-Development-LLC'] })).code).toBe(0);
+    expect(t.requests.map(([, , , repos, access, tainted]) => [repos, access, tainted])).toEqual([[[OWN], 'read', false], [[OWN], 'read', false]]);
+    expect(t.ran.map(([, env]) => env.GH_TOKEN)).toEqual(['btok-1', 'btok-2']);
+    expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
+    expect(await t.gw.tokenFor(t.br, [OWN])).toBe('tok-3');
+  });
+
+  test('items from the org\'s own private repos leave the thread clean; a draft, a public repo or an unreadable answer taints it', async () => {
+    const clean = board();
+    const gw = withItems(clean, items(OWN));
+    clean.gw.onToken = gw.onToken.bind(gw);
+    expect((await gw.handle(clean.br, { token: T, args: LIST })).stdout).toBe(wrapUntrusted('github', items(OWN)));
+    expect(isTainted(clean.db, HIRE, 'chat:owner')).toBe(false);
+    for (const out of [items(OWN, null), items('octo/public'), 'not json']) {
+      const t = board();
+      const g = withItems(t, out);
+      t.gw.onToken = g.onToken.bind(g);
+      await g.handle(t.br, { token: T, args: LIST });
+      expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
+    }
+  });
+
+  test('another board, a tainted thread, no board repo, or no boards token is refused, and nothing runs', async () => {
+    const t = board();
+    expect((await t.gw.handle(t.br, { token: T, args: ['project', 'view', '15', '--owner', 'Software-Development-LLC'] })).stderr).toBe('Board 15 is not one of this hire\'s boards.\n');
+    expect((await t.gw.handle({ ...t.br, boardRepo: null }, { token: T, args: LIST })).stderr).toBe(`${NO_BOARD_REPO}\n`);
+    t.hub.boards = false;
+    expect((await t.gw.handle(t.br, { token: T, args: LIST })).stderr).toBe(`${NO_BOARDS_TOKEN}\n`);
+    markTainted(t.db, HIRE, 'chat:owner', 'web');
+    t.hub.boards = true;
+    expect((await t.gw.handle(t.br, { token: T, args: LIST })).stderr).toBe(`${BOARDS_TAINTED}\n`);
+    expect(t.ran).toEqual([]);
+  });
+
+  test('item-add writes under a write-level boards token for a write role, audited; a read role or a tainted run is refused', async () => {
+    const ADD = ['project', 'item-add', '16', '--owner', 'Software-Development-LLC', '--url', `https://github.com/${OWN}/issues/4`];
+    const t = board();
+    expect((await t.gw.handle(t.br, { token: T, args: ADD })).code).toBe(0);
+    expect(t.requests.map(([, , , repos, access]) => [repos, access])).toEqual([[[OWN], 'write']]);
+    expect(t.ran.map(([a, env]) => [a[1], env.GH_TOKEN])).toEqual([['item-add', 'btok-1']]);
+    expect(t.shipped).toEqual([['gh.write', { jobId: uuid(1), repo: OWN, command: 'project item-add' }, HIRE]]);
+    const r = board('read');
+    expect((await r.gw.handle(r.br, { token: T, args: ADD })).stderr).toBe(`${WRITE_MESSAGE}\n`);
+    const x = board('issues');
+    markTainted(x.db, HIRE, 'chat:owner', 'web');
+    expect((await x.gw.handle(x.br, { token: T, args: ADD })).stderr).toBe(`${TAINTED_WRITE_MESSAGE}\n`);
+    expect([...r.ran, ...x.ran, ...r.requests, ...x.requests]).toEqual([]);
+  });
+
+  test("item-edit runs only once its --project-id resolves to one of the hire's boards in the org", async () => {
+    const EDIT = ['project', 'item-edit', '--project-id', 'PVT_abc', '--id', 'PVTI_1', '--field-id', 'F', '--single-select-option-id', 'O'];
+    for (const [node, ran] of [[{ number: 16, owner: { login: 'Software-Development-LLC' } }, true], [{ number: 15, owner: { login: 'Software-Development-LLC' } }, false], [{ number: 16, owner: { login: 'other' } }, false], [null, false]] as const) {
+      const t = board();
+      const g = new GithubGateway({ ...(t.gw as unknown as { deps: GatewayDeps }).deps, run: async (args, env) => (t.ran.push([args, env]), args[1] === 'graphql' ? { code: 0, stdout: JSON.stringify({ data: { node } }), stderr: '' } : { code: 0, stdout: '', stderr: '' }) });
+      t.gw.onToken = g.onToken.bind(g);
+      const out = await g.handle(t.br, { token: T, args: EDIT });
+      expect(out.code).toBe(ran ? 0 : 1);
+      expect(t.ran.some(([a]) => a[1] === 'item-edit')).toBe(ran);
+      expect(t.ran.every(([, env]) => env.GH_TOKEN === 'btok-1')).toBe(true);
+    }
   });
 });
 

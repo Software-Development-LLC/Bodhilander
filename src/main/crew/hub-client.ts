@@ -100,8 +100,7 @@ const CARD_FEATURE: Partial<Record<CardRaiseFrame['kind'], HubFeature>> = { gran
 
 type TokenKindExtra = { logs?: boolean; buildId?: string };
 
-// The gateway does not yet use a boards token, so this machine does not ask the Hub to mint one.
-const WITHHELD: ReadonlySet<HubFeature> = new Set(['boards']);
+const WITHHELD: ReadonlySet<HubFeature> = new Set();
 
 /** The features this machine understands, of those the challenge advertised. */
 export function advertisedFeatures(raw: unknown): HubFeature[] {
@@ -126,6 +125,7 @@ function catalogEntry(p: Product): Product {
   }
   // Patterns without the exclusions that narrow them would claim more than the Hub grants.
   if (p.exclude !== undefined && !entry.exclude) delete entry.patterns;
+  if (typeof p.board === 'number' && Number.isSafeInteger(p.board) && p.board > 0) entry.board = p.board;
   return entry;
 }
 

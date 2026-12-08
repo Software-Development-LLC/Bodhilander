@@ -2,6 +2,7 @@
  * Org project boards, read and written with the Hub's org-wide boards token. That token reaches every
  * board in the org, so this allowlist is the only limit: the hire's own product boards, nothing else.
  */
+import type { Product } from '../protocol';
 import { CREW_ORG, endpointRepo, flagValues, hasFlag, inScope, positionals, readArgv, type RepoScope } from './argv';
 
 export type BoardPlan =
@@ -103,6 +104,18 @@ function graphqlPlan(raw: string[], boards: readonly number[]): BoardPlan {
   const outside = named.find((n) => !boards.includes(Number(n)));
   if (outside !== undefined) return refuse(notYourBoard(outside));
   return { kind: 'read', args: ['api', 'graphql', ...argv], board: Number(named[0]), items: true, command: 'api graphql' };
+}
+
+/** The boards of the hire's products, in catalog order, each once. */
+export function productBoards(products: readonly string[], catalog: readonly Product[] | null): { label: string; board: number; repos: string[] }[] {
+  const seen = new Set<number>();
+  const out: { label: string; board: number; repos: string[] }[] = [];
+  for (const p of catalog ?? []) {
+    if (!products.includes(p.id) || p.board === undefined || seen.has(p.board)) continue;
+    seen.add(p.board);
+    out.push({ label: p.label, board: p.board, repos: (p.repos ?? []).map((r) => (r.includes('/') ? r : `${CREW_ORG}/${r}`).toLowerCase()) });
+  }
+  return out;
 }
 
 /** What a board command may do for a hire whose boards are `boards`. */

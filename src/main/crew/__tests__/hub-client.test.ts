@@ -1350,6 +1350,18 @@ describe('HubClient features and products', () => {
     expect(t.client.products()).toEqual([products[0], products[1], { id: 'care', label: 'Care' }, { id: 'fresh', label: 'Fresh' }]);
   });
 
+  test("welcome.products keeps a product's board number, and drops one that is not a positive whole number", () => {
+    const t = setup();
+    const products = [
+      { id: 'care', label: 'Care', repos: ['bodhi-care'], board: 16 },
+      { id: 'fresh', label: 'Fresh', board: '15' },
+      { id: 'core', label: 'Core', board: 0 },
+      { id: 'pulse', label: 'Pulse', board: 17.5 },
+    ];
+    connect(t, { features: ['products'] }, { products });
+    expect(t.client.products()).toEqual([products[0], { id: 'fresh', label: 'Fresh' }, { id: 'core', label: 'Core' }, { id: 'pulse', label: 'Pulse' }]);
+  });
+
   test('a malformed exclude drops the patterns it narrows, so the catalog never grants more than the Hub does', () => {
     const t = setup();
     const products = [
