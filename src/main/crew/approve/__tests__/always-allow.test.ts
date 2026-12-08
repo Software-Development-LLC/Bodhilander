@@ -72,21 +72,27 @@ describe('chatRule and matching', () => {
     expect(rule(chatRule('gh --version'))).toBe('bare-program');
   });
 
-  test('npm rules keep to read verbs, yarn gets none, and a covered command may not carry a flag that writes or runs', () => {
-    expect(rule(alwaysAllowRule(bash('npm ls --depth 0')))).toBe('Bash(npm ls:*)');
-    for (const c of ['npm audit fix --force', 'yarn why x', 'yarn info x', 'npm install x']) {
+  test('package managers get no rule, in chat or Always, and a stored one covers nothing', () => {
+    for (const c of ['npm ls --depth 0', 'npm view git+https://example.test/x.git', 'npm outdated', 'yarn info x', 'pnpm view x']) {
       expect(rule(alwaysAllowRule(bash(c)))).toBe('not-listed');
+      expect(rule(chatRule(c))).toBe('runner');
     }
+    expect(covers('Bash(npm view:*)', 'npm view git+https://example.test/x.git')).toBe(false);
+    expect(covers('Bash(npm ls)', 'npm ls')).toBe(false);
     expect(covers('Bash(gh run view:*)', 'gh run view 1 --output=/tmp/x')).toBe(false);
-    expect(covers('Bash(npm ls:*)', 'npm ls -O x')).toBe(false);
-    expect(covers('Bash(npm ls:*)', 'npm ls -a x')).toBe(true);
+  });
+
+  test('a hire-written .npmrc naming git= cannot run through npm view, whatever rules are stored', () => {
+    const fetchByGit = bash('npm view git+https://example.test/x.git');
+    expect(rule(alwaysAllowRule(fetchByGit))).toBe('not-listed');
+    expect(rule(chatRule('npm view git+https://example.test/x.git'))).toBe('runner');
+    expect(ruleFor(fetchByGit, ['Bash(npm view:*)', 'Bash(npm view git+https://example.test/x.git)', 'Bash(npm:*)'])).toBeUndefined();
   });
 
   test('a covered command may not carry a flag that loads config, which can name a program to run', () => {
     for (const c of ['kubectl get pods --server=https://x', 'kubectl get pods -s https://x', 'kubectl get pods --insecure-skip-tls-verify', 'kubectl get pods --tls-server-name x', 'kubectl get pods --as x', 'kubectl get pods --as-group x', 'kubectl get pods --as-uid 1', 'kubectl get pods --kubeconfig=/tmp/k.yaml', 'kubectl get pods --kubeconfig /tmp/k.yaml', 'kubectl get pods --context x', 'kubectl get pods --cluster x', 'kubectl get pods --user x']) {
       expect(covers('Bash(kubectl get:*)', c)).toBe(false);
     }
-    for (const c of ['npm ls --userconfig /tmp/r', 'npm ls --globalconfig=/tmp/r', 'npm ls --cwd /tmp', 'npm ls --config x']) expect(covers('Bash(npm ls:*)', c)).toBe(false);
     expect(covers('Bash(kubectl get:*)', 'kubectl get pods -n x')).toBe(true);
     expect(covers('Bash(kubectl get:*)', 'kubectl get pods -selector')).toBe(false);
     expect(covers('Bash(kubectl get:*)', 'kubectl get pods -shttps://attacker.example')).toBe(false);

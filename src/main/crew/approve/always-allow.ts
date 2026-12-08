@@ -15,9 +15,11 @@ export const RUNNERS: readonly string[] = [
 /** The tools a hire's run may be granted a rule for; WebFetch and WebSearch are disallowed in every run. */
 export const RULE_TOOLS: readonly string[] = ['Bash', 'Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
 export const MAX_ALLOW_RULES = 50;
-/** Build tools and test runners run files the hire can edit, so no chat rule may cover them. */
+/** Read verbs of these once had Always rules; their config can name a program, so a stored one covers nothing. */
+const PACKAGE_MANAGERS: readonly string[] = ['npm', 'yarn', 'pnpm'];
+/** Build tools, test runners and package managers run files or config the hire can edit, so no chat rule may cover them. */
 export const TASK_RUNNERS: readonly string[] = [
-  'make', 'gmake', 'just', 'task', 'yarn', 'pnpm', 'cargo', 'go', 'pytest', 'tox', 'nox', 'poetry', 'pipenv', 'uv', 'gradle', 'mvn', 'ant', 'sbt',
+  'make', 'gmake', 'just', 'task', 'npm', 'yarn', 'pnpm', 'cargo', 'go', 'pytest', 'tox', 'nox', 'poetry', 'pipenv', 'uv', 'gradle', 'mvn', 'ant', 'sbt',
   'rake', 'bundle', 'rails', 'mix', 'composer', 'dotnet', 'swift', 'cmake', 'ninja', 'jest', 'vitest', 'mocha', 'tsc', 'turbo', 'nx', 'lerna',
   'pip', 'pip3', 'pipx', 'uvx', 'docker', 'podman', 'bazel', 'bazelisk', 'awk', 'gawk', 'java', 'kotlin', 'scala', 'groovy', 'xcodebuild', 'ctest',
   'meson', 'rspec', 'phpunit', 'eslint', 'prettier', 'webpack', 'vite', 'next', 'babel', 'zig',
@@ -42,7 +44,6 @@ export const MULTI_LEVEL_CLIS: Readonly<Record<string, Cli>> = {
   gh: { depth: 2, verbs: ['list', 'view', 'diff', 'checks'] },
   az: { depth: 2, verbs: ['list', 'show'] },
   kubectl: { depth: 1, verbs: ['get', 'describe', 'logs', 'top', 'explain', 'version', 'api-resources'] },
-  npm: { depth: 1, verbs: ['ls', 'list', 'view', 'outdated', 'explain'] },
 };
 
 /** A trailing * in a prefix matches any word with that start. */
@@ -196,6 +197,7 @@ export function isAllowableRule(rule: string, grantedTools: readonly string[] = 
 export function covers(rule: string, command: string): boolean {
   if (COMPOUND.test(command)) return false;
   const said = words(command);
+  if (PACKAGE_MANAGERS.includes(programName(said[0] ?? ''))) return false;
   const prefix = /^Bash\((.+):\*\)$/.exec(rule)?.[1];
   if (prefix === undefined) return rule === `Bash(${command.trim()})`;
   if (QUOTE.test(command) || said.some((w) => WRITE_FLAGS.some((flag) => flag.test(w)))) return false;

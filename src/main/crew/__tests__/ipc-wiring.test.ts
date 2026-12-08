@@ -134,6 +134,18 @@ describe('the Crew IPC wiring', () => {
     expect(sent).toEqual([{ op: 'rehire', kind: 'hire', objectId: hireId, epoch: null, fields: {} }]);
   });
 
+  test('the Bodhi API toggle sends the state it was switched to, off as well as on', async () => {
+    const hireId = '88888888-8888-4888-8888-888888888888';
+    raw.query(`INSERT OR IGNORE INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, '{"name":"Eve","state":"active","bodhiApi":true}')`).run(hireId);
+    sent.length = 0;
+    expect(await call('crew:setBodhiApi', hireId, false)).toEqual({ ok: true });
+    expect(await call('crew:setBodhiApi', hireId, true)).toEqual({ ok: true });
+    expect(sent.map((e) => [e.objectId, e.epoch, e.fields])).toEqual([
+      [hireId, null, { bodhiApi: false }],
+      [hireId, null, { bodhiApi: true }],
+    ]);
+  });
+
   test('a rename or job description the Hub refuses says why, in plain words when it is a name already taken', async () => {
     const hireId = '77777777-7777-4777-8777-777777777777';
     raw.query(`INSERT OR IGNORE INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, '{"name":"Dave"}')`).run(hireId);
