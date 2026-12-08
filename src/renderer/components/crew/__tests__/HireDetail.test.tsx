@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
-import { HireDetail, type HireDetailApi } from '../HireDetail';
+import { HireDetail, useSavedDraft, type HireDetailApi } from '../HireDetail';
 import type { AccountUsage, ClaudeAccount, CrewChatEvent, CrewEditResult, CrewHireDetail, CrewHireUsage } from '../../../../shared/types';
 import type { CrewChatApi } from '../HireChat';
 
@@ -239,6 +239,46 @@ describe('the rest of the hire page', () => {
     fireEvent.click(save);
     await screen.findByText('Job description saved. It takes effect on the next run.');
     expect(a.edits).toEqual([['job', 'h1', '']]);
+  });
+
+  test('the box shows the job description the Hub stored once a save comes back', async () => {
+    let stored = 'Triage.';
+    const a = api({ getHire: async () => detail({ jobDescription: stored }) });
+    const set = a.setJobDescription;
+    a.setJobDescription = async (id, text) => ((stored = `${text.trim()}.`), set(id, text));
+    render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
+    const box = (await screen.findByLabelText('Job description')) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: ' Fix bugs ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save job description' }));
+    await screen.findByText('Job description saved. It takes effect on the next run.');
+    await waitFor(() => expect((screen.getByLabelText('Job description') as HTMLTextAreaElement).value).toBe('Fix bugs.'));
+  });
+
+  test('a field keeps its draft when the saved value changes while it is focused; an unfocused field shows the new value', async () => {
+    let stored = { name: 'Fresh PO', jobDescription: 'Triage.' };
+    const a = api({ getHire: async () => detail(stored) });
+    render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
+    const box = (await screen.findByLabelText('Job description')) as HTMLTextAreaElement;
+    const name = screen.getByLabelText('Name') as HTMLInputElement;
+    act(() => box.focus());
+    fireEvent.change(box, { target: { value: 'Still typing' } });
+    fireEvent.change(name, { target: { value: 'Fresh Lead' } });
+    stored = { name: 'Renamed elsewhere', jobDescription: 'Changed elsewhere.' };
+    fireEvent.click(screen.getByRole('button', { name: 'Save name' }));
+    await screen.findByText('Name saved.');
+    await waitFor(() => expect(name.value).toBe('Renamed elsewhere'));
+    expect(document.activeElement).toBe(box);
+    expect(box.value).toBe('Still typing');
+    act(() => box.blur());
+    stored = { name: 'Renamed elsewhere', jobDescription: 'Changed again.' };
+    fireEvent.click(screen.getByRole('button', { name: 'Save cap' }));
+    await waitFor(() => expect(box.value).toBe('Changed again.'));
+    act(() => name.focus());
+    fireEvent.change(name, { target: { value: 'Typing a name' } });
+    stored = { name: 'Renamed twice', jobDescription: 'Changed a third time.' };
+    fireEvent.click(screen.getByRole('button', { name: 'Save cap' }));
+    await waitFor(() => expect(box.value).toBe('Changed a third time.'));
+    expect(name.value).toBe('Typing a name');
   });
 
   test('a Hub that cannot store a job description shows no editor', async () => {
@@ -583,5 +623,29 @@ describe('the Chat and Settings tabs', () => {
     c.emit({ type: 'resync', available: false });
     c.emit({ type: 'resync', available: true });
     expect(screen.getByRole('tab', { name: 'Settings' }).getAttribute('aria-selected')).toBe('true');
+  });
+});
+
+describe('a draft of a saved value', () => {
+  const Field: React.FC<{ saved: string; typeFirst?: string }> = ({ saved, typeFirst }) => {
+    const [draft, setDraft, field] = useSavedDraft<HTMLInputElement>(saved);
+    React.useLayoutEffect(() => {
+      if (typeFirst) setDraft(typeFirst);
+    }, []);
+    return <input aria-label="draft" ref={field} value={draft} onChange={(e) => setDraft(e.target.value)} />;
+  };
+  const box = () => screen.getByLabelText('draft') as HTMLInputElement;
+
+  test('keeps an edit made before its first effects run', () => {
+    render(<Field saved="Triage." typeFirst="Typed early" />);
+    expect(box().value).toBe('Typed early');
+  });
+
+  test('follows a saved value that changes and then changes back', () => {
+    const { rerender } = render(<Field saved="A" />);
+    rerender(<Field saved="B" />);
+    expect(box().value).toBe('B');
+    rerender(<Field saved="A" />);
+    expect(box().value).toBe('A');
   });
 });

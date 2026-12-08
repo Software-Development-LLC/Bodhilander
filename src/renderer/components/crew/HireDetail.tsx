@@ -78,15 +78,27 @@ const windowApi = (): HireDetailApi => ({
 
 const JOB_DESCRIPTION_MAX = 8000;
 
+/** A draft that follows the saved value when it changes, unless its field has focus. */
+export function useSavedDraft<T extends HTMLElement>(saved: string) {
+  const [draft, setDraft] = useState(saved);
+  const field = useRef<T>(null);
+  const seen = useRef(saved);
+  useEffect(() => {
+    if (seen.current === saved) return;
+    seen.current = saved;
+    if (document.activeElement !== field.current) setDraft(saved);
+  }, [saved]);
+  return [draft, setDraft, field] as const;
+}
+
 const NameField: React.FC<{ hire: CrewHireDetail; apply(result: Promise<CrewEditResult>, done: string): void; api: HireDetailApi }> = ({ hire, apply, api }) => {
-  const [draft, setDraft] = useState(hire.name);
-  useEffect(() => setDraft(hire.name), [hire.name]);
+  const [draft, setDraft, field] = useSavedDraft<HTMLInputElement>(hire.name);
   const name = draft.trim();
   return (
     <section>
       <div className="crew-detail__row">
         <label htmlFor="crew-name">Name</label>
-        <input id="crew-name" value={draft} onChange={(e) => setDraft(e.target.value)} />
+        <input id="crew-name" ref={field} value={draft} onChange={(e) => setDraft(e.target.value)} />
         <button type="button" disabled={!name || name === hire.name} onClick={() => apply(api.setName(hire.hireId, name), 'Name saved.')}>
           Save name
         </button>
@@ -96,12 +108,11 @@ const NameField: React.FC<{ hire: CrewHireDetail; apply(result: Promise<CrewEdit
 };
 
 const JobDescription: React.FC<{ hire: CrewHireDetail & { jobDescription: string }; apply(result: Promise<CrewEditResult>, done: string): void; api: HireDetailApi }> = ({ hire, apply, api }) => {
-  const [draft, setDraft] = useState(hire.jobDescription);
-  useEffect(() => setDraft(hire.jobDescription), [hire.jobDescription]);
+  const [draft, setDraft, field] = useSavedDraft<HTMLTextAreaElement>(hire.jobDescription);
   return (
     <section>
       <h3>Job description</h3>
-      <textarea className="crew-detail__job" aria-label="Job description" value={draft} onChange={(e) => setDraft(e.target.value)} rows={6} maxLength={JOB_DESCRIPTION_MAX} />
+      <textarea ref={field} className="crew-detail__job" aria-label="Job description" value={draft} onChange={(e) => setDraft(e.target.value)} rows={6} maxLength={JOB_DESCRIPTION_MAX} />
       <div className="crew-detail__row">
         <span className="crew-detail__hint">
           {draft.length} / {JOB_DESCRIPTION_MAX}
