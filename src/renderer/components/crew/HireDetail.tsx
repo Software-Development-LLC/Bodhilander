@@ -300,8 +300,10 @@ export interface HireDetailProps {
 
 const NO_REPOS = 'This assistant has no GitHub repos yet.';
 
-const leadValue = (hire: CrewHireDetail): string =>
-  hire.leadHireId ? `hire:${hire.leadHireId}` : hire.reportsToPersonId ? `person:${hire.reportsToPersonId}` : '';
+function leadValue(hire: CrewHireDetail): string {
+  if (hire.leadHireId) return `hire:${hire.leadHireId}`;
+  return hire.reportsToPersonId ? `person:${hire.reportsToPersonId}` : '';
+}
 
 const sameSet = (a: string[], b: string[]): boolean => a.length === b.length && a.every((x) => b.includes(x));
 

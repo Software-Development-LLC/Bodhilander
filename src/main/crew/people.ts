@@ -17,7 +17,8 @@ export interface PeopleContext {
 
 export function hoursText(h: WorkingHours, timezone: string): string {
   const days = [...h.days].sort((a, b) => a - b).map((d) => DAY_NAMES[d] ?? String(d));
-  return `${days.join(', ')} ${h.start}–${h.end}${timezone ? ` (${timezone})` : ''}`;
+  const zone = timezone ? ` (${timezone})` : '';
+  return `${days.join(', ')} ${h.start}–${h.end}${zone}`;
 }
 
 export const nameAndTitle = (p: Pick<DirectoryPerson, 'name' | 'title'>): string => (p.title ? `${p.name}, ${p.title}` : p.name);
@@ -118,7 +119,10 @@ function hoursProblem(h: unknown): string | null {
 export function personFieldsFrom(input: unknown, personId: string | null): { fields: PersonFields } | { error: string } {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return { error: 'The person form sent nothing.' };
   const v = input as Record<string, unknown>;
-  const text = (k: string) => (typeof v[k] === 'string' ? (v[k] as string).trim() : '');
+  const text = (k: string) => {
+    const value = v[k];
+    return typeof value === 'string' ? value.trim() : '';
+  };
   const name = text('name');
   if (!name || name.length > MAX_PERSON_NAME) return { error: `A name is 1 to ${MAX_PERSON_NAME} characters.` };
   const title = text('title');

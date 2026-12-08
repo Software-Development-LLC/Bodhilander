@@ -29,11 +29,10 @@ import type {
 import type { ClaudeAccountRef } from './account-ref';
 import type { HubStatus } from './hub-client';
 import type { LinkResult, LinkView } from './hub-link';
-import { MAX_JOB_DESCRIPTION, type UsageFrame } from './protocol';
+import { MAX_JOB_DESCRIPTION, type PersonFields, type UsageFrame } from './protocol';
 import { hireName, MAX_HIRE_REPOS, productsProblem } from './hire';
 import { leadChoices, onTeam, teamHires, teamOf, type TeamHire } from './team';
 import { managerCycle, personFieldsFrom } from './people';
-import type { PersonFields } from './protocol';
 
 export const USAGE_WINDOW_MS = 7 * 24 * 3_600_000;
 

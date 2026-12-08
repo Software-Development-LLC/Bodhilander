@@ -49,6 +49,7 @@ const blank = (): CrewPersonInput => ({ name: '', githubLogin: null, aliases: []
 const inputOf = (p: CrewPerson): CrewPersonInput => ({
   name: p.name, githubLogin: p.githubLogin, aliases: p.aliases, title: p.title, about: p.about, responsibilities: p.responsibilities, workingHours: p.workingHours, timezone: p.timezone, managerId: p.managerId,
 });
+const NEW = 'new';
 const DEFAULT_HOURS = { days: [1, 2, 3, 4, 5], start: '09:00', end: '17:00' };
 
 const PersonForm: React.FC<{
@@ -121,7 +122,7 @@ const PersonForm: React.FC<{
         </label>
       </div>
       {hours && (
-        <div className="crew-detail__row" role="group" aria-label="Working hours">
+        <fieldset className="crew-detail__row crew-people__hours" aria-label="Working hours">
           {DAYS.map((name, d) => (
             <label key={name}>
               <input type="checkbox" checked={hours.days.includes(d)} onChange={() => toggleDay(d)} />
@@ -130,7 +131,7 @@ const PersonForm: React.FC<{
           ))}
           <input aria-label="Start" type="time" value={hours.start} onChange={(e) => setHours({ start: e.target.value })} />
           <input aria-label="End" type="time" value={hours.end} onChange={(e) => setHours({ end: e.target.value })} />
-        </div>
+        </fieldset>
       )}
       <div className="crew-detail__row">
         <button type="button" onClick={() => void save()} disabled={saving}>
@@ -154,7 +155,8 @@ export const PeopleView: React.FC<{ api?: PeopleApi }> = ({ api: given }) => {
   const [api] = useState(() => given ?? windowApi());
   const [directory, setDirectory] = useState<CrewPeople | undefined>(undefined);
   const [hires, setHires] = useState<CrewHireSummary[]>([]);
-  const [editing, setEditing] = useState<string | 'new' | null>(null);
+  /** A person's id, NEW for the add form, or null when no form is open. */
+  const [editing, setEditing] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -189,7 +191,7 @@ export const PeopleView: React.FC<{ api?: PeopleApi }> = ({ api: given }) => {
       return err instanceof Error ? err.message : String(err);
     }
   };
-  const editedPerson = editing && editing !== 'new' ? (directory.people.find((p) => p.id === editing) ?? null) : null;
+  const editedPerson = editing && editing !== NEW ? (directory.people.find((p) => p.id === editing) ?? null) : null;
 
   return (
     <div className="crew-detail">
@@ -216,7 +218,7 @@ export const PeopleView: React.FC<{ api?: PeopleApi }> = ({ api: given }) => {
         </ul>
         {editing === null && (
           <div className="crew-detail__row">
-            <button type="button" onClick={() => setEditing('new')}>
+            <button type="button" onClick={() => setEditing(NEW)}>
               Add a person
             </button>
           </div>

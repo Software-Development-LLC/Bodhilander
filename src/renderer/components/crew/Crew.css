@@ -640,3 +640,9 @@
   display: grid;
   gap: 2px;
 }
+
+.crew-people__hours {
+  border: none;
+  margin: 0;
+  padding: 0;
+}
