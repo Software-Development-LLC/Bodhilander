@@ -97,6 +97,21 @@ describe('idle check-ins', () => {
     expect(t.tick(at(MON, '16:00'))).toEqual([expect.objectContaining({ kind: 'check-in', reason: 'hourly' })]);
   });
 
+  test("an ask answer stored under the owner's name while check-ins go unanswered does not reset the wait", () => {
+    const t = setup({ directory: { workingHours: { days: [1, 2, 3, 4, 5], start: '00:00', end: '23:59' }, timezone: TZ } });
+    for (const hhmm of ['00:00', '01:00', '03:00', '07:00', '15:00']) {
+      const [one] = t.tick(at(MON, hhmm));
+      expect(one).toMatchObject({ kind: 'check-in' });
+      finish(t.db, one.jobId, at(MON, hhmm));
+    }
+    t.db
+      .prepare(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, sender, text, state, ask_id, created_at) VALUES (?, ?, 'message', 3, 'owner', ?, 'peer@example.com', 'hi', 'done', 'ask-1', ?)`)
+      .run(uuid(91), HIRE, PERSON, sqlTime(at(MON, '15:30')));
+    expect(t.tick(at(MON, '16:00'))).toEqual([]);
+    expect(t.tick(at(MON, '22:59'))).toEqual([]);
+    expect(t.tick(at(MON, '23:00'))).toEqual([expect.objectContaining({ kind: 'check-in', reason: 'hourly' })]);
+  });
+
   test('nothing outside the owner hours, which come from the directory', () => {
     const sat = { workingHours: { days: [6], start: '10:00', end: '12:00' }, timezone: TZ };
     const t = setup({ directory: sat });

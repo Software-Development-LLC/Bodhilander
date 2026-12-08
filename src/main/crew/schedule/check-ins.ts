@@ -176,7 +176,7 @@ export class CheckInScheduler {
   /** Check-ins since the owner's last message to the hire. */
   private unanswered(h: Hire): number {
     const { db } = this.deps;
-    const wrote = (db.prepare(`SELECT MAX(created_at) AS at FROM crew_job WHERE hire_id = ? AND kind = 'message' AND requested_by = ?`).get(h.hireId, h.owner) as { at: string | null }).at;
+    const wrote = (db.prepare(`SELECT MAX(created_at) AS at FROM crew_job WHERE hire_id = ? AND kind = 'message' AND requested_by = ? AND ask_id IS NULL`).get(h.hireId, h.owner) as { at: string | null }).at;
     const since = wrote === null ? 0 : Date.parse(`${wrote.replace(' ', 'T')}Z`);
     return (db.prepare(`SELECT COUNT(*) AS n FROM crew_check_in WHERE hire_id = ? AND kind = 'check-in' AND at > ?`).get(h.hireId, Number.isNaN(since) ? 0 : since) as { n: number }).n;
   }

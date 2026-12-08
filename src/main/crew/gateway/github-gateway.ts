@@ -281,7 +281,9 @@ export const BOARDS_TAINTED = "This run read outside content, so it can't reach 
 export const ISSUES_ROLE_NO_PR = 'An issues role adds issues to a board, not pull requests.';
 export const NO_BOARDS_HUB = "Crew Hub doesn't reach project boards for this machine yet.";
 export const NO_BOARD_ANSWER = 'No answer from Crew Hub about the board; try again.';
-export const offBoardAnswer = (board: number | undefined): string => `${notYourBoard(String(board ?? 'unknown'))} Crew Hub answered for it anyway, so tell your owner before editing anything else.`;
+export const offBoardAnswer = (board: number | undefined): string =>
+  `${notYourBoard(String(board ?? 'unknown'))} Crew Hub made the change anyway: the edit was applied on board ${board ?? 'unknown'}. Tell your owner before editing anything else.`;
+export const NO_READ_GRANT = "Crew Hub gave no read grant to check that this number is an issue and not a pull request, so no field was set; try again.";
 /** item-list pages asked for one command at most. */
 export const MAX_BOARD_PAGES = 20;
 const GIT_NETWORK = new Set(['push', 'fetch', 'pull']);
@@ -781,7 +783,10 @@ export class GithubGateway {
     if (answer.frame.outside) markTainted(this.deps.db, run.hireId, run.threadKey, 'github:board-items');
     const offBoard = answer.frame.board === undefined || !(run.boards ?? []).includes(answer.frame.board);
     this.audit(run, 'gh.write', { ...detail, repo: item.repo.toLowerCase(), board: answer.frame.board, ...(offBoard ? { offBoard: true } : {}) });
-    if (offBoard) return refusedResult(offBoardAnswer(answer.frame.board));
+    if (offBoard) {
+      log.warn(`[Crew] Crew Hub applied ${plan.command} on board ${answer.frame.board ?? 'unknown'}, which is not one of this hire's boards`, { hireId: run.hireId, jobId: run.jobId });
+      return refusedResult(offBoardAnswer(answer.frame.board));
+    }
     const said = plan.kind === 'write' ? `Added ${item.url} to board ${answer.frame.board} as item ${item.id}.` : `Edited item ${item.id} on board ${answer.frame.board}.`;
     return wrapped({ code: 0, stdout: `${said}\n`, stderr: '' });
   }
@@ -898,7 +903,11 @@ export class GithubGateway {
       return refusedResult(TAINTED_WRITE_MESSAGE);
     }
     const grant = await this.grantFor(run, [plan.repo], 'read');
-    if (grant !== null && 'token' in grant && grant.repos.includes(plan.repo) && (await this.notPullRequest(plan.repo, path, grant.token))) return null;
+    if (grant === null || !('token' in grant) || !grant.repos.includes(plan.repo)) {
+      this.audit(run, 'gh.write-refused', { ...detail, reason: 'no read grant' });
+      return refusedResult(NO_READ_GRANT);
+    }
+    if (await this.notPullRequest(plan.repo, path, grant.token)) return null;
     this.audit(run, 'gh.write-refused', { ...detail, reason: 'pull request' });
     return refusedResult(ISSUES_ONLY);
   }
