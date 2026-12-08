@@ -694,14 +694,15 @@ export class GithubGateway {
   }
 
   /** A boards token minted for this command alone, or what to tell the hire. The Hub mints none for a tainted run. */
-  private async boardsToken(run: GatewayRun, access: GithubAccess): Promise<{ token: string; repoToken: string } | { why: string }> {
+  private async boardsToken(run: GatewayRun, access: GithubAccess): Promise<{ token: string } | { why: string }> {
     const tainted = access === 'write' ? this.writeTainted(run) : isTainted(this.deps.db, run.hireId, run.threadKey);
     if (tainted) return { why: access === 'write' ? TAINTED_WRITE_MESSAGE : BOARDS_TAINTED };
     if (!run.boardRepo) return { why: NO_BOARD_REPO };
     const grant = await this.mint(run, [run.boardRepo], access, false, undefined);
     if (grant === null) return { why: 'No answer from Crew Hub; try again.' };
     if ('refused' in grant) return { why: grant.refused || 'Crew Hub refused a boards token for this request.' };
-    return grant.boardsToken ? { token: grant.boardsToken, repoToken: grant.token } : { why: NO_BOARDS_TOKEN };
+    const granted = grant.access === access && grant.repos.includes(run.boardRepo);
+    return granted && grant.boardsToken ? { token: grant.boardsToken } : { why: NO_BOARDS_TOKEN };
   }
 
   /** The board number of a project node, if it is one of the org's. */
@@ -764,7 +765,7 @@ export class GithubGateway {
     if ('why' in token) return refusedResult(token.why);
     const result = await this.runGh(plan.args, token.token);
     if (!plan.items) return wrapped(result);
-    const items = result.code === 0 && plan.args[0] === 'project' ? await this.boardItemsVerdict(run, result.stdout) : { why: result.code === 0 ? 'board-query' : 'board-read-failed' };
+    const items = result.code === 0 ? await this.boardItemsVerdict(run, result.stdout) : { why: 'board-read-failed' };
     if ('why' in items) {
       markTainted(this.deps.db, run.hireId, run.threadKey, `github:${items.why}`);
       return wrapped(result);
@@ -777,7 +778,7 @@ export class GithubGateway {
   private async handleRunLog(run: GatewayRun, args: string[], targets: string[]): Promise<GhResult> {
     if (targets.length !== 1) return refusedResult('Name one repo with -R.');
     const token = await this.logsToken(run, targets[0]);
-    if (typeof token !== 'string') return refusedResult(token?.why || `No access to ${targets[0]}'s Actions logs right now.`);
+    if (typeof token !== 'string') return refusedResult(token?.why ?? `No access to ${targets[0]}'s Actions logs right now.`);
     return this.untrusted(run, await this.runGh(args, token), targets, token, () => this.readVerdict(args, targets, token));
   }
 

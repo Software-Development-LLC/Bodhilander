@@ -100,12 +100,10 @@ const CARD_FEATURE: Partial<Record<CardRaiseFrame['kind'], HubFeature>> = { gran
 
 type TokenKindExtra = { logs?: boolean; buildId?: string };
 
-const WITHHELD: ReadonlySet<HubFeature> = new Set();
-
 /** The features this machine understands, of those the challenge advertised. */
 export function advertisedFeatures(raw: unknown): HubFeature[] {
   if (!Array.isArray(raw)) return [];
-  return HUB_FEATURES.filter((f) => raw.includes(f) && !WITHHELD.has(f));
+  return HUB_FEATURES.filter((f) => raw.includes(f));
 }
 
 function withoutProducts(fields: Record<string, unknown>): Record<string, unknown> {

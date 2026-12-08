@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { GRAPHQL_SHAPE, isBoardCommand, ITEMS_AS_JSON, itemRepos, NO_BOARD, NOT_A_BOARD_COMMAND, notYourBoard, planBoard } from '../board-plan';
+import { isBoardCommand, ITEMS_AS_JSON, itemRepos, NO_BOARD, NO_GRAPHQL, NOT_A_BOARD_COMMAND, notYourBoard, planBoard } from '../board-plan';
 import type { RepoScope } from '../argv';
 
 const ORG = 'Software-Development-LLC';
@@ -76,36 +76,13 @@ describe('planBoard writes', () => {
 });
 
 describe('planBoard graphql', () => {
-  const ok = `query { organization(login: "${ORG}") { projectV2(number: 16) { items(first: 100) { nodes { id content { ... on Issue { number title repository { name } } } } } } } }`;
-
-  test("a read rooted at the org on the hire's boards passes", () => {
-    expect(planBoard(q(ok), BOARDS, SCOPE)).toMatchObject({ kind: 'read', board: 16, items: true, command: 'api graphql' });
-    expect(planBoard([...q(`{organization(login:"${ORG}"){a:projectV2(number:16){id} b:projectV2(number:15){id}}}`), '--jq', '.data'], BOARDS, SCOPE)).toMatchObject({ kind: 'read' });
-  });
-
   test.each([
+    ['a read of a hire board', `query { organization(login: "${ORG}") { projectV2(number: 16) { items(first: 100) { nodes { id } } } } }`],
+    ['a traversal into other boards', `{ organization(login: "${ORG}") { projectV2(number: 16) { items(first: 100) { nodes { content { ... on Issue { projectItems(first: 20) { nodes { project { number items(first: 100) { nodes { id } } } } } } } } } } } }`],
     ['a mutation', `mutation { addProjectV2ItemById(input: {}) { item { id } } }`],
-    ['another board', ok.replace('16', '19')],
-    ['a board by variable', `query($n: Int!) { organization(login: "${ORG}") { projectV2(number: $n) { id } } }`],
-    ['a node lookup', `{ organization(login: "${ORG}") { projectV2(number: 16) { id } } node(id: "x") { id } }`],
-    ['a repository root', `{ repository(owner: "a", name: "b") { id } organization(login: "${ORG}") { projectV2(number: 16) { id } } }`],
-    ['another org', `{ organization(login: "other") { projectV2(number: 16) { id } } }`],
-    ['projects by list', `{ organization(login: "${ORG}") { projectsV2(first: 10) { nodes { id } } } }`],
-    ['no board', `{ organization(login: "${ORG}") { login } }`],
-    ['a named fragment', `{ organization(login: "${ORG}") { projectV2(number: 16) { ...F } } }`],
-    ['a string hiding a second board', `{ organization(login: "${ORG}") { projectV2(number: 16) { field(name: "#") { __typename } } x: projectV2(number: 19) { items(first:100){nodes{id}} } } }`],
-    ['a comment', `{ organization(login: "${ORG}") { projectV2(number: 16) { id } # x\n } }`],
-    ['a second string', `{ organization(login: "${ORG}") { projectV2(number: 16) { field(name: "Status") { __typename } } } }`],
-    ['a second organization', `{ organization(login: "${ORG}") { projectV2(number: 16) { id } } o: organization(login: "x") { id } }`],
-  ])('%s is refused', (_, query) => {
-    expect(why(q(query))).not.toBeNull();
-  });
-
-  test('variables, --paginate and a second field are refused', () => {
-    expect(why([...q(ok), '-F', 'n=16'])).toBe(GRAPHQL_SHAPE);
-    expect(why([...q(ok), '--paginate'])).toBe(GRAPHQL_SHAPE);
-    expect(why(['api', 'graphql', '-f', 'x=1'])).toBe(GRAPHQL_SHAPE);
-    expect(why(['api', 'repos/a/b/issues', '-f', `query=${ok}`])).toBe(GRAPHQL_SHAPE);
+  ])('%s is refused: boards are read with gh project', (_, query) => {
+    expect(why(q(query))).toBe(NO_GRAPHQL);
+    expect(why(['api', '-X', 'POST', 'graphql', '-f', `query=${query}`])).toBe(NO_GRAPHQL);
   });
 });
 

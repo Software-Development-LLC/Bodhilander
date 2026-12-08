@@ -14,7 +14,7 @@ export type BoardPlan =
 export const NOT_A_BOARD_COMMAND = 'A hire reads its board with gh project view, field-list or item-list, adds an issue with item-add and moves an item with item-edit. Nothing else on boards.';
 export const NO_BOARD = "This hire's products have no project board.";
 export const ITEMS_AS_JSON = 'Read board items with --format json.';
-export const GRAPHQL_SHAPE = `gh api graphql takes one -f query= that reads organization(login: "Software-Development-LLC") { projectV2(number: N) } on this hire's boards, with no variables, --paginate or mutation.`;
+export const NO_GRAPHQL = 'gh api graphql is not available on boards: read a board with gh project view, field-list or item-list.';
 export const notYourBoard = (n: string): string => `Board ${n} is not one of this hire's boards.`;
 
 const OUTPUT = ['--format', '-q', '--jq', '-t', '--template', '-L', '--limit'];
@@ -83,29 +83,6 @@ function projectPlan(raw: string[], boards: readonly number[], scope: RepoScope)
   return { kind: 'read', args: ['project', sub, ...argv], board: b.board, items, command };
 }
 
-const GRAPHQL_FORBIDDEN = /\b(?:mutation|subscription|fragment|projectV2ById|projectsV2|viewer|enterprise)\b|\b(?:node|nodes|repository|repositoryOwner|search|user|resource)\s*\(|\$|@|\.\.\.(?!\s*on\s)/;
-const PROJECT_ARG = /\bprojectV2\s*\(\s*number\s*:\s*(\d{1,6})\s*\)/g;
-
-/** A read-only query rooted at the org, naming only the hire's boards by literal number. */
-function graphqlPlan(raw: string[], boards: readonly number[]): BoardPlan {
-  const valueFlags = new Set(['-f', '--raw-field', '-q', '--jq']);
-  const { argv } = readArgv(raw.slice(1), valueFlags);
-  if (argv.some((a, i) => a.startsWith('-') && !valueFlags.has(a) && !valueFlags.has(argv[i - 1]))) return refuse(GRAPHQL_SHAPE);
-  if (positionals(argv, valueFlags).join(' ') !== 'graphql') return refuse(GRAPHQL_SHAPE);
-  const fields = flagValues(argv, new Set(['-f', '--raw-field']));
-  if (fields.length !== 1 || !fields[0].startsWith('query=')) return refuse(GRAPHQL_SHAPE);
-  const query = fields[0].slice('query='.length);
-  // The login is the one string the query may hold, so nothing can hide inside a literal or a comment.
-  if (query.includes('#') || (query.match(/"/g) ?? []).length !== 2) return refuse(GRAPHQL_SHAPE);
-  if (GRAPHQL_FORBIDDEN.test(query) || !/^\s*(query\b[^{(]*)?\{\s*organization\s*\(\s*login\s*:\s*"software-development-llc"\s*\)/i.test(query)) return refuse(GRAPHQL_SHAPE);
-  if ((query.match(/\borganization\b/g) ?? []).length !== 1) return refuse(GRAPHQL_SHAPE);
-  const named = [...query.matchAll(PROJECT_ARG)].map((m) => m[1]);
-  if (named.length === 0 || named.length !== (query.match(/\bprojectV2\b/g) ?? []).length) return refuse(GRAPHQL_SHAPE);
-  const outside = named.find((n) => !boards.includes(Number(n)));
-  if (outside !== undefined) return refuse(notYourBoard(outside));
-  return { kind: 'read', args: ['api', 'graphql', ...argv], board: Number(named[0]), items: true, command: 'api graphql' };
-}
-
 /** The boards of the hire's products, in catalog order, each once. */
 export function productBoards(products: readonly string[], catalog: readonly Product[] | null): { label: string; board: number; repos: string[] }[] {
   const seen = new Set<number>();
@@ -122,7 +99,7 @@ export function productBoards(products: readonly string[], catalog: readonly Pro
 export function planBoard(argv: string[], boards: readonly number[], scope: RepoScope): BoardPlan {
   if (boards.length === 0) return refuse(NO_BOARD);
   if (hasFlag(argv, ['--hostname', '--web', '-w'])) return refuse('gh reaches github.com only, and a run cannot open a browser.');
-  if (argv[0] === 'api') return graphqlPlan(argv, boards);
+  if (argv[0] === 'api') return refuse(NO_GRAPHQL);
   return projectPlan(argv, boards, scope);
 }
 

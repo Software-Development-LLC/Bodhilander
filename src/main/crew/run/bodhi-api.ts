@@ -4,7 +4,10 @@ export const BODHI_API_TAINT = `bodhi-api:${BODHI_API_DOMAIN}`;
 
 const NAMES_API = /\bapi\.gobodhi\.com\b/i;
 
-/** Whether a stream-json event is an assistant turn calling a tool whose input names the Bodhi API. */
+/**
+ * Whether a stream-json event is an assistant turn calling a tool whose input names the Bodhi API.
+ * Best-effort: a call that builds the host at runtime, or a repo script that calls it, is not seen.
+ */
 export function callsBodhiApi(event: unknown): boolean {
   if (typeof event !== 'object' || event === null || (event as { type?: unknown }).type !== 'assistant') return false;
   const content = (event as { message?: { content?: unknown } }).message?.content;

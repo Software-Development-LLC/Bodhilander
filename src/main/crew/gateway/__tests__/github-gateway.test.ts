@@ -165,7 +165,7 @@ function setup(answer: 'token' | 'none' = 'token', repos: string[] = REPOS, gran
   const ran: [string[], Record<string, string>][] = [];
   const shipped: [string, Record<string, unknown>, string][] = [];
   const meta = new Map<string, { code: number; stdout: string; stderr: string }>();
-  const hub: { upkeep: boolean; refuse?: string; boards?: boolean } = { upkeep: false };
+  const hub: { upkeep: boolean; refuse?: string; boards?: boolean; readOnly?: boolean } = { upkeep: false };
   const gw: GithubGateway = new GithubGateway({
     db,
     requestToken: (jobId, id, requestedBy, repos, access, tainted, extra) => {
@@ -174,7 +174,7 @@ function setup(answer: 'token' | 'none' = 'token', repos: string[] = REPOS, gran
       const n = requests.length;
       if (answer === 'token' && access === 'write' && tainted && hub.refuse) queueMicrotask(() => gw.onRefused(id, hub.refuse, 'denied'));
       else if (answer === 'token' && access === 'write' && tainted && !hub.upkeep) queueMicrotask(() => gw.onRefused(id, 'tainted'));
-      else if (answer === 'token') queueMicrotask(() => gw.onToken({ type: 'token', id, token: `tok-${n}`, expiresAt: 0, repos: grant(repos), ...(access === 'write' ? { access } : {}), ...(hub.boards ? { boardsToken: `btok-${n}` } : {}) }));
+      else if (answer === 'token') queueMicrotask(() => gw.onToken({ type: 'token', id, token: `tok-${n}`, expiresAt: 0, repos: grant(repos), ...(access === 'write' && !hub.readOnly ? { access } : {}), ...(hub.boards ? { boardsToken: `btok-${n}` } : {}) }));
       return true;
     },
     sendAudit: (event, detail, hireId) => shipped.push([event, detail, hireId]),
@@ -2048,6 +2048,17 @@ describe('boards', () => {
     markTainted(x.db, HIRE, 'chat:owner', 'web');
     expect((await x.gw.handle(x.br, { token: T, args: ADD })).stderr).toBe(`${TAINTED_WRITE_MESSAGE}\n`);
     expect([...r.ran, ...x.ran, ...r.requests, ...x.requests]).toEqual([]);
+  });
+
+  test('a boards token is used only when the Hub granted the access asked for, on the board repo', async () => {
+    const ADD = ['project', 'item-add', '16', '--owner', 'Software-Development-LLC', '--url', `https://github.com/${OWN}/issues/4`];
+    const down = board();
+    down.hub.readOnly = true;
+    expect((await down.gw.handle(down.br, { token: T, args: ADD })).stderr).toBe(`${NO_BOARDS_TOKEN}\n`);
+    const elsewhere = setup('token', [OWN], () => []);
+    elsewhere.hub.boards = true;
+    expect((await elsewhere.gw.handle({ ...elsewhere.run(), access: 'write', boards: [16], boardRepo: OWN }, { token: T, args: LIST })).stderr).toBe(`${NO_BOARDS_TOKEN}\n`);
+    expect([...down.ran, ...elsewhere.ran]).toEqual([]);
   });
 
   test("item-edit runs only once its --project-id resolves to one of the hire's boards in the org", async () => {
