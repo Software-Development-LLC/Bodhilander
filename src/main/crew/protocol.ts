@@ -195,7 +195,7 @@ export type RoleGithubAccess = (typeof ROLE_GITHUB_ACCESS)[number];
 // What a Hub advertises on `challenge`; a machine echoes on `auth` the ones it understands.
 export const HUB_FEATURES = ['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy', 'chat', 'repo-list', 'job-description', 'tainted-upkeep'] as const;
 export type HubFeature = (typeof HUB_FEATURES)[number];
-export const MAX_FEATURES = 16;
+export const MAX_FEATURES = 32;
 
 // The audit events a gateway sends per GitHub write, and the only detail keys they may carry.
 export const GH_WRITE_EVENTS = ['gh.write', 'gh.write-refused'] as const;
