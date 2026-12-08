@@ -113,7 +113,9 @@ describe('idle check-ins', () => {
     const t = setup();
     const [first] = t.tick(at(MON, '09:00'));
     finish(t.db, first.jobId, at(MON, '09:01'));
-    t.db.prepare(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state, ended_at) VALUES ('b1', ?, 'bodhi-fresh', 7, ?, 'done', ?)`).run(HIRE, PERSON, at(MON, '09:40'));
+    t.db.prepare(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state, ended_at) VALUES ('b0', ?, 'bodhi-fresh', 6, ?, 'stopped', ?)`).run(HIRE, PERSON, at(MON, '09:30'));
+    expect(t.tick(at(MON, '09:31'))).toEqual([]);
+    t.db.prepare(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by, state, started_at, ended_at) VALUES ('b1', ?, 'bodhi-fresh', 7, ?, 'done', ?, ?)`).run(HIRE, PERSON, at(MON, '09:10'), at(MON, '09:40'));
     ownRun(t.db, 2, at(MON, '09:40'), 'build');
     expect(t.tick(at(MON, '10:39'))).toEqual([]);
     expect(t.tick(at(MON, '10:40'))).toEqual([expect.objectContaining({ reason: 'build-ended' })]);
@@ -155,6 +157,12 @@ describe('the end-of-shift wrap-up', () => {
     expect(t.tick(at(MON, '17:05'))).toEqual([]);
     expect(t.tick(at('2026-12-08', '16:50'))).toEqual([expect.objectContaining({ kind: 'wrap-up' })]);
     expect(WRAP_UP_PROMPT).toContain('overnight');
+  });
+
+  test('of an overnight shift falls after midnight and belongs to the night it started', () => {
+    const t = setup({ directory: { workingHours: { days: [1], start: '22:00', end: '06:00' }, timezone: TZ } });
+    expect(t.tick(at('2026-12-08', '05:50'))).toEqual([expect.objectContaining({ kind: 'wrap-up' })]);
+    expect(t.db.prepare(`SELECT shift_date FROM crew_check_in`).all()).toEqual([{ shift_date: MON }]);
   });
 
   test('is recorded per shift date, so it is not repeated even once its job is gone', () => {

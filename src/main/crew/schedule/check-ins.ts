@@ -1,15 +1,12 @@
 /**
- * A hire out of work tells its owner so, in the owner's working hours: when
- * they start, every hour after, and an hour after a build of its own ends.
- * In the shift's last minutes it wraps up the day and proposes one overnight
- * build instead. Each is an owner job whose final answer goes to the owner.
+ * A hire out of work tells its owner so in the owner's working hours: when they start, hourly, and after
+ * a build of its own ends. In the shift's last minutes it wraps up and proposes one overnight build.
  */
 import type Database from 'better-sqlite3';
 import { writeAudit } from '../audit';
 import { derivedUuid } from '../hub-client';
 import type { HireState } from '../protocol';
-import { inWorkingHours, ownerHours, type DirectoryLookup, type WorkingHours } from './working-hours';
-import { zonedDate } from './zoned';
+import { inWorkingHours, ownerHours, shiftDate, type DirectoryLookup, type WorkingHours } from './working-hours';
 
 export const IDLE_CHECK_IN_EVERY_MS = 60 * 60_000;
 export const WRAP_UP_WINDOW_MS = 15 * 60_000;
@@ -105,7 +102,7 @@ export class CheckInScheduler {
   /** Inside the shift's last minutes: the wrap-up, once per shift, and it stands in for any check-in then. */
   private wrapUp(h: Hire, now: number): CheckIn | false | null {
     if (!inWorkingHours(new Date(now), h.hours) || inWorkingHours(new Date(now + WRAP_UP_WINDOW_MS), h.hours)) return null;
-    const date = zonedDate(new Date(now), h.hours.tz);
+    const date = shiftDate(new Date(now), h.hours);
     const done = this.deps.db.prepare(`SELECT 1 FROM crew_check_in WHERE hire_id = ? AND kind = 'wrap-up' AND shift_date = ?`).get(h.hireId, date);
     if (done) return false;
     const jobId = derivedUuid(`wrap-up:${h.hireId}:${date}`);
@@ -119,7 +116,7 @@ export class CheckInScheduler {
     const reason = this.reason(h.hireId, now);
     if (!reason) return null;
     const jobId = derivedUuid(`check-in:${h.hireId}:${now}`);
-    if (!this.queue(h, jobId, 'check-in', CHECK_IN_PROMPT, now, zonedDate(new Date(now), h.hours.tz))) return null;
+    if (!this.queue(h, jobId, 'check-in', CHECK_IN_PROMPT, now, shiftDate(new Date(now), h.hours))) return null;
     writeAudit(this.deps.db, h.hireId, 'check-in', { jobId, reason });
     return { hireId: h.hireId, jobId, kind: 'check-in', reason };
   }
@@ -147,7 +144,7 @@ export class CheckInScheduler {
     const { db } = this.deps;
     const last = (db.prepare(`SELECT MAX(at) AS at FROM crew_check_in WHERE hire_id = ? AND kind = 'check-in'`).get(hireId) as { at: number | null }).at;
     if (last === null) return 'first';
-    const ended = (db.prepare(`SELECT MAX(ended_at) AS at FROM crew_build WHERE hire_id = ?`).get(hireId) as { at: number | null }).at;
+    const ended = (db.prepare(`SELECT MAX(ended_at) AS at FROM crew_build WHERE hire_id = ? AND started_at IS NOT NULL`).get(hireId) as { at: number | null }).at;
     if (ended !== null && ended > last) return 'build-ended';
     return now - last >= IDLE_CHECK_IN_EVERY_MS ? 'hourly' : null;
   }

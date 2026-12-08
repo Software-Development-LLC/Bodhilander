@@ -177,7 +177,8 @@ export function routinesTool(deps: RoutineToolDeps, job: RoutineToolJob, tainted
     added.add(result.routineId ?? slot);
     writeAudit(db, job.hireId, 'routine-added', { jobId: job.id, routineId: result.routineId ?? null, cron: fields.cron, timezone: fields.timezone });
     const next = nextRun(fields.cron, fields.timezone, now);
-    const when = next ? ` Next run ${runLabel(next, fields.timezone, now)} (${fields.timezone})${fields.businessHoursOnly ? ", and only inside your owner's working hours" : ''}.` : '';
+    const inHours = fields.businessHoursOnly ? ", and only inside your owner's working hours" : '';
+    const when = next ? ` Next run ${runLabel(next, fields.timezone, now)} (${fields.timezone})${inHours}.` : '';
     const named = result.routineId ? ` ${result.routineId}` : '';
     return textResult(`Routine${named} added: "${shortTask(fields.prompt)}".${when} Each run's final answer is sent to your owner, headed by the routine, and it shows in Bodhilander's Routines panel.`);
   };

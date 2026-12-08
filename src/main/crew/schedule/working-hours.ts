@@ -34,6 +34,13 @@ export function ownerHours(entry: DirectoryHours | undefined, fallbackTz: string
   return { ...(readable(entry?.workingHours ?? null) ?? DEFAULT_WORKING_HOURS), tz };
 }
 
+/** The local date a shift starts on: the day before, in the part of an overnight shift after midnight. */
+export function shiftDate(at: Date, hours: WorkingHours): string {
+  const date = zonedDate(at, hours.tz);
+  const start = minutes(hours.start);
+  return start > minutes(hours.end) && minutes(zonedTime(at, hours.tz)) < start ? addDays(date, -1) : date;
+}
+
 /** Inside a shift, start inclusive and end exclusive; a shift past midnight belongs to the day it starts. */
 export function inWorkingHours(at: Date, hours: WorkingHours): boolean {
   const date = zonedDate(at, hours.tz);
