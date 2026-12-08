@@ -30,6 +30,8 @@ describe('newestVersion', () => {
   test('compares number by number and ignores anything not x.y.z', () => {
     expect(newestVersion(['2.27.9', '2.27.63', '2.27.35', '3.0.0-beta', 'latest'])).toBe('2.27.63');
     expect(newestVersion(['1.10.0', '1.9.9'])).toBe('1.10.0');
+    expect(newestVersion(['2.27.62', '2.27.63', '2.27.61'])).toBe('2.27.63');
+    expect(newestVersion(['0.0.1'])).toBe('0.0.1');
     expect(newestVersion(['x', '.DS_Store'])).toBeNull();
     expect(newestVersion([])).toBeNull();
   });
@@ -41,9 +43,8 @@ describe('copyBodhiPlugin', () => {
     install(config, '2.27.9', { 'commands/team-up.md': 'old' });
     const newest = install(config, '2.27.63', { 'commands/team-up.md': 'new', 'scripts/verify.sh': '#!/bin/sh\n' });
     fs.chmodSync(path.join(newest, 'scripts/verify.sh'), 0o755);
-    const outside = path.join(tmp(), 'shared.md');
-    fs.writeFileSync(outside, 'linked');
-    fs.symlinkSync(outside, path.join(newest, 'commands', 'linked.md'));
+    fs.writeFileSync(path.join(newest, 'shared.md'), 'linked');
+    fs.symlinkSync(path.join(newest, 'shared.md'), path.join(newest, 'commands', 'linked.md'));
     const dest = path.join(tmp(), 'hire', 'plugin');
     fs.mkdirSync(dest, { recursive: true });
     fs.writeFileSync(path.join(dest, 'stale.md'), 'x');
@@ -55,6 +56,21 @@ describe('copyBodhiPlugin', () => {
     expect(fs.statSync(path.join(dest, 'scripts', 'verify.sh')).mode & 0o111).not.toBe(0);
     expect(fs.existsSync(path.join(dest, 'stale.md'))).toBe(false);
     expect(fs.existsSync(`${dest}.new`)).toBe(false);
+    expect(fs.existsSync(`${dest}.old`)).toBe(false);
+  });
+
+  posixOnly('never copies what a link outside the plugin points at, and never follows a linked folder', () => {
+    const config = tmp();
+    const root = install(config, '1.0.0', { 'commands/team-up.md': 'x' });
+    const secret = path.join(config, '.credentials.json');
+    fs.writeFileSync(secret, 'token');
+    fs.symlinkSync(secret, path.join(root, 'commands', 'creds.json'));
+    fs.symlinkSync(root, path.join(root, 'commands', 'loop'));
+    const dest = path.join(tmp(), 'plugin');
+    copyBodhiPlugin(config, dest);
+    expect(fs.existsSync(path.join(dest, 'commands', 'creds.json'))).toBe(false);
+    expect(fs.existsSync(path.join(dest, 'commands', 'loop'))).toBe(false);
+    expect(fs.readFileSync(path.join(dest, 'commands', 'team-up.md'), 'utf8')).toBe('x');
   });
 
   test('with no plugin installed it throws PluginUnavailable and leaves the old copy alone', () => {

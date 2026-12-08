@@ -59,7 +59,7 @@ export function buildPaths(paths: HirePaths, buildId: string): BuildPaths {
   return { dir, repos, bodhiRoot, cwd: path.join(bodhiRoot, 'bodhi-code') };
 }
 
-/** The bodhi plugin a build runs team-up from, copied out of the account so the sandbox can read it and no run can write it. */
+/** The bodhi plugin a build runs team-up from, copied out of the account so the sandbox can read it and no run can write it; its hooks run outside the sandbox. */
 export function pluginDir(paths: HirePaths): string {
   return path.join(paths.root, 'plugin');
 }

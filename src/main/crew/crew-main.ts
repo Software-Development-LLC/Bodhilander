@@ -341,7 +341,9 @@ export function crewPrepareDeps(signIn: CrewSignIn): PrepareDeps {
     timeZone: (hireId) => hireTimeZone(cachedHire(getDatabase(), hireId)),
     handbook: (hireId) => handbookFor(getDatabase(), hireId, runtimeHub?.products() ?? null, (f) => runtimeHub?.has(f) ?? false),
     buildHandbook: (hireId, buildId) => buildHandbookFor(getDatabase(), hireId, buildId),
-    buildPlugin: (configDir, dest) => void copyBodhiPlugin(configDir, dest),
+    buildPlugin: (configDir, dest) => {
+      log.info(`[Crew] build plugin: bodhi ${copyBodhiPlugin(configDir, dest)}`);
+    },
     restoreSkills: (paths, hireId) => restoreSkills(paths, pinnedSkills(getDatabase(), hireId)),
     holds,
     usage: getUsage,

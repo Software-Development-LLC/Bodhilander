@@ -425,7 +425,7 @@ describe('a build handbook', () => {
     expect(md).toContain('git -C "$BODHI_ROOT/bodhi-app" worktree add "$BODHI_ROOT/_wt-<initiative>-<repo without bodhi->" -b crew/ann/12-<slug>');
     expect(md).toContain('`git -C "$BODHI_ROOT/bodhi-app" push origin <branch>`');
     expect(md).toContain('record it as NOT VERIFIED');
-    expect(md).toContain('run `sleep 300` in Bash');
+    expect(md).toContain('run `sleep 110` in Bash');
     expect(md).not.toContain('open one PR');
   });
 
