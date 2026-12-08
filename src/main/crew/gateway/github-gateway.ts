@@ -768,9 +768,10 @@ export class GithubGateway {
     if ('why' in token) return refusedResult(token.why);
     const result = await this.runGh(plan.args, token.token);
     if (!plan.items) return wrapped(result);
-    // Issues in the org's repos are org content; a draft, a pull request or another owner's issue taints the thread.
+    // Issues in the org's private or internal repos are org content; anything else on a board taints the thread.
     const repos = result.code === 0 ? itemRepos(result.stdout) : null;
-    if (repos === null || repos.some((r) => !r.startsWith(`${CREW_ORG}/`))) markTainted(this.deps.db, run.hireId, run.threadKey, result.code === 0 ? 'github:board-items' : 'github:board-read-failed');
+    const outside = repos === null || (await Promise.all(repos.map((r) => this.notOwnRepo(r, token.token)))).some((why) => why !== null);
+    if (outside) markTainted(this.deps.db, run.hireId, run.threadKey, result.code === 0 ? 'github:board-items' : 'github:board-read-failed');
     return wrapped(result);
   }
 

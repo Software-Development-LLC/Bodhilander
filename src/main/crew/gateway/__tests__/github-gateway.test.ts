@@ -330,7 +330,7 @@ describe('GithubGateway', () => {
     });
     await new Promise<void>((resolve) => server.listen(sock, resolve));
     const env = { PATH: process.env.PATH ?? '', CREW_NODE: 'node', CREW_GH_SHIM_JS: path.join(SHIM_DIR, 'gh-shim.js'), CREW_GH_SOCKET: sock, CREW_GH_TOKEN: 'a'.repeat(64) };
-    const body = JSON.stringify({ issue_field_values: [{ field_id: 1, value: 'x'.repeat(70_000) }] });
+    const body = JSON.stringify({ issue_field_values: [{ field_id: 1, value: 'x'.repeat(65_000) }] });
     fs.writeFileSync(path.join(dir, 'body.json'), body);
     fs.writeFileSync(path.join(dir, 'nonblocking.js'), 'void process.stdin;');
     const piped = `{ sleep 0.3; head -c 100 body.json; sleep 0.3; tail -c +101 body.json; } | "${path.join(SHIM_DIR, 'gh')}" api -X POST repos/acme/app/issues/7/issue-field-values --input -`;
@@ -338,7 +338,23 @@ describe('GithubGateway', () => {
       expect(await runToEnd(['sh', '-c', piped], { cwd: dir, env: { ...env, ...extra } })).toEqual({ status: 0, stdout: 'ok\n', stderr: '' });
     }
     server.close();
-    expect(sent.map((l) => (JSON.parse(l) as { input?: string }).input)).toEqual([body.slice(0, 65536), body.slice(0, 65536)]);
+    expect(sent.map((l) => (JSON.parse(l) as { input?: string }).input)).toEqual([body, body]);
+  }, 30_000);
+
+  posixOnly('the shim refuses a --input - body over 64 KiB, or a stdin that never ends, and sends nothing', async () => {
+    const dir = fs.mkdtempSync('/tmp/crg-');
+    dirs.push(dir);
+    const sock = path.join(dir, 'gh.sock');
+    const sent: string[] = [];
+    const server = net.createServer((c) => c.on('data', (d) => sent.push(String(d))));
+    await new Promise<void>((resolve) => server.listen(sock, resolve));
+    const env = { PATH: process.env.PATH ?? '', CREW_NODE: 'node', CREW_GH_SHIM_JS: path.join(SHIM_DIR, 'gh-shim.js'), CREW_GH_SOCKET: sock, CREW_GH_TOKEN: 'a'.repeat(64), CREW_GH_INPUT_MS: '400' };
+    fs.writeFileSync(path.join(dir, 'big.json'), 'x'.repeat(65_537));
+    const gh = `"${path.join(SHIM_DIR, 'gh')}" api -X POST repos/acme/app/issues/7/issue-field-values --input -`;
+    expect(await runToEnd(['sh', '-c', `cat big.json | ${gh}`], { cwd: dir, env })).toEqual({ status: 1, stdout: '', stderr: 'gh: --input - is over 64 KiB\n' });
+    expect(await runToEnd(['sh', '-c', `sleep 2 | ${gh}`], { cwd: dir, env })).toEqual({ status: 1, stdout: '', stderr: 'gh: --input - did not end in time\n' });
+    server.close();
+    expect(sent).toEqual([]);
   }, 30_000);
 
   posixOnly("the shim names why it could not reach the gateway, so a removed socket reads apart from a refused one", async () => {
@@ -2037,17 +2053,26 @@ describe('boards', () => {
     expect(await t.gw.tokenFor(t.br, [OWN])).toBe('tok-3');
   });
 
-  test("an empty board or issues from the org's repos leave the thread clean; a draft, a pull request, another owner's issue or an unreadable answer taints it", async () => {
-    for (const out of [items(), items(OWN), items('Software-Development-LLC/Bodhi-Care', 'software-development-llc/bodhi-service-api')]) {
-      const clean = board();
+  const API = 'software-development-llc/bodhi-service-api';
+  const PUBLIC = 'software-development-llc/open-thing';
+  const visible = (t: ReturnType<typeof board>) => {
+    t.meta.set(`repos/${API}`, { code: 0, stdout: JSON.stringify({ owner: 'Software-Development-LLC', visibility: 'internal' }), stderr: '' });
+    t.meta.set(`repos/${PUBLIC}`, { code: 0, stdout: JSON.stringify({ owner: 'Software-Development-LLC', visibility: 'public' }), stderr: '' });
+    t.meta.set('repos/software-development-llc/unknown', { code: 1, stdout: '', stderr: 'HTTP 404' });
+    return t;
+  };
+
+  test("an empty board or issues from the org's private repos leave the thread clean; a draft, a pull request, a public or unknown repo's issue, another owner's issue or an unreadable answer taints it", async () => {
+    for (const out of [items(), items(OWN), items('Software-Development-LLC/Bodhi-Care', API)]) {
+      const clean = visible(board());
       const gw = withItems(clean, out);
       clean.gw.onToken = gw.onToken.bind(gw);
       expect((await gw.handle(clean.br, { token: T, args: LIST })).stdout).toBe(wrapUntrusted('github', out));
       expect(isTainted(clean.db, HIRE, 'chat:owner')).toBe(false);
     }
     const pr = JSON.stringify({ items: [{ content: { type: 'PullRequest', repository: OWN, title: 'Bump x', body: 'release notes' } }] });
-    for (const out of [items(OWN, null), items('octo/public'), items(OWN, 'octo/public'), items('software-development-llc-x/app'), 'not json', pr]) {
-      const t = board();
+    for (const out of [items(OWN, null), items('octo/public'), items(OWN, 'octo/public'), items('software-development-llc-x/app'), items(OWN, PUBLIC), items('software-development-llc/unknown'), 'not json', pr]) {
+      const t = visible(board());
       const g = withItems(t, out);
       t.gw.onToken = g.onToken.bind(g);
       await g.handle(t.br, { token: T, args: LIST });
