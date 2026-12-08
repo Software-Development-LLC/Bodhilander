@@ -600,15 +600,15 @@ describe('permission card choices', () => {
 
   test('Allow for this chat keeps the rule for its thread alone', async () => {
     const t = setup(true, true);
-    const first = t.broker.ask(RUN, { tool_name: 'Bash', input: { command: 'make build', dangerouslyDisableSandbox: true } });
+    const first = t.broker.ask(RUN, { tool_name: 'Bash', input: { command: 'ls src', dangerouslyDisableSandbox: true } });
     expect(t.broker.decide(choose(t, uuid(101), 'approved', 'chat'))).toBe('answered');
     expect((await first).behavior).toBe('allow');
     expect(allowRules(t.db, HIRE)).toEqual([]);
-    expect((await t.broker.ask(RUN, { tool_name: 'Bash', input: { command: 'make build', dangerouslyDisableSandbox: true } })).behavior).toBe('allow');
+    expect((await t.broker.ask(RUN, { tool_name: 'Bash', input: { command: 'ls src', dangerouslyDisableSandbox: true } })).behavior).toBe('allow');
     expect(t.raised).toHaveLength(1);
-    void t.broker.ask(RUN, { tool_name: 'Bash', input: { command: 'make build fast', dangerouslyDisableSandbox: true } });
+    void t.broker.ask(RUN, { tool_name: 'Bash', input: { command: 'ls src lib', dangerouslyDisableSandbox: true } });
     expect(t.raised).toHaveLength(2);
-    void t.broker.ask({ ...RUN, threadKey: 'chat:other' }, { tool_name: 'Bash', input: { command: 'make build', dangerouslyDisableSandbox: true } });
+    void t.broker.ask({ ...RUN, threadKey: 'chat:other' }, { tool_name: 'Bash', input: { command: 'ls src', dangerouslyDisableSandbox: true } });
     expect(t.raised).toHaveLength(3);
   });
 

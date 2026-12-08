@@ -33,10 +33,13 @@ describe('alwaysAllowRule', () => {
 describe('chatRule and matching', () => {
   test('the chat rule is the Always rule where one exists, else the exact command', () => {
     expect(rule(chatRule('gh pr view 3'))).toBe('Bash(gh pr view:*)');
-    expect(rule(chatRule(' make build fast '))).toBe('Bash(make build fast)');
+    expect(rule(chatRule(' ls -la src '))).toBe('Bash(ls -la src)');
     expect(rule(chatRule('echo "a  b"'))).toBe('Bash(echo "a  b")');
     expect(rule(chatRule('bash -c x'))).toBe('runner');
     expect(rule(chatRule('rm -rf x'))).toBe('Bash(rm -rf x)');
+    for (const c of ['make build fast', 'yarn build', 'pnpm test', 'cargo run', 'go test ./...', 'pytest', 'just ci', 'gradle build', './gradlew build', 'mvn test', 'rake spec', 'jest', 'vitest run', 'tsc -p x']) {
+      expect(chatRule(c).ok).toBe(false);
+    }
     expect(rule(chatRule('curl https://x'))).toBe('Bash(curl https://x)');
     expect(rule(chatRule('echo a:*'))).toBe('wildcard');
   });
@@ -77,11 +80,12 @@ describe('chatRule and matching', () => {
   });
 
   test('a covered command may not carry a flag that loads config, which can name a program to run', () => {
-    for (const c of ['kubectl get pods --kubeconfig=/tmp/k.yaml', 'kubectl get pods --kubeconfig /tmp/k.yaml', 'kubectl get pods --context x', 'kubectl get pods --cluster x', 'kubectl get pods --user x']) {
+    for (const c of ['kubectl get pods --server=https://x', 'kubectl get pods -s https://x', 'kubectl get pods --insecure-skip-tls-verify', 'kubectl get pods --tls-server-name x', 'kubectl get pods --as x', 'kubectl get pods --as-group x', 'kubectl get pods --as-uid 1', 'kubectl get pods --kubeconfig=/tmp/k.yaml', 'kubectl get pods --kubeconfig /tmp/k.yaml', 'kubectl get pods --context x', 'kubectl get pods --cluster x', 'kubectl get pods --user x']) {
       expect(covers('Bash(kubectl get:*)', c)).toBe(false);
     }
     for (const c of ['npm ls --userconfig /tmp/r', 'npm ls --globalconfig=/tmp/r', 'npm ls --cwd /tmp', 'npm ls --config x']) expect(covers('Bash(npm ls:*)', c)).toBe(false);
     expect(covers('Bash(kubectl get:*)', 'kubectl get pods -n x')).toBe(true);
+    expect(covers('Bash(kubectl get:*)', 'kubectl get pods -selector')).toBe(true);
   });
 
   test('Glob and Grep get no tool-wide rule', () => {

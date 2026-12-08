@@ -13,6 +13,11 @@ export const RUNNERS: readonly string[] = [
 /** The tools a hire's run may be granted a rule for; WebFetch and WebSearch are disallowed in every run. */
 export const RULE_TOOLS: readonly string[] = ['Bash', 'Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
 export const MAX_ALLOW_RULES = 50;
+/** Build tools and test runners run files the hire can edit, so no chat rule may cover them. */
+export const TASK_RUNNERS: readonly string[] = [
+  'make', 'gmake', 'just', 'task', 'yarn', 'pnpm', 'cargo', 'go', 'pytest', 'tox', 'nox', 'poetry', 'pipenv', 'uv', 'gradle', 'mvn', 'ant', 'sbt',
+  'rake', 'bundle', 'rails', 'mix', 'composer', 'dotnet', 'swift', 'cmake', 'ninja', 'jest', 'vitest', 'mocha', 'tsc', 'turbo', 'nx', 'lerna',
+];
 
 const FILE_TOOLS: readonly string[] = ['Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
 export const COMPOUND = /[;&|<>`$(){}\\\n\r]/;
@@ -38,8 +43,8 @@ export const MULTI_LEVEL_CLIS: Readonly<Record<string, Cli>> = {
 const NEVER_ALLOWED: readonly string[] = ['gh api', 'gh alias', 'gh extension'];
 /** Post words the model chose under the hire's name; each needs its own look. */
 const FREE_TEXT_WRITES: readonly string[] = ['gh issue comment', 'gh issue create', 'gh issue edit', 'gh pr comment', 'gh pr create', 'gh pr edit', 'gh pr review'];
-/** Flags that make a read verb write a file, run a program, or load config that can name one; no stored rule covers a command carrying one. */
-const WRITE_FLAGS = /^(?:--output|--upload-pack|--receive-pack|--exec|--ext-diff|--textconv|--open-files-in-pager|-O|--kubeconfig|--context|--cluster|--user|--cwd|--userconfig|--globalconfig|--config)/;
+/** Flags that make a read verb write a file, run a program, load config that can name one, or send credentials elsewhere; no stored rule covers a command carrying one. */
+const WRITE_FLAGS = /^(?:--output|--upload-pack|--receive-pack|--exec|--ext-diff|--textconv|--open-files-in-pager|-O|--kubeconfig|--context|--cluster|--user|--cwd|--userconfig|--globalconfig|--config|--server|-s(?:=|$)|--insecure-skip-tls-verify|--tls-server-name|--as(?:[-=]|$))/;
 const VERSIONED_INTERPRETER = /^(python|ruby|perl|php|lua|node)[0-9.]+$/;
 
 export type RefusalReason = 'not-granted' | 'bare-program' | 'runner' | 'wildcard' | 'compound' | 'denied' | 'unparsed' | 'not-listed' | 'free-text' | 'protected-path';
@@ -89,6 +94,7 @@ export function chatRule(command: string): AllowRuleResult {
   const written = bashRule(command);
   const program = words(command)[0] ?? '';
   if (written.ok || MULTI_LEVEL_CLIS[program] || written.reason !== 'not-listed') return written;
+  if (TASK_RUNNERS.includes(program)) return refuse('runner');
   const exact = command.trim();
   return exact.endsWith(':*') ? refuse('wildcard') : { ok: true, rule: `Bash(${exact})` };
 }
