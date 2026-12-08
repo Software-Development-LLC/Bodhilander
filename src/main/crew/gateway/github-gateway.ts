@@ -285,6 +285,12 @@ const OWN_VISIBILITY = new Set(['private', 'internal']);
 const REPO_INFO_JQ = '{owner: .owner.login, visibility: .visibility}';
 
 const LOOKUP_FAILED = 'lookup-failed';
+/** Board writes are for a role that writes, and an issues role adds no pull requests. */
+function boardRoleRefusal(run: GatewayRun, plan: Extract<BoardPlan, { kind: 'write' | 'edit' }>): string | null {
+  if (run.access !== 'write' && run.access !== 'issues') return WRITE_MESSAGE;
+  return run.access === 'issues' && plan.kind === 'write' && plan.args.some((a) => /\/pull\/\d+$/i.test(a)) ? ISSUES_ROLE_NO_PR : null;
+}
+
 const TAINTED_PREFIX = 'tainted:';
 const taintRefusal = (why: string | undefined): string => (why?.startsWith(TAINTED_PREFIX) ? why : 'tainted');
 const hubTaintRefusal = (why: string): string =>
@@ -726,37 +732,28 @@ export class GithubGateway {
     if (plan.kind === 'refused') return refusedResult(plan.why);
     if (plan.kind === 'read') return this.readBoard(run, plan);
     const detail = { command: plan.command, ...(plan.kind === 'write' ? { repo: plan.repo, board: plan.board } : {}) };
-    if (run.access !== 'write' && run.access !== 'issues') {
-      this.audit(run, 'gh.write-refused', { ...detail, reason: 'role' });
-      return refusedResult(WRITE_MESSAGE);
-    }
-    if (run.access === 'issues' && plan.kind === 'write' && plan.args.some((a) => /\/pull\/\d+$/i.test(a))) {
-      this.audit(run, 'gh.write-refused', { ...detail, reason: 'role' });
-      return refusedResult(ISSUES_ROLE_NO_PR);
-    }
+    const refuse = (reason: string, why: string): GhResult => {
+      this.audit(run, 'gh.write-refused', { ...detail, reason });
+      return refusedResult(why);
+    };
+    const role = boardRoleRefusal(run, plan);
+    if (role) return refuse('role', role);
     const token = await this.boardsToken(run, 'write', plan.kind === 'write' ? plan.repo : run.boardRepo);
-    if ('why' in token) {
-      this.audit(run, 'gh.write-refused', { ...detail, reason: token.tainted ? 'tainted' : 'no boards grant' });
-      return refusedResult(token.why);
-    }
-    if (plan.kind === 'edit') {
-      const board = await this.projectNumber(plan.projectId, token.token);
-      if (board === 'failed') {
-        this.audit(run, 'gh.write-refused', { ...detail, reason: 'lookup failed' });
-        return refusedResult(`Could not look up ${plan.projectId} on GitHub; try again.`);
-      }
-      if (board === null || !(run.boards ?? []).includes(board)) {
-        this.audit(run, 'gh.write-refused', { ...detail, reason: 'not a board of this hire' });
-        return refusedResult(board === null ? `${plan.projectId} is not a board of this org.` : notYourBoard(String(board)));
-      }
-    }
-    if (this.writeTainted(run)) {
-      this.audit(run, 'gh.write-refused', { ...detail, reason: 'tainted' });
-      return refusedResult(TAINTED_WRITE_MESSAGE);
-    }
+    if ('why' in token) return refuse(token.tainted ? 'tainted' : 'no boards grant', token.why);
+    const edit = plan.kind === 'edit' ? await this.editRefusal(run, plan.projectId, token.token) : null;
+    if (edit) return refuse(edit.reason, edit.why);
+    if (this.writeTainted(run)) return refuse('tainted', TAINTED_WRITE_MESSAGE);
     const result = await this.runGh(plan.args, token.token);
     this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });
     return wrapped(result);
+  }
+
+  /** An item-edit runs only on a project that resolves to one of the hire's boards in the org. */
+  private async editRefusal(run: GatewayRun, projectId: string, token: string): Promise<{ reason: string; why: string } | null> {
+    const board = await this.projectNumber(projectId, token);
+    if (board === 'failed') return { reason: 'lookup failed', why: `Could not look up ${projectId} on GitHub; try again.` };
+    if (board === null) return { reason: 'not a board of this hire', why: `${projectId} is not a board of this org.` };
+    return (run.boards ?? []).includes(board) ? null : { reason: 'not a board of this hire', why: notYourBoard(String(board)) };
   }
 
   /** A board's own fields are the org's; its items carry their issues' text. */
