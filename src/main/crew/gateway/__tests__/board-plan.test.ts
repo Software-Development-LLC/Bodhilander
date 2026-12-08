@@ -93,6 +93,9 @@ describe('planBoard graphql', () => {
     ['projects by list', `{ organization(login: "${ORG}") { projectsV2(first: 10) { nodes { id } } } }`],
     ['no board', `{ organization(login: "${ORG}") { login } }`],
     ['a named fragment', `{ organization(login: "${ORG}") { projectV2(number: 16) { ...F } } }`],
+    ['a string hiding a second board', `{ organization(login: "${ORG}") { projectV2(number: 16) { field(name: "#") { __typename } } x: projectV2(number: 19) { items(first:100){nodes{id}} } } }`],
+    ['a comment', `{ organization(login: "${ORG}") { projectV2(number: 16) { id } # x\n } }`],
+    ['a second string', `{ organization(login: "${ORG}") { projectV2(number: 16) { field(name: "Status") { __typename } } } }`],
     ['a second organization', `{ organization(login: "${ORG}") { projectV2(number: 16) { id } } o: organization(login: "x") { id } }`],
   ])('%s is refused', (_, query) => {
     expect(why(q(query))).not.toBeNull();
@@ -102,6 +105,7 @@ describe('planBoard graphql', () => {
     expect(why([...q(ok), '-F', 'n=16'])).toBe(GRAPHQL_SHAPE);
     expect(why([...q(ok), '--paginate'])).toBe(GRAPHQL_SHAPE);
     expect(why(['api', 'graphql', '-f', 'x=1'])).toBe(GRAPHQL_SHAPE);
+    expect(why(['api', 'repos/a/b/issues', '-f', `query=${ok}`])).toBe(GRAPHQL_SHAPE);
   });
 });
 
@@ -110,6 +114,7 @@ describe('itemRepos', () => {
     expect(itemRepos(JSON.stringify({ items: [{ content: { repository: `${ORG}/App` } }, { content: { repository: `${ORG}/app` } }] }))).toEqual(['software-development-llc/app']);
     expect(itemRepos(JSON.stringify({ items: [] }))).toEqual([]);
     expect(itemRepos(JSON.stringify({ items: [{ content: {} }] }))).toBeNull();
+    expect(itemRepos(JSON.stringify({ items: [{ content: { type: 'DraftIssue', title: 't' } }] }))).toBeNull();
     expect(itemRepos(JSON.stringify({ items: [{ content: null }] }))).toBeNull();
     expect(itemRepos('[1]')).toBeNull();
     expect(itemRepos('not json')).toBeNull();

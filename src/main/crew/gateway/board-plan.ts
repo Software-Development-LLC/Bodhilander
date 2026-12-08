@@ -16,7 +16,6 @@ export const ITEMS_AS_JSON = 'Read board items with --format json.';
 export const GRAPHQL_SHAPE = `gh api graphql takes one -f query= that reads organization(login: "Software-Development-LLC") { projectV2(number: N) } on this hire's boards, with no variables, --paginate or mutation.`;
 export const notYourBoard = (n: string): string => `Board ${n} is not one of this hire's boards.`;
 
-const READS = new Set(['view', 'field-list', 'item-list']);
 const OUTPUT = ['--format', '-q', '--jq', '-t', '--template', '-L', '--limit'];
 const EDIT_VALUES = ['--id', '--project-id', '--field-id', '--single-select-option-id', '--text', '--number', '--date', '--iteration-id'];
 const VALUE_FLAGS = new Set(['--owner', '--url', ...OUTPUT, ...EDIT_VALUES]);
@@ -91,9 +90,12 @@ function graphqlPlan(raw: string[], boards: readonly number[]): BoardPlan {
   const valueFlags = new Set(['-f', '--raw-field', '-q', '--jq']);
   const { argv } = readArgv(raw.slice(1), valueFlags);
   if (argv.some((a, i) => a.startsWith('-') && !valueFlags.has(a) && !valueFlags.has(argv[i - 1]))) return refuse(GRAPHQL_SHAPE);
+  if (positionals(argv, valueFlags).join(' ') !== 'graphql') return refuse(GRAPHQL_SHAPE);
   const fields = flagValues(argv, new Set(['-f', '--raw-field']));
   if (fields.length !== 1 || !fields[0].startsWith('query=')) return refuse(GRAPHQL_SHAPE);
-  const query = fields[0].slice('query='.length).replace(/#[^\n]*/g, ' ');
+  const query = fields[0].slice('query='.length);
+  // The login is the one string the query may hold, so nothing can hide inside a literal or a comment.
+  if (query.includes('#') || (query.match(/"/g) ?? []).length !== 2) return refuse(GRAPHQL_SHAPE);
   if (GRAPHQL_FORBIDDEN.test(query) || !/^\s*(query\b[^{(]*)?\{\s*organization\s*\(\s*login\s*:\s*"software-development-llc"\s*\)/i.test(query)) return refuse(GRAPHQL_SHAPE);
   if ((query.match(/\borganization\b/g) ?? []).length !== 1) return refuse(GRAPHQL_SHAPE);
   const named = [...query.matchAll(PROJECT_ARG)].map((m) => m[1]);
@@ -111,7 +113,7 @@ export function planBoard(argv: string[], boards: readonly number[], scope: Repo
   return projectPlan(argv, boards, scope);
 }
 
-/** Why an item-list answer may hold outside text: null when every item is from a repo in `own`, by GitHub's JSON. */
+/** The repos behind an item-list answer, or null when an item names none (a draft) or the answer cannot be read. */
 export function itemRepos(stdout: string): string[] | null {
   try {
     const body = JSON.parse(stdout) as { items?: { content?: { repository?: unknown } | null }[] };
