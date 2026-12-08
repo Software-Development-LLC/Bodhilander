@@ -1,7 +1,7 @@
 /** The rules Allow for this chat and Always allow keep on this machine, and which calls they cover. */
 
-/** Commands no Always allow rule may reach. */
-export const DENIED_COMMAND_PREFIXES: readonly string[] = ['gh auth', 'gh pr merge', 'security', '/usr/bin/security', 'ssh', 'scp', 'git push'];
+/** Commands no allow rule may reach; git always goes through the relay and the sandbox. */
+export const DENIED_COMMAND_PREFIXES: readonly string[] = ['gh auth', 'gh pr merge', 'security', '/usr/bin/security', 'ssh', 'scp', 'git'];
 
 /** Shells, interpreters and runners: an allow rule for any of them lets every later command skip approval. */
 export const RUNNERS: readonly string[] = [
@@ -29,15 +29,14 @@ interface Cli {
 /** The only programs Always allow can write a rule for; everything else is Allow once. */
 export const MULTI_LEVEL_CLIS: Readonly<Record<string, Cli>> = {
   gh: { depth: 2, verbs: ['list', 'view', 'status', 'diff', 'checks'] },
-  git: { depth: 1, verbs: ['status', 'log', 'diff', 'show', 'blame', 'rev-parse', 'ls-files', 'describe', 'shortlog'] },
   az: { depth: 2, verbs: ['list', 'show'] },
   kubectl: { depth: 1, verbs: ['get', 'describe', 'logs', 'top', 'explain', 'version', 'api-resources'] },
   yarn: { depth: 1, verbs: ['list', 'info', 'why', 'outdated', 'licenses'] },
   npm: { depth: 1, verbs: ['ls', 'list', 'view', 'outdated', 'explain'] },
 };
 
-/** A trailing * matches any word with that start, so git credential-osxkeychain is caught too. */
-const NEVER_ALLOWED: readonly string[] = ['gh api', 'gh alias', 'gh extension', 'git config', 'git credential*'];
+/** A trailing * in a prefix matches any word with that start. */
+const NEVER_ALLOWED: readonly string[] = ['gh api', 'gh alias', 'gh extension'];
 /** Post words the model chose under the hire's name; each needs its own look. */
 const FREE_TEXT_WRITES: readonly string[] = ['gh issue comment', 'gh issue create', 'gh issue edit', 'gh pr comment', 'gh pr create', 'gh pr edit', 'gh pr review'];
 /** Flags that make a read verb write a file or run a program, so no stored rule covers a command carrying one. */
@@ -84,17 +83,15 @@ function bashRule(command: string): AllowRuleResult {
   return { ok: true, rule: `Bash(${kept.join(' ')}:*)` };
 }
 
-/** The prefix Allow for this chat holds: the Always rule where one exists, else the program and its subcommands. */
+const words = (command: string): string[] => command.trim().split(/\s+/).filter(Boolean);
+
+/** What Allow for this chat holds: the Always rule where one exists, else the exact command. */
 export function chatRule(command: string): AllowRuleResult {
   const written = bashRule(command);
-  const program = command.trim().split(/\s+/)[0] ?? '';
-  if (written.ok || MULTI_LEVEL_CLIS[program] || (written.reason !== 'not-listed' && written.reason !== 'bare-program')) return written;
-  const words: string[] = [];
-  for (const t of command.trim().split(/\s+/)) {
-    if (!SUBCOMMAND.test(t) || words.length === 2) break;
-    words.push(t);
-  }
-  return words.length === 2 ? { ok: true, rule: `Bash(${words.join(' ')}:*)` } : refuse('bare-program');
+  const program = words(command)[0] ?? '';
+  if (written.ok || MULTI_LEVEL_CLIS[program] || written.reason !== 'not-listed') return written;
+  const exact = words(command).join(' ');
+  return exact.endsWith(':*') ? refuse('wildcard') : { ok: true, rule: `Bash(${exact})` };
 }
 
 /** Dotfiles and dot-folders such as `.git/` and `.claude/`, and any `CLAUDE.md`, steer later runs. */
@@ -146,13 +143,14 @@ export function isAllowableRule(rule: string, grantedTools: readonly string[] = 
   return spec === undefined;
 }
 
-/** True when a stored `Bash(<prefix>:*)` rule covers a single command word for word. */
+/** True when a stored `Bash(<prefix>:*)` rule covers a single command word for word, or a `Bash(<command>)` rule is that command. */
 export function covers(rule: string, command: string): boolean {
   if (COMPOUND.test(command)) return false;
-  const words = command.trim().split(/\s+/);
-  if (words.some((w) => WRITE_FLAGS.test(w))) return false;
+  const said = words(command);
   const prefix = /^Bash\((.+):\*\)$/.exec(rule)?.[1];
-  return !!prefix?.split(' ').every((w, i) => words[i] === w);
+  if (prefix === undefined) return rule === `Bash(${said.join(' ')})`;
+  if (said.some((w) => WRITE_FLAGS.test(w))) return false;
+  return prefix.split(' ').every((w, i) => said[i] === w);
 }
 
 /** Whether any stored rule allows this call: a Bash prefix that covers the command, or the exact rule the call would write. */

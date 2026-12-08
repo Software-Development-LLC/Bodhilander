@@ -604,10 +604,12 @@ describe('permission card choices', () => {
     expect(t.broker.decide(choose(t, uuid(101), 'approved', 'chat'))).toBe('answered');
     expect((await first).behavior).toBe('allow');
     expect(allowRules(t.db, HIRE)).toEqual([]);
-    expect((await t.broker.ask(RUN, { tool_name: 'Bash', input: { command: 'make build fast', dangerouslyDisableSandbox: true } })).behavior).toBe('allow');
+    expect((await t.broker.ask(RUN, { tool_name: 'Bash', input: { command: 'make build', dangerouslyDisableSandbox: true } })).behavior).toBe('allow');
     expect(t.raised).toHaveLength(1);
-    void t.broker.ask({ ...RUN, threadKey: 'chat:other' }, { tool_name: 'Bash', input: { command: 'make build', dangerouslyDisableSandbox: true } });
+    void t.broker.ask(RUN, { tool_name: 'Bash', input: { command: 'make build fast', dangerouslyDisableSandbox: true } });
     expect(t.raised).toHaveLength(2);
+    void t.broker.ask({ ...RUN, threadKey: 'chat:other' }, { tool_name: 'Bash', input: { command: 'make build', dangerouslyDisableSandbox: true } });
+    expect(t.raised).toHaveLength(3);
   });
 
   test('Allow once, or no choice, keeps nothing', async () => {

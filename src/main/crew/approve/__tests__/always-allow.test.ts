@@ -8,7 +8,7 @@ const rule = (r: ReturnType<typeof alwaysAllowRule>) => (r.ok ? r.rule : r.reaso
 describe('alwaysAllowRule', () => {
   test('writes the narrowest rule a listed CLI allows, and refuses the rest', () => {
     expect(rule(alwaysAllowRule(bash('gh pr view 12 --json title')))).toBe('Bash(gh pr view:*)');
-    expect(rule(alwaysAllowRule(bash('git status')))).toBe('Bash(git status:*)');
+    expect(rule(alwaysAllowRule(bash('git status')))).toBe('denied');
     expect(rule(alwaysAllowRule(bash('gh pr create --title x')))).toBe('free-text');
     expect(rule(alwaysAllowRule(bash('gh api /user')))).toBe('denied');
     expect(rule(alwaysAllowRule(bash('git push origin x')))).toBe('denied');
@@ -31,29 +31,46 @@ describe('alwaysAllowRule', () => {
 });
 
 describe('chatRule and matching', () => {
-  test('the chat rule is the Always rule where one exists, else the program and a subcommand', () => {
+  test('the chat rule is the Always rule where one exists, else the exact command', () => {
     expect(rule(chatRule('gh pr view 3'))).toBe('Bash(gh pr view:*)');
-    expect(rule(chatRule('make build fast'))).toBe('Bash(make build:*)');
+    expect(rule(chatRule('make  build fast'))).toBe('Bash(make build fast)');
     expect(rule(chatRule('bash -c x'))).toBe('runner');
-    expect(rule(chatRule('rm -rf x'))).toBe('bare-program');
-    expect(rule(chatRule('curl https://x'))).toBe('bare-program');
+    expect(rule(chatRule('rm -rf x'))).toBe('Bash(rm -rf x)');
+    expect(rule(chatRule('curl https://x'))).toBe('Bash(curl https://x)');
+    expect(rule(chatRule('echo a:*'))).toBe('wildcard');
+  });
+
+  test('an exact chat rule covers that command and nothing longer or different', () => {
+    expect(covers('Bash(make build fast)', 'make build fast')).toBe(true);
+    expect(covers('Bash(make build fast)', ' make  build   fast ')).toBe(true);
+    expect(covers('Bash(make build fast)', 'make build fast x')).toBe(false);
+    expect(covers('Bash(make build fast)', 'make build')).toBe(false);
+    expect(covers('Bash(make build)', 'make build; rm -rf x')).toBe(false);
+    expect(ruleFor(bash('make deploy prod'), ['Bash(make deploy)'])).toBeUndefined();
+  });
+
+  test('no rule of either kind ever covers git', () => {
+    for (const c of ['git status', 'git log --oneline', 'git diff', 'git show HEAD', 'git blame x', 'git rev-parse HEAD', 'git --version', 'git reset --hard']) {
+      expect(alwaysAllowRule(bash(c)).ok).toBe(false);
+      expect(chatRule(c).ok).toBe(false);
+    }
+    expect(isAllowableRule('Bash(git log:*)')).toBe(false);
+    expect(isAllowableRule('Bash(git status:*)')).toBe(false);
   });
 
   test('a listed CLI gets no chat rule wider than its Always rule', () => {
     expect(rule(chatRule('gh pr checkout 3'))).toBe('not-listed');
     expect(rule(chatRule('gh --version'))).toBe('bare-program');
-    expect(rule(chatRule('git --version'))).toBe('bare-program');
-    expect(rule(chatRule('git reset --hard'))).toBe('not-listed');
   });
 
-  test('git and npm rules keep to read verbs, and a covered command may not carry a flag that writes or runs', () => {
-    expect(rule(alwaysAllowRule(bash('git log --oneline')))).toBe('Bash(git log:*)');
-    for (const c of ['git reset --hard', 'git clean -fdx', 'git fetch origin', 'git grep x', 'npm audit fix --force', 'yarn audit']) {
+  test('npm and yarn rules keep to read verbs, and a covered command may not carry a flag that writes or runs', () => {
+    expect(rule(alwaysAllowRule(bash('npm ls --depth 0')))).toBe('Bash(npm ls:*)');
+    for (const c of ['npm audit fix --force', 'yarn audit', 'npm install x']) {
       expect(rule(alwaysAllowRule(bash(c)))).toBe('not-listed');
     }
-    expect(covers('Bash(git log:*)', 'git log --output=/tmp/x')).toBe(false);
-    expect(covers('Bash(git diff:*)', 'git diff --ext-diff')).toBe(false);
-    expect(covers('Bash(git log:*)', 'git log -c x')).toBe(true);
+    expect(covers('Bash(gh run view:*)', 'gh run view 1 --output=/tmp/x')).toBe(false);
+    expect(covers('Bash(npm ls:*)', 'npm ls -O x')).toBe(false);
+    expect(covers('Bash(npm ls:*)', 'npm ls -a x')).toBe(true);
   });
 
   test('Glob and Grep get no tool-wide rule', () => {
@@ -68,7 +85,7 @@ describe('chatRule and matching', () => {
     expect(covers('Read(//x)', 'gh pr view')).toBe(false);
     expect(ruleFor({ tool: 'Read', input: { file_path: '/Users/a/notes.md' } }, ['Read(//Users/a/notes.md)'])).toBe('Read(//Users/a/notes.md)');
     expect(ruleFor({ tool: 'Read', input: { file_path: '/Users/a/other.md' } }, ['Read(//Users/a/notes.md)'])).toBeUndefined();
-    expect(ruleFor(bash('git status -s'), ['Bash(git status:*)'])).toBe('Bash(git status:*)');
+    expect(ruleFor(bash('gh pr view 3 --json x'), ['Bash(gh pr view:*)'])).toBe('Bash(gh pr view:*)');
   });
 
   test('only a rule the writer would produce is allowable', () => {

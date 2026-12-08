@@ -34,9 +34,9 @@ export function clearChatRules(db: Database.Database, hireId: string, threadKey:
 }
 
 function isChatRule(rule: string): boolean {
-  const prefix = /^Bash\((.+):\*\)$/.exec(rule)?.[1];
-  if (prefix === undefined) return false;
-  const written = chatRule(prefix);
+  const spec = /^Bash\((.+?)(?::\*)?\)$/s.exec(rule)?.[1];
+  if (spec === undefined) return false;
+  const written = chatRule(spec);
   return written.ok && written.rule === rule;
 }
 
