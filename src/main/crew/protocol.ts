@@ -131,6 +131,15 @@ export type MachineCardKind = (typeof MACHINE_CARD_KINDS)[number];
 // A needs_you card's answers, carried back as card_decision.choice.
 export const NEEDS_YOU_CHOICES = ['done', 'cant', 'reply'] as const;
 export type NeedsYouChoice = (typeof NEEDS_YOU_CHOICES)[number];
+// A permission card's answers, with `permission-choices`. Deny is a denied decision with no choice.
+export const PERMISSION_CHOICES = ['once', 'chat', 'always', 'reply'] as const;
+export type PermissionChoice = (typeof PERMISSION_CHOICES)[number];
+export type CardChoice = NeedsYouChoice | PermissionChoice;
+// An Always allow rule as Claude Code writes one: a tool name, or a tool and its specifier.
+export const MAX_ALLOW_RULE = 300;
+export const MAX_ALLOW_RULES = 50;
+export const ALLOW_RULE = /^[A-Za-z0-9_]+(\([^\p{Cc}]+\))?$/u;
+export const isAllowRule = (v: unknown): v is string => typeof v === 'string' && v.length <= MAX_ALLOW_RULE && ALLOW_RULE.test(v);
 export const MAX_OPEN_NEEDS_YOU = 5;
 export const MAX_GRANT_REPOS = 10;
 // An ask stays answerable this long; a build card's write tokens are minted this long after its decision.
@@ -193,7 +202,7 @@ export const ROLE_GITHUB_ACCESS = ['read', 'issues', 'write'] as const;
 export type RoleGithubAccess = (typeof ROLE_GITHUB_ACCESS)[number];
 
 // What a Hub advertises on `challenge`; a machine echoes on `auth` the ones it understands.
-export const HUB_FEATURES = ['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy', 'chat', 'repo-list', 'job-description', 'tainted-upkeep'] as const;
+export const HUB_FEATURES = ['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy', 'chat', 'repo-list', 'job-description', 'tainted-upkeep', 'permission-choices'] as const;
 export type HubFeature = (typeof HUB_FEATURES)[number];
 export const MAX_FEATURES = 16;
 
@@ -299,7 +308,8 @@ export type FileFrame = {
 // tainted run, or outside the circle, the Hub raises an `outbound` card first. ask (recipient only)
 // marks a question: its answer comes back as a deliver whose askId is this send's id.
 export type SendFrame = { type: 'send'; id: string; hireId: string; epoch: number; text: string; tainted: boolean; inboundId?: string; recipient?: string; toHireId?: string; ask?: boolean };
-export type PermissionPayload = { tool: string; summary: string };
+// rule: what Always allow would store on the hire, sent only with `permission-choices`.
+export type PermissionPayload = { tool: string; summary: string; rule?: string };
 export type SkillFile = { path: string; content: string };
 export type SkillChangePayload = { baseBundle: string; files: SkillFile[] };
 export type NotePatchPayload = { path: string; rev: number; baseContent: string; newContent: string };
@@ -349,7 +359,7 @@ export type SyncRef = { kind: SyncKind; objectId: string };
 export type SyncPullFrame = { type: 'sync_pull'; id: string; since: number; fetch?: SyncRef[] };
 export type AccountRef = { accountUuid: string; email: string; label: string };
 // repos is the explicit list; products are catalog ids resolved at token time. The scope is both.
-export type HireBody = { name: string; roleId: string; skillBundleId: string; skillBundleHash: string; repos: string[]; sharedWith: string[]; accountRef: AccountRef; homeMachineId: string | null; epoch: number; state: HireState; dailyTokenCap: number | null; ownerTimezone: string | null; ownerId: string; products: string[]; leadHireId: string | null; jobDescription: string };
+export type HireBody = { name: string; roleId: string; skillBundleId: string; skillBundleHash: string; repos: string[]; sharedWith: string[]; accountRef: AccountRef; homeMachineId: string | null; epoch: number; state: HireState; dailyTokenCap: number | null; ownerTimezone: string | null; ownerId: string; products: string[]; leadHireId: string | null; jobDescription: string; allowRules: string[] };
 // skillBundleId and skillBundleHash pin the hire's bundle: an update only, and only together.
 export type HireFields = { name?: string; roleId?: string; repos?: string[]; accountRef?: AccountRef; dailyTokenCap?: number | null; skillBundleId?: string; skillBundleHash?: string; products?: string[]; leadHireId?: string | null; jobDescription?: string };
 export type RoutineBody = { hireId: string; cron: string; timezone: string; prompt: string; lastFired: number | null; lastRun: number | null };
@@ -426,12 +436,12 @@ export type ArtifactRequestFrame = { type: 'artifact_request'; id: string; name:
 export type ChatReadFrame = { type: 'chat_read'; id: string; hireId: string; before?: string };
 // The owner's message from Bodhilander. Acked once stored; the Hub posts its Teams copy itself.
 export type ChatSendFrame = { type: 'chat_send'; id: string; hireId: string; text: string };
-// The owner answers a card from the chat. choice and text are a needs_you card's, as on card_decision.
+// The owner answers a card from the chat. choice and text are a needs_you or permission card's, as on card_decision.
 // It carries only the machine key, which also raises cards, so the Hub refuses it 'denied' on deploy,
 // grant, outbound and tainted cards: those are decided by a tap in Teams alone, and their chat_card
 // has no buttons. Any other card addressed to the machine's owner
 // it takes as the owner's tap.
-export type CardAnswerFrame = { type: 'card_answer'; id: string; cardId: string; decision: CardDecision; choice?: NeedsYouChoice; text?: string };
+export type CardAnswerFrame = { type: 'card_answer'; id: string; cardId: string; decision: CardDecision; choice?: CardChoice; text?: string };
 // With `repo-list`: the repos a hire's scope covers, addressed as token_request is. Mints nothing.
 export type ReposReadFrame = { type: 'repos_read'; id: string; hireId: string; epoch: number; requestedBy: string };
 
@@ -521,8 +531,8 @@ export type CardDecisionFrame = {
   raiseId: string;
   decision: CardDecision;
   decidedBy: string;
-  // needs_you only: the answer the owner chose.
-  choice?: NeedsYouChoice;
+  // The answer the owner chose: a needs_you card's, or with `permission-choices` a permission card's.
+  choice?: CardChoice;
   // The owner's words on a needs_you card. With denied, why a card the Hub ran failed (a deploy:
   // why it was not dispatched). With an approved deploy, that its outcome is unknown and it may be
   // queued. A deploy dispatched for certain carries no text.
@@ -617,7 +627,7 @@ const OPT = true;
 const hireFrame: Spec = { hireId: [uuid], epoch: [int] };
 
 const PAYLOADS: Record<MachineCardKind, Spec> = {
-  permission: { tool: [nonEmpty(200)], summary: [text(4000)] },
+  permission: { tool: [nonEmpty(200)], summary: [text(4000)], rule: [isAllowRule, OPT] },
   skill_change: { baseBundle: [sha256Hex], files: [list(shape({ path: [nonEmpty(300)], content: [text(MAX_SKILL_BYTES)] }), 500)] },
   note_patch: { path: [nonEmpty(300)], rev: [int], baseContent: [text(100_000)], newContent: [text(100_000)] },
   move: { account: [oneOf(['signed-in', 'missing', 'signed-out'])], accountLabel: [text(200)] },
@@ -706,7 +716,7 @@ const SPECS: Record<MachineFrameType, Spec> = {
   artifact_request: { type: [bool], id: [uuid], name: [nonEmpty(200)] },
   chat_read: { type: [bool], id: [uuid], hireId: [uuid], before: [uuid, OPT] },
   chat_send: { type: [bool], id: [uuid], hireId: [uuid], text: [nonEmpty(MAX_TEXT)] },
-  card_answer: { type: [bool], id: [uuid], cardId: [uuid], decision: [oneOf(CARD_DECISIONS)], choice: [oneOf(NEEDS_YOU_CHOICES), OPT], text: [text(MAX_ANSWER_TEXT), OPT] },
+  card_answer: { type: [bool], id: [uuid], cardId: [uuid], decision: [oneOf(CARD_DECISIONS)], choice: [oneOf([...NEEDS_YOU_CHOICES, ...PERMISSION_CHOICES]), OPT], text: [text(MAX_ANSWER_TEXT), OPT] },
   repos_read: { type: [bool], id: [uuid], ...hireFrame, requestedBy: [uuid] },
 };
 // `type` is checked by the switch, not by the spec.
