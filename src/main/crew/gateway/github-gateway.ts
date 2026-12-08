@@ -770,9 +770,19 @@ export class GithubGateway {
     if (!plan.items) return wrapped(result);
     // Issues in the org's private or internal repos are org content; anything else on a board taints the thread.
     const repos = result.code === 0 ? itemRepos(result.stdout) : null;
-    const outside = repos === null || (await Promise.all(repos.map((r) => this.notOwnRepo(r, token.token)))).some((why) => why !== null);
+    const outside = repos === null || (await this.boardItemsOutside(run, repos));
     if (outside) markTainted(this.deps.db, run.hireId, run.threadKey, result.code === 0 ? 'github:board-items' : 'github:board-read-failed');
     return wrapped(result);
+  }
+
+  /** Visibility is asked under a read grant for the items' repos, never the boards token, so the shared answers stay true. */
+  private async boardItemsOutside(run: GatewayRun, repos: string[]): Promise<boolean> {
+    if (repos.length === 0) return false;
+    if (repos.some((r) => !r.startsWith(`${CREW_ORG}/`))) return true;
+    const grant = await this.grantFor(run, repos, 'read');
+    if (!grant || !('token' in grant) || repos.some((r) => !grant.repos.includes(r))) return true;
+    const whys = await Promise.all(repos.map((r) => this.itemSlots.run(() => this.notOwnRepo(r, grant.token))));
+    return whys.some((why) => why !== null);
   }
 
   /** A run's log needs Actions: read, so it goes under the logs token and is judged like read_check_log. */

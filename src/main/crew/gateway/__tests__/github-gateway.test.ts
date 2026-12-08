@@ -2069,6 +2069,8 @@ describe('boards', () => {
       clean.gw.onToken = gw.onToken.bind(gw);
       expect((await gw.handle(clean.br, { token: T, args: LIST })).stdout).toBe(wrapUntrusted('github', out));
       expect(isTainted(clean.db, HIRE, 'chat:owner')).toBe(false);
+      const lookups = clean.ran.filter(([args]) => args[0] === 'api');
+      expect(lookups.every(([, env]) => !String(env.GH_TOKEN).startsWith('btok'))).toBe(true);
     }
     const pr = JSON.stringify({ items: [{ content: { type: 'PullRequest', repository: OWN, title: 'Bump x', body: 'release notes' } }] });
     for (const out of [items(OWN, null), items('octo/public'), items(OWN, 'octo/public'), items('software-development-llc-x/app'), items(OWN, PUBLIC), items('software-development-llc/unknown'), 'not json', pr]) {
