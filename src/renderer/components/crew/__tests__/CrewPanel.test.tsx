@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
-import { CrewPanel, teamOrder } from '../CrewPanel';
+import { CrewPanel, parseRemovedHires, teamOrder, type RemovedHiresStore } from '../CrewPanel';
 import type { CrewHireSummary, CrewLinkView, CrewStatus } from '../../../../shared/types';
 
 afterEach(cleanup);
@@ -219,5 +219,63 @@ describe('the team in the sidebar', () => {
       ['Dee', 'crew-team--depth-2'],
       ['Eve', ''],
     ]);
+  });
+});
+
+describe('removing a former hire', () => {
+  const zed = hire({ hireId: 'h8', name: 'Zed', state: 'let_go', activity: 'let-go', canLead: false });
+  const names = () => [...document.querySelectorAll('.crew-hire__name')].map((n) => n.textContent);
+  const store = (saved: string | null) => {
+    const writes: string[] = [];
+    const s: RemovedHiresStore = { read: async () => saved, write: async (v) => void writes.push(v) };
+    return { s, writes };
+  };
+
+  test('asks to confirm, then hides it and saves that on this machine', async () => {
+    const { s, writes } = store(null);
+    panel({ hires: [zed, hire({ hireId: 'h9', name: 'Ada' })], removedHires: s });
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Zed…' }));
+    expect(writes).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Zed' }));
+    expect(names()).toEqual(['Ada']);
+    expect(writes).toEqual(['["h8"]']);
+  });
+
+  test('cancel keeps it listed', async () => {
+    const { s, writes } = store(null);
+    panel({ hires: [zed], removedHires: s });
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Zed…' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(names()).toEqual(['Zed']);
+    expect(writes).toEqual([]);
+  });
+
+  test('stays removed on the next read, and can be shown and restored to reach Rehire', async () => {
+    const chosen: string[] = [];
+    const { s, writes } = store('["h8"]');
+    panel({ hires: [zed], removedHires: s, onSelectHire: (id) => chosen.push(id) });
+    await act(async () => {});
+    expect(names()).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Show removed (1)' }));
+    fireEvent.click(screen.getByText('Zed'));
+    expect(chosen).toEqual(['h8']);
+    fireEvent.click(screen.getByRole('button', { name: 'Restore Zed' }));
+    expect(writes).toEqual(['[]']);
+    expect(screen.getAllByRole('button').map((b) => b.getAttribute('aria-label')).filter(Boolean)).toEqual(['Remove Zed…']);
+  });
+
+  test('is offered only for former hires', async () => {
+    panel({ hires: [hire({ name: 'Ada' })], removedHires: store(null).s });
+    await act(async () => {});
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).not.toContain('Remove…');
+  });
+
+  test('a saved value that is not a list of ids reads as nothing removed', () => {
+    expect(parseRemovedHires(null)).toEqual([]);
+    expect(parseRemovedHires('not json')).toEqual([]);
+    expect(parseRemovedHires('{"h8":true}')).toEqual([]);
+    expect(parseRemovedHires('["h8",3]')).toEqual(['h8']);
   });
 });

@@ -183,6 +183,8 @@ const PORTABLE_PREFERENCE_KEYS = new Set([
   'accountFailbackEnabled',
   'usageWarnThreshold',
   'usageStatuslineSink',
+  // Former hires the owner removed from the Crew sidebar.
+  'crewRemovedHires',
 ]);
 
 /**

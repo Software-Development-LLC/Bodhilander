@@ -21,7 +21,7 @@ import { ViewSwitcher, type ContentView } from './components/ViewSwitcher';
 import { RunInbox } from './components/RunInbox';
 import { RunList } from './components/RunList';
 import { BoardView } from './components/BoardView';
-import { CrewPanel } from './components/crew/CrewPanel';
+import { CrewPanel, REMOVED_HIRES_PREF, type RemovedHiresStore } from './components/crew/CrewPanel';
 import { HireModal } from './components/crew/HireModal';
 import { CrewView, type CrewSelection } from './components/crew/CrewView';
 import { useCrew } from './store/crew';
@@ -195,6 +195,11 @@ export function resolveAccountIndicator(args: {
     onApplySwitch,
   };
 }
+
+const removedHires: RemovedHiresStore = {
+  read: () => window.electronAPI.getPreference(REMOVED_HIRES_PREF),
+  write: (value) => window.electronAPI.setPreference(REMOVED_HIRES_PREF, value),
+};
 
 const App: React.FC = () => {
   const {
@@ -1815,6 +1820,7 @@ const App: React.FC = () => {
           beginLink={() => window.electronAPI.crewBeginLink()}
           confirmLinkOwner={(isMe) => window.electronAPI.crewConfirmLinkOwner(isMe)}
           unlink={() => window.electronAPI.crewUnlink()}
+          removedHires={removedHires}
         />
         {hiring && (
           <HireModal

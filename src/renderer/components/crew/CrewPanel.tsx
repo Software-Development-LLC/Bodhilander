@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { CrewEditResult, CrewHireSummary, CrewLinkView, CrewStatus } from '../../../shared/types';
 import { activityText, availabilityText } from '../../store/crew';
 import './Crew.css';
@@ -78,6 +78,24 @@ export interface CrewPanelProps extends CrewLinkProps {
   onOpenPeople?: () => void;
   onHire?: () => void;
   unlink?: () => Promise<CrewEditResult>;
+  removedHires?: RemovedHiresStore;
+}
+
+/** Former hires the owner removed from the sidebar, kept on this machine only: the Hub has no way to forget one. */
+export interface RemovedHiresStore {
+  read(): Promise<string | null>;
+  write(value: string): Promise<void>;
+}
+
+export const REMOVED_HIRES_PREF = 'crewRemovedHires';
+
+export function parseRemovedHires(raw: string | null): string[] {
+  try {
+    const ids: unknown = JSON.parse(raw ?? '[]');
+    return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
 }
 
 const LINKABLE = new Set(['unlinked', 'link-again']);
@@ -131,6 +149,38 @@ export function teamOrder(hires: CrewHireSummary[]): { hire: CrewHireSummary; de
   return out;
 }
 
+const FormerHire: React.FC<{ hire: CrewHireSummary; selectedHireId: string | null; onSelectHire(hireId: string): void; onRemove(): void }> = ({ hire, selectedHireId, onSelectHire, onRemove }) => {
+  const [confirming, setConfirming] = useState(false);
+  return (
+    <>
+      <HireButton hire={hire} selectedHireId={selectedHireId} onSelectHire={onSelectHire} />
+      <div className="crew-link crew-link__actions">
+        {confirming ? (
+          <>
+            <button
+              type="button"
+              className="crew-detail__danger"
+              onClick={() => {
+                setConfirming(false);
+                onRemove();
+              }}
+            >
+              Remove {hire.name}
+            </button>
+            <button type="button" onClick={() => setConfirming(false)}>
+              Cancel
+            </button>
+          </>
+        ) : (
+          <button type="button" aria-label={`Remove ${hire.name}…`} onClick={() => setConfirming(true)}>
+            Remove…
+          </button>
+        )}
+      </div>
+    </>
+  );
+};
+
 /** The sidebar's Crew section: whether Crew can be reached, and each hire with its state. */
 const HireButton: React.FC<{ hire: CrewHireSummary; selectedHireId: string | null; onSelectHire(hireId: string): void }> = ({ hire: h, selectedHireId, onSelectHire }) => (
   <button
@@ -144,11 +194,30 @@ const HireButton: React.FC<{ hire: CrewHireSummary; selectedHireId: string | nul
   </button>
 );
 
-export const CrewPanel: React.FC<CrewPanelProps> = ({ status, hires, error, selectedHireId, onSelectHire, onOpenCards, onOpenPeople, onHire, beginLink, confirmLinkOwner, unlink }) => {
+export const CrewPanel: React.FC<CrewPanelProps> = ({ status, hires, error, selectedHireId, onSelectHire, onOpenCards, onOpenPeople, onHire, beginLink, confirmLinkOwner, unlink, removedHires }) => {
+  const [removed, setRemoved] = useState<string[]>([]);
+  const [showRemoved, setShowRemoved] = useState(false);
+  useEffect(() => {
+    let live = true;
+    removedHires?.read().then(
+      (raw) => live && setRemoved((now) => [...new Set([...parseRemovedHires(raw), ...now])]),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [removedHires]);
+  const saveRemoved = (next: string[]) => {
+    setRemoved(next);
+    removedHires?.write(JSON.stringify(next)).catch(() => {});
+  };
+
   const notice = status ? availabilityText(status.availability) : null;
   const online = status?.availability === 'online';
   const team = (hires ?? []).filter((h) => h.activity !== 'let-go');
-  const gone = (hires ?? []).filter((h) => h.activity === 'let-go');
+  const letGo = (hires ?? []).filter((h) => h.activity === 'let-go');
+  const gone = letGo.filter((h) => !removed.includes(h.hireId));
+  const hidden = letGo.filter((h) => removed.includes(h.hireId));
 
   return (
     <section className="crew-panel" aria-labelledby="crew-panel-title">
@@ -190,17 +259,40 @@ export const CrewPanel: React.FC<CrewPanelProps> = ({ status, hires, error, sele
         </ul>
       )}
       {online && hires && team.length === 0 && <p className="crew-panel__empty">No hires yet</p>}
+      {letGo.length > 0 && <p className="crew-panel__empty">Former hires</p>}
       {gone.length > 0 && (
-        <>
-          <p className="crew-panel__empty">Former hires</p>
-          <ul className="crew-panel__hires">
-            {gone.map((h) => (
-              <li key={h.hireId}>
+        <ul className="crew-panel__hires">
+          {gone.map((h) => (
+            <li key={h.hireId}>
+              {removedHires ? (
+                <FormerHire hire={h} selectedHireId={selectedHireId} onSelectHire={onSelectHire} onRemove={() => saveRemoved([...removed, h.hireId])} />
+              ) : (
                 <HireButton hire={h} selectedHireId={selectedHireId} onSelectHire={onSelectHire} />
-              </li>
-            ))}
-          </ul>
-        </>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {hidden.length > 0 && (
+        <div className="crew-link">
+          <button type="button" onClick={() => setShowRemoved(!showRemoved)}>
+            {showRemoved ? 'Hide removed' : `Show removed (${hidden.length})`}
+          </button>
+        </div>
+      )}
+      {showRemoved && hidden.length > 0 && (
+        <ul className="crew-panel__hires">
+          {hidden.map((h) => (
+            <li key={h.hireId}>
+              <HireButton hire={h} selectedHireId={selectedHireId} onSelectHire={onSelectHire} />
+              <div className="crew-link">
+                <button type="button" aria-label={`Restore ${h.name}`} onClick={() => saveRemoved(removed.filter((id) => id !== h.hireId))}>
+                  Restore
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
       )}
     </section>
   );
