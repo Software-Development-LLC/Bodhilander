@@ -55,6 +55,12 @@ describe('the org chart', () => {
     expect(rows).toEqual(['Brannon Bowden *', '  Ada Ops', '    Care PO', '      Care Dev', 'Loose']);
   });
 
+  test('a let-go hire is left off the chart', () => {
+    const rows = orgChart([owner, ada], [...hires, hire({ hireId: 'h-gone', name: 'Gone PO', activity: 'let-go' })], 'p-owner').map((r) => r.name);
+    expect(rows).not.toContain('Gone PO');
+    expect(rows).toContain('Care PO');
+  });
+
   test('a manager cycle or an unknown manager still lists everyone once', () => {
     const a = person({ id: 'a', name: 'A', managerId: 'b' });
     const b = person({ id: 'b', name: 'B', managerId: 'a' });

@@ -25,6 +25,11 @@ export function markApiTainted(db: Database.Database, hireId: string, threadKey:
   if (added) writeAudit(db, hireId, 'tainted', { threadKey, source: BODHI_API_TAINT });
 }
 
+/** Tainted only because its runs could reach the Bodhi API. */
+export function apiTaintedOnly(db: Database.Database, hireId: string, threadKey: string): boolean {
+  return !!db.prepare(`SELECT 1 FROM crew_taint WHERE hire_id = ? AND thread_key = ? AND source = ?`).get(hireId, threadKey, BODHI_API_TAINT);
+}
+
 /** Tainted by a source that costs the thread its session. */
 export function sessionTainted(db: Database.Database, hireId: string, threadKey: string): boolean {
   return !!db.prepare(`SELECT 1 FROM crew_taint WHERE hire_id = ? AND thread_key = ? AND source <> ?`).get(hireId, threadKey, BODHI_API_TAINT);

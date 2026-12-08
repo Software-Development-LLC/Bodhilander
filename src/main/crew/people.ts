@@ -81,7 +81,7 @@ export function peersOf(hires: TeamHire[], hireId: string, managerOf: (hireId: s
 export function hoursLookup(people: () => DirectoryPerson[] | null): DirectoryLookup {
   return (personId) => {
     const person = people()?.find((p) => p.id === personId);
-    return person ? { workingHours: person.workingHours, timezone: person.timezone || null } : undefined;
+    return person ? { workingHours: person.workingHours, timezone: person.timezone === '' ? null : person.timezone } : undefined;
   };
 }
 

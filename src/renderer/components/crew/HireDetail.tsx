@@ -143,7 +143,7 @@ const BodhiApiField: React.FC<{ hire: CrewHireDetail & { bodhiApi: boolean }; ap
   <section>
     <label className="crew-detail__row">
       <input type="checkbox" checked={hire.bodhiApi} onChange={(e) => apply(api.setBodhiApi(hire.hireId, e.target.checked), e.target.checked ? 'Bodhi API access on.' : 'Bodhi API access off.')} />
-      Bodhi API access
+      <span>Bodhi API access</span>
     </label>
     <span className="crew-detail__hint">Chat runs may reach the Bodhi API, and its answers are treated as outside content. Builds never reach it, nor do runs on Windows.</span>
   </section>

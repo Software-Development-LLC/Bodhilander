@@ -17,7 +17,8 @@ const windowApi = (): PeopleApi => ({
 export type ChartRow = { kind: 'person' | 'hire'; id: string; name: string; title: string; depth: number; owner: boolean };
 
 /** People under their managers, each person's hires under them, and each hire's reports under it; anyone unplaced starts a tree. */
-export function orgChart(people: CrewPerson[], hires: CrewHireSummary[], ownerId: string | null): ChartRow[] {
+export function orgChart(people: CrewPerson[], allHires: CrewHireSummary[], ownerId: string | null): ChartRow[] {
+  const hires = allHires.filter((h) => h.activity !== 'let-go');
   const rows: ChartRow[] = [];
   const placed = new Set<string>();
   const personIds = new Set(people.map((p) => p.id));

@@ -134,7 +134,6 @@ function catalogEntry(p: Product): Product {
     const names = p[key];
     if (isNames(names)) entry[key] = [...names];
   }
-  if (Number.isSafeInteger(p.board) && (p.board as number) > 0) entry.board = p.board;
   if (typeof p.grounding === 'string' && p.grounding.trim() !== '') entry.grounding = p.grounding.slice(0, GROUNDING_MAX);
   // Patterns without the exclusions that narrow them would claim more than the Hub grants.
   if (p.exclude !== undefined && !entry.exclude) delete entry.patterns;
@@ -1081,7 +1080,11 @@ export class HubClient extends EventEmitter {
       };
       this.peopleWaiters.set(id, settle);
       const frame: PeopleReadFrame = { type: 'people_read', id, ...(after === undefined ? {} : { after }) };
-      this.send(frame);
+      try {
+        this.send(frame);
+      } catch {
+        settle(null);
+      }
     });
   }
 

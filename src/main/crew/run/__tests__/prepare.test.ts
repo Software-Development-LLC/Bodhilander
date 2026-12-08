@@ -494,6 +494,15 @@ describe('a run of a hire opted in to the Bodhi API', () => {
     expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
   });
 
+  test('once access is turned off, the next run starts a fresh session and the thread is clean again', async () => {
+    const t = setup({ bodhiApi: true });
+    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 'old', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
+    expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-1')) as PreparedRun).sessionId).toBe('old');
+    t.raw.query(`UPDATE crew_hire_cache SET data = json_set(data, '$.bodhiApi', json('false')) WHERE hire_id = ?`).run(HIRE);
+    expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-2')) as PreparedRun).sessionId).toBeNull();
+    expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
+  });
+
   test('does not hide an earlier taint, which still resets the session', async () => {
     const t = setup({ bodhiApi: true });
     t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 'old', 'a1', '2026-11-27 11:00:00')`).run(HIRE);

@@ -15,7 +15,7 @@ import { SteeringUnavailable } from '../handbook';
 import { KNOWLEDGE_DIR, writeKnowledge, type KnowledgeSnapshot } from '../knowledge';
 import { writeAudit } from '../audit';
 import { clearChatRules } from '../approve/rules';
-import { clearCloneTaint, cloneRemakeDue, consumeTaint, isTainted, markApiTainted, markTainted, sessionTainted, takeRemadeNotice } from '../taint';
+import { apiTaintedOnly, clearCloneTaint, cloneRemakeDue, consumeTaint, markApiTainted, markTainted, sessionTainted, takeRemadeNotice } from '../taint';
 import { runArgs, runEnv } from './env';
 import type { CrewJob, Prepared } from './loop';
 import { buildRunSettings, settingsForRun, type SandboxInput } from './sandbox-settings';
@@ -381,6 +381,7 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
   const bodhiApi = !build && hireUsesBodhiApi(deps.db, job.hireId);
   const { settings, settingsPath, mcpConfigPath } = writeRunFiles(deps, { job, runId, paths, build, services, configDir: account.configDir, bodhiApi });
 
+  if (!bodhiApi && !build && apiTaintedOnly(deps.db, job.hireId, threadKey)) forgetTaintedSession(deps.db, job.hireId, threadKey);
   const { sessionId, input } = chooseSession(deps.db, job, threadKey, now, deps.timeZone(job.hireId), account.id, deps.speaker?.(job) ?? null);
   if (bodhiApi) markApiTainted(deps.db, job.hireId, threadKey);
   return {
