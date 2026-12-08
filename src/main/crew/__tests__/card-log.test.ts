@@ -73,6 +73,17 @@ describe('card log', () => {
     expect(undo()[uuid(2)]).toBeUndefined();
   });
 
+  test('two applied skill changes raised in the same millisecond offer one undo, the later one', () => {
+    const { db } = setup();
+    const skill = (n: number) => raise(n, { kind: 'skill_change', payload: { baseBundle: 'a'.repeat(64), files: [{ path: 'a.md', content: 'x' }] } });
+    for (const n of [1, 2]) {
+      recordCardRaise(db, skill(n), 1000);
+      recordSkillBase(db, uuid(n), `b${n}`);
+      recordCardDecision(db, uuid(n), 'approved', PERSON);
+    }
+    expect((listCards(db) ?? []).filter((c) => c.undoBundleId).map((c) => c.undoBundleId)).toEqual(['b2']);
+  });
+
   test('a permission card never offers an undo', () => {
     const { db } = setup();
     recordCardRaise(db, raise(1), 1000);

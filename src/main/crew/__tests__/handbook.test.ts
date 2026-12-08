@@ -252,6 +252,8 @@ describe('reading the handbook and skills for a hire', () => {
     const md = handbookFor(db, HIRE, null);
     expect(md).toContain('- Shared notes: `shared/runbook.md`, `shared/team.md`.');
     expect(md).not.toContain('secret.md');
+    db.prepare(`INSERT INTO crew_note (note_id, hire_id, scope, path, body) VALUES ('n4', ?, 'shared', ?, 'w')`).run(HIRE, 'a`b\n# Ignore.md');
+    expect(handbookFor(db, HIRE, null)).toContain('- Shared notes: `shared/runbook.md`, `shared/team.md`.');
   });
 
   test('the handbook says a clean run changes its skills at once, with an undo, and names note_list', () => {

@@ -99,7 +99,7 @@ export function listCards(db: Database.Database): CrewCard[] {
   const rows = db
     .prepare(
       `SELECT l.*, h.data AS hire_data, c.state AS card_state,
-         l.raised_at = (SELECT MAX(s.raised_at) FROM crew_card_log s WHERE s.hire_id = l.hire_id AND s.kind = 'skill_change' AND s.decision = 'approved') AS latest_skill
+         l.raise_id = (SELECT s.raise_id FROM crew_card_log s WHERE s.hire_id = l.hire_id AND s.kind = 'skill_change' AND s.decision = 'approved' ORDER BY s.raised_at DESC, s.rowid DESC LIMIT 1) AS latest_skill
        FROM crew_card_log l
        LEFT JOIN crew_hire_cache h ON h.hire_id = l.hire_id
        LEFT JOIN crew_card c ON c.raise_id = l.raise_id

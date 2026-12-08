@@ -295,9 +295,14 @@ export function wireCrewIpc(
     openCard: openHubCard,
     interruptedRuns: interruptedRunsHere,
     decideInterrupted: (jobId, resume) => {
-      const decided = decideInterrupted(getDatabase(), jobId, resume);
-      if (decided && resume) void crewRuntime()?.loop.tick().catch((err) => log.warn('[Crew] could not start a resumed run', err));
-      return decided;
+      try {
+        const decided = decideInterrupted(getDatabase(), jobId, resume);
+        if (decided && resume) crewRuntime()?.loop.tick().catch((err) => log.warn('[Crew] could not start a resumed run', err));
+        return decided;
+      } catch (err) {
+        log.warn('[Crew] could not decide an interrupted run', err);
+        return false;
+      }
     },
     letGo: letGoHire,
     hireAccounts: hireAccountsHere,

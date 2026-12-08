@@ -217,7 +217,8 @@ const GH_LINES: Record<RoleGithubAccess, string> = {
 };
 
 function notesLine(shared: string[]): string[] {
-  return shared.length === 0 ? [] : [`- Shared notes: ${shared.map(code).join(', ')}.`];
+  const plain = shared.filter((p) => !/[`\p{Cc}]/u.test(p));
+  return plain.length === 0 ? [] : [`- Shared notes: ${plain.map(code).join(', ')}.`];
 }
 
 export function generateHandbook(input: HandbookInput): string {

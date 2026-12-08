@@ -1,14 +1,18 @@
 import type Database from 'better-sqlite3';
 import type { CrewInterruptedRun } from '../../../shared/types';
 import { writeAudit } from '../audit';
+import { TOOLS_SERVER } from './mcp-config';
 
 /** Tools that only read: a run that called nothing else can simply run again. */
-export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead', 'WebSearch', 'WebFetch', 'TodoWrite']);
+export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
+  ...['Read', 'Glob', 'Grep', 'LS', 'NotebookRead', 'WebSearch', 'WebFetch', 'TodoWrite'],
+  ...['web_fetch', 'note_read', 'note_list', 'read_check_log'].map((t) => `mcp__${TOOLS_SERVER}__${t}`),
+]);
 
 export type ResumeLead = 'restart' | 'limit';
 
 const LEADS: Record<ResumeLead, string> = {
-  restart: 'Crew stopped while you were working on this and has restarted. Carry on from where you left off.',
+  restart: 'Crew stopped while you were working on this and has restarted. Check what was already done before repeating any step, then carry on.',
   limit: 'The usage limit has reset. Carry on from where you left off.',
 };
 

@@ -8,15 +8,15 @@ const call = (name: string) => ({ type: 'assistant', message: { content: [{ type
 
 describe('a stopped chat run', () => {
   test('only a tool that can change something counts as a write', () => {
-    for (const name of ['Read', 'Glob', 'Grep', 'LS', 'NotebookRead', 'WebSearch', 'WebFetch', 'TodoWrite']) expect(wroteIn(call(name))).toBe(false);
-    for (const name of ['Bash', 'Edit', 'Write', 'mcp__crew__send', 'mcp__crew__note_write']) expect(wroteIn(call(name))).toBe(true);
+    for (const name of ['Read', 'Glob', 'Grep', 'LS', 'NotebookRead', 'WebSearch', 'WebFetch', 'TodoWrite', 'mcp__crew_tools__note_read', 'mcp__crew_tools__note_list', 'mcp__crew_tools__web_fetch', 'mcp__crew_tools__read_check_log']) expect(wroteIn(call(name))).toBe(false);
+    for (const name of ['Bash', 'Edit', 'Write', 'mcp__crew_tools__send', 'mcp__crew_tools__note_write', 'mcp__crew_tools__routines', 'mcp__other__note_read']) expect(wroteIn(call(name))).toBe(true);
     expect(wroteIn({ type: 'user', message: { content: [{ type: 'tool_use', name: 'Bash' }] } })).toBe(false);
     expect(wroteIn({ type: 'assistant', message: { content: 'Bash' } })).toBe(false);
     expect(wroteIn({ type: 'assistant' })).toBe(false);
   });
 
   test('a resumed run is told why, then given the message it was answering', () => {
-    expect(resumeInput('restart', 'fix the rota')).toBe('Crew stopped while you were working on this and has restarted. Carry on from where you left off.\n\nThe message you were answering:\nfix the rota');
+    expect(resumeInput('restart', 'fix the rota')).toBe('Crew stopped while you were working on this and has restarted. Check what was already done before repeating any step, then carry on.\n\nThe message you were answering:\nfix the rota');
     expect(resumeInput('limit', 'm')).toStartWith('The usage limit has reset.');
   });
 
