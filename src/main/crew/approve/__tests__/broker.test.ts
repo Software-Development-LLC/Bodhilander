@@ -5,7 +5,7 @@ import * as path from 'path';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 
-const { ApproveBroker, buildInput, CARD_HOLD_MS, decisionText, deployDecisionText, DENIED_MESSAGE, PARKED_MESSAGE, UNRAISED_MESSAGE, inputHash, permissionSummary, repliedMessage, REQUEST_NEEDS_WORDS, REQUEST_NOTED, TOO_MANY_REQUESTS, MAX_REQUESTED } = await import('../broker');
+const { ApproveBroker, buildInput, CARD_HOLD_MS, decisionText, deployDecisionText, DENIED_MESSAGE, PARKED_MESSAGE, UNRAISED_MESSAGE, inputHash, permissionSummary, repliedMessage, REQUEST_NEEDS_WORDS, REQUEST_NOTED, MAX_REQUESTED } = await import('../broker');
 const { allowRules, addAllowRule } = await import('../rules');
 const { MAX_ALLOW_RULES } = await import('../always-allow');
 import type { CardRaise } from '../broker';
@@ -576,7 +576,7 @@ describe('permission card choices', () => {
     const t = setup(true, true);
     void t.broker.ask(RUN, GH(12));
     expect(summaryOf(t)).toBe(
-      "Run a command: gh\nThe hire didn't say why. Reply in words to ask.\nCommand: gh pr view 12\nAlways allow would add Bash(gh pr view:*)\nAllow for this chat would allow Bash(gh pr view:*)",
+      "Run a command: gh\nThe hire didn't say why. Reply in words to ask.\nAlways allow would add Bash(gh pr view:*)\nAllow for this chat would allow Bash(gh pr view:*)\nCommand: gh pr view 12",
     );
     expect(t.raw.query(`SELECT rule, chat_rule FROM crew_card WHERE raise_id = ?`).get(uuid(101))).toEqual({ rule: 'Bash(gh pr view:*)', chat_rule: 'Bash(gh pr view:*)' });
     expect(t.raised[0][2].payload).toEqual({ tool: 'Bash', summary: summaryOf(t) });
@@ -678,7 +678,16 @@ describe('permission card choices', () => {
     expect(summaryOf(t).split('\n').slice(0, 4)).toEqual(['Run a command: gh', 'The hire calls it: Read PR 12', 'Why: To review it', 'Effect: Reads only']);
     void t.broker.ask(RUN, GH(12));
     expect(summaryOf(t, 1)).toContain("didn't say why");
-    for (let i = 0; i < MAX_REQUESTED; i++) expect(await text({ title: 't', why: 'w', effect: 'e', command: `c${i}` })).toBe(REQUEST_NOTED);
-    expect(await text({ title: 't', why: 'w', effect: 'e', command: 'c9' })).toBe(TOO_MANY_REQUESTS);
+  });
+
+  test('request_approval keeps the latest requests on a thread, so unused ones never lock it out', async () => {
+    const t = setup(true, true);
+    const tool = t.broker.handler(RUN);
+    const text = async (args: Record<string, unknown>) => ((await tool.call('request_approval', args)).content[0] as { text: string }).text;
+    for (let i = 0; i <= MAX_REQUESTED; i++) expect(await text({ title: `t${i}`, why: 'w', effect: 'e', command: `gh pr view ${i}` })).toBe(REQUEST_NOTED);
+    void t.broker.ask(RUN, GH(0));
+    expect(summaryOf(t, 0)).toContain("didn't say why");
+    void t.broker.ask(RUN, GH(MAX_REQUESTED));
+    expect(summaryOf(t, 1)).toContain(`The hire calls it: t${MAX_REQUESTED}`);
   });
 });

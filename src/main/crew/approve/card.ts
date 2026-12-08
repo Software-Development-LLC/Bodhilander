@@ -74,6 +74,16 @@ export function modelText(s: string, max = MODEL_TEXT_MAX): string {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
+export const COMMAND_MAX = 1000;
+// eslint-disable-next-line no-control-regex -- matching control characters is the point.
+const CONTROL_CHAR = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g;
+
+/** The exact command on one line: control and direction characters shown as escapes, and a long one cut with its length said. */
+export function commandLine(command: string): string {
+  const shown = command.replace(CONTROL_CHAR, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  return shown.length > COMMAND_MAX ? `${shown.slice(0, COMMAND_MAX)}… (${shown.length - COMMAND_MAX} more characters)` : shown;
+}
+
 export const cleanRequest = (r: CardRequest): CardRequest => ({ title: modelText(r.title), why: modelText(r.why), effect: modelText(r.effect), command: r.command });
 
 const FILE_EDITS: readonly string[] = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'];
@@ -94,7 +104,7 @@ export function cardTitle(call: ToolCall): string {
 export const HIGH_RISK_BADGE = 'HIGH RISK: uses the keychain or git credentials';
 export const PRODUCTION_LINE = 'CHANGES PRODUCTION';
 
-/** The card's lines: badges, the hire's words when it asked first, the exact command, then what each choice would keep. */
+/** The card's lines: badges, the hire's words when it asked first, what each choice would keep, then the exact command. */
 export function cardLines(call: ToolCall, requested: CardRequest | null, offers: CardOffers | null): string[] {
   const command = commandText(call);
   const title = requested ? modelText(requested.title) : '';
@@ -107,8 +117,8 @@ export function cardLines(call: ToolCall, requested: CardRequest | null, offers:
     ...(title ? [`The hire calls it: ${title}`] : []),
     ...(why ? [`Why: ${why}`] : ["The hire didn't say why. Reply in words to ask."]),
     ...(effect ? [`Effect: ${effect}`] : []),
-    `Command: ${command}`,
     ...(offers ? [offers.rule ? `Always allow would add ${offers.rule}` : 'Always allow: not offered for this call; it allows this call once'] : []),
     ...(offers?.chatRule ? [`Allow for this chat would allow ${offers.chatRule}`] : []),
+    `Command: ${commandLine(command)}`,
   ];
 }

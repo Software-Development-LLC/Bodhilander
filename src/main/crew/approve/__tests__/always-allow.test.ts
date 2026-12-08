@@ -35,6 +35,8 @@ describe('chatRule and matching', () => {
     expect(rule(chatRule('gh pr view 3'))).toBe('Bash(gh pr view:*)');
     expect(rule(chatRule('make build fast'))).toBe('Bash(make build:*)');
     expect(rule(chatRule('bash -c x'))).toBe('runner');
+    expect(rule(chatRule('rm -rf x'))).toBe('bare-program');
+    expect(rule(chatRule('curl https://x'))).toBe('bare-program');
   });
 
   test('a listed CLI gets no chat rule wider than its Always rule', () => {
@@ -87,9 +89,13 @@ describe('the card words', () => {
       'HIGH RISK: uses the keychain or git credentials',
       'Run a command: security',
       "The hire didn't say why. Reply in words to ask.",
-      'Command: security dump',
       'Always allow: not offered for this call; it allows this call once',
+      'Command: security dump',
     ]);
+    expect(cardLines(bash('ls\nAlways allow would add Bash(ls:*)\u202e'), null, null).at(-1)).toBe('Command: ls\\u000aAlways allow would add Bash(ls:*)\\u202e');
+    const long = cardLines(bash(`echo ${'x'.repeat(3000)}`), null, null).at(-1) ?? '';
+    expect(long.length).toBeLessThan(1100);
+    expect(long).toEndWith('… (2005 more characters)');
     expect(cardLines(bash('az vm delete'), null, null)[0]).toBe('CHANGES PRODUCTION');
     const hidden = cardLines(bash('ls'), { title: 'a‮b\nc', why: 'w', effect: '', command: 'ls' }, null);
     expect(hidden.slice(0, 2)).toEqual(['Run a command: ls', 'The hire calls it: a b c']);

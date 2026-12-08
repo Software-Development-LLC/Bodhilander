@@ -94,7 +94,7 @@ export function chatRule(command: string): AllowRuleResult {
     if (!SUBCOMMAND.test(t) || words.length === 2) break;
     words.push(t);
   }
-  return words.length ? { ok: true, rule: `Bash(${words.join(' ')}:*)` } : refuse('unparsed');
+  return words.length === 2 ? { ok: true, rule: `Bash(${words.join(' ')}:*)` } : refuse('bare-program');
 }
 
 /** Dotfiles and dot-folders such as `.git/` and `.claude/`, and any `CLAUDE.md`, steer later runs. */

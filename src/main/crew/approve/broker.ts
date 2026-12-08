@@ -19,7 +19,6 @@ export const APPROVE_TOOL = 'approve';
 export const REQUEST_APPROVAL_TOOL = 'request_approval';
 /** Requests waiting for their call, per thread; each becomes a card or is taken by the call it names. */
 export const MAX_REQUESTED = 5;
-export const TOO_MANY_REQUESTS = 'Denied: too many approvals asked for on this thread. Make the calls you asked about first.';
 export const REQUEST_NEEDS_WORDS = 'request_approval needs a title, why, effect and the exact command, each as text.';
 export const REQUEST_NOTED = 'Noted. Now make exactly that call; the owner sees these words on its card.';
 export const SUMMARY_MAX = 4000;
@@ -177,8 +176,7 @@ export class ApproveBroker {
     if (![title, why, effect, command].every((v) => typeof v === 'string' && v.trim())) return REQUEST_NEEDS_WORDS;
     const key = `${run.hireId}\u0000${run.threadKey}`;
     const list = this.requested.get(key) ?? [];
-    if (list.length >= MAX_REQUESTED) return TOO_MANY_REQUESTS;
-    this.requested.set(key, [...list, cleanRequest({ title, why, effect, command } as CardRequest)]);
+    this.requested.set(key, [...list, cleanRequest({ title, why, effect, command } as CardRequest)].slice(-MAX_REQUESTED));
     return REQUEST_NOTED;
   }
 
