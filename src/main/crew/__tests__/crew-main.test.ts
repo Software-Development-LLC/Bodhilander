@@ -38,17 +38,19 @@ mock.module('../hub-service', () => ({
   setCrewInterrupt: (fn: typeof interrupt) => (interrupt = fn),
   setCrewHubReplaced: (fn: typeof replaced) => (replaced = fn),
 }));
+// Recorded only: the real ones would kill this machine's runs and empty its socket root.
 const cleanup: string[] = [];
+const swept: string[] = [];
 const realReap = { ...(await import('../run/reap')) };
 const realSockets = { ...(await import('../run/sockets')) };
 const realWslReap = { ...(await import('../wsl-reap')) };
 mock.module('../run/reap', () => ({
   ...realReap,
-  reapLeftoverRuns: (...a: Parameters<typeof realReap.reapLeftoverRuns>) => (cleanup.push('reap'), realReap.reapLeftoverRuns(...a)),
+  reapLeftoverRuns: () => (cleanup.push('reap'), 0),
 }));
 mock.module('../run/sockets', () => ({
   ...realSockets,
-  sweepRunDirs: (...a: Parameters<typeof realSockets.sweepRunDirs>) => (cleanup.push('sweep'), realSockets.sweepRunDirs(...a)),
+  sweepRunDirs: (root: string) => (cleanup.push('sweep'), swept.push(root), Promise.resolve(0)),
 }));
 mock.module('../wsl-reap', () => ({
   ...realWslReap,
@@ -147,6 +149,7 @@ describe('Crew in the main process', () => {
       stopCrew();
     });
     expect(cleanup).toEqual(['reap', 'sweep']);
+    expect(swept.at(-1)).toBe(realSockets.socketRoot(process.getuid?.() ?? 0));
   });
 
   test('a replaced Hub client moves the runtime onto it', () => {

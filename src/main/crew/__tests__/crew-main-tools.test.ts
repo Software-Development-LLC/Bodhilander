@@ -85,6 +85,12 @@ mock.module('../run/services', () => ({
   },
 }));
 
+// The real ones would kill this machine's runs and empty its socket root.
+const realReap = { ...(await import('../run/reap')) };
+const realSockets = { ...(await import('../run/sockets')) };
+mock.module('../run/reap', () => ({ ...realReap, reapLeftoverRuns: () => 0 }));
+mock.module('../run/sockets', () => ({ ...realSockets, sweepRunDirs: async () => 0 }));
+
 const { startCrew, stopCrew, crewPrepareDeps, checkLogFor } = await import('../crew-main');
 const { isTainted } = await import('../taint');
 const { hirePaths } = await import('../run/scope');

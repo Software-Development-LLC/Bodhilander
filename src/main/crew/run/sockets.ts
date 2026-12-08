@@ -5,6 +5,7 @@
  */
 import { createHash, randomBytes, timingSafeEqual } from 'crypto';
 import * as fs from 'fs';
+import * as net from 'net';
 import * as path from 'path';
 
 export const SUN_PATH_MAX = 104;
@@ -109,17 +110,62 @@ export function tokenMatches(presented: string, expected: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** At start no run is live, so every run dir left in the root is stale. A root that fails the ownership check is left alone. */
-export function sweepRunDirs(root: string, uid: number, fsx: SocketFs & { readdirSync(p: string): string[] } = fs): number {
+export const RUN_DIR_GRACE_MS = 60_000;
+
+/** True while something listens on the socket. No answer within the timeout counts as live. */
+export function socketAnswers(p: string, timeoutMs = 1000, socket: () => net.Socket = () => new net.Socket()): Promise<boolean> {
+  return new Promise((resolve) => {
+    const conn = socket();
+    const done = (live: boolean) => {
+      clearTimeout(timer);
+      conn.destroy();
+      resolve(live);
+    };
+    const timer = setTimeout(() => done(true), timeoutMs);
+    conn.once('connect', () => done(true));
+    conn.on('error', () => done(false));
+    conn.connect(p);
+  });
+}
+
+type SweepFs = SocketFs & { readdirSync(p: string): string[] };
+
+/** Another Bodhilander, or a run still starting, may own a dir: a young one or one with an answering socket is kept. */
+async function runIsLive(dir: string, fsx: SweepFs, answers: (p: string) => Promise<boolean>, now: number): Promise<boolean> {
+  let st: fs.Stats;
+  try {
+    st = fsx.lstatSync(dir);
+  } catch {
+    return false;
+  }
+  if (now - st.mtimeMs < RUN_DIR_GRACE_MS) return true;
+  if (st.isSymbolicLink() || !st.isDirectory()) return false;
+  let names: string[];
+  try {
+    names = fsx.readdirSync(dir);
+  } catch {
+    return true;
+  }
+  for (const name of names.filter((n) => n.endsWith('.sock'))) if (await answers(path.join(dir, name))) return true;
+  return false;
+}
+
+/** Removes run dirs no live run owns; the number removed. A root that fails the ownership check is left alone. */
+export async function sweepRunDirs(root: string, uid: number, fsx: SweepFs = fs, answers: (p: string) => Promise<boolean> = socketAnswers, now = Date.now()): Promise<number> {
   try {
     const st = fsx.lstatSync(root);
     if (st.isSymbolicLink() || !st.isDirectory() || st.uid !== uid) return 0;
   } catch {
     return 0;
   }
-  const entries = fsx.readdirSync(root);
-  for (const entry of entries) fsx.rmSync(path.join(root, entry), { recursive: true, force: true });
-  return entries.length;
+  let removed = 0;
+  for (const entry of fsx.readdirSync(root)) {
+    const dir = path.join(root, entry);
+    if (await runIsLive(dir, fsx, answers, now)) continue;
+    fsx.rmSync(dir, { recursive: true, force: true });
+    removed += 1;
+  }
+  return removed;
 }
 
 export function removeRunDir(dir: string, fsx: SocketFs = fs): void {
