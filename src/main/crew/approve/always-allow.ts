@@ -19,6 +19,8 @@ export const MAX_ALLOW_RULES = 50;
 export const TASK_RUNNERS: readonly string[] = [
   'make', 'gmake', 'just', 'task', 'yarn', 'pnpm', 'cargo', 'go', 'pytest', 'tox', 'nox', 'poetry', 'pipenv', 'uv', 'gradle', 'mvn', 'ant', 'sbt',
   'rake', 'bundle', 'rails', 'mix', 'composer', 'dotnet', 'swift', 'cmake', 'ninja', 'jest', 'vitest', 'mocha', 'tsc', 'turbo', 'nx', 'lerna',
+  'pip', 'pip3', 'pipx', 'uvx', 'docker', 'podman', 'bazel', 'bazelisk', 'awk', 'gawk', 'java', 'kotlin', 'scala', 'groovy', 'xcodebuild', 'ctest',
+  'meson', 'rspec', 'phpunit', 'eslint', 'prettier', 'webpack', 'vite', 'next', 'babel', 'zig',
 ];
 
 const FILE_TOOLS: readonly string[] = ['Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'];

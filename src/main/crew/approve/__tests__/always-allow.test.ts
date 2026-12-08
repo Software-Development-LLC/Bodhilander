@@ -123,6 +123,12 @@ describe('chatRule and matching', () => {
     }
   });
 
+  test('tools that run files the hire can edit get no chat rule', () => {
+    for (const c of ['pip install -e .', 'pip3 install -r r.txt', 'uvx ruff', 'pipx run x', 'docker compose up', 'podman run x', 'bazel test //x', 'awk -f x.awk', 'gawk -f x.awk', 'java -jar x.jar', 'xcodebuild test', 'ctest', 'meson test', 'rspec', 'phpunit', 'eslint .', 'prettier --check .', 'webpack', 'vite build', 'next build', 'babel src', 'zig build']) {
+      expect(rule(chatRule(c))).toBe('runner');
+    }
+  });
+
   test('gh pr status gets no rule: it runs git status in the clone, outside the sandbox', () => {
     expect(rule(alwaysAllowRule(bash('gh pr status')))).toBe('not-listed');
     expect(chatRule('gh pr status').ok).toBe(false);
