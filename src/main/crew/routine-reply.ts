@@ -97,9 +97,15 @@ export function deliverReply(db: Database.Database, hub: ReplyHub, replyId: stri
     if (alreadyQueued(db, replyId)) return false;
     return replyToOwner(db, hub, ids, text, runTainted(db, job.hire_id, runJobId));
   }
+  return replyFromRoutine(db, hub, ids, job.text, text);
+}
+
+/** A routine's text goes to the owner, headed by it; a turn given a conversation answers into that instead. */
+function replyFromRoutine(db: Database.Database, hub: ReplyHub, ids: ReplyIds, task: string, text: string): boolean {
+  const { replyId, runJobId, hireId } = ids;
+  const tainted = runTainted(db, hireId, runJobId);
   const asked = turnInbound(db, replyId).inboundId;
   if (asked) {
-    const tainted = runTainted(db, job.hire_id, runJobId);
     if (hub.sendMessage(replyId, { id: derivedUuid(`turn-reply:${runJobId}`), text, tainted, inboundId: asked })) return true;
     if (alreadyQueued(db, replyId)) return false;
     return replyToOwner(db, hub, ids, text, tainted);
@@ -107,18 +113,13 @@ export function deliverReply(db: Database.Database, hub: ReplyHub, replyId: stri
   const upn = hub.owner()?.upn;
   if (!upn) {
     log.warn(`[Crew] routine job ${replyId} finished, but the owner's UPN is not known yet; its text is not sent`);
-    writeAudit(db, job.hire_id, 'routine-reply-dropped', { jobId: replyId });
+    writeAudit(db, hireId, 'routine-reply-dropped', { jobId: replyId });
     return false;
   }
-  const send: Unstamped<SendFrame> = {
-    id: derivedUuid(`routine-reply:${runJobId}`),
-    text: withHeading(routineHeading(job.text), text),
-    tainted: runTainted(db, job.hire_id, runJobId),
-    recipient: upn,
-  };
+  const send: Unstamped<SendFrame> = { id: derivedUuid(`routine-reply:${runJobId}`), text: withHeading(routineHeading(task), text), tainted, recipient: upn };
   if (hub.sendMessage(replyId, send)) return true;
   if (alreadyQueued(db, replyId)) return false;
-  return replyToOwner(db, hub, ids, send.text, send.tainted);
+  return replyToOwner(db, hub, ids, send.text, tainted);
 }
 
 type HeldJob = { kind: string; text: string; scope: string; from_hire_id: string | null; ask_id: string | null };

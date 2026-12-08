@@ -105,11 +105,12 @@ export function forwardRefused(gw: Pick<GithubGateway, 'onRefused'>, frame: Refu
   gw.onRefused(frame.id, frame.why, frame.reason);
 }
 
-/** The gateway's token request, sent on whichever Hub is live, carrying the thread's taint as given. */
+/** The gateway's job-free read token request, sent on whichever Hub is live. */
 export function hireTokenRequester(hub: () => Pick<HubClient, 'sendHireTokenRequest'> | null): NonNullable<ConstructorParameters<typeof GithubGateway>[0]['requestHireToken']> {
   return (hireId, epoch, id, requestedBy, repos) => hub()?.sendHireTokenRequest(hireId, epoch, id, requestedBy, repos) ?? false;
 }
 
+/** The gateway's token request, sent on whichever Hub is live, carrying the thread's taint as given. */
 export function tokenRequester(hub: () => Pick<HubClient, 'sendTokenRequest'> | null): ConstructorParameters<typeof GithubGateway>[0]['requestToken'] {
   return (jobId, id, requestedBy, repos, access, tainted, extra) => hub()?.sendTokenRequest(jobId, id, requestedBy, repos, access, tainted, extra) ?? false;
 }

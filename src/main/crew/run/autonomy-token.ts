@@ -33,7 +33,7 @@ export function autonomyTokens(deps: AutonomyTokenDeps): AutonomyTokens {
     async repo(hireId, repos) {
       const who = ask(hireId, repos);
       if (!who) return null;
-      const key = [hireId, who.epoch, ...repos.map((r) => r.toLowerCase()).sort()].join('\n');
+      const key = [hireId, who.epoch, ...repos.map((r) => r.toLowerCase()).sort((a, b) => a.localeCompare(b))].join('\n');
       const hit = kept.get(key);
       if (hit && now() - hit.at < TOKEN_REUSE_MS) return hit.token;
       kept.delete(key);
