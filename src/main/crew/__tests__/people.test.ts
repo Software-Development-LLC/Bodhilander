@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { hoursLookup, hoursText, managerCycle, peersOf, personFieldsFrom, speakerFor, speakerLine } from '../people';
+import { changedFields, hoursLookup, hoursText, managerCycle, peersOf, personFieldsFrom, speakerFor, speakerLine } from '../people';
 import { uuid } from './crew-db';
 
 const person = (n: number, name: string, title = '') => ({
@@ -52,6 +52,21 @@ describe("an owner's person input", () => {
     const out = personFieldsFrom({ name: ' Ada ', githubLogin: '@ada-l', aliases: ['A', 'A', ' '], workingHours: { days: [5, 1], start: '09:00', end: '17:00' }, timezone: 'Europe/London' }, null);
     expect(out).toEqual({ fields: { name: 'Ada', title: '', about: '', responsibilities: '', aliases: ['A'], githubLogin: 'ada-l', timezone: 'Europe/London', workingHours: { days: [1, 5], start: '09:00', end: '17:00' }, managerId: null } });
     expect(personFieldsFrom({ name: 'Ada', timezone: ' ' }, null)).toMatchObject({ fields: { timezone: null } });
+  });
+
+  test('an email is sent only when given, so a blank field leaves the stored one alone', () => {
+    expect(personFieldsFrom({ name: 'Ada', email: ' ada@example.com ' }, null)).toMatchObject({ fields: { email: 'ada@example.com' } });
+    expect(personFieldsFrom({ name: 'Ada', email: '  ' }, null)).not.toHaveProperty('fields.email');
+    for (const bad of ['ada', 'ada@example', 'a b@example.com', `${'x'.repeat(250)}@e.co`]) {
+      expect(personFieldsFrom({ name: 'Ada', email: bad }, null)).toEqual({ error: "That isn't an email address." });
+    }
+  });
+
+  test('an edit leaves out the admin-only fields it did not change', () => {
+    const current = { name: 'Ada', aliases: ['A'], githubLogin: 'ada-l' };
+    const fields = { name: 'Ada', title: 'CTO', about: '', responsibilities: '', aliases: ['A'], githubLogin: 'ada-l', timezone: null, workingHours: null, managerId: null };
+    expect(changedFields(fields, current)).toEqual({ title: 'CTO', about: '', responsibilities: '', timezone: null, workingHours: null, managerId: null });
+    expect(changedFields({ ...fields, name: 'Ada L', aliases: ['A', 'Al'], githubLogin: null, email: 'a@b.co' }, current)).toEqual({ ...fields, name: 'Ada L', aliases: ['A', 'Al'], githubLogin: null, email: 'a@b.co' });
   });
 
   test('each problem says what it is', () => {

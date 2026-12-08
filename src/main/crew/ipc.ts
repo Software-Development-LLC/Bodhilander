@@ -34,7 +34,7 @@ import { MAX_JOB_DESCRIPTION, MAX_TITLE, type PersonFields, type UsageFrame } fr
 import { hireName, MAX_HIRE_REPOS, productsProblem } from './hire';
 import { leadChoices, onTeam, teamHires, teamOf, type TeamHire } from './team';
 import { allowRules, removeAllowRule } from './approve/rules';
-import { managerCycle, personFieldsFrom } from './people';
+import { changedFields, managerCycle, personFieldsFrom } from './people';
 
 export const USAGE_WINDOW_MS = 7 * 24 * 3_600_000;
 
@@ -432,7 +432,8 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
     const managerId = read.fields.managerId ?? null;
     if (managerId !== null && !directory.people.some((p) => p.id === managerId)) return refuse('Pick a manager from the list.');
     if (personId !== null && managerId !== null && managerCycle(directory.people, personId, managerId)) return refuse('That manager would put this person under themselves.');
-    return deps.writePerson(personId, read.fields);
+    const current = personId === null ? undefined : directory.people.find((p) => p.id === personId);
+    return deps.writePerson(personId, current ? changedFields(read.fields, current) : read.fields);
   });
 
   deps.handle('crew:changeAccount', (hireId, accountId) => {

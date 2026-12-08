@@ -45,9 +45,9 @@ export function orgChart(people: CrewPerson[], hires: CrewHireSummary[], ownerId
 }
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const blank = (): CrewPersonInput => ({ name: '', githubLogin: null, aliases: [], title: '', about: '', responsibilities: '', workingHours: null, timezone: '', managerId: null });
+const blank = (): CrewPersonInput => ({ name: '', githubLogin: null, aliases: [], title: '', about: '', responsibilities: '', workingHours: null, timezone: '', managerId: null, email: '' });
 const inputOf = (p: CrewPerson): CrewPersonInput => ({
-  name: p.name, githubLogin: p.githubLogin, aliases: p.aliases, title: p.title, about: p.about, responsibilities: p.responsibilities, workingHours: p.workingHours, timezone: p.timezone, managerId: p.managerId,
+  name: p.name, githubLogin: p.githubLogin, aliases: p.aliases, title: p.title, about: p.about, responsibilities: p.responsibilities, workingHours: p.workingHours, timezone: p.timezone, managerId: p.managerId, email: '',
 });
 const NEW = 'new';
 const DEFAULT_HOURS = { days: [1, 2, 3, 4, 5], start: '09:00', end: '17:00' };
@@ -98,6 +98,10 @@ const PersonForm: React.FC<{
       <label>
         {'GitHub username '}
         <input value={draft.githubLogin ?? ''} onChange={(e) => setDraft({ ...draft, githubLogin: e.target.value || null })} placeholder="Not a member" />
+      </label>
+      <label>
+        {'Email '}
+        <input type="email" value={draft.email} onChange={(e) => setDraft({ ...draft, email: e.target.value })} placeholder={person ? 'Unchanged' : 'Matches their Teams sign-in'} />
       </label>
       <label>
         {'Other names '}

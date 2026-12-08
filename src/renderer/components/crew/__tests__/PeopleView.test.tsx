@@ -86,13 +86,14 @@ describe('the People screen', () => {
     fireEvent.change(within(form).getByLabelText(/^Title/), { target: { value: 'QA lead' } });
     fireEvent.change(within(form).getByLabelText(/^Reports to/), { target: { value: 'p-ada' } });
     fireEvent.change(within(form).getByLabelText(/^Other names/), { target: { value: 'G, Gracie' } });
+    fireEvent.change(within(form).getByLabelText(/^Email/), { target: { value: 'grace@example.com' } });
     fireEvent.click(within(form).getByLabelText(/Set working hours/));
     fireEvent.click(within(form).getByLabelText('Fri'));
     fireEvent.click(within(form).getByRole('button', { name: 'Add person' }));
     await waitFor(() => expect(a.writes.length).toBe(1));
     const [id, input] = a.writes[0];
     expect(id).toBeNull();
-    expect(input).toMatchObject({ name: 'Grace', title: 'QA lead', managerId: 'p-ada', aliases: ['G', 'Gracie'], workingHours: { days: [1, 2, 3, 4], start: '09:00', end: '17:00' } });
+    expect(input).toMatchObject({ name: 'Grace', title: 'QA lead', managerId: 'p-ada', aliases: ['G', 'Gracie'], email: 'grace@example.com', workingHours: { days: [1, 2, 3, 4], start: '09:00', end: '17:00' } });
     await screen.findByText('Added Grace.');
   });
 
@@ -102,6 +103,7 @@ describe('the People screen', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Ada Ops' }));
     const form = screen.getByRole('group', { name: 'Edit Ada Ops' });
     expect((within(form).getByLabelText(/^Title/) as HTMLInputElement).value).toBe('Head of Ops');
+    expect((within(form).getByLabelText(/^Email/) as HTMLInputElement).value).toBe('');
     const manager = within(form).getByLabelText(/^Reports to/) as HTMLSelectElement;
     expect([...manager.options].map((o) => o.textContent)).toEqual(['No one', 'Brannon Bowden']);
     fireEvent.click(within(form).getByRole('button', { name: 'Save person' }));

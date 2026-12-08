@@ -571,7 +571,12 @@ describe('the channels', () => {
     expect(await refused(uuid(90), { managerId: uuid(91) })).toContain('under themselves');
     expect(await refused(uuid(90), { managerId: uuid(90) })).toContain('manager');
     expect(await refused(uuid(98), {})).toContain('no longer');
+    expect(await refused(null, { email: 'not an address' })).toContain('email');
     expect(personWrites).toHaveLength(2);
+    expect(personWrites[1]).toEqual([uuid(91), { name: 'Bea', title: 'CTO', about: '', responsibilities: '', timezone: null, workingHours: null, managerId: uuid(90) }]);
+    expect(await call('crew:writePerson', uuid(91), input({ name: 'Cal', email: 'cal@example.com' }))).toEqual({ ok: true });
+    expect(personWrites[2][1]).toMatchObject({ email: 'cal@example.com' });
+    expect(personWrites[2][1]).not.toHaveProperty('name');
   });
 
   test('the hire carries its products, lead choices and reports, and a let-go lead reads as none', () => {

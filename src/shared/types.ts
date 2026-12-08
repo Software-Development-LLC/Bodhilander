@@ -1102,6 +1102,8 @@ export interface CrewPersonInput {
   workingHours: CrewWorkingHours | null;
   timezone: string;
   managerId: string | null;
+  /** Blank leaves the stored address as it is; the directory never shows it. */
+  email: string;
 }
 
 /** One entry of the Hub's product catalog; `all` is Everything. */

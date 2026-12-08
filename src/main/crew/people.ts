@@ -1,5 +1,5 @@
 /** The org directory as a hire's handbook and runs see it. */
-import { MAX_ALIASES, MAX_NAME, MAX_PERSON_TEXT, MAX_PERSON_TITLE, type DirectoryPerson, type PersonFields, type WorkingHours } from './protocol';
+import { MAX_ALIASES, MAX_NAME, MAX_PERSON_EMAIL, MAX_PERSON_TEXT, MAX_PERSON_TITLE, type DirectoryPerson, type PersonFields, type WorkingHours } from './protocol';
 import type { DirectoryLookup } from './schedule/working-hours';
 import { onTeam, type TeamHire } from './team';
 
@@ -104,6 +104,7 @@ export function speakerLine(person: Pick<DirectoryPerson, 'name' | 'title'>, isO
 
 const HH_MM = /^([01]\d|2[0-3]):[0-5]\d$/;
 const GITHUB_LOGIN = /^[A-Za-z0-9-]{1,39}$/;
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 function knownZone(zone: string): boolean {
@@ -144,6 +145,8 @@ export function personFieldsFrom(input: unknown, personId: string | null): { fie
   if (aliases.some((a) => a.length > MAX_NAME)) return { error: `Each other name is at most ${MAX_NAME} characters.` };
   const login = text('githubLogin').replace(/^@/, '');
   if (login && !GITHUB_LOGIN.test(login)) return { error: "That isn't a GitHub username." };
+  const email = text('email');
+  if (email && (email.length > MAX_PERSON_EMAIL || !EMAIL.test(email))) return { error: "That isn't an email address." };
   const timezone = text('timezone');
   if (timezone && !knownZone(timezone)) return { error: `${timezone} isn't a time zone, such as America/New_York.` };
   const hours = v.workingHours ?? null;
@@ -152,7 +155,18 @@ export function personFieldsFrom(input: unknown, personId: string | null): { fie
   const managerId = v.managerId ?? null;
   if (managerId !== null && (typeof managerId !== 'string' || !UUID.test(managerId) || managerId === personId)) return { error: 'Pick a manager from the list.' };
   const workingHours = hours === null ? null : { days: [...(hours as WorkingHours).days].sort((a, b) => a - b), start: (hours as WorkingHours).start, end: (hours as WorkingHours).end };
-  return { fields: { name, title, about, responsibilities, aliases, githubLogin: login || null, timezone: timezone || null, workingHours, managerId } };
+  return { fields: { name, title, about, responsibilities, aliases, githubLogin: login || null, timezone: timezone || null, workingHours, managerId, ...(email ? { email } : {}) } };
+}
+
+/** Only an admin may send a name, other names or GitHub login, so an edit leaves out the ones it did not change. */
+export function changedFields(fields: PersonFields, current: Pick<DirectoryPerson, 'name' | 'aliases' | 'githubLogin'>): PersonFields {
+  const { name, aliases, githubLogin, ...rest } = fields;
+  return {
+    ...rest,
+    ...(name === current.name ? {} : { name }),
+    ...(aliases && aliases.join('\n') === current.aliases.join('\n') ? {} : { aliases }),
+    ...(githubLogin === current.githubLogin ? {} : { githubLogin }),
+  };
 }
 
 /** Whether making managerId this person's manager would put them under themselves. */
