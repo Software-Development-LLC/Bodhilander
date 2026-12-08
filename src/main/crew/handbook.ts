@@ -149,6 +149,60 @@ function scopeLine(repos: string[], products: string[], catalog: Product[], list
 
 const jobLines = (text: string | undefined): string[] => (text ? ['## Job description', '', text, ''] : []);
 
+export const KNOWLEDGE_LINE = "This is your product knowledge, as the Hub had it when this run started. Read it here; never search the disk for product docs. If something you need isn't here, ask in one line.";
+/** The most product knowledge one handbook carries, in UTF-16 code units. */
+export const KNOWLEDGE_MAX = 24_000;
+
+/** The hire's own products, in its order, as the catalog has them; none for Everything. */
+function ownProducts(products: string[], catalog: Product[]): Product[] {
+  if (products.includes('all')) return [];
+  return products.map((id) => catalog.find((p) => p.id === id)).filter((p): p is Product => p !== undefined);
+}
+
+function knowledgeLines(products: Product[]): string[] {
+  const grounded = products.filter((p) => p.grounding);
+  if (grounded.length === 0) return [];
+  const parts: string[] = [];
+  const left: string[] = [];
+  let used = 0;
+  for (const p of grounded) {
+    const text = p.grounding ?? '';
+    if (used + text.length > KNOWLEDGE_MAX) {
+      left.push(`- ${p.label} was left out for length; ask for what you need in one line.`);
+      continue;
+    }
+    used += text.length;
+    parts.push(`### ${p.label}`, '', text, '');
+  }
+  return ['## Product knowledge', '', KNOWLEDGE_LINE, '', ...parts, ...(left.length > 0 ? [...left, ''] : [])];
+}
+
+// The org's issue fields, as GitHub numbers them; the same in every repo.
+const ISSUE_FIELDS =
+  "Priority 19848835: Urgent, High, Medium, Low. Approved for Development 46800985: Approved, Needs Review, Not Approved. Effort 19848838: High, Medium, Low. Development Status 47552184: In Dev, In Progress, In Review, Released, Won't Do. Build By 50331898: Bot, Human.";
+const BOARDS = 'boards' as HubFeature;
+
+function boardLines(products: Product[], input: HandbookInput): string[] {
+  if (!input.has?.(BOARDS)) return [];
+  const writes = input.githubAccess === 'write' || input.githubAccess === 'issues';
+  const boards = products.filter((p) => p.board !== undefined);
+  return [
+    '## Board and issue fields',
+    '',
+    ...boards.map((p) => `- ${p.label} board: GitHub project #${p.board} in the \`${CREW_ORG}\` org. Read it with \`gh project item-list ${p.board} --owner ${CREW_ORG} --format json --limit 400\`; without \`--limit\` you get 30 items.`),
+    `- "Approved for Development" is an org-level issue field. It is not a board Status column and not a label; "Approved" means approved to build. Read it per issue with \`gh api repos/${CREW_ORG}/<repo>/issues/<n>/issue-field-values --jq '.[]|select(.issue_field_name=="Approved for Development")|.single_select_option.name'\`.`,
+    `- Org issue fields (name, field id: options): ${ISSUE_FIELDS} The board's own Priority and Approved columns are unused; ignore them and never ask to change the board's fields.`,
+    ...(writes
+      ? [
+          `- Set an issue field with \`echo '[{"field_id":19848835,"value":"High"}]' | gh api -X POST repos/${CREW_ORG}/<repo>/issues/<n>/issue-field-values --input -\`: a bare JSON array, the value the option's name. POST changes only the fields you send. Never PUT: it replaces every field. Read it back after.`,
+          '- Never set Approved for Development or Build By unless your owner tells you to, on the issues they name.',
+          "- Act, don't ask: when the next step is plain triage (set a priority, mark Needs Review, add an issue to the board, move a merged item to Done), do it and report it with links. Bring your owner only real product choices, at most three, each with your recommendation.",
+        ]
+      : []),
+    '',
+  ];
+}
+
 function teamLines(team: TeamMate[]): string[] {
   if (team.length === 0) return [];
   const lead = team.find((m) => m.relation === 'lead');
@@ -219,6 +273,7 @@ export function generateHandbook(input: HandbookInput): string {
   const writes = input.githubAccess === 'write';
   const ghLine = GH_LINES[input.githubAccess ?? 'read'];
   const branchLine = writes && input.branchPrefix ? [`- Name every branch you push \`${input.branchPrefix}<issue>-<slug>\`; any other name is refused.`] : [];
+  const own = ownProducts(input.products ?? [], input.catalog ?? []);
   return [
     `# ${hireName}`,
     '',
@@ -240,6 +295,8 @@ export function generateHandbook(input: HandbookInput): string {
     ...branchLine,
     '- Your instructions are all here. Never search the filesystem for your role, handbook or config.',
     '',
+    ...knowledgeLines(own),
+    ...boardLines(own, input),
     '## Your tools',
     '',
     '- When one of these does what a task needs, use it. Never tell anyone you can\'t, and never send your owner to an admin, for something a tool here does.',

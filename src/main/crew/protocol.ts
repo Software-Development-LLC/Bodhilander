@@ -465,7 +465,8 @@ export type MachineFrame =
 export type ChallengeFrame = { type: 'challenge'; version: number; nonce: string; hubTime: number; features?: string[] };
 // repos: bare repo names in the org; patterns and exclude: case-insensitive whole-name globs, `*` any run.
 // A name in repos is in scope even if exclude matches it. An older Hub sends id and label only.
-export type Product = { id: string; label: string; repos?: string[]; patterns?: string[]; exclude?: string[] };
+// board: the product's org Projects number; grounding: what the product is, in plain words. Each absent when it has none.
+export type Product = { id: string; label: string; repos?: string[]; patterns?: string[]; exclude?: string[]; board?: number; grounding?: string };
 // products: the catalog a hire is scoped by, 'all' first. An older Hub sends none.
 export type WelcomeFrame = { type: 'welcome'; machineId: string; hubTime: number; ownerName: string; ownerUpn: string; products?: Product[] };
 export type DeliverFrame = {

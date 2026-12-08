@@ -115,12 +115,17 @@ const SCOPE_KEYS = ['repos', 'patterns', 'exclude'] as const;
 const NAME = /^[\w.*-]{1,100}$/;
 const isNames = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === 'string' && NAME.test(s));
 
+/** The most of one product's grounding a handbook carries. */
+export const GROUNDING_MAX = 12_000;
+
 function catalogEntry(p: Product): Product {
   const entry: Product = { id: p.id, label: p.label };
   for (const key of SCOPE_KEYS) {
     const names = p[key];
     if (isNames(names)) entry[key] = [...names];
   }
+  if (Number.isSafeInteger(p.board) && (p.board as number) > 0) entry.board = p.board;
+  if (typeof p.grounding === 'string' && p.grounding.trim() !== '') entry.grounding = p.grounding.slice(0, GROUNDING_MAX);
   // Patterns without the exclusions that narrow them would claim more than the Hub grants.
   if (p.exclude !== undefined && !entry.exclude) delete entry.patterns;
   return entry;

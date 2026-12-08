@@ -4,7 +4,7 @@ const logged: string[] = [];
 const record = (...args: unknown[]) => void logged.push(args.map(String).join(' '));
 mock.module('electron-log', () => ({ default: { warn: record, info: record, error: record } }));
 
-const { HubClient, resolveHubUrl, HUB_URL_DEVELOPMENT, HUB_URL_PRODUCTION } = await import('../hub-client');
+const { GROUNDING_MAX, HubClient, resolveHubUrl, HUB_URL_DEVELOPMENT, HUB_URL_PRODUCTION } = await import('../hub-client');
 import type { HubSocket } from '../hub-client';
 import { FILE_CHUNK_BYTES, FILE_MAX_BYTES, HEARTBEAT_MS, LEASE_MS, MACHINE_FRAME_TYPES, MAX_FRAME_BYTES, parseMachineFrame } from '../protocol';
 import { createHash } from 'crypto';
@@ -1348,6 +1348,24 @@ describe('HubClient features and products', () => {
     ];
     connect(t, { features: ['products'] }, { products });
     expect(t.client.products()).toEqual([products[0], products[1], { id: 'care', label: 'Care' }, { id: 'fresh', label: 'Fresh' }]);
+  });
+
+  test("welcome.products keeps a product's board and grounding, and drops a malformed one while the product stays", () => {
+    const t = setup();
+    const long = 'g'.repeat(GROUNDING_MAX + 10);
+    const products = [
+      { id: 'care', label: 'Care', board: 16, grounding: '# Bodhi Care\nMaintenance.' },
+      { id: 'fresh', label: 'Fresh', board: 0, grounding: '' },
+      { id: 'pulse', label: 'Pulse', board: 1.5, grounding: 7 },
+      { id: 'gpt', label: 'GPT', board: '30', grounding: long },
+    ];
+    connect(t, { features: ['products'] }, { products });
+    expect(t.client.products()).toEqual([
+      products[0],
+      { id: 'fresh', label: 'Fresh' },
+      { id: 'pulse', label: 'Pulse' },
+      { id: 'gpt', label: 'GPT', grounding: long.slice(0, GROUNDING_MAX) },
+    ]);
   });
 
   test('a malformed exclude drops the patterns it narrows, so the catalog never grants more than the Hub does', () => {
