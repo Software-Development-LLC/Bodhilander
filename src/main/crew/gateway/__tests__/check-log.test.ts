@@ -35,6 +35,25 @@ describe('trimLog', () => {
 });
 
 describe('readCheckLog', () => {
+  test('names the repo the logged code came from: the PR head, the run of a job, or the run asked for', async () => {
+    const routes: Record<string, () => Response> = {
+      [`${API}/pulls/7`]: () => json({ head: { sha: 'abc', repo: { full_name: 'Outsider/App' } } }),
+      [`${API}/commits/abc/check-runs?per_page=100`]: () => json({ check_runs: [{ id: 1, conclusion: 'failure', app: { slug: 'github-actions' } }] }),
+      [`${API}/actions/jobs/1`]: () => json({ ...failedJob(1), run_id: 40 }),
+      [`${API}/actions/jobs/1/logs`]: () => new Response('##[error]x'),
+      [`${API}/actions/runs/40`]: () => json({ head_repository: { full_name: REPO } }),
+      [`${API}/actions/runs/40/jobs?filter=latest&per_page=100`]: () => json({ jobs: [failedJob(1)] }),
+    };
+    const f = fake(routes);
+    expect(await readCheckLog(f.deps, { repo: REPO, prNumber: 7 })).toMatchObject({ ok: true, head: 'outsider/app' });
+    expect(await readCheckLog(f.deps, { repo: REPO, jobId: 1 })).toMatchObject({ ok: true, head: REPO });
+    expect(await readCheckLog(f.deps, { repo: REPO, runId: 40 })).toMatchObject({ ok: true, head: REPO });
+    delete routes[`${API}/actions/runs/40`];
+    expect(await readCheckLog(f.deps, { repo: REPO, jobId: 1 })).toMatchObject({ ok: true, head: null });
+    routes[`${API}/pulls/7`] = () => json({ head: { sha: 'abc', repo: null } });
+    expect(await readCheckLog(f.deps, { repo: REPO, prNumber: 7 })).toMatchObject({ ok: true, head: null });
+  });
+
   test("a PR's failed Actions jobs are read through the redirect, at most three, wrapped as untrusted", async () => {
     const runs = [1, 2, 3, 4].map((id) => ({ id, name: `job ${id}`, conclusion: 'failure', app: { slug: 'github-actions' } }));
     const routes: Record<string, () => Response> = {

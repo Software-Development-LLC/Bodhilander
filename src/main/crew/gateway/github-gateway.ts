@@ -83,8 +83,8 @@ export interface GatewayDeps {
   requestOwnerToken(jobId: string, id: string, requestedBy: string, tainted: boolean, buildId?: string): boolean;
   /** The same, stamped with the hire's epoch, for work the machine does with no job running. */
   requestHireOwnerToken?(hireId: string, epoch: number, id: string, requestedBy: string): boolean;
-  /** `input` is gh's stdin, for `--input -`. */
-  run(args: string[], env: Record<string, string>, input?: string): Promise<GhResult>;
+  /** `input` is gh's stdin, for `--input -`; `hireId` picks that hire's output and time limits. */
+  run(args: string[], env: Record<string, string>, input?: string, hireId?: string): Promise<GhResult>;
   sendAudit?(event: string, detail: Record<string, unknown>, hireId: string): void;
   git?: GitDeps;
   /** Set where git push is not offered: the hire is told this instead. */
@@ -105,7 +105,7 @@ interface Pending {
   timer: NodeJS.Timeout;
 }
 
-/** What the role's GitHub level says about a write: `write` makes any, `issues` only issues and comments, anything else none. */
+/** What the role's GitHub level says about a write: `write` makes any, `issues` only issues, comments, issue fields and board items, anything else none. */
 function writeRefusal(access: RoleGithubAccess | undefined, call: ReturnType<typeof readCall>): string | null {
   if (access === 'write') return null;
   if (access === 'issues') return isIssueWrite(call) ? null : ISSUES_ONLY_MESSAGE;
@@ -220,10 +220,10 @@ export class GithubGateway {
     }
   }
 
-  private async runGh(args: string[], token: string, input?: string): Promise<GhResult> {
+  private async runGh(hireId: string, args: string[], token: string, input?: string): Promise<GhResult> {
     const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-gh-'));
     try {
-      return await this.deps.run(args, { GH_TOKEN: token, GH_CONFIG_DIR: configDir, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' }, input);
+      return await this.deps.run(args, { GH_TOKEN: token, GH_CONFIG_DIR: configDir, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' }, input, hireId);
     } finally {
       fs.rmSync(configDir, { recursive: true, force: true });
     }
@@ -259,8 +259,8 @@ export class GithubGateway {
     if (verdict.kind === 'write') return this.handleWrite(run, args, input);
     const grant = await this.ownerGrant(run);
     if (!grant || 'refused' in grant) return refusedResult(grant?.refused ?? NO_OWNER_TOKEN);
-    const result = await this.runGh(args, grant.token, input);
-    await this.taintRead(run, args, grant.token);
+    const result = await this.runGh(run.hireId, args, grant.token, input);
+    if (result.code === 0) await this.taintRead(run, args, grant.token);
     return wrapped(result);
   }
 
@@ -283,9 +283,8 @@ export class GithubGateway {
       this.audit(run, 'gh.write-refused', { ...detail, reason: 'tainted' });
       return refusedResult(TAINTED_WRITE_MESSAGE);
     }
-    const result = await this.runGh(args, grant.token, input);
+    const result = await this.runGh(run.hireId, args, grant.token, input);
     this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });
-    await this.taintRead(run, args, grant.token);
     return wrapped(result);
   }
 
@@ -293,18 +292,18 @@ export class GithubGateway {
   private async taintRead(run: GatewayRun, args: string[], token: string): Promise<void> {
     const { db } = this.deps;
     if (isTainted(db, run.hireId, run.threadKey)) return;
-    const why = await this.outsideRead(args, token);
+    const why = await this.outsideRead(run.hireId, args, token);
     if (why === null) return;
     markTainted(db, run.hireId, run.threadKey, `github:${why}`);
     if (!run.buildId) markClonesWritten(db, run.hireId, run.threadKey);
   }
 
-  private async outsideRead(args: string[], token: string): Promise<string | null> {
+  private async outsideRead(hireId: string, args: string[], token: string): Promise<string | null> {
     const source = readSource(readCall(args));
     if (source.kind === 'org') return null;
     if (source.kind === 'unknown') return 'unnamed';
     if (source.kind === 'repos') return source.repos.find((r) => !githubTrust.isClean(r)) ?? null;
-    const companion = await this.runGh(source.companion, token);
+    const companion = await this.runGh(hireId, source.companion, token);
     const repos = companion.code === 0 ? companionRepos(companion.stdout, source) : null;
     if (repos === null) return 'check-failed';
     return repos.find((r) => !githubTrust.isClean(r)) ?? null;
@@ -471,9 +470,10 @@ export class GithubGateway {
 }
 
 export function runGh(ghPath: string, pathEnv: string): GatewayDeps['run'] {
-  return (args, env, input) =>
+  return (args, env, input, hireId) =>
     new Promise((resolve, reject) => {
-      const child = execFile(ghPath, args, { env: { ...env, PATH: pathEnv }, cwd: env.GH_CONFIG_DIR || undefined, maxBuffer: liveSettings.get('gateway.maxOutputBytes'), timeout: liveSettings.get('gateway.timeoutMs') }, (err, stdout, stderr) => {
+      const limits = { maxBuffer: liveSettings.get('gateway.maxOutputBytes', hireId), timeout: liveSettings.get('gateway.timeoutMs', hireId) };
+      const child = execFile(ghPath, args, { env: { ...env, PATH: pathEnv }, cwd: env.GH_CONFIG_DIR || undefined, ...limits }, (err, stdout, stderr) => {
         const exit = (err as { code?: unknown } | null)?.code;
         if (typeof exit === 'string' && SPAWN_ERRORS.has(exit)) {
           if (missingLogged !== ghPath) log.error(`[Crew] the GitHub gateway could not start gh at ${ghPath} (${exit}); hires' GitHub commands fail until gh is installed or BODHI_GH names it`);

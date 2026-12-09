@@ -5,7 +5,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {}, debug: () => {} } }));
-const { CLONE_TAINTED_MESSAGE, GithubGateway, ISSUES_ONLY_MESSAGE, NO_OWNER_TOKEN, TAINTED_WRITE_MESSAGE, TOKEN_NOT_ASKED, WRITE_MESSAGE } = await import('../github-gateway');
+const { CLONE_TAINTED_MESSAGE, GithubGateway, ISSUES_ONLY_MESSAGE, runGh, NO_OWNER_TOKEN, TAINTED_WRITE_MESSAGE, TOKEN_NOT_ASKED, WRITE_MESSAGE } = await import('../github-gateway');
 const { githubTrust } = await import('../../github-trust');
 const { liveSettings } = await import('../../live-settings');
 const { clonePushTainted, isTainted, markClonesWritten, markTainted } = await import('../../taint');
@@ -24,7 +24,7 @@ let trustAt = 0;
 function setup(o: { answer?: boolean; gh?: (args: string[]) => GhResult; git?: GitDeps; access?: RoleGithubAccess | null; expiresIn?: number; scope?: 'owner' | null } = {}) {
   const { db } = crewDb();
   const asks: { jobId: string; requestedBy: string; tainted: boolean; buildId?: string }[] = [];
-  const ran: { args: string[]; token: string }[] = [];
+  const ran: { args: string[]; token: string; hireId?: string }[] = [];
   const envs: Record<string, string>[] = [];
   const audits: string[] = [];
   let now = 1_000_000;
@@ -38,8 +38,8 @@ function setup(o: { answer?: boolean; gh?: (args: string[]) => GhResult; git?: G
       if (o.answer !== false) queueMicrotask(() => gw.onToken({ type: 'token', id: rid, token: `tok-${n}`, expiresAt: now + (o.expiresIn ?? 3_600_000), repos: [], ...scope, login: 'ann' } as TokenFrame));
       return true;
     },
-    run: async (args, env) => {
-      ran.push({ args, token: env.GH_TOKEN });
+    run: async (args, env, _input, hireId) => {
+      ran.push({ args, token: env.GH_TOKEN, ...(hireId ? { hireId } : {}) });
       envs.push({ ...env });
       return o.gh?.(args) ?? { code: 0, stdout: 'ok', stderr: '' };
     },
@@ -68,7 +68,7 @@ describe('pass-through gh', () => {
     const r = await t.gh(['search', 'issues', 'login bug', '--owner', ORG]);
     expect(r.code).toBe(0);
     expect(r.stdout).toContain('hits');
-    expect(t.ran[0]).toEqual({ args: ['search', 'issues', 'login bug', '--owner', ORG], token: 'tok-1' });
+    expect(t.ran[0]).toEqual({ args: ['search', 'issues', 'login bug', '--owner', ORG], token: 'tok-1', hireId: HIRE });
     expect(t.asks).toEqual([{ jobId: uuid(1), requestedBy: PERSON, tainted: false }]);
     expect(t.tainted()).toBe(false);
   });
@@ -234,9 +234,26 @@ describe('owner token', () => {
 describe('reads with no repo named', () => {
   test('an unknown source taints', async () => {
     const t = setup();
-    await t.gh(['api', 'user']);
+    await t.gh(['api', 'users/someone']);
     expect(t.tainted()).toBe(true);
     expect(t.ran).toHaveLength(1);
+  });
+
+  test("the caller's own identity and rate limit are clean", async () => {
+    const t = setup();
+    for (const args of [['api', 'user'], ['api', '/user'], ['api', 'rate_limit']]) await t.gh(args);
+    expect(t.tainted()).toBe(false);
+  });
+
+  test('a gh call that fails never taints, whatever it named', async () => {
+    const t = setup({ gh: () => ({ code: 1, stdout: '', stderr: 'no such repo' }) });
+    for (const args of [['pr', 'view', '3'], ['issue', 'view', '7', '-R', 'someone/public'], ['api', 'graphql', '-f', 'query=query { viewer { login } }']]) {
+      expect((await t.gh(args)).code).toBe(1);
+    }
+    expect(t.tainted()).toBe(false);
+    const ok = setup();
+    await ok.gh(['pr', 'view', '3']);
+    expect(ok.tainted()).toBe(true);
   });
 
   test("the org's own listings are clean", async () => {
@@ -266,7 +283,7 @@ describe("the role's GitHub level", () => {
     expect(t.audits).toEqual(['gh.write', 'gh.write']);
   });
 
-  test('an issues role makes issue and comment writes only', async () => {
+  test('an issues role makes issue, comment, issue-field and board-item writes only', async () => {
     trust([CLEAN]);
     const t = setup({ access: 'issues' });
     expect((await t.gh(COMMENT)).code).toBe(0);
@@ -275,6 +292,19 @@ describe("the role's GitHub level", () => {
     expect(merge.stderr).toBe(`${ISSUES_ONLY_MESSAGE}\n`);
     expect(t.ran.map((r) => r.args[0])).toEqual(['issue', 'api']);
     expect(t.audits).toEqual(['gh.write', 'gh.write', 'gh.write-refused']);
+  });
+
+  test('an issues role sets issue fields and adds and moves board items, never Approved', async () => {
+    trust([CLEAN]);
+    const t = setup({ access: 'issues' });
+    const fields = ['api', '-X', 'POST', `repos/${CLEAN}/issues/7/issue-field-values`, '--input', '-'];
+    expect((await t.gh(fields, '[{"field_id":19848835,"value":"High"}]')).code).toBe(0);
+    expect((await t.gh(['project', 'item-add', '16', '--owner', ORG, '--url', `https://github.com/${CLEAN}/issues/7`])).code).toBe(0);
+    expect((await t.gh(['project', 'item-edit', '--project-id', 'PVT_1', '--id', 'PVTI_1', '--field-id', 'F', '--single-select-option-id', 'done'])).code).toBe(0);
+    expect((await t.gh(fields, '[{"field_id":46800985,"value":"Approved"}]')).code).toBe(1);
+    expect((await t.gh(['project', 'item-add', '16', '--owner', ORG, '--url', `https://github.com/${CLEAN}/pull/5`])).stderr).toBe(`${ISSUES_ONLY_MESSAGE}\n`);
+    expect(t.ran.map((r) => r.args.slice(0, 2))).toEqual([['api', '-X'], ['project', 'item-add'], ['project', 'item-edit']]);
+    expect(t.tainted()).toBe(false);
   });
 
   test('a write role merges a pull request by every merge method, and with --auto; branch protection decides the rest', async () => {
@@ -550,16 +580,15 @@ describe('the real gh shim, end to end', () => {
 });
 
 describe('what a write brings back', () => {
-  test('a write to a repo outside the clean set taints, and so does a graphql mutation; a write to a clean repo does not', async () => {
+  test('a write never taints, wherever it went, so a board move leaves later writes open', async () => {
     trust([CLEAN]);
     const t = setup();
     await t.gh(['api', '-X', 'PATCH', `repos/${CLEAN}/issues/7`, '-f', 'state=closed']);
-    expect(t.tainted()).toBe(false);
     await t.gh(['api', '-X', 'PATCH', 'repos/someone/public/issues/7', '-f', 'state=closed']);
-    expect(t.tainted()).toBe(true);
-    const g = setup();
-    await g.gh(['api', 'graphql', '-f', 'query=mutation { addComment(input: {subjectId: "I_1", body: "x"}) { subject { ... on Issue { body } } } }']);
-    expect(g.tainted()).toBe(true);
+    await t.gh(['api', 'graphql', '-f', 'query=mutation { addComment(input: {subjectId: "I_1", body: "x"}) { subject { ... on Issue { body } } } }']);
+    await t.gh(['project', 'item-edit', '--project-id', 'PVT_1', '--id', 'PVTI_1', '--field-id', 'F', '--single-select-option-id', 'done']);
+    expect(t.tainted()).toBe(false);
+    expect((await t.gh(['issue', 'comment', '7', '-R', CLEAN, '--body', 'moved'])).code).toBe(0);
   });
 
   test('a write that is refused brings nothing back and taints nothing', async () => {
@@ -575,6 +604,9 @@ describe('boards, org paths and dot segments', () => {
     await t.gh(['project', 'view', '16', '--owner', ORG]);
     await t.gh(['project', 'field-list', '16', '--owner', ORG.toUpperCase()]);
     expect(t.tainted()).toBe(false);
+    await t.gh(['project', 'item-list', '16', '--owner', ORG, '--format', 'json']);
+    expect(t.tainted()).toBe(false);
+    expect(t.ran.map((r) => r.args[1])).toEqual(['view', 'field-list', 'item-list']);
     for (const args of [['project', 'view', '3', '--owner', 'outsider'], ['project', 'field-list', '3', '--owner', 'outsider'], ['project', 'list'], ['project', 'item-list', '3', '--owner', 'outsider']]) {
       const o = setup();
       await o.gh(args);
@@ -584,9 +616,9 @@ describe('boards, org paths and dot segments', () => {
 
   test('only the org paths only members write are clean; any other org path taints', async () => {
     const t = setup();
-    for (const p of [`orgs/${ORG}`, `/orgs/${ORG}/teams`, `orgs/${ORG}/teams/eng/members`, `orgs/${ORG}/members?per_page=100`, `orgs/${ORG}/repos`]) await t.gh(['api', p]);
+    for (const p of [`orgs/${ORG}`, `/orgs/${ORG}/teams`, `orgs/${ORG}/teams/eng/members`, `orgs/${ORG}/members?per_page=100`, `orgs/${ORG}/repos`, `orgs/${ORG}/projectsV2/1/items`]) await t.gh(['api', p]);
     expect(t.tainted()).toBe(false);
-    for (const p of [`orgs/${ORG}/issues`, `orgs/${ORG}/teams/eng/discussions`, `orgs/${ORG}/projectsV2/1/items`, 'orgs/outsider']) {
+    for (const p of [`orgs/${ORG}/issues`, `orgs/${ORG}/teams/eng/discussions`, 'orgs/outsider', 'orgs/outsider/projectsV2/1/items']) {
       const o = setup();
       await o.gh(['api', p]);
       expect([p, o.tainted()]).toEqual([p, true]);
@@ -639,5 +671,32 @@ describe('search', () => {
     const clean = setup({ gh: hits([CLEAN]) });
     await clean.gh(['search', 'issues', 'bug', '--repo', CLEAN]);
     expect(clean.tainted()).toBe(false);
+  });
+});
+
+describe("a hire's own gateway limits", () => {
+  const setting = (scope: string, key: string, value: number) => ({ scope, key, value, defaultValue: 0, updatedBy: 'x', updatedAt: 1 });
+
+  test('every gh the gateway runs names the hire, so its limits apply', async () => {
+    trust([CLEAN]);
+    const t = setup();
+    await t.gh(['issue', 'view', '7', '-R', CLEAN]);
+    await t.gh(['search', 'issues', 'x', '--owner', ORG]);
+    expect(t.ran.map((r) => r.hireId)).toEqual([HIRE, HIRE, HIRE]);
+  });
+
+  posixOnly("runGh holds output to the hire's own maxOutputBytes, over the org's", async () => {
+    liveSettings.apply({ type: 'settings', at: 1, entries: [setting('org', 'gateway.maxOutputBytes', 1_000_000), setting(HIRE, 'gateway.maxOutputBytes', 10)] });
+    const run = runGh('/bin/sh', '/usr/bin:/bin');
+    const env = { GH_CONFIG_DIR: '' };
+    expect((await run(['-c', 'printf 0123456789abcdef'], env, '', HIRE)).code).toBe(1);
+    expect(await run(['-c', 'printf 0123456789abcdef'], env, '', 'another-hire')).toEqual({ code: 0, stdout: '0123456789abcdef', stderr: '' });
+  });
+
+  posixOnly("runGh stops gh at the hire's own timeoutMs", async () => {
+    liveSettings.apply({ type: 'settings', at: 1, entries: [setting(HIRE, 'gateway.timeoutMs', 50)] });
+    const started = Date.now();
+    expect((await runGh('/bin/sh', '/usr/bin:/bin')(['-c', 'sleep 5'], { GH_CONFIG_DIR: '' }, '', HIRE)).code).toBe(1);
+    expect(Date.now() - started).toBeLessThan(4000);
   });
 });

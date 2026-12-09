@@ -11,6 +11,7 @@ import { RUN_GIT } from '../gateway/git-relay';
 import type { GatewayRun, GithubGateway } from '../gateway/github-gateway';
 import type { McpHost, McpServerHandler } from '../mcp/host';
 import { crewMcpServers } from './mcp-config';
+import { serverPortEnv } from './scope';
 import type { CrewJob } from './loop';
 import { ensureSocketRoot, makeRunDir, newRunToken, removeRunDir, socketPath, socketRoot, type SocketFs } from './sockets';
 
@@ -118,6 +119,7 @@ export class RunServiceManager {
           CREW_NODE: this.deps.execPath,
           CREW_GH_SHIM_JS: path.join(this.deps.shimDir, 'gh-shim.js'),
           CREW_REAL_GIT: this.deps.realGit ?? RUN_GIT,
+          ...serverPortEnv(job),
           ...(this.deps.drop ? { CREW_GIT_DROP: this.deps.drop(job.hireId) } : {}),
         },
       };

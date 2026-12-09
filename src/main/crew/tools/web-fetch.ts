@@ -96,8 +96,6 @@ function urlProblem(u: URL): string | null {
   return null;
 }
 
-const listed = (host: string, hosts: readonly string[]): boolean => hosts.some((h) => h.toLowerCase() === host);
-
 function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return reject(new Error('aborted'));
@@ -116,19 +114,7 @@ async function checkedAddress(u: URL, transport: FetchTransport, signal: AbortSi
 
 const TEXT_TYPE = /^(text\/[\w.+-]+|application\/xhtml\+xml)\s*(;|$)/i;
 
-/**
- * Fetch one page. `tainted` is the run's state when the call started; the
- * call's own redirect hops never change it.
- */
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
-
-function hostProblem(url: URL, tainted: boolean, fetchHosts: readonly string[]): string | null {
-  const problem = urlProblem(url);
-  if (problem) return problem;
-  if (!tainted || listed(hostOf(url), fetchHosts)) return null;
-  const list = fetchHosts.length ? fetchHosts.join(', ') : 'no host';
-  return `This run has read untrusted content, so it can only fetch from ${list}.`;
-}
 
 function pageResult(url: URL, res: FetchResponse): FetchResult {
   if (res.status < 200 || res.status >= 300) return { ok: false, reason: `The page answered ${res.status}.` };
@@ -137,7 +123,8 @@ function pageResult(url: URL, res: FetchResponse): FetchResult {
   return { ok: true, url: url.href, text: res.body.toString('utf8') };
 }
 
-export async function fetchPage(raw: unknown, tainted: boolean, fetchHosts: readonly string[], transport: FetchTransport, timeoutMs = FETCH_TIMEOUT_MS): Promise<FetchResult> {
+/** Fetch one public page, in any thread: every hop is checked to be public https. */
+export async function fetchPage(raw: unknown, transport: FetchTransport, timeoutMs = FETCH_TIMEOUT_MS): Promise<FetchResult> {
   let url: URL;
   try {
     url = new URL(typeof raw === 'string' ? raw : '');
@@ -148,7 +135,7 @@ export async function fetchPage(raw: unknown, tainted: boolean, fetchHosts: read
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     for (let hop = 0; hop <= FETCH_MAX_REDIRECTS; hop++) {
-      const problem = hostProblem(url, tainted, fetchHosts);
+      const problem = urlProblem(url);
       if (problem) return { ok: false, reason: problem };
       const address = await checkedAddress(url, transport, controller.signal);
       if (!address) return { ok: false, reason: `${hostOf(url)} is not a public address.` };

@@ -20,7 +20,7 @@ import { crewMcpServers } from './run/mcp-config';
 import { wslSweepSteering } from './run/steering-sweep';
 import { chooseSession, hireGitconfig, HOLD_MISSING, HOLD_SETUP, HOLD_SIGNED_OUT, hireAccountRef, runKnowledge, SETUP_REASONS, setupHold } from './run/prepare';
 import { buildWslRunSettings, settingsForRun, WSL_BIN_DIR, WSL_CREW_DIR, WSL_HIRES_DIR, WSL_HOME_ROOT, WSL_NODE_DIR, wslHirePaths } from './run/sandbox-settings';
-import { cwdFor, type HirePaths } from './run/scope';
+import { cwdFor, serverPortEnv, type HirePaths } from './run/scope';
 import { bundlePath } from './tools/server';
 import { makeWslTmpDir, newRunToken, removeWslTmpDir, runDirName, SocketRootError, type DistroSh, type TmpRecords } from './run/sockets';
 import { asCrew, CREW_HOME, type WslExec } from './wsl';
@@ -282,7 +282,7 @@ export class WslRuns {
         gitConfig,
         tokenOnFd: token !== null,
         pathFirst: WSL_GH_SHIM_DIR,
-        extra: { CREW_GH_SOCKET: gh, CREW_GH_TOKEN: gatewayToken, CREW_NODE: WSL_NODE, CREW_GH_SHIM_JS: `${WSL_GH_SHIM_DIR}/gh-shim.js`, CREW_REAL_GIT: RUN_GIT },
+        extra: { CREW_GH_SOCKET: gh, CREW_GH_TOKEN: gatewayToken, CREW_NODE: WSL_NODE, CREW_GH_SHIM_JS: `${WSL_GH_SHIM_DIR}/gh-shim.js`, CREW_REAL_GIT: RUN_GIT, ...serverPortEnv(job) },
         tmpDir,
         home: CREW_HOME,
         user: 'crew',

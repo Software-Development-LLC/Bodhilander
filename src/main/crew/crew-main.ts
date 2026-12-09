@@ -19,7 +19,7 @@ import { hostGit } from './gateway/git-exec';
 import { wslGit } from './gateway/wsl-git';
 import { GithubGateway, runGh, WINDOWS_PUSH_MESSAGE, type GatewayRun } from './gateway/github-gateway';
 import { productBoards } from './product-boards';
-import { branchPrefixFor, buildHandbookFor, handbookFor, knowledgeProducts, pinnedSkills, restoreSkills, roleFetchHosts } from './handbook';
+import { branchPrefixFor, buildHandbookFor, handbookFor, knowledgeProducts, pinnedSkills, restoreSkills } from './handbook';
 import { KnowledgeCache, type KnowledgeSnapshot } from './knowledge';
 import { readCheckLog } from './gateway/check-log';
 import { markTainted } from './taint';
@@ -196,9 +196,9 @@ export function autonomyToken(db: ReturnType<typeof getDatabase>, hub: TurnHub &
 }
 
 function gatewayRunGh(): ReturnType<typeof runGh> {
-  return (args, env, input) => {
+  return (args, env, input, hireId) => {
     const gh = ghCommand(ghPath(), process.env.PATH, crewResourcePaths().shimDir, process.platform);
-    return runGh(gh.bin, gh.path)(args, env, input);
+    return runGh(gh.bin, gh.path)(args, env, input, hireId);
   };
 }
 
@@ -266,7 +266,6 @@ function crewToolDeps(db: ReturnType<typeof getDatabase>): Parameters<typeof cre
       });
     },
     fetchTransport: httpsTransport,
-    fetchHosts: (hireId) => roleFetchHosts(db, hireId),
     screenshot: process.platform === 'win32' ? wslScreenshotter(realWslExec()) : crewProvision().screenshot,
     editRoutine: routineHere,
     has: (feature) => runtimeHub?.has(feature) ?? false,
@@ -275,8 +274,13 @@ function crewToolDeps(db: ReturnType<typeof getDatabase>): Parameters<typeof cre
   };
 }
 
-/** A workflow log is written by the repo's own code, so it is outside content only when the repo is. */
-const logTaint = (repo: string): string | null => (githubTrust.isClean(repo) ? null : 'outside-repo');
+/** A workflow log is written by the code it ran: outside content when the repo is, or when that code came from a fork. */
+function logTaint(repo: string, answer: Extract<CheckLogAnswer, { ok: true }>): string | null {
+  if (!githubTrust.isClean(repo)) return 'outside-repo';
+  if (answer.jobs.length === 0) return null;
+  const head = answer.head ?? null;
+  return head !== null && (head === repo.toLowerCase() || githubTrust.isClean(head)) ? null : 'fork-run';
+}
 
 function buildRepos(db: ReturnType<typeof getDatabase>, buildId: string): string[] {
   const row = db.prepare(`SELECT repo FROM crew_build WHERE id = ?`).get(buildId) as { repo: string } | undefined;
@@ -307,7 +311,7 @@ export async function checkLogFor(
   };
   const answer = await readCheckLog({ logsToken, fetch: fetchLog }, ask);
   if (!answer.ok) return answer;
-  const why = token === null ? 'check-failed' : logTaint(ask.repo);
+  const why = token === null ? 'check-failed' : logTaint(ask.repo, answer);
   if (why !== null) markTainted(db, job.hireId, threadKey, `github:${why}`);
   return answer;
 }

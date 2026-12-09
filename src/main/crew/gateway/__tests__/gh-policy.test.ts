@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { CODE_BY_PUSH, companionRepos, isIssueWrite, judgeGh, namedRepos, MERGE_ONLY_BY_PR, mutationFields, NO_ADMIN, NO_ADMIN_MERGE, NO_APPROVED, NO_ENV_FILTER, NO_PR_APPROVAL, NO_URL_ENDPOINT, NO_WEB, NO_WORKFLOWS, readCall, readSource, TOKEN_SAFETY } from '../gh-policy';
+import { CODE_BY_PUSH, companionRepos, isIssueWrite, ISSUE_FIELD_FORM, judgeGh, namedRepos, MERGE_ONLY_BY_PR, mutationFields, NO_ADMIN, NO_ADMIN_MERGE, NO_APPROVED, NO_ENV_FILTER, NO_PR_APPROVAL, NO_URL_ENDPOINT, NO_WEB, NO_WORKFLOWS, readCall, readSource, TOKEN_SAFETY } from '../gh-policy';
 
 const ORG = 'software-development-llc';
 const kind = (args: string[], input?: string) => judgeGh(args, input).kind;
@@ -285,30 +285,56 @@ describe('administration is refused as one category', () => {
 });
 
 describe('Approved for Development', () => {
+  const FIELDS = ['api', '-X', 'POST', 'repos/o/r/issues/7/issue-field-values', '--input', '-'];
   const graphql = (value: string) => ['api', 'graphql', '-f', `query=mutation { setIssueFieldValue(input: {issueId: "I_1", issueFieldId: "IFSS_kgDOAsogWQ", ${value}}) { clientMutationId } }`];
 
-  test('is never set to Approved, by name or option id, through REST, GraphQL or stdin', () => {
-    expect(why(graphql('singleSelectOptionId: 81923198'))).toBe(NO_APPROVED);
-    expect(why(graphql('value: "Approved"'))).toBe(NO_APPROVED);
+  test('is never set to Approved, by name or option id, through REST, stdin or a board edit', () => {
     expect(why(['api', '-X', 'POST', 'repos/o/r/issues/7/issue-field-values', '-F', 'field_id=46800985', '-f', 'value=Approved'])).toBe(NO_APPROVED);
-    expect(why(['api', '-X', 'POST', 'repos/o/r/issues/7/issue-field-values', '--input', '-'], '{"issue_field_values":[{"field_id":46800985,"value":81923198}]}')).toBe(NO_APPROVED);
+    expect(why(FIELDS, '{"issue_field_values":[{"field_id":46800985,"value":81923198}]}')).toBe(NO_APPROVED);
+    expect(why(FIELDS, '[{"field_id":46800985,"value":"Approved"}]')).toBe(NO_APPROVED);
     expect(why(['project', 'item-edit', '--id', 'PVTI_1', '--field-id', 'F1', '--project-id', 'P1', '--single-select-option-id', '81923198'])).toBe(NO_APPROVED);
+    expect(why(['api', '-X', 'PATCH', `orgs/${ORG}/projectsV2/16/items/9`, '-f', 'value=Approved'])).toBe(NO_APPROVED);
   });
 
-  test('escaped field ids, values and option ids are decoded before matching, and an escape that never settles is refused', () => {
-    expect(why(graphql('value: "\\u0061pproved"'))).toBe(NO_APPROVED);
-    expect(why(graphql('value: "\\u{41}pproved"'))).toBe(NO_APPROVED);
-    expect(why(['api', 'graphql', '-f', 'query=mutation { setIssueFieldValue(input: {issueFieldId: "\\u0049FSS_kgDOAsogWQ", value: "Approved"}) { x } }'])).toBe(NO_APPROVED);
-    expect(why(['api', 'graphql', '--input', '-'], JSON.stringify({ query: 'mutation($v: String!) { setIssueFieldValue(input: {issueFieldId: "IFSS_kgDOAsogWQ", value: $v}) { x } }', variables: { v: '\\u0041pproved' } }))).toBe(NO_APPROVED);
-    expect(why(['api', '-X', 'POST', 'repos/o/r/issues/7/issue-field-values', '--input', '-'], '{"issue_field_values":[{"field_id":4680\\u0030985,"value":"\\u0038\\u0031923198"}]}')).toBe(NO_APPROVED);
+  test('a field id in any other numeric form is read as GitHub reads it, or refused when it is not a plain number', () => {
+    expect(why(FIELDS, '[{"field_id":4.6800985e7,"value":"Approved"}]')).toBe(NO_APPROVED);
+    expect(why(FIELDS, '[{"field_id":46800985.0,"value":"Approved"}]')).toBe(NO_APPROVED);
+    expect(why(FIELDS, '[{"field_id":046800985,"value":"Approved"}]')).toBe(ISSUE_FIELD_FORM);
+    expect(why(FIELDS, '[{"field_id":"046800985","value":"Approved"}]')).toBe(ISSUE_FIELD_FORM);
+    expect(why(FIELDS, '[{"field_id":"4.6800985e7","value":"Approved"}]')).toBe(ISSUE_FIELD_FORM);
+    for (const id of ['046800985', '4.6800985e7', '0x2CA2F59', '+46800985', ' 46800985']) {
+      expect([id, why(['api', '-X', 'POST', 'repos/o/r/issues/7/issue-field-values', '-F', `field_id=${id}`, '-f', 'value=Approved'])]).toEqual([id, ISSUE_FIELD_FORM]);
+    }
+    expect(why(['api', '-X', 'DELETE', 'repos/o/r/issues/7/issue-field-values/046800985'])).toBe(ISSUE_FIELD_FORM);
+    expect(why(['api', '-X', 'DELETE', 'repos/o/r/issues/7/issue-field-values/46800985'])).toBe(NO_APPROVED);
+    expect(kind(['api', '-X', 'DELETE', 'repos/o/r/issues/7/issue-field-values/19848835'])).toBe('write');
+  });
+
+  test('a JSON body is refused unless every entry provably names a field and nothing else', () => {
+    for (const body of [
+      '[{"field_id":46800985,"value":"Approved"}', 'not json', '[]', '{}', '[{"value":"Approved"}]', '[{"field_id":19848835,"value":"High","single_select_option_id":81923198}]',
+      '[{"name":"Approved for Development","value":"Approved"}]', '{"issue_field_values":[{"field_id":19848835,"value":"High"}],"x":1}', '[{"field_id":19848835.5,"value":"High"}]',
+    ]) expect([body, kind(FIELDS, body)]).toEqual([body, 'refused']);
+    expect(why(['api', '-X', 'POST', 'repos/o/r/issues/7/issue-field-values', '--input', '-', '-f', 'x=1'], '[{"field_id":19848835,"value":"High"}]')).toBe(ISSUE_FIELD_FORM);
+    expect(why(['api', '-X', 'POST', 'repos/o/r/issues/7/issue-field-values', '-F', 'field_id=19848835', '-F', 'field_id=46800985', '-f', 'value=Approved'])).toBe(ISSUE_FIELD_FORM);
+    expect(why(['api', '-X', 'PATCH', 'repos/o/r/issues/7', '--input', '-'], '{"issue_field_values":[{"field_id":46800985,"value":"Approved"}]}')).toBe(ISSUE_FIELD_FORM);
+    expect(why(['api', '-X', 'PATCH', 'repos/o/r/issues/7', '-F', 'issue_field_values[][field_id]=46800985'])).toBe(ISSUE_FIELD_FORM);
+    expect(why(['api', '-X', 'POST', 'repos/o/r/issues/7/issue%2Dfield-values', '-F', 'field_id=46800985', '-f', 'value=Approved'])).toBe(NO_APPROVED);
+  });
+
+  test('GraphQL issue-field writes cannot be proven, so they are refused, escaped or not', () => {
+    expect(why(graphql('singleSelectOptionId: 81923200'))).toBe(ISSUE_FIELD_FORM);
+    expect(why(graphql('value: "Approved"'))).toBe(ISSUE_FIELD_FORM);
+    expect(why(['api', 'graphql', '--input', '-'], JSON.stringify({ query: 'mutation($v: String!) { setIssueFieldValue(input: {issueFieldId: "IFSS_kgDOAsogWQ", value: $v}) { x } }', variables: { v: '\\u0041pproved' } }))).toBe(ISSUE_FIELD_FORM);
     expect(why(['api', 'graphql', '-f', `query=mutation { setIssueFieldValue(input: {issueFieldId: "IFSS_kgDOAsogWQ", value: "${'\\'.repeat(512)}u0041"}) { x } }`])).toBe(NO_APPROVED);
-    expect(kind(graphql('value: "\\u004eot Approved"'))).toBe('write');
   });
 
-  test('Needs Review, Not Approved and Build By are fine', () => {
-    expect(kind(graphql('singleSelectOptionId: 81923200'))).toBe('write');
-    expect(kind(graphql('value: "Not Approved"'))).toBe('write');
+  test('Needs Review, Not Approved and Build By are fine in the REST form', () => {
+    expect(kind(FIELDS, '[{"field_id":46800985,"value":"Needs Review"}]')).toBe('write');
+    expect(kind(FIELDS, '{"issue_field_values":[{"field_id":46800985,"value":"not approved"}]}')).toBe('write');
+    expect(kind(FIELDS, '[{"field_id":19848835,"value":"High"},{"field_id":"50331898","value":"Bot"}]')).toBe('write');
     expect(kind(['api', '-X', 'POST', 'repos/o/r/issues/7/issue-field-values', '-F', 'field_id=50331898', '-f', 'value=Bot'])).toBe('write');
+    expect(why(FIELDS, '[{"field_id":46800985,"value":"Not Approved "}]')).toBe(NO_APPROVED);
   });
 });
 
@@ -335,22 +361,36 @@ describe('where a read came from', () => {
     expect(readSource(readCall(['pr', 'view', 'https://github.com/o/r/pull/3']))).toEqual({ kind: 'repos', repos: ['o/r'] });
     const search = readSource(readCall(['search', 'issues', 'bug', '--owner', ORG, '--json', 'title']));
     expect(search).toEqual({ kind: 'search', companion: ['search', 'issues', 'bug', '--owner', ORG, '--json', 'repository'], key: 'repository' });
-    expect(readSource(readCall(['project', 'item-list', '16', '--owner', ORG]))).toMatchObject({ kind: 'board', companion: ['project', 'item-list', '16', '--owner', ORG, '--format', 'json'] });
     expect(readSource(readCall(['repo', 'list', ORG]))).toEqual({ kind: 'org' });
-    expect(readSource(readCall(['api', 'user']))).toEqual({ kind: 'unknown' });
+    expect(readSource(readCall(['api', 'users/someone']))).toEqual({ kind: 'unknown' });
+  });
+
+  test("the org's boards, board writes and the caller's own identity are clean; another owner's board is not", () => {
+    for (const args of [
+      ['project', 'item-list', '16', '--owner', ORG],
+      ['project', 'view', '16', '--owner', ORG.toUpperCase()],
+      ['project', 'item-edit', '--project-id', 'PVT_1', '--id', 'PVTI_1', '--field-id', 'F', '--single-select-option-id', 'o'],
+      ['project', 'item-add', '16', '--owner', 'outsider', '--url', 'https://github.com/o/r/issues/1'],
+      ['api', `orgs/${ORG}/projectsV2/16/items`],
+      ['api', 'user'],
+      ['api', '/user'],
+      ['api', 'rate_limit'],
+    ]) expect([args, readSource(readCall(args))]).toEqual([args, { kind: 'org' }]);
+    for (const args of [['project', 'item-list', '3', '--owner', 'outsider'], ['project', 'view', '3'], ['api', 'user/repos'], ['api', 'orgs/outsider/projectsV2/1']]) {
+      expect([args, readSource(readCall(args))]).toEqual([args, { kind: 'unknown' }]);
+    }
   });
 
   test('companion answers name their repos, and an unreadable one is null', () => {
     expect(companionRepos('[{"repository":{"nameWithOwner":"O/R"}},{"repository":{"nameWithOwner":"o/x"}}]', { kind: 'search', companion: [], key: 'repository' })).toEqual(['o/r', 'o/x']);
-    expect(companionRepos('{"items":[{"content":{"repository":"O/R"}},{"content":{}}]}', { kind: 'board', companion: [] })).toEqual(['o/r']);
-    expect(companionRepos('not json', { kind: 'board', companion: [] })).toBeNull();
+    expect(companionRepos('not json', { kind: 'search', companion: [], key: 'repository' })).toBeNull();
   });
 });
 
 describe('issue writes', () => {
   const issue = (args: string[]) => isIssueWrite(readCall(args));
 
-  test('issues and comments, by subcommand or REST path, are issue writes', () => {
+  test('issues, comments, issue fields and board items, by subcommand or REST path, are issue writes', () => {
     for (const args of [
       ['issue', 'create', '-R', 'o/r', '--title', 't', '--body', 'b'],
       ['issue', 'comment', '7', '--body', 'x'],
@@ -362,10 +402,14 @@ describe('issue writes', () => {
       ['api', '-X', 'PATCH', '/repos/o/r/issues/7', '-f', 'state=closed'],
       ['api', '-X', 'POST', 'repos/o/r/issues/7/comments', '-f', 'body=x'],
       ['api', '-X', 'PATCH', 'repos/o/r/issues/comments/9', '-f', 'body=x'],
+      ['api', '-X', 'POST', 'repos/o/r/issues/7/issue-field-values', '--input', '-'],
+      ['api', '-X', 'POST', 'repos/o/r/issues/7/labels', '-f', 'labels[]=x'],
+      ['project', 'item-edit', '--project-id', 'PVT_1', '--id', 'PVTI_1', '--field-id', 'F', '--single-select-option-id', 'o'],
+      ['project', 'item-add', '16', '--owner', ORG, '--url', 'https://github.com/o/r/issues/3'],
     ]) expect([args, issue(args)]).toEqual([args, true]);
   });
 
-  test('pull requests, merges, labels, releases, boards and graphql are not', () => {
+  test('pull requests, merges, labels, releases, a pull request on a board and graphql are not', () => {
     for (const args of [
       ['pr', 'create', '--title', 't', '--body', 'b'],
       ['pr', 'merge', '5'],
@@ -373,11 +417,34 @@ describe('issue writes', () => {
       ['issue', 'transfer', '7', 'o/x'],
       ['label', 'create', 'x'],
       ['release', 'create', 'v1'],
-      ['project', 'item-edit', '--id', 'x'],
+      ['project', 'item-add', '16', '--owner', ORG, '--url', 'https://github.com/o/r/pull/3'],
+      ['project', 'field-create', '16', '--owner', ORG, '--name', 'x'],
+      ['project', 'delete', '16', '--owner', ORG],
       ['api', '-X', 'POST', 'repos/o/r/pulls', '-f', 'title=t'],
-      ['api', '-X', 'POST', 'repos/o/r/issues/7/labels', '-f', 'labels[]=x'],
-      ['api', '-X', 'POST', 'repos/o/r/issues/7/issue-field-values'],
       ['api', 'graphql', '-f', 'query=mutation { addComment(input: {}) { clientMutationId } }'],
     ]) expect([args, issue(args)]).toEqual([args, false]);
+  });
+});
+
+describe('low-risk gaps', () => {
+  test('a GraphQL mutation is a write whatever the method', () => {
+    const mutation = 'query=mutation { deleteRepository(input: {}) { x } }';
+    for (const method of ['GET', 'HEAD', 'get']) expect([method, kind(['api', 'graphql', '-X', method, '-f', mutation])]).toEqual([method, 'refused']);
+    expect(kind(['api', 'graphql', '-X', 'GET', '-f', 'query=mutation { addComment(input: {}) { x } }'])).toBe('write');
+    expect(kind(['api', 'graphql', '-X', 'GET', '-f', 'query=query { viewer { login } }'])).toBe('read');
+  });
+
+  test('--recover is refused, as it reads a file on the gateway disk', () => {
+    expect(why(['pr', 'create', '-R', 'o/r', '--recover', '/etc/passwd'])).toBe(TOKEN_SAFETY);
+    expect(why(['pr', 'create', '-R', 'o/r', '--recover=/tmp/x'])).toBe(TOKEN_SAFETY);
+  });
+
+  test('pr revert and issue develop make code on GitHub, so they go by push; pr update-branch is allowed', () => {
+    expect(why(['pr', 'revert', '5', '-R', 'o/r'])).toBe(CODE_BY_PUSH);
+    expect(why(['issue', 'develop', '7', '-R', 'o/r', '--name', 'b'])).toBe(CODE_BY_PUSH);
+    expect(why(['api', 'graphql', '-f', 'query=mutation { revertPullRequest(input: {pullRequestId: "P"}) { x } }'])).toBe(CODE_BY_PUSH);
+    expect(kind(['pr', 'update-branch', '5', '-R', 'o/r'])).toBe('write');
+    expect(kind(['api', 'graphql', '-f', 'query=mutation { updatePullRequestBranch(input: {pullRequestId: "P"}) { x } }'])).toBe('write');
+    expect(kind(['api', '-X', 'PUT', 'repos/o/r/pulls/5/update-branch'])).toBe('write');
   });
 });

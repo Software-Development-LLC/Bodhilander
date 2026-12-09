@@ -25,6 +25,7 @@ export interface CheckLogDeps {
 
 interface Job {
   id: number;
+  run_id?: number;
   name?: string;
   conclusion?: string | null;
   html_url?: string;
@@ -120,13 +121,25 @@ export async function readCheckLog(deps: CheckLogDeps, ask: CheckLogAsk): Promis
     return `Job "${job.name ?? job.id}"${stepPart}${urlPart}:\n${trimLog(await tailOf(body, LOG_READ_MAX_BYTES))}`;
   };
 
-  const failedJobs = async (): Promise<{ jobs: Job[]; others: string[]; partial: boolean }> => {
-    if (ask.jobId !== undefined) return { jobs: [await api<Job>(`actions/jobs/${ask.jobId}`)], others: [], partial: false };
+  /** The repo a run's code came from: a fork's name for a fork pull request's run, null when it cannot be read. */
+  const headOf = async (runId: number | undefined): Promise<string | null> => {
+    if (runId === undefined) return null;
+    const run = await api<{ head_repository?: { full_name?: unknown } | null }>(`actions/runs/${runId}`).catch(() => null);
+    const name = run?.head_repository?.full_name;
+    return typeof name === 'string' ? name.toLowerCase() : null;
+  };
+
+  const failedJobs = async (): Promise<{ jobs: Job[]; others: string[]; partial: boolean; head: string | null }> => {
+    if (ask.jobId !== undefined) {
+      const job = await api<Job>(`actions/jobs/${ask.jobId}`);
+      return { jobs: [job], others: [], partial: false, head: await headOf(job.run_id) };
+    }
     if (ask.runId !== undefined) {
       const { jobs, total_count } = await api<{ jobs: Job[]; total_count?: number }>(`actions/runs/${ask.runId}/jobs?filter=latest&per_page=100`);
-      return { jobs: jobs.filter((j) => j.conclusion && FAILED.has(j.conclusion)), others: [], partial: (total_count ?? 0) > jobs.length };
+      return { jobs: jobs.filter((j) => j.conclusion && FAILED.has(j.conclusion)), others: [], partial: (total_count ?? 0) > jobs.length, head: await headOf(ask.runId) };
     }
-    const pr = await api<{ head: { sha: string } }>(`pulls/${ask.prNumber}`);
+    const pr = await api<{ head: { sha: string; repo?: { full_name?: unknown } | null } }>(`pulls/${ask.prNumber}`);
+    const prHead = pr.head.repo?.full_name;
     const { check_runs, total_count } = await api<{ check_runs: CheckRun[]; total_count?: number }>(`commits/${pr.head.sha}/check-runs?per_page=100`);
     const failed = check_runs.filter((c) => c.conclusion && FAILED.has(c.conclusion));
     const actions = failed.filter((c) => c.app?.slug === 'github-actions');
@@ -135,16 +148,16 @@ export async function readCheckLog(deps: CheckLogDeps, ask: CheckLogAsk): Promis
     const others = failed
       .filter((c) => c.app?.slug !== 'github-actions')
       .map(describeOther);
-    return { jobs, others, partial: (total_count ?? 0) > check_runs.length };
+    return { jobs, others, partial: (total_count ?? 0) > check_runs.length, head: typeof prHead === 'string' ? prHead.toLowerCase() : null };
   };
 
   try {
-    const { jobs, others, partial } = await failedJobs();
+    const { jobs, others, partial, head } = await failedJobs();
     if (jobs.length === 0 && others.length === 0) return { ok: false, reason: `No failed job on ${repo} ${askLabel(ask)}.` };
     const logs = await Promise.all(jobs.slice(0, MAX_LOG_JOBS).map(log));
     const skipped = jobs.slice(MAX_LOG_JOBS).map((j) => `Also failed, not read: "${j.name ?? j.id}" (job ${j.id}).`);
     const more = partial ? ['Some checks were not listed: GitHub returned only the first page.'] : [];
-    return { ok: true, text: wrapUntrusted(`ci-log:${repo}`, [...logs, ...others, ...skipped, ...more].join('\n\n')), jobs: jobs.slice(0, MAX_LOG_JOBS).map((j) => j.id) };
+    return { ok: true, text: wrapUntrusted(`ci-log:${repo}`, [...logs, ...others, ...skipped, ...more].join('\n\n')), jobs: jobs.slice(0, MAX_LOG_JOBS).map((j) => j.id), head };
   } catch (err) {
     if (err instanceof LogError) return { ok: false, reason: err.message };
     return { ok: false, reason: `The log could not be read (${err instanceof Error ? err.message : String(err)}).` };

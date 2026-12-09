@@ -12,7 +12,8 @@ const { runtimePaths } = await import('../../run/runtime');
 const { WSL_RUNTIME_DIR } = await import('../../run/sandbox-settings');
 import { posix } from 'path';
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
-import { isTainted } from '../../taint';
+import { isTainted, markTainted } from '../../taint';
+import { buildServerPort, serverPortEnv } from '../../run/scope';
 import type { ScreenshotRequest } from '../screenshot';
 
 const posixOnly = test.skipIf(process.platform === 'win32');
@@ -93,13 +94,13 @@ describe('the pinning proxy', () => {
   }, 30_000);
 });
 
-function setup(shot: (req: ScreenshotRequest) => { ok: true; path: string } | { ok: false; reason: string }) {
+function setup(shot: (req: ScreenshotRequest) => { ok: true; path: string } | { ok: false; reason: string }, kind?: string) {
   const { raw, db } = crewDb();
   raw.query(`INSERT INTO crew_job (id, hire_id, epoch, scope, requested_by, text) VALUES (?, ?, 1, 'owner', ?, 'hi')`).run(uuid(1), HIRE, PERSON);
   const asked: ScreenshotRequest[] = [];
   const tools = crewTools(
     { db, raiseCard: () => true, sendMessage: () => true, writeNote: () => true, screenshot: async (_job, req) => (asked.push(req), shot(req)) },
-    { id: uuid(1), hireId: HIRE, scope: 'owner' },
+    { id: uuid(1), hireId: HIRE, scope: 'owner', ...(kind ? { kind } : {}) },
     'chat:owner',
   );
   return { db, tools, asked };
@@ -115,10 +116,38 @@ describe('the screenshot tool', () => {
     expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
   });
 
-  test('a localhost page does not taint', async () => {
+  test('a chat run never screenshots this machine', async () => {
     const t = setup(() => ({ ok: true, path: '/x.png' }));
-    await t.tools.call('screenshot', { url: 'http://localhost:3000' });
+    for (const url of ['http://localhost:3000', 'http://127.0.0.1:5432', 'http://[::1]:8080']) expect([url, (await t.tools.call('screenshot', { url })).isError]).toEqual([url, true]);
+    expect(t.asked).toEqual([]);
     expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
+  });
+
+  test("a build run screenshots its own server port on this machine, untainted, and no other port", async () => {
+    const port = buildServerPort(uuid(1));
+    const t = setup(() => ({ ok: true, path: '/x.png' }), 'build');
+    expect((await t.tools.call('screenshot', { url: `http://localhost:${port}/app` })).isError).toBeFalsy();
+    expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
+    const other = await t.tools.call('screenshot', { url: `http://127.0.0.1:${port + 1}/` });
+    expect(other).toMatchObject({ isError: true, content: [{ text: `A build run screenshots only its own server, at http://localhost:${port}.` }] });
+    expect((await t.tools.call('screenshot', { url: 'http://localhost/' })).isError).toBe(true);
+    expect(t.asked.map((r) => r.url)).toEqual([`http://localhost:${port}/app`]);
+  });
+
+  test('a tainted build thread never screenshots this machine', async () => {
+    const t = setup(() => ({ ok: true, path: '/x.png' }), 'build');
+    markTainted(t.db, HIRE, 'chat:owner', 'web_fetch:https://example.com/');
+    const r = await t.tools.call('screenshot', { url: `http://localhost:${buildServerPort(uuid(1))}/` });
+    expect(r).toMatchObject({ isError: true, content: [{ text: 'This thread read outside content, so it cannot screenshot a page on this machine.' }] });
+    expect(t.asked).toEqual([]);
+  });
+
+  test('a build run gets its server port in its env, and no other run does', () => {
+    const port = String(buildServerPort(uuid(1)));
+    expect(serverPortEnv({ id: uuid(1), kind: 'build' })).toEqual({ CREW_SERVER_PORT: port, PORT: port });
+    expect(serverPortEnv({ id: uuid(1), kind: 'message' })).toEqual({});
+    expect(Number(port)).toBeGreaterThanOrEqual(20_000);
+    expect(Number(port)).toBeLessThan(40_000);
   });
 
   test('bad arguments never reach the browser, and a failure is an error result', async () => {

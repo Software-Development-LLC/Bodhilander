@@ -5,6 +5,8 @@ const record = (...args: unknown[]) => void logged.push(args.map(String).join(' 
 mock.module('electron-log', () => ({ default: { warn: record, info: record, error: record } }));
 
 const { GROUNDING_MAX, HubClient, resolveHubUrl, HUB_URL_DEVELOPMENT, HUB_URL_PRODUCTION } = await import('../hub-client');
+const { githubTrust } = await import('../github-trust');
+const { liveSettings } = await import('../live-settings');
 import type { HubSocket } from '../hub-client';
 import { FILE_CHUNK_BYTES, FILE_MAX_BYTES, HEARTBEAT_MS, LEASE_MS, MACHINE_FRAME_TYPES, MAX_FRAME_BYTES, parseMachineFrame } from '../protocol';
 import { createHash } from 'crypto';
@@ -130,6 +132,32 @@ describe('resolveHubUrl', () => {
     expect(resolveHubUrl(false, 'https://')).toBe(HUB_URL_DEVELOPMENT);
     expect(resolveHubUrl(false, 'https://bad host')).toBe(HUB_URL_DEVELOPMENT);
     expect(resolveHubUrl(false, 'https://h.example/crew/')).toBe('https://h.example/crew');
+  });
+});
+
+describe('trust, authorization and settings frames from the Hub', () => {
+  test('each is parsed off the socket and applied, and a malformed one changes nothing', () => {
+    githubTrust.clear();
+    liveSettings.clear();
+    const t = setup();
+    t.online();
+    const repo = 'software-development-llc/app';
+    t.sock().hub({ type: 'github_trust', cleanRepos: [repo], at: t.c.w });
+    t.sock().hub({ type: 'github_auth', authorizedAt: t.c.w, lostAt: null, login: 'ann', authorizeUrl: 'https://crew.gobodhi.com/gh' });
+    t.sock().hub({
+      type: 'settings', at: t.c.w, admin: true,
+      entries: [{ scope: HIRE, key: 'gateway.timeoutMs', value: 1234, defaultValue: 60000, updatedBy: null, updatedAt: null }],
+    });
+    expect(githubTrust.isClean(repo)).toBe(true);
+    expect(githubTrust.authorization()).toEqual({ authorizedAt: t.c.w, lostAt: null, login: 'ann', authorizeUrl: 'https://crew.gobodhi.com/gh' });
+    expect(liveSettings.get('gateway.timeoutMs', HIRE)).toBe(1234);
+    expect(liveSettings.isAdmin()).toBe(true);
+    t.sock().hub({ type: 'github_trust', cleanRepos: 'all', at: t.c.w + 1 });
+    t.sock().hub({ type: 'settings', at: t.c.w + 1, entries: 'none' });
+    expect(githubTrust.isClean(repo)).toBe(true);
+    expect(liveSettings.get('gateway.timeoutMs', HIRE)).toBe(1234);
+    githubTrust.clear();
+    liveSettings.clear();
   });
 });
 

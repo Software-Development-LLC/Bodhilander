@@ -114,13 +114,13 @@ describe('httpsTransport', () => {
       for (let i = 0; i < 6 && !req.destroyed; i++) res.emit('data', Buffer.alloc(1024 * 1024));
       res.emit('end');
     };
-    expect(await fetchPage(`https://${CHECKED}/big`, false, [], httpsTransport)).toEqual({ ok: false, reason: 'The page is over 5 MB.' });
+    expect(await fetchPage(`https://${CHECKED}/big`, httpsTransport)).toEqual({ ok: false, reason: 'The page is over 5 MB.' });
   });
 
   test('fetchPage resolves once through the transport and dials nothing when the answer is private', async () => {
     calls.length = 0;
     dnsLookups.length = 0;
-    expect(await fetchPage('https://rebind.example/', false, [], httpsTransport)).toEqual({ ok: false, reason: 'rebind.example is not a public address.' });
+    expect(await fetchPage('https://rebind.example/', httpsTransport)).toEqual({ ok: false, reason: 'rebind.example is not a public address.' });
     expect(dnsLookups).toEqual(['rebind.example']);
     expect(calls).toHaveLength(0);
   });

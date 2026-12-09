@@ -2,6 +2,7 @@
  * The hire folder and the run scope every owner-only boundary reads. Scope
  * comes from the delivery frame as is; nothing here derives or widens it.
  */
+import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { CREW_ORG } from '../gateway/argv';
@@ -67,6 +68,16 @@ export function pluginDir(paths: HirePaths): string {
 /** The document skills, copied the same way. */
 export function docsPluginDir(paths: HirePaths): string {
   return path.join(paths.root, 'plugin-docs');
+}
+
+/** The localhost port a build run serves its app on, the only one its screenshots may reach. */
+export const buildServerPort = (buildId: string): number => 20_000 + (createHash('sha256').update(buildId).digest().readUInt32BE(0) % 20_000);
+
+/** A build run's server port, as `CREW_SERVER_PORT` and `PORT`; nothing for any other run. */
+export function serverPortEnv(job: { id: string; kind: string }): Record<string, string> {
+  if (job.kind !== 'build') return {};
+  const port = String(buildServerPort(job.id));
+  return { CREW_SERVER_PORT: port, PORT: port };
 }
 
 const isBuildId = (id: string): boolean => /^[A-Za-z0-9-]+$/.test(id);

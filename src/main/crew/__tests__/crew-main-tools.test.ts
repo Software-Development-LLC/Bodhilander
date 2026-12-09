@@ -95,9 +95,8 @@ mock.module('../run/sockets', () => ({ ...realSockets, sweepRunDirs: async () =>
 const { startCrew, stopCrew, crewPrepareDeps, checkLogFor } = await import('../crew-main');
 const { isTainted } = await import('../taint');
 const { hirePaths } = await import('../run/scope');
-const { markTainted } = await import('../taint');
 
-const ROLE_MD = '---\nrole: researcher\nfetchHosts:\n  - docs.github.com\n---\n# Researcher\n';
+const ROLE_MD = '---\nrole: researcher\n---\n# Researcher\n';
 
 describe('Crew tools as the main process builds them', () => {
   test('send_file and web_fetch reach a run with their production deps', async () => {
@@ -123,9 +122,6 @@ describe('Crew tools as the main process builds them', () => {
       const fetched = await server.call('web_fetch', { url: 'https://10.0.0.1/' });
       expect(fetched).toMatchObject({ isError: true, content: [{ text: '10.0.0.1 is not a public address.' }] });
 
-      markTainted(db, HIRE, 'thread-1', 'message');
-      const held = await server.call('web_fetch', { url: 'https://example.com/' });
-      expect(held.content[0].text).toBe('This run has read untrusted content, so it can only fetch from docs.github.com.');
     } finally {
       stopCrew();
       if (real) Object.defineProperty(process, 'platform', real);
@@ -234,8 +230,13 @@ describe('the work tools as the main process wires them', () => {
 
 describe('read_check_log taint', () => {
   const API = `https://api.github.com/repos/${ORG}/app/actions/jobs/5`;
-  const fetchLog = async (url: string) =>
-    url === API ? new Response(JSON.stringify({ id: 5, name: 'test', conclusion: 'failure' })) : url === `${API}/logs` ? new Response('##[error]boom') : new Response('', { status: 404 });
+  const RUN = `https://api.github.com/repos/${ORG}/app/actions/runs/40`;
+  let head: unknown = { full_name: `${ORG}/app` };
+  const fetchLog = async (url: string) => {
+    if (url === API) return new Response(JSON.stringify({ id: 5, run_id: 40, name: 'test', conclusion: 'failure' }));
+    if (url === `${API}/logs`) return new Response('##[error]boom');
+    return url === RUN ? new Response(JSON.stringify({ head_repository: head })) : new Response('', { status: 404 });
+  };
   const seedHire = () => {
     raw.query(`INSERT OR REPLACE INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, ?)`).run(HIRE, JSON.stringify({ name: 'Ann Lee', roleId: 'engineer', repos: [`${ORG}/app`], ownerId: 'owner-1' }));
     raw.query(`INSERT OR REPLACE INTO crew_role_cache (role_id, rev, data) VALUES ('engineer', 1, ?)`).run(JSON.stringify({ role: 'engineer', roleMd: ENGINEER_MD, githubAccess: 'write' }));
@@ -254,6 +255,20 @@ describe('read_check_log taint', () => {
     expect(isTainted(db, HIRE, 'chat:clean')).toBe(false);
     expect((await read(false, 'chat:outside')).ok).toBe(true);
     expect(isTainted(db, HIRE, 'chat:outside')).toBe(true);
+  });
+
+  test("a log from a fork pull request's run taints, and so does one whose run cannot be traced; the org's own runs do not", async () => {
+    seedHire();
+    head = { full_name: 'outsider/app' };
+    expect((await read(true, 'chat:fork')).ok).toBe(true);
+    expect(isTainted(db, HIRE, 'chat:fork')).toBe(true);
+    head = null;
+    expect((await read(true, 'chat:untraced')).ok).toBe(true);
+    expect(isTainted(db, HIRE, 'chat:untraced')).toBe(true);
+    head = { full_name: `${ORG}/App` };
+    expect((await read(true, 'chat:own')).ok).toBe(true);
+    expect(isTainted(db, HIRE, 'chat:own')).toBe(false);
+    head = { full_name: `${ORG}/app` };
   });
 
   test("a build reads logs from its own repo only, never the hire's other repos or products", async () => {

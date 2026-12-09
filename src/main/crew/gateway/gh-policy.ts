@@ -17,6 +17,8 @@ export const MERGE_ONLY_BY_PR = 'A pull request is merged only with gh pr merge,
 export const NO_WORKFLOWS = 'A hire never starts, re-runs or cancels a workflow. Ask for a deploy with request_deploy; the Hub dispatches it once the owner approves.';
 export const NO_APPROVED = "Approved for Development = Approved is a person's approval for a build. A hire never sets it; Needs Review and Not Approved are fine. Ask your owner.";
 export const NO_PR_APPROVAL = "A hire never approves a pull request: under the owner's token it would count as the owner's review. Ask your owner to review it.";
+export const ISSUE_FIELD_FORM =
+  'Set issue fields only with a JSON array of {"field_id": <plain number>, "value": "<option name>"} on stdin: echo \'[{"field_id":19848835,"value":"High"}]\' | gh api -X POST repos/<owner>/<repo>/issues/<n>/issue-field-values --input -. Any other form is not run, so Approved for Development can never be set by accident.';
 export const CODE_BY_PUSH = 'Code reaches GitHub only through git push, which checks the branch first. Commit in your clone and push a branch.';
 export const NO_WEB = 'A run cannot open a browser.';
 export const NO_URL_ENDPOINT = 'gh api takes a path on github.com, not a URL.';
@@ -32,6 +34,7 @@ const VALUE_FLAGS = new Set([
   '--id', '--field-id', '--project-id', '--single-select-option-id', '--text', '--number', '--date', '--iteration-id', '--url', '-D', '--dir',
   '--add-label', '--remove-label', '--add-assignee', '--remove-assignee', '--add-reviewer', '--remove-reviewer', '-r', '--reviewer',
   '--add-project', '--remove-project', '--subject', '--match-head-commit', '--color', '-d', '--description', '--name', '--ref', '--visibility',
+  '--recover',
 ]);
 
 /** Short flags that take no value under these commands, though the same letter does elsewhere. */
@@ -61,7 +64,7 @@ const REFUSED_SUBS: Record<string, readonly string[]> = {
   workflow: ['run', 'enable', 'disable'],
   attestation: ['download'],
 };
-const DISK_FLAGS = new Set(['--body-file', '--output', '-o', '-D', '--dir', '--hostname', '--env-file', '--clone', '--notes-file', '--template-file']);
+const DISK_FLAGS = new Set(['--body-file', '--output', '-o', '-D', '--dir', '--hostname', '--env-file', '--clone', '--notes-file', '--template-file', '--recover']);
 /** Flags that name a file on the gateway's disk only under these commands; elsewhere the same letter means something else. */
 const SUB_DISK_FLAGS: Record<string, ReadonlySet<string>> = {
   'secret set': new Set(['-f', '--env-file']),
@@ -155,9 +158,10 @@ const READ_SUBS: Record<string, readonly string[]> = {
 export function isRead(call: GhCall, input?: string): boolean {
   if (call.group === 'status') return true;
   if (call.group === 'api') {
-    if (call.endpoint === 'graphql' && call.method === null) {
-      const text = [...call.fields, input ?? ''].join('\n');
-      return !/\bmutation\b/i.test(text) && !call.argv.includes('--input');
+    if (call.endpoint === 'graphql') {
+      const text = [...call.fields, input ?? ''].map((t) => unescaped(t) ?? 'mutation').join('\n');
+      if (/\bmutation\b/i.test(text) || call.argv.includes('--input')) return false;
+      return call.method === null || !apiWrites(call);
     }
     return !apiWrites(call);
   }
@@ -197,7 +201,6 @@ function workflowRefusal(call: GhCall, input: string | undefined): string | null
   return call.endpoint !== null && apiWrites(call) && WORKFLOW_PATH.test(call.endpoint) ? NO_WORKFLOWS : null;
 }
 
-const NAMES_FIELD = new RegExp(`(^|[^\\d])${APPROVED_FIELD_ID}([^\\d]|$)|${APPROVED_FIELD_NODE_ID}`);
 const APPROVED_VALUE = new RegExp(`(?<!not[\\s_-]*)\\bapproved\\b|(^|[^\\d])${APPROVED_OPTION_ID}([^\\d]|$)`, 'i');
 
 const UNICODE_ESCAPE = /\\u(?:\{([0-9a-f]{1,6})\}|([0-9a-f]{4}))/gi;
@@ -219,19 +222,112 @@ export function unescaped(text: string): string | null {
   return null;
 }
 
+const FIELD_VALUES_PATH = /\/issues\/[^/]+\/issue-field-values(?:\/([^/?#]*))?\/?(?:[?#].*)?$/i;
+const FIELD_KEY = /field/i;
+const SAFE_APPROVED_VALUES = /^(?:needs review|not approved)$/i;
+const CANONICAL_ID = /^[1-9]\d*$/;
+
+const decodedPath = (endpoint: string): string | null => {
+  try {
+    return decodeURIComponent(endpoint);
+  } catch {
+    return null;
+  }
+};
+
+/** A field id as GitHub would read it, or null when it is not a plain positive integer. */
+function fieldId(v: unknown): number | null {
+  if (typeof v === 'number') return Number.isSafeInteger(v) && v > 0 ? v : null;
+  return typeof v === 'string' && CANONICAL_ID.test(v) && Number.isSafeInteger(Number(v)) ? Number(v) : null;
+}
+
+/** One `{field_id, value}` entry is provably not Approved = Approved. */
+function entrySafe(entry: unknown): boolean {
+  if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return false;
+  const keys = Object.keys(entry);
+  if (!keys.includes('field_id') || keys.some((k) => k !== 'field_id' && k !== 'value')) return false;
+  const { field_id: raw, value } = entry as { field_id: unknown; value: unknown };
+  const id = fieldId(raw);
+  if (id === null) return false;
+  return id !== APPROVED_FIELD_ID || (typeof value === 'string' && SAFE_APPROVED_VALUES.test(value));
+}
+
+function fieldEntries(call: GhCall, input: string | undefined): unknown[] | null {
+  if (call.argv.includes('--input')) {
+    if (call.fields.length > 0 || input === undefined) return null;
+    try {
+      const body = JSON.parse(input) as unknown;
+      if (Array.isArray(body)) return body;
+      const keys = typeof body === 'object' && body !== null ? Object.keys(body) : [];
+      const list = (body as { issue_field_values?: unknown } | null)?.issue_field_values;
+      return keys.length === 1 && Array.isArray(list) ? list : null;
+    } catch {
+      return null;
+    }
+  }
+  const entry: Record<string, string> = {};
+  for (const f of call.fields) {
+    const eq = f.indexOf('=');
+    const key = eq < 0 ? f : f.slice(0, eq);
+    if (key in entry) return null;
+    entry[key] = f.slice(eq + 1);
+  }
+  return [entry];
+}
+
+/** Whether any -f/-F key or JSON body key, at any depth, names a field. */
+function namesFieldKey(call: GhCall, input: string | undefined): boolean {
+  if (call.fields.some((f) => FIELD_KEY.test(f.split('=', 1)[0]))) return true;
+  if (input === undefined || !call.argv.includes('--input')) return false;
+  const walk = (v: unknown): boolean =>
+    typeof v === 'object' && v !== null && (Array.isArray(v) ? v.some(walk) : Object.entries(v).some(([k, x]) => FIELD_KEY.test(k) || walk(x)));
+  try {
+    return walk(JSON.parse(input));
+  } catch {
+    return FIELD_KEY.test(unescaped(input) ?? 'field');
+  }
+}
+
+function restFieldRefusal(call: GhCall, input: string | undefined): string | null {
+  const endpoint = decodedPath(call.endpoint ?? '');
+  if (endpoint === null) return ISSUE_FIELD_FORM;
+  const path = FIELD_VALUES_PATH.exec(endpoint);
+  if (!path) return namesFieldKey(call, input) ? ISSUE_FIELD_FORM : null;
+  if (path[1]) {
+    const id = fieldId(path[1]);
+    if (id === null) return ISSUE_FIELD_FORM;
+    return id === APPROVED_FIELD_ID ? NO_APPROVED : null;
+  }
+  const entries = fieldEntries(call, input);
+  if (entries === null || entries.length === 0) return ISSUE_FIELD_FORM;
+  if (entries.every(entrySafe)) return null;
+  return entries.some((e) => fieldId((e as { field_id?: unknown } | null)?.field_id) === APPROVED_FIELD_ID) ? NO_APPROVED : ISSUE_FIELD_FORM;
+}
+
+const BOARD_PATH = /^\/?(?:orgs|users)\/[^/]+\/projectsV2(?:[/?#]|$)/i;
+
+/** A board's own Approved column is unused, but setting it is refused all the same. */
+function boardApproved(texts: readonly string[]): string | null {
+  const decoded = texts.map(unescaped);
+  if (decoded.includes(null)) return NO_APPROVED;
+  return (decoded as string[]).some((t) => APPROVED_VALUE.test(t)) ? NO_APPROVED : null;
+}
+
 /**
- * Fail closed: any write whose endpoint, fields or body names the Approved for Development field, and anywhere
- * holds the value Approved or its option id, is refused. Matching runs on decoded text. Needs Review and Not Approved never match.
+ * Fail closed on issue fields: a write is let through only when every field it sets is proven, as GitHub parses
+ * numbers, not to be Approved for Development set to Approved. GraphQL issue-field writes cannot be proven, so they
+ * are refused. A board item edit naming Approved or its option id is refused too.
  */
-export function setsApproved(call: GhCall, input: string | undefined): boolean {
-  const raw = [call.endpoint ?? '', ...call.fields, input ?? ''];
-  if (call.group === 'project' && call.sub === 'item-edit') raw.push(...call.argv);
-  const decoded = raw.map(unescaped);
-  if (decoded.includes(null)) return true;
-  const texts = decoded as string[];
-  const named = texts.some((t) => NAMES_FIELD.test(t)) || (call.group === 'project' && call.sub === 'item-edit');
-  if (!named) return false;
-  return texts.some((t) => APPROVED_VALUE.test(t.replace(new RegExp(APPROVED_FIELD_NODE_ID, 'g'), '')));
+export function issueFieldRefusal(call: GhCall, input: string | undefined): string | null {
+  if (call.group === 'project' && call.sub === 'item-edit') return boardApproved(call.argv);
+  if (call.group !== 'api' || call.endpoint === null) return null;
+  if (BOARD_PATH.test(call.endpoint)) return boardApproved([...call.fields, input ?? '']);
+  if (call.endpoint === 'graphql') {
+    const decoded = [...call.fields, input ?? ''].map(unescaped);
+    if (decoded.includes(null)) return NO_APPROVED;
+    return (decoded as string[]).some((t) => /issue_?field/i.test(t) || t.includes(APPROVED_FIELD_NODE_ID)) ? ISSUE_FIELD_FORM : null;
+  }
+  return restFieldRefusal(call, input);
 }
 
 function mergesOutsidePr(call: GhCall, input: string | undefined): boolean {
@@ -260,8 +356,8 @@ function approvesPr(args: readonly string[], call: GhCall, input: string | undef
 
 /** The write families a hire works in. Anything not listed is administration, and so is refused by default. */
 const WRITE_SUBS: Record<string, readonly string[]> = {
-  issue: ['create', 'comment', 'edit', 'close', 'reopen', 'lock', 'unlock', 'pin', 'unpin', 'develop'],
-  pr: ['create', 'edit', 'merge', 'comment', 'review', 'close', 'reopen', 'ready', 'lock', 'unlock', 'update-branch', 'revert'],
+  issue: ['create', 'comment', 'edit', 'close', 'reopen', 'lock', 'unlock', 'pin', 'unpin'],
+  pr: ['create', 'edit', 'merge', 'comment', 'review', 'close', 'reopen', 'ready', 'lock', 'unlock', 'update-branch'],
   label: ['create', 'edit', 'delete', 'clone'],
   release: ['create', 'edit', 'delete', 'delete-asset'],
 };
@@ -277,7 +373,7 @@ const WRITE_MUTATIONS = new Set([
   'addAssigneesToAssignable', 'removeAssigneesFromAssignable', 'replaceActorsForAssignable',
   'addComment', 'updateIssueComment', 'deleteIssueComment', 'addReaction', 'removeReaction', 'minimizeComment', 'unminimizeComment',
   'createPullRequest', 'updatePullRequest', 'closePullRequest', 'reopenPullRequest', 'markPullRequestReadyForReview', 'convertPullRequestToDraft',
-  'enablePullRequestAutoMerge', 'disablePullRequestAutoMerge', 'updatePullRequestBranch', 'revertPullRequest', 'requestReviews',
+  'enablePullRequestAutoMerge', 'disablePullRequestAutoMerge', 'updatePullRequestBranch', 'requestReviews',
   'addPullRequestReview', 'submitPullRequestReview', 'updatePullRequestReview', 'deletePullRequestReview', 'addPullRequestReviewComment',
   'addPullRequestReviewThread', 'addPullRequestReviewThreadReply', 'updatePullRequestReviewComment', 'deletePullRequestReviewComment',
   'resolveReviewThread', 'unresolveReviewThread', 'markFileAsViewed', 'unmarkFileAsViewed',
@@ -285,7 +381,9 @@ const WRITE_MUTATIONS = new Set([
 ]);
 const PROJECT_MUTATION = /ProjectV2/;
 const CODE_PATH = /^\/?repos\/[^/]+\/[^/]+\/(?:git|contents|merges|merge-upstream)(?:[/?#]|$)/i;
-const CODE_MUTATIONS = /\b(?:createCommitOnBranch|createRef|updateRefs?|deleteRef|mergeBranch|createLinkedBranch)\b/;
+const CODE_MUTATIONS = /\b(?:createCommitOnBranch|createRef|updateRefs?|deleteRef|mergeBranch|createLinkedBranch|revertPullRequest)\b/;
+/** Commands that make a branch or commit on GitHub without a push. */
+const CODE_SUBS: Record<string, readonly string[]> = { repo: ['sync'], pr: ['revert'], issue: ['develop'] };
 
 const GQL_SKIP = [/[\s,﻿]+/y, /#[^\n\r]*/y];
 const GQL_STRING = [/"""(?:\\"""|(?!""")[\s\S])*"""/y, /"(?:\\.|[^"\\\n\r])*"/y];
@@ -372,7 +470,7 @@ function writesOnlyAllowedMutations(call: GhCall, input: string | undefined): bo
 }
 
 function writesCode(call: GhCall, input: string | undefined): boolean {
-  if (call.group === 'repo') return call.sub === 'sync';
+  if (CODE_SUBS[call.group]?.includes(call.sub)) return true;
   if (call.group !== 'api' || call.endpoint === null) return false;
   if (call.endpoint === 'graphql') return CODE_MUTATIONS.test(decodedBody(call, input));
   return CODE_PATH.test(call.endpoint);
@@ -405,25 +503,30 @@ export function judgeGh(args: readonly string[], input?: string): GhVerdict {
   if (mergesOutsidePr(call, input)) return { kind: 'refused', why: MERGE_ONLY_BY_PR };
   if (approvesPr(args, call, input)) return { kind: 'refused', why: NO_PR_APPROVAL };
   if (isRead(call, input)) return { kind: 'read' };
-  if (setsApproved(call, input)) return { kind: 'refused', why: NO_APPROVED };
+  const fieldWhy = issueFieldRefusal(call, input);
+  if (fieldWhy) return { kind: 'refused', why: fieldWhy };
   if (writesCode(call, input)) return { kind: 'refused', why: CODE_BY_PUSH };
   return isAllowedWrite(call, input) ? { kind: 'write' } : { kind: 'refused', why: NO_ADMIN };
 }
 
-const ISSUE_SUBS: Record<string, readonly string[]> = { issue: ['create', 'comment', 'edit', 'close', 'reopen'], pr: ['comment'] };
-const ISSUE_API = /^\/?repos\/[^/]+\/[^/]+\/issues(?:\/\d+(?:\/comments)?|\/comments\/\d+)?\/?$/i;
+const ISSUE_SUBS: Record<string, readonly string[]> = { issue: ['create', 'comment', 'edit', 'close', 'reopen'], pr: ['comment'], project: ['item-add', 'item-edit'] };
+const ISSUE_API = /^\/?repos\/[^/]+\/[^/]+\/issues(?:\/\d+(?:\/(?:comments|issue-field-values|labels|assignees))?|\/comments\/\d+)?\/?$/i;
+const PR_URL = /\/pull\/\d+/i;
 
-/** A write an issues-level role may make: an issue or a comment, by gh subcommand or REST path. */
+/** A write an issues-level role may make: an issue, a comment, an issue field or a board item, never a pull request on a board. */
 export function isIssueWrite(call: GhCall): boolean {
   if (call.group === 'api') return call.endpoint !== null && ISSUE_API.test(call.endpoint);
+  if (call.group === 'project' && call.sub === 'item-add' && valuesOf(call.argv, new Set(['--url'])).some((u) => PR_URL.test(u))) return false;
   return ISSUE_SUBS[call.group]?.includes(call.sub) ?? false;
 }
 
 const REPO_ARG = /^([\w.-]+\/[\w.-]+)(?:#\d+)?$/;
 const GITHUB_URL = /github\.com\/([\w.-]+\/[\w.-]+)/i;
 const API_REPO = /^\/?repos\/([^/]+\/[^/?#]+)/i;
-/** Org paths whose answers only org members write: the org itself, its teams, members and repo list. */
-const CLEAN_ORG_PATH = new RegExp(`^/?orgs/${CREW_ORG}(?:/(?:members|repos|teams(?:/[^/?#]+(?:/(?:members|repos))?)?))?/?(?:[?#].*)?$`, 'i');
+/** Org paths whose answers only org members write: the org itself, its teams, members, repo list and boards. */
+const CLEAN_ORG_PATH = new RegExp(`^/?orgs/${CREW_ORG}(?:/(?:members|repos|projectsV2(?:/[^?#]*)?|teams(?:/[^/?#]+(?:/(?:members|repos))?)?))?/?(?:[?#].*)?$`, 'i');
+/** The caller's own identity and rate limit. */
+const SELF_PATH = /^\/?(?:user|rate_limit)\/?(?:[?#].*)?$/i;
 
 /** The repos a call names, lowercased: -R/--repo, an api repos/ path, an owner/name argument or a github.com URL. */
 export function namedRepos(call: GhCall): string[] {
@@ -445,7 +548,6 @@ export type ReadSource =
   | { kind: 'repos'; repos: string[] }
   /** No repo named: the gateway runs `companion` and reads which repos the answer came from. */
   | { kind: 'search'; companion: string[]; key: 'repository' | 'fullName' }
-  | { kind: 'board'; companion: string[] }
   | { kind: 'org' }
   | { kind: 'unknown' };
 
@@ -476,28 +578,18 @@ export function readSource(call: GhCall): ReadSource {
   const repos = namedRepos(call);
   if (repos.length > 0) return { kind: 'repos', repos };
   if (call.group === 'project') {
-    const owner = valuesOf(call.argv, new Set(['--owner'])).at(-1)?.toLowerCase();
-    if (owner !== CREW_ORG) return { kind: 'unknown' };
-    if (call.sub !== 'item-list') return { kind: 'org' };
-    return { kind: 'board', companion: [...companionArgs(call.argv).filter((a) => a !== '--format' && a !== 'json'), '--format', 'json'] };
+    if (!READ_SUBS.project.includes(call.sub)) return { kind: 'org' };
+    return valuesOf(call.argv, new Set(['--owner'])).at(-1)?.toLowerCase() === CREW_ORG ? { kind: 'org' } : { kind: 'unknown' };
   }
   if (call.group === 'org' || (call.group === 'repo' && call.sub === 'list' && call.endpoint?.toLowerCase() === CREW_ORG)) return { kind: 'org' };
-  if (call.group === 'api' && call.endpoint && CLEAN_ORG_PATH.test(call.endpoint)) return { kind: 'org' };
+  if (call.group === 'api' && call.endpoint && (CLEAN_ORG_PATH.test(call.endpoint) || SELF_PATH.test(call.endpoint))) return { kind: 'org' };
   return { kind: 'unknown' };
 }
 
 /** The repos in a companion answer, or null when it could not be read. */
-export function companionRepos(stdout: string, source: Extract<ReadSource, { kind: 'search' | 'board' }>): string[] | null {
+export function companionRepos(stdout: string, source: Extract<ReadSource, { kind: 'search' }>): string[] | null {
   try {
     const data = JSON.parse(stdout) as unknown;
-    if (source.kind === 'board') {
-      const items = (data as { items?: unknown }).items;
-      if (!Array.isArray(items)) return null;
-      return items.flatMap((i) => {
-        const repo = (i as { content?: { repository?: unknown } }).content?.repository;
-        return typeof repo === 'string' && repo ? [repo.toLowerCase()] : [];
-      });
-    }
     if (!Array.isArray(data)) return null;
     return data.map((row) => {
       const v = (row as Record<string, unknown>)[source.key];

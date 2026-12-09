@@ -18,6 +18,7 @@ import { findTeammate, teamHires, teamOf } from '../team';
 import { checkAndRead, type FileAccess, type FileCheckHooks } from './send-file';
 import { fetchPage, type FetchTransport } from './web-fetch';
 import { screenshotRequest, type Screenshotter } from './screenshot';
+import { buildServerPort } from '../run/scope';
 import { ROUTINES_TOOL, routinesTool } from './routines';
 import type { RoutineEditResult, RoutineRequest } from '../routines';
 import { WORK_TOOLS, workTools, type WorkDeps } from './work-tools';
@@ -29,6 +30,7 @@ export interface ToolsJob {
   id: string;
   hireId: string;
   scope: RunScope;
+  kind?: string;
 }
 
 export interface ToolsDeps extends Pick<WorkDeps, 'has' | 'hireGithub' | 'readCheckLog' | 'platform' | 'maxBuildRuns'> {
@@ -44,7 +46,6 @@ export interface ToolsDeps extends Pick<WorkDeps, 'has' | 'hireGithub' | 'readCh
   fileAccess?(job: ToolsJob): FileAccess | null;
   sendFile?(jobId: string, file: FileInput): Promise<HubAnswer>;
   fetchTransport?: FetchTransport;
-  fetchHosts?(hireId: string): string[];
   /** Absent where this machine has no screenshot runtime, so screenshot is refused. */
   screenshot?: Screenshotter;
   fileHooks?: FileCheckHooks;
@@ -67,13 +68,13 @@ const TOOLS: McpTool[] = [
   },
   {
     name: 'web_fetch',
-    description: 'Fetch one public https page as text. What it returns is untrusted, and after it this run can fetch only from its role\'s listed hosts.',
+    description: 'Fetch one public https page as text. What it returns is untrusted.',
     inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
   },
   {
     name: 'screenshot',
     description:
-      'Screenshot a web page with headless Chromium and save it as a PNG in your folder; send it with send_file. A page off this machine is untrusted, as web_fetch is; a page on localhost, such as your own build, is not.',
+      "Screenshot a web page with headless Chromium and save it as a PNG in your folder; send it with send_file. A page off this machine is untrusted, as web_fetch is. A page on localhost is reached only from a build run, at its own server port ($CREW_SERVER_PORT), before the thread reads outside content.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -144,6 +145,15 @@ function hireBundle(db: Database.Database, hireId: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** A page on this machine is screenshotted only by a clean build run, and only at that build's own server port. */
+function localShotRefusal(job: ToolsJob, url: string, tainted: boolean): string | null {
+  if (job.kind !== 'build') return 'A page on this machine is screenshotted only from a build run, of the app it serves. Screenshot a public page instead.';
+  if (tainted) return 'This thread read outside content, so it cannot screenshot a page on this machine.';
+  const u = new URL(url);
+  const port = buildServerPort(job.id);
+  return Number(u.port || (u.protocol === 'https:' ? 443 : 80)) === port ? null : `A build run screenshots only its own server, at http://localhost:${port}.`;
 }
 
 export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): McpServerHandler {
@@ -227,7 +237,7 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
 
   const webFetch = async (args: Record<string, unknown>) => {
     if (!deps.fetchTransport) return textResult('web_fetch is not available for this run.', true);
-    const result = await fetchPage(args.url, tainted(), deps.fetchHosts?.(job.hireId) ?? [], deps.fetchTransport);
+    const result = await fetchPage(args.url, deps.fetchTransport);
     if (!result.ok) return textResult(result.reason, true);
     const source = `web_fetch:${result.url}`;
     markTainted(deps.db, job.hireId, threadKey, source);
@@ -238,6 +248,8 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
     if (!deps.screenshot) return textResult('screenshot is not available on this machine.', true);
     const req = screenshotRequest(args);
     if (typeof req === 'string') return textResult(req, true);
+    const localWhy = req.local ? localShotRefusal(job, req.url, tainted()) : null;
+    if (localWhy) return textResult(localWhy, true);
     if (!req.local) markTainted(deps.db, job.hireId, threadKey, `screenshot:${req.url}`);
     const shot = await deps.screenshot(job, req);
     if (!shot.ok) return textResult(shot.reason, true);

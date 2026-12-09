@@ -107,7 +107,8 @@ export interface CheckLogAsk {
   prNumber?: number;
 }
 /** `jobs` names the Actions jobs whose logs are in `text`, so their runs can be checked for who started them. */
-export type CheckLogAnswer = { ok: true; text: string; jobs: number[] } | { ok: false; reason: string };
+/** `head` is the repo the logged runs' code came from, a fork for a fork pull request; null when unknown. */
+export type CheckLogAnswer = { ok: true; text: string; jobs: number[]; head?: string | null } | { ok: false; reason: string };
 
 export interface WorkJob {
   id: string;
