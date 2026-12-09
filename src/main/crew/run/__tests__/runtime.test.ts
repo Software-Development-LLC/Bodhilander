@@ -14,6 +14,7 @@ afterEach(() => {
 
 const PINS = {
   python: { openpyxl: '3.1.5', 'python-docx': '1.2.0', 'python-pptx': '1.0.2', pypdf: '7.3.1' },
+  lock: `openpyxl==3.1.5 --hash=sha256:${'a'.repeat(64)}\n`,
   chromium: { revision: '1255', version: '159.0.8154.6', files: { 'mac-arm64': { url: 'https://cdn.example/mac-arm64.zip', sha256: 'b'.repeat(64) } } },
 };
 
@@ -45,8 +46,8 @@ function runtime(o: Parameters<typeof fakeExec>[0] = {}, pythons?: string[]) {
 }
 
 describe('the pins as commands', () => {
-  test('pip installs exactly the pinned versions and the check imports each by module name', () => {
-    expect(pipArgs(PINS).slice(-4)).toEqual(['openpyxl==3.1.5', 'python-docx==1.2.0', 'python-pptx==1.0.2', 'pypdf==7.3.1']);
+  test('pip installs only the hash-pinned lock, from wheels, and the check imports each by module name', () => {
+    expect(pipArgs('/rt/requirements.txt')).toEqual(['-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '-q', '--require-hashes', '--no-deps', '--only-binary', ':all:', '-r', '/rt/requirements.txt']);
     expect(importCheck(PINS)).toBe('import openpyxl, docx, pptx, pypdf');
     expect(chromiumPlatform('darwin', 'arm64')).toBe('mac-arm64');
     expect(chromiumPlatform('linux', 'x64')).toBe('linux64');
@@ -70,6 +71,8 @@ describe('the Mac runtime', () => {
     ]);
     const chromium = t.calls.find((c) => c.args.length === 6) as { args: string[] };
     expect(chromium.args.slice(3)).toEqual(['https://cdn.example/mac-arm64.zip', 'b'.repeat(64), path.join(paths.browsers, 'chromium_headless_shell-1255')]);
+    expect(t.calls.find((c) => c.args[1] === 'pip')?.args.slice(-2)).toEqual(['-r', paths.requirements]);
+    expect(fs.readFileSync(paths.requirements, 'utf8')).toBe(PINS.lock);
     expect(t.rt.current()).toBe(true);
     const before = t.calls.length;
     await t.rt.ensure();
@@ -92,6 +95,14 @@ describe('the Mac runtime', () => {
     expect(err).toBeInstanceOf(RuntimeUnavailable);
     expect(err).toMatchObject({ kind: 'repair', message: expect.stringContaining('no matching distribution') });
     expect(pip.rt.current()).toBe(false);
+  });
+
+  posixOnly('a changed lock makes a built runtime stale', async () => {
+    const t = runtime();
+    await t.rt.ensure();
+    const relocked = new MacRuntime({ root: t.rt.paths.root, pins: { ...PINS, lock: `openpyxl==3.1.5 --hash=sha256:${'c'.repeat(64)}\n` }, exec: t.exec, platform: 'darwin', arch: 'arm64', pythons: [t.py] });
+    expect(t.rt.current()).toBe(true);
+    expect(relocked.current()).toBe(false);
   });
 
   posixOnly('new pins rebuild a runtime marked with the old ones', async () => {

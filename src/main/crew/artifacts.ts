@@ -6,7 +6,7 @@
 import { createHash, randomUUID } from 'crypto';
 import type { ArtifactFrame, RefusedFrame } from './protocol';
 import type { DocsPin } from './run/plugin-repair';
-import type { ChromiumPin } from './run/runtime';
+import { checkPythonLock, type ChromiumPin } from './run/runtime';
 
 export const ARTIFACT_NAME = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 export const ARTIFACT_TIMEOUT_MS = 30_000;
@@ -25,6 +25,8 @@ export interface CrewVersions {
   apt: Record<string, string> & { bubblewrap: string; socat: string };
   documentSkills: DocsPin;
   python: Record<string, string>;
+  /** requirements.txt, shipped beside versions.json. */
+  pythonLock: string;
   chromium: ChromiumPin;
 }
 
@@ -37,13 +39,14 @@ export function isPinnedSha(sha: string): boolean {
   return SHA256.test(sha);
 }
 
-export function parseVersions(raw: string): CrewVersions {
-  const v = JSON.parse(raw) as CrewVersions;
+export function parseVersions(raw: string, pythonLock: string): CrewVersions {
+  const v = { ...(JSON.parse(raw) as Omit<CrewVersions, 'pythonLock'>), pythonLock };
   const strings = [v.rootfs?.name, v.rootfs?.sha256, v.node?.version, v.node?.file, v.node?.sha256, v.claude?.version, v.crewAgent?.version, v.apt?.bubblewrap, v.apt?.socat];
   if (strings.some((s) => typeof s !== 'string' || s === '')) throw new Error('versions.json is missing a field');
   const docs = v.documentSkills;
   if (!docs || !/^[0-9a-f]{40}$/.test(docs.sha ?? '') || !Array.isArray(docs.skills) || docs.skills.length === 0) throw new Error('versions.json has no pinned document skills');
   if (!v.python || Object.keys(v.python).length === 0 || Object.values(v.python).some((x) => typeof x !== 'string' || !/^[\w.]+$/.test(x))) throw new Error('versions.json has no pinned Python packages');
+  checkPythonLock(pythonLock, v.python);
   const chromium = v.chromium?.files ? Object.values(v.chromium.files) : [];
   if (!/^\d+$/.test(v.chromium?.revision ?? '') || chromium.length === 0 || chromium.some((f) => !isPinnedSha(f?.sha256) || typeof f?.url !== 'string' || !f.url.startsWith('https://'))) throw new Error('versions.json has no pinned Chromium');
   if (!validArtifactName(v.rootfs.name)) throw new Error(`versions.json names an invalid blob: ${v.rootfs.name}`);

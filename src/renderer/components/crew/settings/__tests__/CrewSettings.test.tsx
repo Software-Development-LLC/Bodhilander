@@ -59,14 +59,14 @@ describe('Crew settings from an old Hub', () => {
 describe('Org settings', () => {
   test("lists each org key with its value, its default and who changed it when; another scope's keys stay out", async () => {
     const api = settingsApi([
-      entry({ key: 'webFetch.timeoutMs', value: 5000, defaultValue: 20000, updatedBy: 'william@x.com', updatedAt: WHEN }),
+      entry({ key: 'screenshot.timeoutMs', value: 5000, defaultValue: 30000, updatedBy: 'william@x.com', updatedAt: WHEN }),
       entry({}),
       entry({ scope: 'hire-1', key: 'fetchHosts', value: ['a.com'], defaultValue: [] }),
     ]);
     render(<CrewSettings githubApi={NONE} settingsApi={api} />);
-    const field = (await screen.findByLabelText('webFetch.timeoutMs')) as HTMLInputElement;
+    const field = (await screen.findByLabelText('screenshot.timeoutMs')) as HTMLInputElement;
     expect(field.value).toBe('5000');
-    expect(screen.getByText(new RegExp(`Default 20000 · Changed by william@x.com, ${new Date(WHEN).toLocaleString().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))).toBeTruthy();
+    expect(screen.getByText(new RegExp(`Default 30000 · Changed by william@x.com, ${new Date(WHEN).toLocaleString().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))).toBeTruthy();
     expect(screen.getByText('Default 600000 · Never changed')).toBeTruthy();
     expect(screen.queryByLabelText('fetchHosts')).toBeNull();
     expect((screen.getByRole('button', { name: 'Reset gateway.timeoutMs' }) as HTMLButtonElement).disabled).toBe(true);

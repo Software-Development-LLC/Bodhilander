@@ -3,6 +3,7 @@
  * with the document libraries and Playwright, and a pinned headless Chromium.
  * Built once, and rebuilt only when the pins change or the venv breaks.
  */
+import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -15,6 +16,8 @@ export interface ChromiumPin {
 export interface RuntimePins {
   python: Record<string, string>;
   chromium: ChromiumPin;
+  /** requirements.txt: every package, dependencies included, with its hashes. */
+  lock: string;
 }
 
 export class RuntimeUnavailable extends Error {
@@ -32,18 +35,35 @@ export interface RuntimePaths {
   python: string;
   browsers: string;
   marker: string;
+  requirements: string;
 }
 
 export function runtimePaths(root: string, join: (...p: string[]) => string = path.join): RuntimePaths {
-  return { root, bin: join(root, 'venv', 'bin'), python: join(root, 'venv', 'bin', 'python'), browsers: join(root, 'ms-playwright'), marker: join(root, 'ready.json') };
+  return { root, bin: join(root, 'venv', 'bin'), python: join(root, 'venv', 'bin', 'python'), browsers: join(root, 'ms-playwright'), marker: join(root, 'ready.json'), requirements: join(root, 'requirements.txt') };
 }
 
 /** What the marker holds: the runtime is current only while this matches. */
-export const runtimeMarker = (pins: RuntimePins): string => JSON.stringify({ python: pins.python, chromium: pins.chromium.revision });
+export const runtimeMarker = (pins: RuntimePins): string => JSON.stringify({ python: pins.python, chromium: pins.chromium.revision, lock: createHash('sha256').update(pins.lock).digest('hex') });
 
 const MODULES: Record<string, string> = { 'python-docx': 'docx', 'python-pptx': 'pptx' };
 export const importCheck = (pins: RuntimePins): string => `import ${Object.keys(pins.python).map((p) => MODULES[p] ?? p.replace(/-/g, '_')).join(', ')}`;
-export const pipArgs = (pins: RuntimePins): string[] => ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '-q', ...Object.entries(pins.python).map(([p, v]) => `${p}==${v}`)];
+export const pipArgs = (requirements: string): string[] => ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '-q', '--require-hashes', '--no-deps', '--only-binary', ':all:', '-r', requirements];
+
+const pkg = (name: string): string => name.toLowerCase().replaceAll(/[-_.]+/g, '-');
+
+/** Throws unless every requirement is an exact pin with a SHA-256, and every top-level pin is in it at its version. */
+export function checkPythonLock(lock: string, top: Record<string, string>): void {
+  const pinned = new Map<string, string>();
+  const lines = lock.replaceAll(/\\\r?\n/g, ' ').split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '' && !l.startsWith('#'));
+  for (const line of lines) {
+    const m = /^([A-Za-z0-9][\w.-]*)==([\w.]+)(?:\s|$)(.*)$/.exec(line);
+    if (!m || !/--hash=sha256:[0-9a-f]{64}\b/.test(m[3])) throw new Error(`requirements.txt has a line without a pinned hash: ${line.slice(0, 80)}`);
+    pinned.set(pkg(m[1]), m[2]);
+  }
+  for (const [name, version] of Object.entries(top)) {
+    if (pinned.get(pkg(name)) !== version) throw new Error(`requirements.txt does not pin ${name}==${version}`);
+  }
+}
 
 /** Playwright's own name for the folder it launches the headless shell from. */
 export const chromiumDir = (paths: RuntimePaths, pin: ChromiumPin, join: (...p: string[]) => string = path.join): string => join(paths.browsers, `chromium_headless_shell-${pin.revision}`);
@@ -104,7 +124,7 @@ export type RuntimeExec = (cmd: string, args: string[], env?: Record<string, str
 
 /** Where a Mac's python3 may live; the system stub counts only when the developer tools are installed, so it never prompts. */
 export const MAC_PYTHONS = ['/opt/homebrew/bin/python3', '/usr/local/bin/python3', '/Library/Frameworks/Python.framework/Versions/Current/bin/python3', '/usr/bin/python3'];
-const PYTHON_OK = 'import sys, venv, ensurepip; sys.exit(0 if sys.version_info >= (3, 9) else 1)';
+const PYTHON_OK = 'import sys, venv, ensurepip; sys.exit(0 if sys.version_info >= (3, 11) else 1)';
 
 export async function findPython(exec: RuntimeExec, candidates: readonly string[], exists: (p: string) => boolean): Promise<string | null> {
   for (const py of candidates) {
@@ -164,13 +184,14 @@ export class MacRuntime {
     const file = platform ? pins.chromium.files[platform] : undefined;
     if (!file) throw new RuntimeUnavailable(`no pinned Chromium for ${this.deps.platform}-${this.deps.arch}`, 'repair');
     const python = await findPython(exec, this.deps.pythons ?? MAC_PYTHONS, fs.existsSync);
-    if (!python) throw new RuntimeUnavailable('python3 (3.9 or later) is not installed', 'python');
+    if (!python) throw new RuntimeUnavailable('python3 (3.11 or later) is not installed', 'python');
     const p = this.paths;
     fs.mkdirSync(p.root, { recursive: true, mode: 0o755 });
     fs.rmSync(p.marker, { force: true });
     fs.rmSync(path.dirname(p.bin), { recursive: true, force: true });
     await this.step('creating the venv', python, ['-m', 'venv', path.dirname(p.bin)]);
-    await this.step('installing the document libraries', p.python, pipArgs(pins));
+    fs.writeFileSync(p.requirements, pins.lock);
+    await this.step('installing the document libraries', p.python, pipArgs(p.requirements));
     fs.mkdirSync(p.browsers, { recursive: true });
     if (!fs.existsSync(chromiumDir(p, pins.chromium))) await this.step('installing Chromium', p.python, ['-I', '-c', INSTALL_CHROMIUM_PY, file.url, file.sha256, chromiumDir(p, pins.chromium)]);
     await this.step('checking the libraries', p.python, ['-I', '-c', importCheck(pins)]);

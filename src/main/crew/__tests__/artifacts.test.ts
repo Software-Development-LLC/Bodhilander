@@ -61,16 +61,18 @@ function deps(over: Partial<DownloadDeps> & { answers?: ArtifactAnswer[]; replie
 const spec = { name: 'rootfs/ubuntu.tar.gz', sha256: SHA, file: '/dl/img' };
 
 describe('versions.json', () => {
+  const LOCK = fs.readFileSync(path.join(__dirname, '../../../../resources/crew-agent/requirements.txt'), 'utf8');
+
   test('the shipped file parses, and its blob name passes the Hub pattern', () => {
     const raw = fs.readFileSync(path.join(__dirname, '../../../../resources/crew-agent/versions.json'), 'utf8');
-    const v = parseVersions(raw);
+    const v = parseVersions(raw, LOCK);
     expect(validArtifactName(v.rootfs.name)).toBe(true);
     expect(v.node.version.startsWith('24.')).toBe(true);
   });
 
   test('pins the document skills to a commit, every Python package, and Chromium per platform by hash', () => {
     const raw = fs.readFileSync(path.join(__dirname, '../../../../resources/crew-agent/versions.json'), 'utf8');
-    const v = parseVersions(raw);
+    const v = parseVersions(raw, LOCK);
     expect(v.documentSkills).toMatchObject({ marketplace: 'anthropic-agent-skills', plugin: 'document-skills', skills: ['xlsx', 'docx', 'pptx', 'pdf'] });
     expect(v.documentSkills.sha).toMatch(/^[0-9a-f]{40}$/);
     expect(Object.keys(v.python).sort()).toEqual(['openpyxl', 'pdfplumber', 'playwright', 'pypdf', 'python-docx', 'python-pptx', 'reportlab']);
@@ -78,16 +80,28 @@ describe('versions.json', () => {
     expect(v.apt).toHaveProperty('python3-venv');
     const broken = JSON.parse(raw);
     broken.documentSkills.sha = 'main';
-    expect(() => parseVersions(JSON.stringify(broken))).toThrow();
+    expect(() => parseVersions(JSON.stringify(broken), LOCK)).toThrow();
     const unpinned = JSON.parse(raw);
     unpinned.chromium.files.linux64.sha256 = 'NOT-VERIFIED';
-    expect(() => parseVersions(JSON.stringify(unpinned))).toThrow();
+    expect(() => parseVersions(JSON.stringify(unpinned), LOCK)).toThrow();
     const loose = JSON.parse(raw);
     loose.python.openpyxl = '>=3';
-    expect(() => parseVersions(JSON.stringify(loose))).toThrow();
+    expect(() => parseVersions(JSON.stringify(loose), LOCK)).toThrow();
     const noUrl = JSON.parse(raw);
     delete noUrl.chromium.files.linux64.url;
-    expect(() => parseVersions(JSON.stringify(noUrl))).toThrow('versions.json has no pinned Chromium');
+    expect(() => parseVersions(JSON.stringify(noUrl), LOCK)).toThrow('versions.json has no pinned Chromium');
+  });
+
+  test('requirements.txt pins every package by hash, dependencies included, at the versions.json versions', () => {
+    const raw = fs.readFileSync(path.join(__dirname, '../../../../resources/crew-agent/versions.json'), 'utf8');
+    expect(parseVersions(raw, LOCK).pythonLock).toBe(LOCK);
+    expect(LOCK).toMatch(/^pillow==[\d.]+ \\\n {4}--hash=sha256:[0-9a-f]{64}/m);
+    const drifted = JSON.parse(raw);
+    drifted.python.openpyxl = '3.1.4';
+    expect(() => parseVersions(JSON.stringify(drifted), LOCK)).toThrow('requirements.txt does not pin openpyxl==3.1.4');
+    expect(() => parseVersions(raw, LOCK.replace(/^(lxml==[\d.]+) \\\n(?: {4}--hash=sha256:\w+(?: \\)?\n)+/m, '$1\n'))).toThrow('requirements.txt has a line without a pinned hash: lxml==');
+    expect(() => parseVersions(raw, `--index-url https://example.test/simple\n${LOCK}`)).toThrow('without a pinned hash');
+    expect(() => parseVersions(raw, LOCK.replace(/^lxml==[\d.]+/m, 'lxml>=6'))).toThrow('without a pinned hash');
   });
 
   test('names with a dot-dot segment or a leading separator are refused', () => {

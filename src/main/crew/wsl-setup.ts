@@ -248,7 +248,7 @@ export const installLock = new InstallLock();
 
 export const RUNTIME = runtimePaths(`${CREW_DIR}/runtime`, posix.join);
 const shq = (s: string): string => "'" + s.replaceAll("'", String.raw`'\''`) + "'";
-const runtimePins = (v: CrewVersions): RuntimePins => ({ python: v.python, chromium: v.chromium });
+const runtimePins = (v: CrewVersions): RuntimePins => ({ python: v.python, chromium: v.chromium, lock: v.pythonLock });
 
 /** The venv, the pinned packages and the pinned Chromium, built by the crew user; the marker is written last. */
 export function runtimeScript(v: CrewVersions): string {
@@ -260,7 +260,7 @@ export function runtimeScript(v: CrewVersions): string {
     `rm -f ${RUNTIME.marker}`,
     `rm -rf ${venv}`,
     `python3 -m venv ${venv}`,
-    `${RUNTIME.python} ${pipArgs(pins).map(shq).join(' ')}`,
+    `${RUNTIME.python} ${pipArgs(RUNTIME.requirements).map(shq).join(' ')}`,
     `${RUNTIME.python} -I -c ${shq(INSTALL_CHROMIUM_PY)} ${shq(file.url)} ${shq(file.sha256)} ${chromiumDir(RUNTIME, pins.chromium, posix.join)}`,
     `${RUNTIME.python} -I -c ${shq(importCheck(pins))}`,
   ].join(' && ');
@@ -274,6 +274,8 @@ export async function runtimeCurrent(exec: WslExec, v: CrewVersions): Promise<bo
 
 /** Chromium's system libraries come from Playwright's own list for its pinned version, installed as root. */
 export async function installRuntime(exec: WslExec, v: CrewVersions): Promise<StepResult> {
+  const lock = await writeIntoDistro(exec, RUNTIME.requirements, v.pythonLock, '0444');
+  if (lock.code !== 0) return hold(NEEDS_REPAIR, { step: 'runtime', error: firstLine(lock.stderr) });
   const built = await exec(asCrew('sh', '-c', runtimeScript(v)));
   if (built.code !== 0) return hold(NEEDS_REPAIR, { step: 'runtime', error: firstLine(built.stderr) });
   const deps = await exec(asRoot('sh', '-c', `DEBIAN_FRONTEND=noninteractive ${RUNTIME.python} -m playwright install-deps chromium`));

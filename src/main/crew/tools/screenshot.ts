@@ -152,7 +152,7 @@ if os.path.getsize(out) > max_bytes:
     sys.exit('the screenshot is over %d bytes' % max_bytes)
 `;
 
-const fileName = (now: Date): string => `screenshot-${now.toISOString().replace(/[-:]/g, '').replace(/\..*$/, '').replace('T', '-')}-${randomBytes(3).toString('hex')}.png`;
+const fileName = (now: Date): string => `screenshot-${now.toISOString().slice(0, 19).replaceAll(/[-:]/g, '').replace('T', '-')}-${randomBytes(3).toString('hex')}.png`;
 
 const lastLine = (s: string): string => s.trim().split('\n').pop() ?? '';
 

@@ -1,7 +1,7 @@
 /**
- * What the gateway still decides about a run's `gh` argv. gh runs with the owner's token outside the sandbox,
- * so anything that would hand the token out, or read or write the gateway's own disk, is refused. Beyond that
- * GitHub's permissions decide, with three exceptions: --admin merges, workflow runs, and Approved for Development.
+ * What the gateway still decides about a run's `gh` argv. gh runs with the owner's token outside the sandbox, so anything
+ * that would hand the token out, or read or write the gateway's own disk, is refused. Beyond that GitHub decides, except
+ * for the owner's own acts: --admin merges, workflows, Approved for Development, PR approvals, protection, repo edits.
  */
 import { CREW_ORG, flagName, readArgv } from './argv';
 
@@ -15,6 +15,9 @@ export const NO_ADMIN = 'gh pr merge --admin skips branch protection, so it is n
 export const MERGE_ONLY_BY_PR = 'A pull request is merged only with gh pr merge, which checks branch protection first.';
 export const NO_WORKFLOWS = 'A hire never starts, re-runs or cancels a workflow. Ask for a deploy with request_deploy; the Hub dispatches it once the owner approves.';
 export const NO_APPROVED = "Approved for Development = Approved is a person's approval for a build. A hire never sets it; Needs Review and Not Approved are fine. Ask your owner.";
+export const NO_PR_APPROVAL = "A hire never approves a pull request: under the owner's token it would count as the owner's review. Ask your owner to review it.";
+export const NO_PROTECTION = 'A hire never changes branch protection or rulesets. Ask your owner.';
+export const NO_REPO_EDIT = 'A hire never edits, renames, archives, transfers or deletes a repo. Ask your owner.';
 export const NO_WEB = 'A run cannot open a browser.';
 export const NO_URL_ENDPOINT = 'gh api takes a path on github.com, not a URL.';
 export const NO_ENV_FILTER = 'A --jq or --template filter cannot read the environment.';
@@ -57,6 +60,16 @@ const WORKFLOW_PATH = /^\/?repos\/[^/]+\/[^/]+\/(actions\/|dispatches(?:[/?#]|$)
 const MERGE_PATH = /^\/?repos\/[^/]+\/[^/]+\/pulls\/[^/]+\/merge\/?(?:[?#]|$)/i;
 const MERGE_MUTATIONS = /\bmergePullRequest\b/;
 const WORKFLOW_MUTATIONS = /\b(rerequestCheckSuite|createWorkflowDispatch|cancelWorkflowRun|rerunWorkflowRun|enableWorkflow|disableWorkflow)\b/;
+const REVIEW_PATH = /^\/?repos\/[^/]+\/[^/]+\/pulls\/[^/]+\/reviews(?:[/?#]|$)/i;
+const REVIEW_MUTATIONS = /\b(addPullRequestReview|submitPullRequestReview)\b/;
+const APPROVE_ENUM = /\bAPPROVE\b/;
+const APPROVE_EVENT = /\bevent["']?\s*[:=]\s*["']?approve\b/i;
+const PROTECTION_PATH = /^\/?(?:repos\/[^/]+\/[^/]+\/(?:branches\/[^?#]+\/protection|tags\/protection|rulesets)|orgs\/[^/]+\/rulesets)(?:[/?#]|$)/i;
+const PROTECTION_MUTATIONS = /\b(?:create|update|delete)(?:BranchProtectionRule|RepositoryRuleset)\b/;
+const REPO_PATH = /^\/?repos\/[^/]+\/[^/?#]+\/?(?:[?#]|$)/i;
+const TRANSFER_PATH = /^\/?repos\/[^/]+\/[^/]+\/transfer\/?(?:[?#]|$)/i;
+const REPO_MUTATIONS = /\b(?:updateRepository|archiveRepository|unarchiveRepository|transferRepository|deleteRepository)\b/;
+const REPO_EDIT_SUBS = new Set(['edit', 'delete', 'archive', 'unarchive', 'rename']);
 const GH_ORIGIN = /:\/\//;
 const DOT_PATH = /(?:^|\/)\.{1,2}(?:[/?#]|$)|%2e|%2f|%5c|\\/i;
 
@@ -215,6 +228,38 @@ function mergesOutsidePr(call: GhCall, input: string | undefined): boolean {
   return [...call.fields, input ?? ''].some((t) => MERGE_MUTATIONS.test(unescaped(t) ?? ''));
 }
 
+const decodedBody = (call: GhCall, input: string | undefined): string => [...call.fields, input ?? ''].map((t) => unescaped(t) ?? t).join('\n');
+
+/** gh pr review's own flags: -a approves; -b, -F and -R take a value. */
+const PR_REVIEW_VALUES = new Set(['-b', '--body', '-F', '--body-file', '-R', '--repo']);
+
+function approvesPr(args: readonly string[], call: GhCall, input: string | undefined): boolean {
+  if (call.group === 'pr' && call.sub === 'review') {
+    const argv = readArgv(args, PR_REVIEW_VALUES).argv;
+    for (let i = 0; i < argv.length; i += PR_REVIEW_VALUES.has(argv[i]) ? 2 : 1) if (argv[i] === '-a' || flagName(argv[i]) === '--approve') return true;
+    return false;
+  }
+  if (call.group !== 'api' || call.endpoint === null) return false;
+  const body = decodedBody(call, input);
+  const approves = APPROVE_ENUM.test(body) || APPROVE_EVENT.test(body);
+  if (call.endpoint === 'graphql') return approves && REVIEW_MUTATIONS.test(body);
+  return approves && apiWrites(call) && REVIEW_PATH.test(call.endpoint);
+}
+
+function changesProtection(call: GhCall, input: string | undefined): boolean {
+  if (call.group === 'ruleset') return !isRead(call, input);
+  if (call.group !== 'api' || call.endpoint === null) return false;
+  if (call.endpoint === 'graphql') return PROTECTION_MUTATIONS.test(decodedBody(call, input));
+  return apiWrites(call) && PROTECTION_PATH.test(call.endpoint);
+}
+
+function editsRepo(call: GhCall, input: string | undefined): boolean {
+  if (call.group === 'repo') return REPO_EDIT_SUBS.has(call.sub);
+  if (call.group !== 'api' || call.endpoint === null) return false;
+  if (call.endpoint === 'graphql') return REPO_MUTATIONS.test(decodedBody(call, input));
+  return apiWrites(call) && (REPO_PATH.test(call.endpoint) || TRANSFER_PATH.test(call.endpoint));
+}
+
 const notRun = (call: GhCall): string => {
   const command = [call.group, call.sub].filter(Boolean).join(' ');
   return `gh ${command} is not run from a hire's gateway.`;
@@ -232,6 +277,9 @@ export function judgeGh(args: readonly string[], input?: string): GhVerdict {
   if (why) return { kind: 'refused', why };
   if (call.group === 'pr' && call.sub === 'merge' && call.argv.includes('--admin')) return { kind: 'refused', why: NO_ADMIN };
   if (mergesOutsidePr(call, input)) return { kind: 'refused', why: MERGE_ONLY_BY_PR };
+  if (approvesPr(args, call, input)) return { kind: 'refused', why: NO_PR_APPROVAL };
+  if (changesProtection(call, input)) return { kind: 'refused', why: NO_PROTECTION };
+  if (editsRepo(call, input)) return { kind: 'refused', why: NO_REPO_EDIT };
   const read = isRead(call, input);
   if (!read && setsApproved(call, input)) return { kind: 'refused', why: NO_APPROVED };
   return read ? { kind: 'read' } : { kind: 'write' };

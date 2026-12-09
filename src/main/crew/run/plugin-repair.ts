@@ -242,7 +242,9 @@ export async function preparePlugin(spec: PluginSpec, configDir: string, dest: s
 }
 
 /** git with the token handed over in the environment, never on the command line or in a remote URL. */
-export function systemGit(gitPath = 'git'): GitRun {
+/** `gitPath` is absolute, so no PATH lookup decides which git gets the token. */
+export function systemGit(gitPath: string): GitRun {
+  if (!path.isAbsolute(gitPath)) throw new Error(`git must be an absolute path, not ${gitPath}`);
   return (args, token) =>
     new Promise((resolve) => {
       const env: Record<string, string | undefined> = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', GCM_INTERACTIVE: 'never' };

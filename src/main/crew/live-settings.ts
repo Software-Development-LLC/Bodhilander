@@ -9,8 +9,6 @@ export const MACHINE_SETTING_DEFAULTS = {
   'gateway.timeoutMs': 10 * 60_000,
   'gateway.tokenReuseMs': 5 * 60_000,
   'gateway.tokenWaitMs': 20_000,
-  'webFetch.timeoutMs': 20_000,
-  'webFetch.maxBytes': 2 * 1024 * 1024,
   'screenshot.timeoutMs': 30_000,
   'screenshot.maxBytes': 8 * 1024 * 1024,
 } as const satisfies Record<string, SettingValue>;

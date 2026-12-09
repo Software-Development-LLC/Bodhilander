@@ -197,7 +197,7 @@ export interface WindowsCrew {
 export function createWindowsCrew(deps: WindowsCrewDeps): WindowsCrew {
   const exec = deps.exec ?? realWslExec();
   const sh = distroSh(exec);
-  const versions = parseVersions(fs.readFileSync(path.join(deps.resources.dir, 'versions.json'), 'utf8'));
+  const versions = parseVersions(fs.readFileSync(path.join(deps.resources.dir, 'versions.json'), 'utf8'), fs.readFileSync(path.join(deps.resources.dir, 'requirements.txt'), 'utf8'));
   const records = new FileTmpRecords(deps.recordsFile);
   const shipped = shippedFiles(deps.resources, versions);
   const source = { read: (f: string) => fs.readFileSync(f) };

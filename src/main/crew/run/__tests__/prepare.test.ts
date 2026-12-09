@@ -289,7 +289,7 @@ describe('preparing a run', () => {
     expect(settings.sandbox.filesystem.allowRead).toContain(runtime.root);
     expect(settings.sandbox.filesystem.denyWrite).toContain(runtime.root);
     const { RuntimeUnavailable } = await import('../runtime');
-    const noPython = { ...t.deps, runtime: async () => { throw new RuntimeUnavailable('python3 (3.9 or later) is not installed', 'python'); } };
+    const noPython = { ...t.deps, runtime: async () => { throw new RuntimeUnavailable('python3 (3.11 or later) is not installed', 'python'); } };
     expect(await prepareRun(noPython, job(), 'chat:owner', 'run-2')).toMatchObject({ hold: HOLD_SETUP, reason: SETUP_REASONS.python, detail: expect.stringContaining('python3') });
     const broken = { ...t.deps, runtime: async () => { throw new RuntimeUnavailable('pip failed', 'repair'); } };
     expect(await prepareRun(broken, job(), 'chat:owner', 'run-3')).toMatchObject({ hold: HOLD_SETUP, reason: SETUP_REASONS.runtime });

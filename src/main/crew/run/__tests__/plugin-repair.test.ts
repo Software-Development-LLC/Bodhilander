@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { PluginUnavailable } from '../plugin-copy';
-import { BODHI_PLUGIN, docsPlugin, ensurePlugin, pluginSource, preparePlugin, type GitRun } from '../plugin-repair';
+import { BODHI_PLUGIN, docsPlugin, ensurePlugin, pluginSource, preparePlugin, systemGit, type GitRun } from '../plugin-repair';
 import { DOCS_SHA, docsFiles, installPlugin } from './plugin-fixture';
 
 const posixOnly = test.skipIf(process.platform === 'win32');
@@ -138,5 +138,12 @@ describe('the document skills', () => {
     expect((await preparePlugin(DOCS, hire, dest, { donors: [] })).outcome).toBe('present');
     expect(JSON.parse(fs.readFileSync(path.join(dest, '.claude-plugin', 'plugin.json'), 'utf8'))).toEqual({ name: 'document-skills' });
     expect(fs.readdirSync(path.join(dest, 'skills')).sort()).toEqual(['docx', 'pdf', 'pptx', 'xlsx']);
+  });
+});
+
+describe('the git a repair runs', () => {
+  test('is named by absolute path; a bare name that PATH would resolve is refused', () => {
+    expect(() => systemGit('git')).toThrow('git must be an absolute path');
+    expect(typeof systemGit(path.resolve('/usr/bin/git'))).toBe('function');
   });
 });

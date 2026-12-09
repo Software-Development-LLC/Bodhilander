@@ -30,7 +30,7 @@ export interface ProvisionDeps {
 let versions: CrewVersions | null = null;
 
 export function crewVersions(resourcesDir: string): CrewVersions {
-  versions ??= parseVersions(fs.readFileSync(path.join(resourcesDir, 'versions.json'), 'utf8'));
+  versions ??= parseVersions(fs.readFileSync(path.join(resourcesDir, 'versions.json'), 'utf8'), fs.readFileSync(path.join(resourcesDir, 'requirements.txt'), 'utf8'));
   return versions;
 }
 
@@ -65,7 +65,8 @@ export function macProvision(deps: ProvisionDeps): Provision {
   const pins = crewVersions(deps.resourcesDir);
   const git: GitRun = systemGit(deps.git);
   const root = path.join(deps.userData, CREW_RUNTIME);
-  const rt = new MacRuntime({ root, pins: { python: pins.python, chromium: pins.chromium }, exec: execRuntime, platform: deps.platform ?? process.platform, arch: deps.arch ?? process.arch, log: deps.log });
+  const runtimePins = { python: pins.python, chromium: pins.chromium, lock: pins.pythonLock };
+  const rt = new MacRuntime({ root, pins: runtimePins, exec: execRuntime, platform: deps.platform ?? process.platform, arch: deps.arch ?? process.arch, log: deps.log });
   const repair = (configDir: string, token: RepairDeps['token']): RepairDeps => ({ donors: donorDirs(deps.configDirs(), os.homedir(), configDir), git, token });
   const prepare = async (spec: PluginSpec, configDir: string, dest: string, token?: RepairDeps['token']) => {
     const { outcome, source } = await preparePlugin(spec, configDir, dest, repair(configDir, token));
@@ -79,7 +80,7 @@ export function macProvision(deps: ProvisionDeps): Provision {
       const p = await rt.ensure();
       return { root: p.root, bin: p.bin };
     },
-    screenshot: macScreenshotter({ userData: deps.userData, runtime: () => rt.ensure(), pins, exec: execRuntime }),
+    screenshot: macScreenshotter({ userData: deps.userData, runtime: () => rt.ensure(), pins: runtimePins, exec: execRuntime }),
     runtimeRoot: root,
   };
 }

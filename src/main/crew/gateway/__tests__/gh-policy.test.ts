@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { companionRepos, isIssueWrite, judgeGh, MERGE_ONLY_BY_PR, NO_ADMIN, NO_APPROVED, NO_ENV_FILTER, NO_URL_ENDPOINT, NO_WEB, NO_WORKFLOWS, readCall, readSource, TOKEN_SAFETY } from '../gh-policy';
+import { companionRepos, isIssueWrite, judgeGh, MERGE_ONLY_BY_PR, NO_ADMIN, NO_APPROVED, NO_ENV_FILTER, NO_PR_APPROVAL, NO_PROTECTION, NO_REPO_EDIT, NO_URL_ENDPOINT, NO_WEB, NO_WORKFLOWS, readCall, readSource, TOKEN_SAFETY } from '../gh-policy';
 
 const ORG = 'software-development-llc';
 const kind = (args: string[], input?: string) => judgeGh(args, input).kind;
@@ -106,6 +106,57 @@ describe('merging', () => {
 
   test('a doubled slash does not get a workflow path past its refusal', () => {
     expect(why(['api', '-X', 'POST', 'repos/o/r//actions/workflows/ci.yml/dispatches'])).toBe(NO_WORKFLOWS);
+  });
+});
+
+describe("the owner's own acts", () => {
+  test('a pull request is never approved, by gh pr review, REST or GraphQL, escaped or not', () => {
+    expect(why(['pr', 'review', '5', '-R', 'o/r', '--approve'])).toBe(NO_PR_APPROVAL);
+    expect(why(['pr', 'review', '5', '-a', '-b', 'lgtm'])).toBe(NO_PR_APPROVAL);
+    expect(why(['pr', 'review', '5', '-ab', 'lgtm'])).toBe(NO_PR_APPROVAL);
+    expect(why(['pr', 'review', '5', '-ca'])).toBe(NO_PR_APPROVAL);
+    expect(why(['pr', 'review', '5', '--approve=true'])).toBe(NO_PR_APPROVAL);
+    expect(why(['pr', 'review', '5', '-b', '-b', '-a'])).toBe(NO_PR_APPROVAL);
+    expect(why(['api', '-X', 'POST', 'repos/o/r/pulls/5/reviews', '-f', 'event=APPROVE'])).toBe(NO_PR_APPROVAL);
+    expect(why(['api', 'repos/o/r/pulls/5/reviews', '-f', 'event=approve', '-f', 'body=ok'])).toBe(NO_PR_APPROVAL);
+    expect(why(['api', '-X', 'POST', '/repos/o/r/pulls/5/reviews/9/events', '--input', '-'], '{"\\u0065vent" : "APPROVE"}')).toBe(NO_PR_APPROVAL);
+    expect(why(['api', 'graphql', '-f', 'query=mutation { addPullRequestReview(input: {pullRequestId: "PR_1", event: APPROVE}) { clientMutationId } }'])).toBe(NO_PR_APPROVAL);
+    expect(why(['api', 'graphql', '--input', '-'], JSON.stringify({ query: 'mutation($e: PullRequestReviewEvent!) { submitPullRequestReview(input: {pullRequestReviewId: "R_1", event: $e}) { x } }', variables: { e: '\\u0041PPROVE' } }))).toBe(NO_PR_APPROVAL);
+  });
+
+  test('a comment or change request is left to GitHub, and so is reading reviews', () => {
+    expect(kind(['pr', 'review', '5', '-R', 'o/r', '--comment', '-b', 'please approve after the fix'])).toBe('write');
+    expect(kind(['pr', 'review', '5', '-r', '-b', 'needs a test'])).toBe('write');
+    expect(kind(['pr', 'review', '5', '-c', '-b', '-a'])).toBe('write');
+    expect(kind(['api', '-X', 'POST', 'repos/o/r/pulls/5/reviews', '-f', 'event=COMMENT', '-f', 'body=I would approve once CI is green'])).toBe('write');
+    expect(kind(['api', 'graphql', '-f', 'query=mutation { addPullRequestReview(input: {pullRequestId: "PR_1", event: COMMENT}) { x } }'])).toBe('write');
+    expect(kind(['api', 'repos/o/r/pulls/5/reviews'])).toBe('read');
+  });
+
+  test('branch protection and rulesets are never changed, by REST, GraphQL or gh ruleset', () => {
+    expect(why(['api', '-X', 'PUT', 'repos/o/r/branches/main/protection', '--input', '-'], '{}')).toBe(NO_PROTECTION);
+    expect(why(['api', '-X', 'DELETE', 'repos/o/r/branches/feat/x/protection/required_status_checks'])).toBe(NO_PROTECTION);
+    expect(why(['api', '-X', 'POST', 'repos/o/r/rulesets', '-f', 'name=r'])).toBe(NO_PROTECTION);
+    expect(why(['api', '-X', 'PUT', '/orgs/o/rulesets/7', '-f', 'enforcement=disabled'])).toBe(NO_PROTECTION);
+    expect(why(['api', '-X', 'POST', 'repos/o/r/tags/protection', '-f', 'pattern=v*'])).toBe(NO_PROTECTION);
+    expect(why(['api', 'graphql', '-f', 'query=mutation { deleteBranchProtectionRule(input: {branchProtectionRuleId: "BPR_1"}) { x } }'])).toBe(NO_PROTECTION);
+    expect(why(['api', 'graphql', '-f', 'query=mutation { updateRepositoryRuleset(input: {repositoryRulesetId: "RRS_1"}) { x } }'])).toBe(NO_PROTECTION);
+    expect(why(['ruleset', 'create', '-R', 'o/r'])).toBe(NO_PROTECTION);
+    expect(kind(['api', 'repos/o/r/branches/main/protection'])).toBe('read');
+    expect(kind(['ruleset', 'view', '7', '-R', 'o/r'])).toBe('read');
+  });
+
+  test('a repo is never edited, renamed, archived, transferred or deleted', () => {
+    for (const sub of ['edit', 'delete', 'archive', 'unarchive', 'rename']) expect(why(['repo', sub, 'o/r'])).toBe(NO_REPO_EDIT);
+    expect(why(['api', '-X', 'PATCH', 'repos/o/r', '-f', 'default_branch=x'])).toBe(NO_REPO_EDIT);
+    expect(why(['api', '-X', 'DELETE', '/repos/o/r/'])).toBe(NO_REPO_EDIT);
+    expect(why(['api', 'repos/o/r', '-f', 'archived=true'])).toBe(NO_REPO_EDIT);
+    expect(why(['api', '-X', 'POST', 'repos/o/r/transfer', '-f', 'new_owner=x'])).toBe(NO_REPO_EDIT);
+    expect(why(['api', 'graphql', '-f', 'query=mutation { archiveRepository(input: {repositoryId: "R_1"}) { x } }'])).toBe(NO_REPO_EDIT);
+    expect(why(['api', 'graphql', '-f', 'query=mutation { updateRepository(input: {repositoryId: "R_1", name: "y"}) { x } }'])).toBe(NO_REPO_EDIT);
+    expect(kind(['api', 'repos/o/r'])).toBe('read');
+    expect(kind(['repo', 'view', 'o/r'])).toBe('read');
+    expect(kind(['api', '-X', 'PATCH', 'repos/o/r/issues/7', '-f', 'state=closed'])).toBe('write');
   });
 });
 

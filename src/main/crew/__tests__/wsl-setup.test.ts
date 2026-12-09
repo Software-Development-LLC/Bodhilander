@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { createHash } from 'crypto';
 import { ArtifactError, IMAGE_MISMATCH, type CrewVersions } from '../artifacts';
 import {
   InstallLock, LINK_REFUSED, NEEDS_REPAIR, USER_CONFLICT, WSL_CONF, checkInterop, classifyUser, writeWslConf, buildCanSetUp, interopRefused, machineCheck, parsePasswd, repairUser, runSetup, setupUser,
@@ -14,9 +15,10 @@ const versions: CrewVersions = {
   apt: { bubblewrap: '0.9.0', socat: '1.8.0.0', 'python3-venv': '3.12.3' },
   documentSkills: { marketplace: 'anthropic-agent-skills', plugin: 'document-skills', repo: 'anthropics/skills', sha: 'c'.repeat(40), skills: ['xlsx', 'docx', 'pptx', 'pdf'] },
   python: { openpyxl: '3.1.5', 'python-docx': '1.2.0' },
+  pythonLock: `openpyxl==3.1.5 --hash=sha256:${'e'.repeat(64)}\npython-docx==1.2.0 --hash=sha256:${'f'.repeat(64)}\n`,
   chromium: { revision: '1255', version: '159.0.8154.6', files: { linux64: { url: 'https://cdn.example/linux64.zip', sha256: 'd'.repeat(64) } } },
 };
-const RUNTIME_MARKER = JSON.stringify({ python: versions.python, chromium: '1255' });
+const RUNTIME_MARKER = JSON.stringify({ python: versions.python, chromium: '1255', lock: createHash('sha256').update(versions.pythonLock).digest('hex') });
 
 interface User { name: string; uid: number; gid: number }
 
@@ -462,10 +464,10 @@ describe('the shipped helpers', () => {
 describe('the document and screenshot runtime in BodhiCrew', () => {
   const { runtimeScript, installRuntime, machineCheck: check } = require('../wsl-setup') as typeof import('../wsl-setup');
 
-  test('the script builds the venv with every pinned package and checks Chromium against its pinned hash', () => {
+  test('the script builds the venv from the hash-pinned lock and checks Chromium against its pinned hash', () => {
     const script = runtimeScript(versions);
     expect(script).toContain('python3 -m venv /home/crew/.bodhilander/crew/runtime/venv');
-    expect(script).toContain("'openpyxl==3.1.5' 'python-docx==1.2.0'");
+    expect(script).toContain("'--require-hashes' '--no-deps' '--only-binary' ':all:' '-r' '/home/crew/.bodhilander/crew/runtime/requirements.txt'");
     expect(script).toContain(`'https://cdn.example/linux64.zip' '${'d'.repeat(64)}' /home/crew/.bodhilander/crew/runtime/ms-playwright/chromium_headless_shell-1255`);
     expect(script).toContain("'import openpyxl, docx'");
     expect(script.indexOf('rm -f /home/crew/.bodhilander/crew/runtime/ready.json')).toBeLessThan(script.indexOf('python3 -m venv'));
@@ -475,8 +477,9 @@ describe('the document and screenshot runtime in BodhiCrew', () => {
     const d = new FakeDistro();
     expect(await installRuntime(d.exec, versions)).toEqual({ ok: true });
     const users = d.calls.filter((c) => c.includes('sh')).map((c) => c[c.indexOf('-u') + 1]);
-    expect(users).toEqual(['crew', 'root', 'crew']);
-    expect(d.calls[1].join(' ')).toContain('-m playwright install-deps chromium');
+    expect(users).toEqual(['crew', 'crew', 'root', 'crew']);
+    expect(d.calls[0].join(' ')).toContain('cat > /home/crew/.bodhilander/crew/runtime/requirements.txt.tmp');
+    expect(d.calls[2].join(' ')).toContain('-m playwright install-deps chromium');
     expect(d.runtime).toBe(RUNTIME_MARKER);
   });
 

@@ -9,10 +9,10 @@ describe('live settings', () => {
   test('a hire value beats the org value, which beats the default; a wrong type is ignored', () => {
     const s = new LiveSettings();
     expect(s.get('gateway.timeoutMs')).toBe(MACHINE_SETTING_DEFAULTS['gateway.timeoutMs']);
-    s.apply({ at: 2, entries: [entry('org', 'gateway.timeoutMs', 1000), entry('h1', 'gateway.timeoutMs', 2000), entry('org', 'webFetch.maxBytes', 'big')] as never });
+    s.apply({ at: 2, entries: [entry('org', 'gateway.timeoutMs', 1000), entry('h1', 'gateway.timeoutMs', 2000), entry('org', 'screenshot.maxBytes', 'big')] as never });
     expect(s.get('gateway.timeoutMs')).toBe(1000);
     expect(s.get('gateway.timeoutMs', 'h1')).toBe(2000);
-    expect(s.get('webFetch.maxBytes')).toBe(MACHINE_SETTING_DEFAULTS['webFetch.maxBytes']);
+    expect(s.get('screenshot.maxBytes')).toBe(MACHINE_SETTING_DEFAULTS['screenshot.maxBytes']);
   });
 
   test('an older frame never replaces a newer one', () => {

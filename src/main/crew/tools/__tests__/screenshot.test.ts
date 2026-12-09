@@ -16,7 +16,7 @@ import { isTainted } from '../../taint';
 import type { ScreenshotRequest } from '../screenshot';
 
 const posixOnly = test.skipIf(process.platform === 'win32');
-const PINS = { python: { playwright: '1.65.3' }, chromium: { revision: '1255', version: '159', files: {} } };
+const PINS = { python: { playwright: '1.65.3' }, chromium: { revision: '1255', version: '159', files: {} }, lock: '' };
 
 describe('screenshot arguments', () => {
   test('a full http(s) address with the default viewport, local or not', () => {
