@@ -345,6 +345,25 @@ describe('the handbook on product knowledge and product facts', () => {
 });
 
 describe('reading the handbook and skills for a hire', () => {
+  test("the hire's own role text replaces the role's body, keeping the role's name and description", () => {
+    const { db } = crewDb();
+    seed(db, { hire: { roleText: '  Merge Dependabot patch PRs when green.\n' } });
+    const md = handbookFor(db, HIRE, null);
+    expect(md).toContain('Merge Dependabot patch PRs when green.');
+    expect(md).not.toContain('You are the product owner for one Bodhi product.');
+    expect(md).toContain('a Product Owner in');
+    expect(md).toContain('Grounds, triages and documents one Bodhi product.');
+  });
+
+  test('with no role text from the Hub the role template is the body, and empty role text is no body', () => {
+    const { db } = crewDb();
+    seed(db);
+    expect(handbookFor(db, HIRE, null)).toContain('You are the product owner for one Bodhi product.');
+    const other = crewDb().db;
+    seed(other, { hire: { roleText: '' } });
+    expect(handbookFor(other, HIRE, null)).not.toContain('You are the product owner for one Bodhi product.');
+  });
+
   test('the handbook reads the products, the role access and the team from sync', () => {
     const { db } = crewDb();
     seed(db, { hire: { products: ['all'], leadHireId: uuid(70) }, role: '---\nname: Engineer\n---\nBuild.' });

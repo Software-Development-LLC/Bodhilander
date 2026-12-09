@@ -2,6 +2,7 @@ import React from 'react';
 import { CardsInbox } from './CardsInbox';
 import { HireDetail } from './HireDetail';
 import { PeopleView } from './PeopleView';
+import { CrewSettings } from './settings/CrewSettings';
 import { WindowsSettings } from './settings/WindowsSettings';
 import './Crew.css';
 
@@ -18,6 +19,7 @@ export const CrewView: React.FC<CrewViewProps> = ({ selection, onLetGo }) => (
     {selection.kind === 'hire' && <HireDetail key={selection.hireId} hireId={selection.hireId} onLetGo={onLetGo} />}
     {selection.kind === 'people' && <PeopleView />}
     {selection.kind === 'cards' && <CardsInbox />}
+    {selection.kind === 'cards' && <CrewSettings />}
     {selection.kind === 'cards' && <WindowsSettings />}
   </div>
 );

@@ -803,3 +803,108 @@ describe('a draft of a saved value', () => {
     expect(box().value).toBe('A');
   });
 });
+
+describe('role text, skills and hire settings', () => {
+  const skillsApi = (files: { path: string; content: string }[] | null, save: () => Promise<CrewEditResult> = async () => ({ ok: true })) => {
+    const saves: unknown[][] = [];
+    return {
+      saves,
+      getSkillFiles: async () => files,
+      saveSkillFiles: async (...args: unknown[]) => (saves.push(args), save()),
+    };
+  };
+  const noSettings = { getSettings: async () => null, editSetting: async () => ({ ok: true }) as CrewEditResult, onChanged: () => () => {} };
+
+  test('a Hub that sends no role text shows no Role or Skills editor, and an old Hub no hire settings', async () => {
+    const skills = skillsApi([]);
+    render(<HireDetail hireId="h1" api={api({ setRoleText: async () => ({ ok: true }), skills, settings: noSettings })} now={() => NOW} />);
+    await screen.findByLabelText('Job description');
+    expect(screen.queryByLabelText('Role')).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Skills' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Hire settings' })).toBeNull();
+  });
+
+  test('the role text is edited live and saved as typed, with Saving while the Hub answers', async () => {
+    let answer!: (r: CrewEditResult) => void;
+    const sent: [string, string][] = [];
+    let stored = 'Triage the inbox.';
+    const a = api({
+      getHire: async () => detail({ roleText: stored }),
+      setRoleText: (id, text) => (sent.push([id, text]), new Promise((r) => (answer = (res) => ((stored = text), r(res))))),
+    });
+    render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
+    const box = (await screen.findByLabelText('Role')) as HTMLTextAreaElement;
+    expect(box.value).toBe('Triage the inbox.');
+    fireEvent.change(box, { target: { value: 'Merge Dependabot patches.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save role' }));
+    expect(sent).toEqual([['h1', 'Merge Dependabot patches.']]);
+    const saving = screen.getByRole('button', { name: 'Saving…' }) as HTMLButtonElement;
+    expect(saving.disabled).toBe(true);
+    await act(async () => answer({ ok: true }));
+    await screen.findByText('Role saved. It takes effect on the next run.');
+  });
+
+  test("the Hub's refusal of role text shows beside the box", async () => {
+    const a = api({ getHire: async () => detail({ roleText: '' }), setRoleText: async () => ({ ok: false, error: "a hire's run can't edit its role" }) });
+    render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
+    fireEvent.change(await screen.findByLabelText('Role'), { target: { value: 'x' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save role' }));
+    expect((await screen.findByRole('alert')).textContent).toBe("a hire's run can't edit its role");
+  });
+
+  test('skill files are edited, added and removed, then saved as one new bundle', async () => {
+    const skills = skillsApi([{ path: 'triage/SKILL.md', content: 'Triage.' }]);
+    render(<HireDetail hireId="h1" api={api({ getHire: async () => detail({ roleText: '' }), skills })} now={() => NOW} />);
+    const file = (await screen.findByLabelText('Skill file triage/SKILL.md')) as HTMLTextAreaElement;
+    expect(file.value).toBe('Triage.');
+    expect((screen.getByRole('button', { name: 'Save skills' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(file, { target: { value: 'Triage daily.' } });
+    fireEvent.change(screen.getByLabelText('New skill file path'), { target: { value: 'deps/SKILL.md' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add file' }));
+    fireEvent.change(screen.getByLabelText('Skill file deps/SKILL.md'), { target: { value: 'Dependabot.' } });
+    fireEvent.click(screen.getByRole('tab', { name: 'triage/SKILL.md' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove triage/SKILL.md' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save skills' }));
+    await screen.findByText('Skills saved. They take effect on the next run.');
+    expect(skills.saves).toEqual([['h1', [{ path: 'deps/SKILL.md', content: 'Dependabot.' }]]]);
+  });
+
+  test('skills show their empty, missing, saving and refused states', async () => {
+    render(<HireDetail hireId="h1" api={api({ getHire: async () => detail({ roleText: '' }), skills: skillsApi([]) })} now={() => NOW} />);
+    await screen.findByText('No skill files. Add one below.');
+    cleanup();
+    render(<HireDetail hireId="h1" api={api({ getHire: async () => detail({ roleText: '' }), skills: skillsApi(null) })} now={() => NOW} />);
+    await screen.findByText("The pinned skill bundle hasn't reached this machine, so its files can't be edited here yet.");
+    cleanup();
+    let answer!: (r: CrewEditResult) => void;
+    const slow = skillsApi([{ path: 'a.md', content: 'A' }], () => new Promise((r) => (answer = r)));
+    render(<HireDetail hireId="h1" api={api({ getHire: async () => detail({ roleText: '' }), skills: slow })} now={() => NOW} />);
+    fireEvent.change(await screen.findByLabelText('Skill file a.md'), { target: { value: 'B' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save skills' }));
+    expect((screen.getByRole('button', { name: 'Saving…' }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => answer({ ok: false, error: 'The skills were not saved (offline).' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('The skills were not saved (offline).');
+  });
+
+  test("the hire's own settings show under Caps, only its scope, with an empty state", async () => {
+    const edits: unknown[][] = [];
+    const settings = {
+      getSettings: async () => [
+        { scope: 'h1', key: 'fetchHosts', value: ['docs.github.com'], defaultValue: [], updatedBy: null, updatedAt: null },
+        { scope: 'org', key: 'gateway.timeoutMs', value: 1, defaultValue: 1, updatedBy: null, updatedAt: null },
+      ],
+      editSetting: async (...args: unknown[]) => (edits.push(args), { ok: true }) as CrewEditResult,
+      onChanged: () => () => {},
+    };
+    render(<HireDetail hireId="h1" api={api({ settings })} now={() => NOW} />);
+    const hosts = (await screen.findByLabelText('fetchHosts')) as HTMLTextAreaElement;
+    expect(hosts.value).toBe('docs.github.com');
+    expect(screen.queryByLabelText('gateway.timeoutMs')).toBeNull();
+    fireEvent.change(hosts, { target: { value: 'docs.github.com\nnpmjs.com' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save fetchHosts' }));
+    await waitFor(() => expect(edits).toEqual([['h1', 'fetchHosts', ['docs.github.com', 'npmjs.com']]]));
+    cleanup();
+    render(<HireDetail hireId="h1" api={api({ settings: { ...settings, getSettings: async () => [] } })} now={() => NOW} />);
+    await screen.findByText('No settings for this hire yet.');
+  });
+});

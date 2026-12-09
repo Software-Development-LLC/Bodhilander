@@ -26,11 +26,15 @@ import type {
   CrewOfficeImportResult,
   CrewProduct,
   CrewPeople,
+  CrewGithubAuth,
+  CrewSetting,
+  CrewSettingValue,
+  CrewSkillFile,
 } from '../../shared/types';
 import type { ClaudeAccountRef } from './account-ref';
 import type { HubStatus } from './hub-client';
 import type { LinkResult, LinkView } from './hub-link';
-import { MAX_JOB_DESCRIPTION, MAX_TITLE, type PersonFields, type UsageFrame } from './protocol';
+import { MAX_JOB_DESCRIPTION, MAX_ROLE_TEXT, MAX_SKILL_BYTES, MAX_TITLE, type PersonFields, type UsageFrame } from './protocol';
 import { hireName, MAX_HIRE_REPOS, productsProblem } from './hire';
 import { leadChoices, onTeam, teamHires, teamOf, type TeamHire } from './team';
 import { allowRules, removeAllowRule } from './approve/rules';
@@ -224,8 +228,33 @@ export function readHire(db: Database.Database, hireId: string, machineId: strin
     jobDescription: str(body.jobDescription),
     title: typeof body.title === 'string' ? body.title : null,
     bodhiApi: typeof body.bodhiApi === 'boolean' ? body.bodhiApi : null,
+    roleText: typeof body.roleText === 'string' ? body.roleText : null,
   };
 }
+
+const MAX_SKILL_FILES = 500;
+const MAX_SKILL_PATH = 300;
+
+/** Why a set of skill files cannot become a bundle, or null when it can. */
+export function skillFilesProblem(files: unknown): string | null {
+  if (!Array.isArray(files) || files.length === 0) return 'A skill bundle needs at least one file.';
+  if (files.length > MAX_SKILL_FILES) return `A skill bundle holds at most ${MAX_SKILL_FILES} files.`;
+  const seen = new Set<string>();
+  for (const f of files as Partial<CrewSkillFile>[]) {
+    if (typeof f?.path !== 'string' || typeof f.content !== 'string') return 'Each skill file is a path and plain text.';
+    const parts = f.path.split('/');
+    if (!f.path || f.path.length > MAX_SKILL_PATH || f.path.startsWith('/') || f.path.includes('\\') || parts.some((p) => p === '' || p === '.' || p === '..')) {
+      return `"${f.path}" isn't a file path inside skills/.`;
+    }
+    if (seen.has(f.path)) return `"${f.path}" is listed twice.`;
+    seen.add(f.path);
+    if (f.content.includes('\0') || f.content.length > MAX_SKILL_BYTES) return `"${f.path}" is too long or isn't plain text.`;
+  }
+  return null;
+}
+
+const isSettingValue = (v: unknown): v is CrewSettingValue =>
+  (typeof v === 'number' && Number.isFinite(v)) || typeof v === 'boolean' || typeof v === 'string' || (Array.isArray(v) && v.every((x) => typeof x === 'string'));
 
 export function readRoles(db: Database.Database): CrewRole[] {
   const rows = db.prepare(`SELECT role_id, data FROM crew_role_cache`).all() as { role_id: string; data: string }[];
@@ -318,6 +347,20 @@ export interface CrewIpcDeps extends UsageReadPort {
   /** Sets the hire's title and waits for the Hub's answer. */
   titleHire(hireId: string, title: string): Promise<CrewEditResult>;
   allowBodhiApi(hireId: string, on: boolean): Promise<CrewEditResult>;
+  /** Sets the hire's own role text and waits for the Hub's answer. */
+  setRoleText(hireId: string, text: string): Promise<CrewEditResult>;
+  /** The files of the hire's pinned skill bundle; null when the bundle is not on this machine. */
+  skillFiles(hireId: string): CrewSkillFile[] | null;
+  /** Makes a new skill bundle of these files, pins it to the hire, and waits for both answers. */
+  saveSkillFiles(hireId: string, files: CrewSkillFile[]): Promise<CrewEditResult>;
+  /** The Hub's live settings; null when it does not serve them or has not sent them yet. */
+  settings(): CrewSetting[] | null;
+  /** Edits one live setting (value null resets it) and waits for the Hub's answer. */
+  editSetting(scope: string, key: string, value: CrewSettingValue | null): Promise<CrewEditResult>;
+  /** The owner's GitHub authorization; null when the Hub does not serve it or has not said yet. */
+  githubAuth(): CrewGithubAuth | null;
+  /** Opens the Hub's authorize page in the browser; false when there is none to open. */
+  authorizeGithub(): boolean;
   now(): number;
 }
 
@@ -484,6 +527,28 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
     if (!known(hireId) || typeof rule !== 'string' || !removeAllowRule(deps.db(), hireId, rule)) return refuse('That rule is not on this machine.');
     return { ok: true };
   });
+  deps.handle('crew:setRoleText', (hireId, text) => {
+    if (!known(hireId)) return refuse('This hire has not synced to this machine yet.');
+    if (typeof readHire(deps.db(), hireId, deps.machineId(), deps.resolveAccount)?.roleText !== 'string') return refuse('Crew Hub needs an update before role text can change.');
+    if (typeof text !== 'string' || text.includes('\0')) return refuse('Role text is plain text.');
+    if (text.length > MAX_ROLE_TEXT) return refuse(`Role text holds at most ${MAX_ROLE_TEXT} characters.`);
+    return deps.setRoleText(hireId, text);
+  });
+  deps.handle('crew:getSkillFiles', (hireId) => (known(hireId) ? deps.skillFiles(hireId) : null));
+  deps.handle('crew:saveSkillFiles', (hireId, files) => {
+    if (!known(hireId)) return refuse('This hire has not synced to this machine yet.');
+    const problem = skillFilesProblem(files);
+    return problem ? refuse(problem) : deps.saveSkillFiles(hireId, (files as CrewSkillFile[]).map(({ path, content }) => ({ path, content })));
+  });
+  deps.handle('crew:getSettings', () => deps.settings());
+  deps.handle('crew:editSetting', (scope, key, value) => {
+    if (typeof scope !== 'string' || !scope || typeof key !== 'string' || !key) return refuse('That setting is not on this machine.');
+    if (value !== null && !isSettingValue(value)) return refuse("That value doesn't fit the setting.");
+    if (!deps.settings()?.some((e) => e.scope === scope && e.key === key)) return refuse('That setting is not on this machine.');
+    return deps.editSetting(scope, key, value);
+  });
+  deps.handle('crew:getGithubAuth', () => deps.githubAuth());
+  deps.handle('crew:authorizeGithub', () => deps.authorizeGithub());
   deps.handle('crew:importFromOffice', async (hireId, handle): Promise<CrewOfficeImportResult> => {
     if (!known(hireId)) return refuse('This hire has not synced to this machine yet.');
     if (typeof handle !== 'string' || !(deps.officeEmployees() ?? []).includes(handle)) return refuse('That Office employee is not on this machine.');
