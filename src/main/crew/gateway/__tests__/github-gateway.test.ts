@@ -5,6 +5,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {}, debug: () => {} } }));
+const { NO_DEPLOY_BASE } = await import('../gh-policy');
 const { CLONE_TAINTED_MESSAGE, FAILED_OUTSIDE_READ, NAME_THE_REPO, WRITE_OUTPUT_WITHHELD, GithubGateway, ISSUES_ONLY_MESSAGE, runGh, NO_OWNER_TOKEN, TAINTED_WRITE_MESSAGE, TOKEN_NOT_ASKED, WRITE_MESSAGE } = await import('../github-gateway');
 const { githubTrust } = await import('../../github-trust');
 const { liveSettings } = await import('../../live-settings');
@@ -302,10 +303,12 @@ describe('reads with no repo named', () => {
 describe("the role's GitHub level", () => {
   const COMMENT = ['issue', 'comment', '7', '-R', CLEAN, '--body', 'done'];
   const MERGE = ['pr', 'merge', '5', '-R', CLEAN, '--squash'];
+  const BASE = ['pr', 'view', '5', '-R', CLEAN, '--json', 'baseRefName'];
+  const onBase = (base: string) => (args: string[]) => (args[1] === 'view' ? { code: 0, stdout: JSON.stringify({ baseRefName: base }), stderr: '' } : { code: 0, stdout: 'ok', stderr: '' });
 
   test('a write role makes any write gh-policy allows', async () => {
     trust([CLEAN]);
-    const t = setup({ access: 'write' });
+    const t = setup({ access: 'write', gh: onBase('development') });
     expect((await t.gh(COMMENT)).code).toBe(0);
     expect((await t.gh(MERGE)).code).toBe(0);
     expect(t.audits).toEqual(['gh.write', 'gh.write']);
@@ -350,15 +353,49 @@ describe("the role's GitHub level", () => {
 
   test('a write role merges a pull request by every merge method, and with --auto; branch protection decides the rest', async () => {
     trust([CLEAN]);
-    const t = setup({ access: 'write' });
+    const t = setup({ access: 'write', gh: onBase('development') });
     const forms = [['--merge'], ['--squash'], ['--rebase'], ['--auto'], ['--squash', '--auto'], ['--auto', '--merge', '--delete-branch']];
     for (const f of forms) expect((await t.gh(['pr', 'merge', '5', '-R', CLEAN, ...f])).code).toBe(0);
-    expect(t.ran.map((r) => r.args)).toEqual(forms.map((f) => ['pr', 'merge', '5', '-R', CLEAN, ...f]));
+    expect(t.ran.map((r) => r.args)).toEqual(forms.flatMap((f) => [BASE, ['pr', 'merge', '5', '-R', CLEAN, ...f]]));
     expect(t.audits).toEqual(forms.map(() => 'gh.write'));
     expect(t.tainted()).toBe(false);
     expect((await t.gh(['pr', 'merge', '5', '-R', CLEAN, '--squash', '--admin'])).code).toBe(1);
     const issues = setup({ access: 'issues' });
     expect((await issues.gh(['pr', 'merge', '5', '-R', CLEAN, '--squash'])).stderr).toBe(`${ISSUES_ONLY_MESSAGE}\n`);
+  });
+
+  test('a merge into production or a release branch is refused after reading its base, --auto included; a dependabot merge to development goes ahead', async () => {
+    trust([CLEAN]);
+    for (const base of ['production', 'release/2.4', 'Release/x']) {
+      const t = setup({ access: 'write', gh: onBase(base) });
+      for (const f of [['--squash'], ['--auto', '--merge']]) expect(await t.gh([...MERGE.slice(0, 5), ...f])).toEqual({ code: 1, stdout: '', stderr: `${NO_DEPLOY_BASE}\n` });
+      expect(t.ran.map((r) => r.args)).toEqual([BASE, BASE]);
+      expect(t.audits).toEqual(['gh.write-refused', 'gh.write-refused']);
+    }
+    const unread = setup({ access: 'write', gh: (args) => (args[1] === 'view' ? { code: 1, stdout: '', stderr: 'not found' } : { code: 0, stdout: 'ok', stderr: '' }) });
+    expect((await unread.gh(MERGE)).stderr).toBe(`${NO_DEPLOY_BASE}\n`);
+    const garbled = setup({ access: 'write', gh: (args) => (args[1] === 'view' ? { code: 0, stdout: 'not json', stderr: '' } : { code: 0, stdout: 'ok', stderr: '' }) });
+    expect((await garbled.gh(MERGE)).code).toBe(1);
+    const dependabot = setup({ access: 'write', gh: onBase('development') });
+    expect((await dependabot.gh(['pr', 'merge', 'https://github.com/' + CLEAN + '/pull/41', '--auto', '--squash'])).code).toBe(0);
+    expect(dependabot.ran[0].args).toEqual(['pr', 'view', 'https://github.com/' + CLEAN + '/pull/41', '--json', 'baseRefName']);
+  });
+
+  test('releases, label deletes and comment deletes are refused before any token is asked for, and the hire is told to ask its owner', async () => {
+    trust([CLEAN]);
+    const t = setup({ access: 'write' });
+    for (const args of [
+      ['release', 'create', 'v1', '-R', CLEAN],
+      ['release', 'edit', 'v1', '-R', CLEAN, '--draft=false'],
+      ['release', 'delete', 'v1', '-R', CLEAN, '--yes'],
+      ['api', '-X', 'POST', `repos/${CLEAN}/releases`, '-f', 'tag_name=v1'],
+      ['label', 'delete', 'bug', '-R', CLEAN, '--yes'],
+      ['api', '-X', 'DELETE', `repos/${CLEAN}/issues/comments/9`],
+    ]) {
+      const r = await t.gh(args);
+      expect([args, r.code, r.stderr]).toEqual([args, 1, expect.stringContaining('Ask your owner')]);
+    }
+    expect(t.ran).toEqual([]);
   });
 
   test('a read role, or a run with no level at all, makes no write and never asks for a token to try', async () => {

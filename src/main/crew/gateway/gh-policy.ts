@@ -25,6 +25,11 @@ export const NO_URL_ENDPOINT = 'gh api takes a path on github.com, not a URL.';
 export const NO_ENV_FILTER = 'A --jq or --template filter cannot read the environment.';
 export const NO_DOT_PATH = 'gh api takes a plain path: no . or .. segments, and no encoded dots or slashes.';
 export const NO_WRITE_QUERY = 'A write takes its values as fields (-f, -F or --input -), never as a ? query string on the path.';
+export const NO_RELEASE = 'A hire never creates, edits or deletes a release: publishing one can start a deploy. Ask your owner to do it.';
+export const NO_DELETE = 'A hire never deletes a label or a comment. Ask your owner to do it.';
+export const NO_DEPLOY_BASE = 'A merge into production or a release/ branch can start a deploy, so a hire never merges into one or retargets a pull request at one. Ask your owner.';
+/** Branches whose merges can deploy. */
+export const DEPLOY_BASE = /^(?:refs\/heads\/)?(?:production|release\/.+)$/i;
 
 /** Flags whose next argument is their value, so normalising never reads a value as a flag. */
 const VALUE_FLAGS = new Set([
@@ -79,7 +84,7 @@ const FILTER_FLAGS = new Set(['-q', '--jq', '-t', '--template']);
 /** Workflow, run and dispatch paths. Other Actions writes, such as secrets and variables, are admin. */
 const WORKFLOW_PATH = /^\/?repos\/[^/]+\/[^/]+\/(actions\/(?:workflows|runs|jobs)\/|dispatches(?:[/?#]|$)|check-suites\/[^/]+\/rerequest|check-runs\/[^/]+\/rerequest)/i;
 const MERGE_PATH = /^\/?repos\/[^/]+\/[^/]+\/pulls\/[^/]+\/merge\/?(?:[?#]|$)/i;
-const MERGE_MUTATIONS = /\bmergePullRequest\b/;
+const MERGE_MUTATIONS = /\b(?:mergePullRequest|enablePullRequestAutoMerge)\b/;
 const WORKFLOW_MUTATIONS = /\b(rerequestCheckSuite|createWorkflowDispatch|cancelWorkflowRun|rerunWorkflowRun|enableWorkflow|disableWorkflow)\b/;
 const REVIEW_PATH = /^\/?repos\/[^/]+\/[^/]+\/pulls\/[^/]+\/reviews(?:[/?#]|$)/i;
 const REVIEW_MUTATIONS = /\b(addPullRequestReview|submitPullRequestReview)\b/;
@@ -359,11 +364,10 @@ function approvesPr(args: readonly string[], call: GhCall, input: string | undef
 const WRITE_SUBS: Record<string, readonly string[]> = {
   issue: ['create', 'comment', 'edit', 'close', 'reopen', 'lock', 'unlock', 'pin', 'unpin'],
   pr: ['create', 'edit', 'merge', 'comment', 'review', 'close', 'reopen', 'ready', 'lock', 'unlock', 'update-branch'],
-  label: ['create', 'edit', 'delete', 'clone'],
-  release: ['create', 'edit', 'delete', 'delete-asset'],
+  label: ['create', 'edit', 'clone'],
 };
 const WRITE_PATH = new RegExp(
-  '^/?(?:repos/[^/]+/[^/]+/(?:issues|pulls|labels|milestones|releases|comments|commits/[^/?#]+/comments)' +
+  '^/?(?:repos/[^/]+/[^/]+/(?:issues|pulls|labels|milestones|comments|commits/[^/?#]+/comments)' +
     '|(?:orgs|users)/[^/]+/projectsV2/\\d+/items)(?:[/?#]|$)',
   'i',
 );
@@ -372,13 +376,13 @@ const WRITE_MUTATIONS = new Set([
   'createIssue', 'updateIssue', 'closeIssue', 'reopenIssue', 'pinIssue', 'unpinIssue', 'lockLockable', 'unlockLockable', 'addSubIssue',
   'removeSubIssue', 'reprioritizeSubIssue', 'addBlockedBy', 'removeBlockedBy', 'updateIssueIssueType', 'setIssueFieldValue',
   'addAssigneesToAssignable', 'removeAssigneesFromAssignable', 'replaceActorsForAssignable',
-  'addComment', 'updateIssueComment', 'deleteIssueComment', 'addReaction', 'removeReaction', 'minimizeComment', 'unminimizeComment',
+  'addComment', 'updateIssueComment', 'addReaction', 'removeReaction', 'minimizeComment', 'unminimizeComment',
   'createPullRequest', 'updatePullRequest', 'closePullRequest', 'reopenPullRequest', 'markPullRequestReadyForReview', 'convertPullRequestToDraft',
-  'enablePullRequestAutoMerge', 'disablePullRequestAutoMerge', 'updatePullRequestBranch', 'requestReviews',
+  'disablePullRequestAutoMerge', 'updatePullRequestBranch', 'requestReviews',
   'addPullRequestReview', 'submitPullRequestReview', 'updatePullRequestReview', 'deletePullRequestReview', 'addPullRequestReviewComment',
-  'addPullRequestReviewThread', 'addPullRequestReviewThreadReply', 'updatePullRequestReviewComment', 'deletePullRequestReviewComment',
+  'addPullRequestReviewThread', 'addPullRequestReviewThreadReply', 'updatePullRequestReviewComment',
   'resolveReviewThread', 'unresolveReviewThread', 'markFileAsViewed', 'unmarkFileAsViewed',
-  'addLabelsToLabelable', 'removeLabelsFromLabelable', 'clearLabelsFromLabelable', 'createLabel', 'updateLabel', 'deleteLabel', '__typename',
+  'addLabelsToLabelable', 'removeLabelsFromLabelable', 'clearLabelsFromLabelable', 'createLabel', 'updateLabel', '__typename',
 ]);
 const PROJECT_SUBS: readonly string[] = ['item-add', 'item-edit', 'item-archive'];
 const PROJECT_MUTATION = /^(?:addProjectV2ItemById|updateProjectV2ItemFieldValue|clearProjectV2ItemFieldValue|archiveProjectV2Item|unarchiveProjectV2Item|updateProjectV2ItemPosition)$/;
@@ -494,6 +498,56 @@ const notRun = (call: GhCall): string => {
   return `gh ${command} is not run from a hire's gateway.`;
 };
 
+const RELEASE_PATH = /^\/?repos\/[^/]+\/[^/]+\/releases(?:[/?#]|$)/i;
+const RELEASE_MUTATIONS = /\b(?:createRelease|updateRelease|deleteRelease)\b/;
+/** A label itself, not a label on an issue. */
+const LABEL_PATH = /^\/?repos\/[^/]+\/[^/]+\/labels\/[^/?#]+\/?(?:[?#].*)?$/i;
+const COMMENT_PATH = /^\/?repos\/[^/]+\/[^/]+\/(?:issues\/|pulls\/)?comments\/\d+\/?(?:[?#].*)?$/i;
+const DELETE_MUTATIONS = /\b(?:deleteLabel|deleteIssueComment|deletePullRequestReviewComment|deleteDiscussionComment|deleteCommitComment)\b/;
+
+/** Writes that publish a release, or delete a label or a comment: the owner's to make. */
+function ownerOnlyWrite(call: GhCall, input: string | undefined): string | null {
+  if (call.group === 'release' && ['create', 'edit', 'delete', 'delete-asset'].includes(call.sub)) return NO_RELEASE;
+  if (call.group === 'label' && call.sub === 'delete') return NO_DELETE;
+  if (call.group !== 'api' || call.endpoint === null) return null;
+  if (call.endpoint === 'graphql') {
+    const body = decodedBody(call, input);
+    if (RELEASE_MUTATIONS.test(body)) return NO_RELEASE;
+    return DELETE_MUTATIONS.test(body) ? NO_DELETE : null;
+  }
+  if (!apiWrites(call)) return null;
+  if (RELEASE_PATH.test(call.endpoint)) return NO_RELEASE;
+  return call.method === 'DELETE' && (LABEL_PATH.test(call.endpoint) || COMMENT_PATH.test(call.endpoint)) ? NO_DELETE : null;
+}
+
+const PR_PATH = /^\/?repos\/[^/]+\/[^/]+\/pulls(?:\/\d+)?\/?(?:[?#].*)?$/i;
+const BASE_FIELD = /^base=(.*)$/s;
+const GQL_BASE = /\bbaseRefName\b\s*:\s*"([^"]*)"|"baseRefName"\s*:\s*"([^"]*)"/g;
+
+/** A pull request opened against, or retargeted at, a branch whose merges deploy. */
+function deployBase(call: GhCall, input: string | undefined): boolean {
+  if (call.group === 'pr' && (call.sub === 'edit' || call.sub === 'create')) return valuesOf(call.argv, new Set(['-B', '--base'])).some((b) => DEPLOY_BASE.test(b));
+  if (call.group !== 'api' || call.endpoint === null) return false;
+  if (call.endpoint === 'graphql') return [...decodedBody(call, input).matchAll(GQL_BASE)].some((m) => DEPLOY_BASE.test(m[1] ?? m[2] ?? ''));
+  if (!PR_PATH.test(call.endpoint)) return false;
+  const fields = call.fields.map((f) => BASE_FIELD.exec(f)?.[1]).filter((b): b is string => b !== undefined);
+  let body: unknown = null;
+  try {
+    body = input !== undefined && call.argv.includes('--input') ? JSON.parse(input) : null;
+  } catch {
+    return true;
+  }
+  const inBody = (body as { base?: unknown } | null)?.base;
+  return [...fields, ...(typeof inBody === 'string' ? [inBody] : [])].some((b) => DEPLOY_BASE.test(b));
+}
+
+/** The pull request a `gh pr merge` names, read back for its base: its number, URL or branch, and its repo flag. */
+export function mergeLookup(call: GhCall): string[] | null {
+  if (call.group !== 'pr' || call.sub !== 'merge') return null;
+  const repo = valuesOf(call.argv, new Set(['-R', '--repo'])).at(-1);
+  return ['pr', 'view', ...call.positional.slice(0, 1), ...(repo ? ['-R', repo] : []), '--json', 'baseRefName'];
+}
+
 export type GhVerdict = { kind: 'refused'; why: string } | { kind: 'read' } | { kind: 'write' };
 
 export function judgeGh(args: readonly string[], input?: string): GhVerdict {
@@ -508,8 +562,9 @@ export function judgeGh(args: readonly string[], input?: string): GhVerdict {
   if (mergesOutsidePr(call, input)) return { kind: 'refused', why: MERGE_ONLY_BY_PR };
   if (approvesPr(args, call, input)) return { kind: 'refused', why: NO_PR_APPROVAL };
   if (isRead(call, input)) return { kind: 'read' };
-  const fieldWhy = issueFieldRefusal(call, input);
+  const fieldWhy = issueFieldRefusal(call, input) ?? ownerOnlyWrite(call, input);
   if (fieldWhy) return { kind: 'refused', why: fieldWhy };
+  if (deployBase(call, input)) return { kind: 'refused', why: NO_DEPLOY_BASE };
   if (writesCode(call, input)) return { kind: 'refused', why: CODE_BY_PUSH };
   if (!isAllowedWrite(call, input)) return { kind: 'refused', why: NO_ADMIN };
   return call.group === 'api' && call.endpoint?.includes('?') ? { kind: 'refused', why: NO_WRITE_QUERY } : { kind: 'write' };

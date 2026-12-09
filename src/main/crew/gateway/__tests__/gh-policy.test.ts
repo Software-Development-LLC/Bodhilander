@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { CODE_BY_PUSH, companionRepos, createdUrl, isIssueWrite, ISSUE_FIELD_FORM, judgeGh, namedRepos, MERGE_ONLY_BY_PR, mutationFields, NO_ADMIN, NO_ADMIN_MERGE, NO_APPROVED, NO_ENV_FILTER, NO_WRITE_QUERY, NO_PR_APPROVAL, NO_URL_ENDPOINT, NO_WEB, NO_WORKFLOWS, readCall, readSource, THREAD_QUERY, threadOutsider, TOKEN_SAFETY } from '../gh-policy';
+import { CODE_BY_PUSH, companionRepos, createdUrl, isIssueWrite, ISSUE_FIELD_FORM, judgeGh, namedRepos, MERGE_ONLY_BY_PR, mergeLookup, mutationFields, NO_DELETE, NO_DEPLOY_BASE, NO_RELEASE, NO_ADMIN, NO_ADMIN_MERGE, NO_APPROVED, NO_ENV_FILTER, NO_WRITE_QUERY, NO_PR_APPROVAL, NO_URL_ENDPOINT, NO_WEB, NO_WORKFLOWS, readCall, readSource, THREAD_QUERY, threadOutsider, TOKEN_SAFETY } from '../gh-policy';
 
 const ORG = 'software-development-llc';
 const kind = (args: string[], input?: string) => judgeGh(args, input).kind;
@@ -273,15 +273,59 @@ describe('administration is refused as one category', () => {
       [['pr', 'ready', '5']],
       [['pr', 'review', '5', '--request-changes', '-b', 'x']],
       [['label', 'create', 'bug', '--color', 'ff0000']],
-      [['release', 'create', 'v1', '--generate-notes']],
       [['api', '-X', 'POST', 'repos/o/r/issues/7/comments', '-f', 'body=x']],
       [['api', '-X', 'POST', 'repos/o/r/pulls/5/comments', '-f', 'body=x']],
       [['api', '-X', 'POST', 'repos/o/r/pulls/5/requested_reviewers', '-f', 'reviewers[]=x']],
       [['api', '-X', 'POST', 'repos/o/r/labels', '-f', 'name=x']],
       [['api', '-X', 'PATCH', 'repos/o/r/milestones/2', '-f', 'state=closed']],
-      [['api', '-X', 'POST', 'repos/o/r/releases', '-f', 'tag_name=v1']],
       [['api', 'graphql', '-f', 'query=mutation M { c: createIssue(input: {repositoryId: "R"}) @include(if: true) { issue { id } } addLabelsToLabelable(input: {}) { x } }']],
     ]);
+  });
+
+  test('releases, label deletes and comment deletes are the owner\'s, whatever the form', () => {
+    for (const [args, want] of [
+      [['release', 'create', 'v1', '--generate-notes'], NO_RELEASE],
+      [['release', 'edit', 'v1', '--draft=false'], NO_RELEASE],
+      [['release', 'delete', 'v1', '--yes'], NO_RELEASE],
+      [['release', 'delete-asset', 'v1', 'a.zip'], NO_RELEASE],
+      [['api', '-X', 'POST', 'repos/o/r/releases', '-f', 'tag_name=v1'], NO_RELEASE],
+      [['api', '-X', 'PATCH', 'repos/o/r/releases/12', '-F', 'draft=false'], NO_RELEASE],
+      [['api', '-X', 'DELETE', '/repos/o/r/releases/12'], NO_RELEASE],
+      [['api', '-X', 'DELETE', 'repos/o/r/releases/assets/3'], NO_RELEASE],
+      [['api', 'graphql', '-f', 'query=mutation { createRelease(input: {}) { x } }'], NO_RELEASE],
+      [['label', 'delete', 'bug', '--yes'], NO_DELETE],
+      [['api', '-X', 'DELETE', 'repos/o/r/labels/bug'], NO_DELETE],
+      [['api', '-X', 'DELETE', 'repos/o/r/issues/comments/9'], NO_DELETE],
+      [['api', '-X', 'DELETE', 'repos/o/r/pulls/comments/9'], NO_DELETE],
+      [['api', '-X', 'DELETE', 'repos/o/r/comments/9'], NO_DELETE],
+      [['api', 'graphql', '-f', 'query=mutation { deleteIssueComment(input: {id: "C"}) { x } }'], NO_DELETE],
+      [['api', 'graphql', '-f', 'query=mutation { deleteLabel(input: {id: "L"}) { x } }'], NO_DELETE],
+    ] as Array<[string[], string]>) expect([args, why(args)]).toEqual([args, want]);
+    expect(NO_RELEASE).toContain('Ask your owner');
+    expect(NO_DELETE).toContain('Ask your owner');
+    expect(kind(['release', 'list'])).toBe('read');
+    expect(kind(['api', 'repos/o/r/releases/latest'])).toBe('read');
+    expect(kind(['api', '-X', 'DELETE', 'repos/o/r/issues/7/labels/bug'])).toBe('write');
+    expect(kind(['api', '-X', 'PATCH', 'repos/o/r/issues/comments/9', '-f', 'body=x'])).toBe('write');
+  });
+
+  test('a pull request is never opened against, or retargeted at, a branch whose merges deploy', () => {
+    for (const args of [
+      ['pr', 'create', '--base', 'production', '--title', 't', '--body', 'b'],
+      ['pr', 'create', '-B', 'release/2.4', '--title', 't', '--body', 'b'],
+      ['pr', 'edit', '5', '--base', 'production'],
+      ['api', '-X', 'PATCH', 'repos/o/r/pulls/5', '-f', 'base=production'],
+      ['api', '-X', 'POST', 'repos/o/r/pulls', '-f', 'base=release/1', '-f', 'head=x', '-f', 'title=t'],
+      ['api', 'graphql', '-f', 'query=mutation { updatePullRequest(input: {pullRequestId: "P", baseRefName: "production"}) { x } }'],
+    ]) expect([args, why(args)]).toEqual([args, NO_DEPLOY_BASE]);
+    expect(why(['api', '-X', 'PATCH', 'repos/o/r/pulls/5', '--input', '-'], '{"base":"production"}')).toBe(NO_DEPLOY_BASE);
+    expect(why(['api', 'graphql', '-f', 'query=mutation { enablePullRequestAutoMerge(input: {pullRequestId: "P"}) { x } }'])).not.toBeNull();
+    expect(kind(['pr', 'create', '--base', 'development', '--title', 't', '--body', 'b'])).toBe('write');
+    expect(kind(['pr', 'merge', '5', '--auto', '--squash'])).toBe('write');
+    expect(kind(['pr', 'edit', '5', '--base', 'releases-notes'])).toBe('write');
+    expect(mergeLookup(readCall(['pr', 'merge', '5', '-R', 'o/r', '--auto']))).toEqual(['pr', 'view', '5', '-R', 'o/r', '--json', 'baseRefName']);
+    expect(mergeLookup(readCall(['pr', 'merge', '--squash']))).toEqual(['pr', 'view', '--json', 'baseRefName']);
+    expect(mergeLookup(readCall(['pr', 'edit', '5']))).toBeNull();
   });
 
   test('a GraphQL document that cannot be read with certainty is refused', () => {
