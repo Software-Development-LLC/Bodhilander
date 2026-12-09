@@ -118,7 +118,7 @@ describe('the screenshot tool', () => {
 
   test('a chat run never screenshots this machine', async () => {
     const t = setup(() => ({ ok: true, path: '/x.png' }));
-    for (const url of ['http://localhost:3000', 'http://127.0.0.1:5432', 'http://[::1]:8080']) expect([url, (await t.tools.call('screenshot', { url })).isError]).toEqual([url, true]);
+    for (const url of ['http://localhost:3000', 'http://127.0.0.1:5432', 'http://[::1]:8080', `http://localhost:${buildServerPort(uuid(1))}/`]) expect([url, (await t.tools.call('screenshot', { url })).isError]).toEqual([url, true]);
     expect(t.asked).toEqual([]);
     expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
   });
