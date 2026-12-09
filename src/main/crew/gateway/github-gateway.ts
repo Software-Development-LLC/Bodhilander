@@ -138,9 +138,13 @@ export class GithubGateway {
 
   onToken(frame: TokenFrame): void {
     const pending = this.pending.get(frame.id);
-    if (!pending || frame.scope !== 'owner') return;
+    if (!pending) return;
     this.pending.delete(frame.id);
     clearTimeout(pending.timer);
+    if (frame.scope !== 'owner') {
+      log.warn(`[Crew] dropped a token frame scoped ${String(frame.scope ?? 'repo')}; the gateway takes only owner tokens`);
+      return pending.resolve(null);
+    }
     const until = Math.min(frame.expiresAt - EXPIRY_MARGIN_MS, this.now() + liveSettings.get('gateway.tokenReuseMs'));
     if (until <= this.now()) return pending.resolve(null);
     pending.resolve({ token: frame.token, login: frame.login ?? null, until } as Grant & { until: number });

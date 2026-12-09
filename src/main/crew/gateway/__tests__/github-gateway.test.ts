@@ -214,8 +214,7 @@ describe('owner token', () => {
     expect(t.ran.map((r) => r.token)).toEqual(['tok-1', 'tok-1', 'tok-2', 'tok-3', 'tok-4', 'tok-5']);
   });
 
-  test("a token frame without scope 'owner' is dropped, and the run gets no token", async () => {
-    liveSettings.apply({ type: 'settings', at: 1, entries: [{ scope: 'org', key: 'gateway.tokenWaitMs', value: 20, defaultValue: 20000, updatedBy: 'x', updatedAt: 1 }] });
+  test("a token frame without scope 'owner' is dropped at once, and the run gets no token", async () => {
     const t = setup({ scope: null });
     const r = await t.gh(['issue', 'list', '-R', CLEAN]);
     expect(r).toMatchObject({ code: 1, stderr: `${NO_OWNER_TOKEN}\n` });

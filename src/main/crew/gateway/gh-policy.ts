@@ -12,6 +12,7 @@ export const APPROVED_OPTION_ID = 81923198;
 export const TAINTED_WRITE_MESSAGE = "This run read outside content, such as a public repo or a web page, so it can't write to GitHub. Send your owner the change instead: the issue, the files, the diff, and what you tested.";
 export const TOKEN_SAFETY = "The gateway runs gh with your owner's token, so this form is not run. Give text inline with --body or -f, and stdin with --input -.";
 export const NO_ADMIN = 'gh pr merge --admin skips branch protection, so it is never run. Merge without it.';
+export const MERGE_ONLY_BY_PR = 'A pull request is merged only with gh pr merge, which checks branch protection first.';
 export const NO_WORKFLOWS = 'A hire never starts, re-runs or cancels a workflow. Ask for a deploy with request_deploy; the Hub dispatches it once the owner approves.';
 export const NO_APPROVED = "Approved for Development = Approved is a person's approval for a build. A hire never sets it; Needs Review and Not Approved are fine. Ask your owner.";
 export const NO_WEB = 'A run cannot open a browser.';
@@ -53,6 +54,8 @@ const READS_ENV = /\$ENV\b|(^|[^.\w$])env\b|\bgetenv\b/;
 const FILTER_FLAGS = new Set(['-q', '--jq', '-t', '--template']);
 /** Repo settings, Actions and dispatch paths: the run's token never changes them, whatever the App holds. */
 const WORKFLOW_PATH = /^\/?repos\/[^/]+\/[^/]+\/(actions\/|dispatches(?:[/?#]|$)|check-suites\/[^/]+\/rerequest|check-runs\/[^/]+\/rerequest)/i;
+const MERGE_PATH = /^\/?repos\/[^/]+\/[^/]+\/pulls\/[^/]+\/merge\/?(?:[?#]|$)/i;
+const MERGE_MUTATIONS = /\bmergePullRequest\b/;
 const WORKFLOW_MUTATIONS = /\b(rerequestCheckSuite|createWorkflowDispatch|cancelWorkflowRun|rerunWorkflowRun|enableWorkflow|disableWorkflow)\b/;
 const GH_ORIGIN = /:\/\//;
 const DOT_PATH = /(?:^|\/)\.{1,2}(?:[/?#]|$)|%2e|%2f|%5c|\\/i;
@@ -92,7 +95,8 @@ export function readCall(args: readonly string[]): GhCall {
     if (a.startsWith('-') && a !== '-') valueNext = VALUE_FLAGS.has(a);
     else plain.push(a);
   }
-  const [group = '', sub = '', ...rest] = plain;
+  const [group = '', rawSub = '', ...rest] = plain;
+  const sub = group === 'api' && !/^[a-z][\w+.-]*:\/\//i.test(rawSub) ? rawSub.replaceAll(/\/{2,}/g, '/') : rawSub;
   const method = valuesOf(argv, new Set(['-X', '--method'])).at(-1)?.toUpperCase() ?? null;
   return { argv, group, sub, fields: valuesOf(argv, FIELD_FLAGS), positional: rest, method, endpoint: group === 'api' ? (sub || null) : (rest[0] ?? null) };
 }
@@ -205,6 +209,12 @@ export function setsApproved(call: GhCall, input: string | undefined): boolean {
   return texts.some((t) => APPROVED_VALUE.test(t.replace(new RegExp(APPROVED_FIELD_NODE_ID, 'g'), '')));
 }
 
+function mergesOutsidePr(call: GhCall, input: string | undefined): boolean {
+  if (call.group !== 'api' || call.endpoint === null) return false;
+  if (call.endpoint !== 'graphql') return apiWrites(call) && MERGE_PATH.test(call.endpoint);
+  return [...call.fields, input ?? ''].some((t) => MERGE_MUTATIONS.test(unescaped(t) ?? ''));
+}
+
 const notRun = (call: GhCall): string => {
   const command = [call.group, call.sub].filter(Boolean).join(' ');
   return `gh ${command} is not run from a hire's gateway.`;
@@ -221,6 +231,7 @@ export function judgeGh(args: readonly string[], input?: string): GhVerdict {
   const why = tokenSafety(call) ?? webRefusal(call) ?? workflowRefusal(call, input);
   if (why) return { kind: 'refused', why };
   if (call.group === 'pr' && call.sub === 'merge' && call.argv.includes('--admin')) return { kind: 'refused', why: NO_ADMIN };
+  if (mergesOutsidePr(call, input)) return { kind: 'refused', why: MERGE_ONLY_BY_PR };
   const read = isRead(call, input);
   if (!read && setsApproved(call, input)) return { kind: 'refused', why: NO_APPROVED };
   return read ? { kind: 'read' } : { kind: 'write' };

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { companionRepos, isIssueWrite, judgeGh, NO_ADMIN, NO_APPROVED, NO_ENV_FILTER, NO_URL_ENDPOINT, NO_WEB, NO_WORKFLOWS, readCall, readSource, TOKEN_SAFETY } from '../gh-policy';
+import { companionRepos, isIssueWrite, judgeGh, MERGE_ONLY_BY_PR, NO_ADMIN, NO_APPROVED, NO_ENV_FILTER, NO_URL_ENDPOINT, NO_WEB, NO_WORKFLOWS, readCall, readSource, TOKEN_SAFETY } from '../gh-policy';
 
 const ORG = 'software-development-llc';
 const kind = (args: string[], input?: string) => judgeGh(args, input).kind;
@@ -90,6 +90,22 @@ describe('workflow runs', () => {
     expect(kind(['run', 'view', '5', '-R', 'o/r', '--log-failed'])).toBe('read');
     expect(kind(['workflow', 'list', '-R', 'o/r'])).toBe('read');
     expect(kind(['api', 'repos/o/r/actions/runs/5/jobs'])).toBe('read');
+  });
+});
+
+describe('merging', () => {
+  test('only gh pr merge without --admin merges; REST and GraphQL merges are refused, escaped or not', () => {
+    expect(kind(['pr', 'merge', '5', '-R', 'o/r', '--squash'])).toBe('write');
+    expect(why(['pr', 'merge', '5', '--admin'])).toBe(NO_ADMIN);
+    expect(why(['api', '-X', 'PUT', 'repos/o/r/pulls/5/merge'])).toBe(MERGE_ONLY_BY_PR);
+    expect(why(['api', '-X', 'PUT', '/repos/o/r//pulls/5/merge'])).toBe(MERGE_ONLY_BY_PR);
+    expect(why(['api', 'graphql', '-f', 'query=mutation { mergePullRequest(input: {pullRequestId: "PR_1"}) { clientMutationId } }'])).toBe(MERGE_ONLY_BY_PR);
+    expect(why(['api', 'graphql', '--input', '-'], '{"query":"mutation { \\u006dergePullRequest(input: {pullRequestId: \\"PR_1\\"}) { x } }"}')).toBe(MERGE_ONLY_BY_PR);
+    expect(kind(['api', 'repos/o/r/pulls/5/merge'])).toBe('read');
+  });
+
+  test('a doubled slash does not get a workflow path past its refusal', () => {
+    expect(why(['api', '-X', 'POST', 'repos/o/r//actions/workflows/ci.yml/dispatches'])).toBe(NO_WORKFLOWS);
   });
 });
 

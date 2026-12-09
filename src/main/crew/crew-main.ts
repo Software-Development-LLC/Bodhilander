@@ -437,13 +437,28 @@ export function crewPrepareDeps(signIn: CrewSignIn): PrepareDeps {
   };
 }
 
+let runtimeSetup: Promise<void> | null = null;
+
+/** Once per process; a failure clears the slot so the next attach tries again. Runs still ensure it themselves. */
+function setUpRuntime(ensure: (() => Promise<unknown>) | undefined): Promise<void> | null {
+  if (!ensure) return null;
+  log.info('[Crew] runtime setup started');
+  return ensure().then(
+    () => log.info('[Crew] runtime setup done'),
+    (err: unknown) => {
+      runtimeSetup = null;
+      log.warn(`[Crew] runtime setup: ${(err as Error).message}`);
+    },
+  );
+}
+
 function attach(hub: HubClient): CrewRuntime {
   runtime?.stop();
   detachHub?.();
   const db = getDatabase();
   const signIn = new CrewSignIn(db, safeStorage);
   const prepareDeps = crewPrepareDeps(signIn);
-  prepareDeps.runtime?.().catch((err: unknown) => log.warn(`[Crew] runtime setup: ${(err as Error).message}`));
+  runtimeSetup ??= setUpRuntime(prepareDeps.runtime);
   runtimeHub = hub;
   runtime = startCrewRuntime({
     db,

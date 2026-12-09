@@ -1,11 +1,13 @@
 import { describe, expect, mock, test } from 'bun:test';
+import net from 'node:net';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {} } }));
 const { crewTools } = await import('../server');
-const { screenshotRequest, macScreenshotter, wslScreenshotScript, SCREENSHOT_PY } = await import('../screenshot');
+const { screenshotRequest, macScreenshotter, wslScreenshotScript, PINNING_PROXY_PY, SCREENSHOT_PY } = await import('../screenshot');
+const { liveSettings } = await import('../../live-settings');
 const { runtimePaths } = await import('../../run/runtime');
 const { WSL_RUNTIME_DIR } = await import('../../run/sandbox-settings');
 import { posix } from 'path';
@@ -31,10 +33,63 @@ describe('screenshot arguments', () => {
     expect(screenshotRequest({ url: 'https://example.com', viewport: { height: 1.5 } })).toContain('viewport.height');
   });
 
-  test('the browser script refuses private addresses unless the page itself is local', () => {
-    expect(SCREENSHOT_PY).toContain('is_global');
-    expect(SCREENSHOT_PY).toContain('route');
+  test('the browser goes through the pinning proxy, loopback included, with no direct UDP', () => {
+    expect(SCREENSHOT_PY.startsWith(PINNING_PROXY_PY)).toBe(true);
+    expect(SCREENSHOT_PY).toContain("proxy={'server'");
+    expect(SCREENSHOT_PY).toContain('--proxy-bypass-list=<-loopback>');
+    expect(SCREENSHOT_PY).toContain('disable_non_proxied_udp');
   });
+});
+
+describe('the pinning proxy', () => {
+  const ask = (port: number, text: string) =>
+    new Promise<string>((resolve) => {
+      let got = '';
+      const c = net.createConnection(port, '127.0.0.1', () => c.write(text));
+      c.setEncoding('utf8');
+      c.on('data', (d: string) => {
+        got += d;
+        if (got.includes('\r\n\r\n') && !got.startsWith('HTTP/1.1 200 Connection')) c.end();
+      });
+      c.on('close', () => resolve(got));
+      c.on('error', () => resolve(got));
+    });
+  const withProxy = async (local: boolean, body: (port: number, site: number) => Promise<void>) => {
+    const site = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('page', { headers: { connection: 'close' } }) });
+    const proc = Bun.spawn(['python3', '-c', `${PINNING_PROXY_PY}\nimport sys, time\nprint(serve(${local ? 'True' : 'False'}), flush=True)\ntime.sleep(60)`], { stdout: 'pipe', stderr: 'ignore' });
+    const reader = proc.stdout.getReader();
+    const port = Number(new TextDecoder().decode((await reader.read()).value).trim());
+    try {
+      await body(port, site.port);
+    } finally {
+      proc.kill();
+      site.stop(true);
+    }
+  };
+
+  posixOnly('a public page cannot reach loopback, or a private address, by request, CONNECT or WebSocket upgrade', async () => {
+    await withProxy(false, async (port, site) => {
+      for (const req of [
+        `GET http://127.0.0.1:${site}/ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n`,
+        `GET http://localhost:${site}/ HTTP/1.1\r\nHost: localhost\r\n\r\n`,
+        `CONNECT 127.0.0.1:${site} HTTP/1.1\r\n\r\n`,
+        `CONNECT [::1]:${site} HTTP/1.1\r\n\r\n`,
+        'CONNECT 169.254.169.254:80 HTTP/1.1\r\n\r\n',
+        'GET ws://10.0.0.1/socket HTTP/1.1\r\nUpgrade: websocket\r\n\r\n',
+      ]) {
+        expect((await ask(port, req)).split('\r\n')[0]).toBe('HTTP/1.1 403 Forbidden');
+      }
+    });
+  }, 30_000);
+
+  posixOnly('a localhost page reaches loopback through it, and still never a private address a redirect names', async () => {
+    await withProxy(true, async (port, site) => {
+      const page = await ask(port, `GET http://127.0.0.1:${site}/ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`);
+      expect(page.split('\r\n')[0]).toBe('HTTP/1.1 200 OK');
+      expect(page.endsWith('page')).toBe(true);
+      expect((await ask(port, 'GET http://10.0.0.1/ HTTP/1.1\r\nHost: 10.0.0.1\r\n\r\n')).split('\r\n')[0]).toBe('HTTP/1.1 403 Forbidden');
+    });
+  }, 30_000);
 });
 
 function setup(shot: (req: ScreenshotRequest) => { ok: true; path: string } | { ok: false; reason: string }) {
@@ -96,7 +151,7 @@ describe('taking the screenshot', () => {
     const out = (r as { path: string }).path;
     expect(path.dirname(out)).toBe(path.join(userData, 'crew', HIRE, 'owner', 'screenshots'));
     expect(calls[0]).toMatchObject({ cmd: rt.python, env: { PLAYWRIGHT_BROWSERS_PATH: rt.browsers } });
-    expect(calls[0].args.slice(3)).toEqual(['https://example.com/', out, '1280', '800', '0']);
+    expect(calls[0].args.slice(3)).toEqual(['https://example.com/', out, '1280', '800', '0', '30000', String(8 * 1024 * 1024)]);
     const missing = macScreenshotter({ userData, pins: PINS, runtime: async () => { throw new Error('python3 is not installed'); }, exec: async () => ({ code: 0, stdout: '', stderr: '' }) });
     expect(await missing({ hireId: HIRE, scope: 'owner' }, { url: 'https://example.com/', width: 1, height: 1, local: false })).toMatchObject({ ok: false, reason: expect.stringContaining('python3') });
     fs.rmSync(userData, { recursive: true, force: true });
