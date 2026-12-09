@@ -69,6 +69,8 @@ export interface GatewayRun {
   token: string;
 }
 
+export const FAILED_OUTSIDE_READ = 'gh failed, and its output could hold text from outside the org, so it is withheld. Your writes still work.';
+
 export interface GhResult {
   code: number;
   stdout: string;
@@ -261,6 +263,9 @@ export class GithubGateway {
     if (!grant || 'refused' in grant) return refusedResult(grant?.refused ?? NO_OWNER_TOKEN);
     const result = await this.runGh(run.hireId, args, grant.token, input);
     if (result.code === 0) await this.taintRead(run, args, grant.token);
+    else if (!isTainted(this.deps.db, run.hireId, run.threadKey) && (await this.outsideRead(run.hireId, args, grant.token)) !== null) {
+      return { code: result.code, stdout: '', stderr: `${FAILED_OUTSIDE_READ}\n` };
+    }
     return wrapped(result);
   }
 

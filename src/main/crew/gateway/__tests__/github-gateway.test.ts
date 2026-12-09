@@ -5,7 +5,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {}, debug: () => {} } }));
-const { CLONE_TAINTED_MESSAGE, GithubGateway, ISSUES_ONLY_MESSAGE, runGh, NO_OWNER_TOKEN, TAINTED_WRITE_MESSAGE, TOKEN_NOT_ASKED, WRITE_MESSAGE } = await import('../github-gateway');
+const { CLONE_TAINTED_MESSAGE, FAILED_OUTSIDE_READ, GithubGateway, ISSUES_ONLY_MESSAGE, runGh, NO_OWNER_TOKEN, TAINTED_WRITE_MESSAGE, TOKEN_NOT_ASKED, WRITE_MESSAGE } = await import('../github-gateway');
 const { githubTrust } = await import('../../github-trust');
 const { liveSettings } = await import('../../live-settings');
 const { clonePushTainted, isTainted, markClonesWritten, markTainted } = await import('../../taint');
@@ -245,12 +245,17 @@ describe('reads with no repo named', () => {
     expect(t.tainted()).toBe(false);
   });
 
-  test('a gh call that fails never taints, whatever it named', async () => {
-    const t = setup({ gh: () => ({ code: 1, stdout: '', stderr: 'no such repo' }) });
+  test('a gh call that fails never taints, and withholds its output unless it read only clean repos', async () => {
+    trust([CLEAN]);
+    const t = setup({ gh: () => ({ code: 1, stdout: 'partial page', stderr: 'an outsider wrote this' }) });
     for (const args of [['pr', 'view', '3'], ['issue', 'view', '7', '-R', 'someone/public'], ['api', 'graphql', '-f', 'query=query { viewer { login } }']]) {
-      expect((await t.gh(args)).code).toBe(1);
+      expect([args, await t.gh(args)]).toEqual([args, { code: 1, stdout: '', stderr: `${FAILED_OUTSIDE_READ}\n` }]);
     }
     expect(t.tainted()).toBe(false);
+    const own = await t.gh(['issue', 'view', '7', '-R', CLEAN]);
+    expect(own.code).toBe(1);
+    expect(own.stdout).toContain('partial page');
+    expect(own.stderr).toContain('an outsider wrote this');
     const ok = setup();
     await ok.gh(['pr', 'view', '3']);
     expect(ok.tainted()).toBe(true);

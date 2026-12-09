@@ -363,7 +363,7 @@ const WRITE_SUBS: Record<string, readonly string[]> = {
 };
 const WRITE_PATH = new RegExp(
   '^/?(?:repos/[^/]+/[^/]+/(?:issues|pulls|labels|milestones|releases|comments|commits/[^/?#]+/comments)' +
-    '|(?:orgs|users)/[^/]+/projectsV2)(?:[/?#]|$)',
+    '|(?:orgs|users)/[^/]+/projectsV2/\\d+/items)(?:[/?#]|$)',
   'i',
 );
 const DISMISS_PATH = /\/reviews\/[^/]+\/dismissals(?:[/?#]|$)/i;
@@ -379,7 +379,8 @@ const WRITE_MUTATIONS = new Set([
   'resolveReviewThread', 'unresolveReviewThread', 'markFileAsViewed', 'unmarkFileAsViewed',
   'addLabelsToLabelable', 'removeLabelsFromLabelable', 'clearLabelsFromLabelable', 'createLabel', 'updateLabel', 'deleteLabel', '__typename',
 ]);
-const PROJECT_MUTATION = /ProjectV2/;
+const PROJECT_SUBS: readonly string[] = ['item-add', 'item-edit', 'item-archive'];
+const PROJECT_MUTATION = /^(?:addProjectV2ItemById|updateProjectV2ItemFieldValue|clearProjectV2ItemFieldValue|archiveProjectV2Item|unarchiveProjectV2Item|updateProjectV2ItemPosition)$/;
 const CODE_PATH = /^\/?repos\/[^/]+\/[^/]+\/(?:git|contents|merges|merge-upstream)(?:[/?#]|$)/i;
 const CODE_MUTATIONS = /\b(?:createCommitOnBranch|createRef|updateRefs?|deleteRef|mergeBranch|createLinkedBranch|revertPullRequest)\b/;
 /** Commands that make a branch or commit on GitHub without a push. */
@@ -477,7 +478,7 @@ function writesCode(call: GhCall, input: string | undefined): boolean {
 }
 
 function isAllowedWrite(call: GhCall, input: string | undefined): boolean {
-  if (call.group === 'project') return true;
+  if (call.group === 'project') return PROJECT_SUBS.includes(call.sub);
   if (call.group !== 'api') return WRITE_SUBS[call.group]?.includes(call.sub) ?? false;
   if (call.endpoint === null) return false;
   if (call.endpoint === 'graphql') return writesOnlyAllowedMutations(call, input);

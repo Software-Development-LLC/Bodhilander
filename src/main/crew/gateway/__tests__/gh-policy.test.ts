@@ -218,9 +218,24 @@ describe('administration is refused as one category', () => {
       [['api', '-X', 'PATCH', '/users/u/projectsV2/2/items/9', '--input', '-'], '{}'],
       [['api', 'graphql', '-f', 'query=mutation { updateProjectV2ItemFieldValue(input: {}) { clientMutationId } }']],
       [['project', 'item-add', '16', '--owner', 'o', '--url', 'https://github.com/o/r/issues/1']],
-      [['project', 'field-create', '16', '--owner', 'o', '--name', 'x']],
+      [['project', 'item-archive', '16', '--owner', 'o', '--id', 'PVTI_1']],
     ]);
     expect(kind(['api', 'orgs/o/members'])).toBe('read');
+  });
+
+  test('a board is changed item by item, never deleted, reshaped or shared', () => {
+    refused([
+      [['project', 'delete', '16', '--owner', 'o']],
+      [['project', 'close', '16', '--owner', 'o']],
+      [['project', 'copy', '16', '--source-owner', 'o', '--target-owner', 'o']],
+      [['project', 'unlink', '16', '--owner', 'o', '--repo', 'r']],
+      [['project', 'field-delete', '--id', 'PVTF_1']],
+      [['project', 'field-create', '16', '--owner', 'o', '--name', 'x']],
+      [['api', '-X', 'DELETE', 'orgs/o/projectsV2/16']],
+      [['api', '-X', 'PATCH', 'orgs/o/projectsV2/16', '-f', 'public=true']],
+      [['api', 'graphql', '-f', 'query=mutation { deleteProjectV2(input: {}) { clientMutationId } }']],
+      [['api', 'graphql', '-f', 'query=mutation { updateProjectV2Collaborators(input: {}) { clientMutationId } }']],
+    ]);
   });
 
   test('protection, rulesets, transfer and cache deletes', () => {
