@@ -294,7 +294,9 @@ export class GithubGateway {
     const { db } = this.deps;
     if (isTainted(db, run.hireId, run.threadKey)) return;
     const why = await this.outsideRead(args, token);
-    if (why !== null) markTainted(db, run.hireId, run.threadKey, `github:${why}`);
+    if (why === null) return;
+    markTainted(db, run.hireId, run.threadKey, `github:${why}`);
+    if (!run.buildId) markClonesWritten(db, run.hireId, run.threadKey);
   }
 
   private async outsideRead(args: string[], token: string): Promise<string | null> {

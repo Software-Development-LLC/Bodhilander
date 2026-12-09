@@ -372,6 +372,14 @@ describe('shared clones written by a tainted thread', () => {
     expect(clonePushTainted(t.db, HIRE, CLEAN)).toBe(true);
   });
 
+  test('a read that taints mid-command marks the shared clones, so a commit made in that command cannot be pushed', async () => {
+    trust([CLEAN]);
+    const t = setup({ git: fakeGit().git });
+    expect((await t.gh(['issue', 'view', '7', '-R', 'someone/public'])).code).toBe(0);
+    expect(t.tainted()).toBe(true);
+    expect(clonePushTainted(t.db, HIRE, CLEAN)).toBe(true);
+  });
+
   test('cloning a repo outside the clean set taints the thread and the clones', async () => {
     const t = setup({ git: fakeGit().git });
     await t.gh(['repo', 'clone', 'someone/public']);
