@@ -9,7 +9,7 @@ const { CLONE_TAINTED_MESSAGE, GithubGateway, ISSUES_ONLY_MESSAGE, NO_OWNER_TOKE
 const { githubTrust } = await import('../../github-trust');
 const { liveSettings } = await import('../../live-settings');
 const { clonePushTainted, isTainted, markClonesWritten, markTainted } = await import('../../taint');
-const { NO_ADMIN, NO_DOT_PATH, NO_WORKFLOWS } = await import('../gh-policy');
+const { NO_ADMIN_MERGE, NO_DOT_PATH, NO_WORKFLOWS } = await import('../gh-policy');
 import type { GatewayRun, GhResult } from '../github-gateway';
 import type { GitDeps } from '../git-relay';
 import { hostGit } from '../git-exec';
@@ -477,7 +477,7 @@ describe('the real gh shim, end to end', () => {
     await t.gw.listen(sock, t.run);
     try {
       expect(fs.statSync(sock).mode & 0o777).toBe(0o600);
-      expect(await runToEnd(['sh', path.join(SHIM_DIR, 'gh'), 'pr', 'merge', '1', '--admin'], path.dirname(sock), shimEnv(sock))).toEqual({ status: 1, stdout: '', stderr: `${NO_ADMIN}\n` });
+      expect(await runToEnd(['sh', path.join(SHIM_DIR, 'gh'), 'pr', 'merge', '1', '--admin'], path.dirname(sock), shimEnv(sock))).toEqual({ status: 1, stdout: '', stderr: `${NO_ADMIN_MERGE}\n` });
     } finally {
       t.gw.close(t.run.jobId);
     }

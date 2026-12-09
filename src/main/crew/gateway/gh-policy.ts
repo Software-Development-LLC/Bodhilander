@@ -1,7 +1,7 @@
 /**
  * What the gateway still decides about a run's `gh` argv. gh runs with the owner's token outside the sandbox, so anything
- * that would hand the token out, or read or write the gateway's own disk, is refused. Beyond that GitHub decides, except
- * for the owner's own acts: --admin merges, workflows, Approved for Development, PR approvals, protection, repo edits.
+ * that would hand the token out, or read or write the gateway's own disk, is refused. Reads are open. Writes are an
+ * allowlist of the families a hire works in, so any other write, a new admin endpoint included, is refused as NO_ADMIN.
  */
 import { CREW_ORG, flagName, readArgv } from './argv';
 
@@ -11,13 +11,12 @@ export const APPROVED_OPTION_ID = 81923198;
 
 export const TAINTED_WRITE_MESSAGE = "This run read outside content, such as a public repo or a web page, so it can't write to GitHub. Send your owner the change instead: the issue, the files, the diff, and what you tested.";
 export const TOKEN_SAFETY = "The gateway runs gh with your owner's token, so this form is not run. Give text inline with --body or -f, and stdin with --input -.";
-export const NO_ADMIN = 'gh pr merge --admin skips branch protection, so it is never run. Merge without it.';
+export const NO_ADMIN_MERGE = 'gh pr merge --admin skips branch protection, so it is never run. Merge without it.';
+export const NO_ADMIN = "A hire writes code, issues, comments, pull requests, labels, milestones, releases and boards. Repo and org administration (settings, hooks, keys, collaborators, secrets, variables, protection and the rest) is the owner's, so this is not run. Ask your owner.";
 export const MERGE_ONLY_BY_PR = 'A pull request is merged only with gh pr merge, which checks branch protection first.';
 export const NO_WORKFLOWS = 'A hire never starts, re-runs or cancels a workflow. Ask for a deploy with request_deploy; the Hub dispatches it once the owner approves.';
 export const NO_APPROVED = "Approved for Development = Approved is a person's approval for a build. A hire never sets it; Needs Review and Not Approved are fine. Ask your owner.";
 export const NO_PR_APPROVAL = "A hire never approves a pull request: under the owner's token it would count as the owner's review. Ask your owner to review it.";
-export const NO_PROTECTION = 'A hire never changes branch protection or rulesets. Ask your owner.';
-export const NO_REPO_EDIT = 'A hire never edits, renames, archives, transfers or deletes a repo. Ask your owner.';
 export const NO_WEB = 'A run cannot open a browser.';
 export const NO_URL_ENDPOINT = 'gh api takes a path on github.com, not a URL.';
 export const NO_ENV_FILTER = 'A --jq or --template filter cannot read the environment.';
@@ -55,8 +54,8 @@ const FIELD_FLAGS = new Set(['-f', '--raw-field', '-F', '--field']);
 const TYPED_FIELD_FLAGS = new Set(['-F', '--field']);
 const READS_ENV = /\$ENV\b|(^|[^.\w$])env\b|\bgetenv\b/;
 const FILTER_FLAGS = new Set(['-q', '--jq', '-t', '--template']);
-/** Repo settings, Actions and dispatch paths: the run's token never changes them, whatever the App holds. */
-const WORKFLOW_PATH = /^\/?repos\/[^/]+\/[^/]+\/(actions\/|dispatches(?:[/?#]|$)|check-suites\/[^/]+\/rerequest|check-runs\/[^/]+\/rerequest)/i;
+/** Workflow, run and dispatch paths. Other Actions writes, such as secrets and variables, are admin. */
+const WORKFLOW_PATH = /^\/?repos\/[^/]+\/[^/]+\/(actions\/(?:workflows|runs|jobs)\/|dispatches(?:[/?#]|$)|check-suites\/[^/]+\/rerequest|check-runs\/[^/]+\/rerequest)/i;
 const MERGE_PATH = /^\/?repos\/[^/]+\/[^/]+\/pulls\/[^/]+\/merge\/?(?:[?#]|$)/i;
 const MERGE_MUTATIONS = /\bmergePullRequest\b/;
 const WORKFLOW_MUTATIONS = /\b(rerequestCheckSuite|createWorkflowDispatch|cancelWorkflowRun|rerunWorkflowRun|enableWorkflow|disableWorkflow)\b/;
@@ -64,12 +63,6 @@ const REVIEW_PATH = /^\/?repos\/[^/]+\/[^/]+\/pulls\/[^/]+\/reviews(?:[/?#]|$)/i
 const REVIEW_MUTATIONS = /\b(addPullRequestReview|submitPullRequestReview)\b/;
 const APPROVE_ENUM = /\bAPPROVE\b/;
 const APPROVE_EVENT = /\bevent["']?\s*[:=]\s*["']?approve\b/i;
-const PROTECTION_PATH = /^\/?(?:repos\/[^/]+\/[^/]+\/(?:branches\/[^?#]+\/protection|tags\/protection|rulesets)|orgs\/[^/]+\/rulesets)(?:[/?#]|$)/i;
-const PROTECTION_MUTATIONS = /\b(?:create|update|delete)(?:BranchProtectionRule|RepositoryRuleset)\b/;
-const REPO_PATH = /^\/?repos\/[^/]+\/[^/?#]+\/?(?:[?#]|$)/i;
-const TRANSFER_PATH = /^\/?repos\/[^/]+\/[^/]+\/transfer\/?(?:[?#]|$)/i;
-const REPO_MUTATIONS = /\b(?:updateRepository|archiveRepository|unarchiveRepository|transferRepository|deleteRepository)\b/;
-const REPO_EDIT_SUBS = new Set(['edit', 'delete', 'archive', 'unarchive', 'rename']);
 const GH_ORIGIN = /:\/\//;
 const DOT_PATH = /(?:^|\/)\.{1,2}(?:[/?#]|$)|%2e|%2f|%5c|\\/i;
 
@@ -246,18 +239,104 @@ function approvesPr(args: readonly string[], call: GhCall, input: string | undef
   return approves && apiWrites(call) && REVIEW_PATH.test(call.endpoint);
 }
 
-function changesProtection(call: GhCall, input: string | undefined): boolean {
-  if (call.group === 'ruleset') return !isRead(call, input);
-  if (call.group !== 'api' || call.endpoint === null) return false;
-  if (call.endpoint === 'graphql') return PROTECTION_MUTATIONS.test(decodedBody(call, input));
-  return apiWrites(call) && PROTECTION_PATH.test(call.endpoint);
+/** The write families a hire works in. Anything not listed is administration, and so is refused by default. */
+const WRITE_SUBS: Record<string, readonly string[]> = {
+  issue: ['create', 'comment', 'edit', 'close', 'reopen', 'lock', 'unlock', 'pin', 'unpin', 'develop'],
+  pr: ['create', 'edit', 'merge', 'comment', 'review', 'close', 'reopen', 'ready', 'lock', 'unlock', 'update-branch', 'revert'],
+  label: ['create', 'edit', 'delete', 'clone'],
+  release: ['create', 'edit', 'delete', 'delete-asset'],
+  repo: ['sync'],
+};
+const WRITE_PATH = new RegExp(
+  '^/?(?:repos/[^/]+/[^/]+/(?:git/(?:refs|blobs|trees|commits|tags)|contents|merges|merge-upstream|issues|pulls|labels|milestones|releases|comments|commits/[^/?#]+/comments)' +
+    '|(?:orgs|users)/[^/]+/projectsV2)(?:[/?#]|$)',
+  'i',
+);
+const DISMISS_PATH = /\/reviews\/[^/]+\/dismissals(?:[/?#]|$)/i;
+const WRITE_MUTATIONS = new Set([
+  'createCommitOnBranch', 'createRef', 'updateRef', 'updateRefs', 'deleteRef', 'mergeBranch', 'createLinkedBranch', 'deleteLinkedBranch',
+  'createIssue', 'updateIssue', 'closeIssue', 'reopenIssue', 'pinIssue', 'unpinIssue', 'lockLockable', 'unlockLockable', 'addSubIssue',
+  'removeSubIssue', 'reprioritizeSubIssue', 'addBlockedBy', 'removeBlockedBy', 'updateIssueIssueType', 'setIssueFieldValue',
+  'addAssigneesToAssignable', 'removeAssigneesFromAssignable', 'replaceActorsForAssignable',
+  'addComment', 'updateIssueComment', 'deleteIssueComment', 'addReaction', 'removeReaction', 'minimizeComment', 'unminimizeComment',
+  'createPullRequest', 'updatePullRequest', 'closePullRequest', 'reopenPullRequest', 'markPullRequestReadyForReview', 'convertPullRequestToDraft',
+  'enablePullRequestAutoMerge', 'disablePullRequestAutoMerge', 'updatePullRequestBranch', 'revertPullRequest', 'requestReviews',
+  'addPullRequestReview', 'submitPullRequestReview', 'updatePullRequestReview', 'deletePullRequestReview', 'addPullRequestReviewComment',
+  'addPullRequestReviewThread', 'addPullRequestReviewThreadReply', 'updatePullRequestReviewComment', 'deletePullRequestReviewComment',
+  'resolveReviewThread', 'unresolveReviewThread', 'markFileAsViewed', 'unmarkFileAsViewed',
+  'addLabelsToLabelable', 'removeLabelsFromLabelable', 'clearLabelsFromLabelable', 'createLabel', 'updateLabel', 'deleteLabel', '__typename',
+]);
+const PROJECT_MUTATION = /ProjectV2/;
+
+const GQL_TOKEN = /[\s,\uFEFF]+|#[^\n\r]*|"""(?:\\"""|(?!""")[\s\S])*"""|"(?:\\.|[^"\\\n\r])*"|\.\.\.|[_A-Za-z][_0-9A-Za-z]*|-?\d[\d.eE+-]*|[{}()[\]:!$=@|&]/y;
+const GQL_NAME = /^[_A-Za-z]/;
+
+function gqlTokens(doc: string): string[] | null {
+  const out: string[] = [];
+  GQL_TOKEN.lastIndex = 0;
+  while (GQL_TOKEN.lastIndex < doc.length) {
+    const m = GQL_TOKEN.exec(doc);
+    if (!m) return null;
+    const t = m[0];
+    if (!/^[\s,\uFEFF#]/.test(t)) out.push(t.startsWith('"') ? '"' : t);
+  }
+  return out;
 }
 
-function editsRepo(call: GhCall, input: string | undefined): boolean {
-  if (call.group === 'repo') return REPO_EDIT_SUBS.has(call.sub);
-  if (call.group !== 'api' || call.endpoint === null) return false;
-  if (call.endpoint === 'graphql') return REPO_MUTATIONS.test(decodedBody(call, input));
-  return apiWrites(call) && (REPO_PATH.test(call.endpoint) || TRANSFER_PATH.test(call.endpoint));
+/** The root fields of every mutation in a GraphQL document, or null when it cannot be read with certainty. */
+export function mutationFields(doc: string): string[] | null {
+  const tokens = gqlTokens(doc);
+  if (!tokens) return null;
+  const fields: string[] = [];
+  let depth = 0, paren = 0, op = '', atStart = true;
+  for (const [k, t] of tokens.entries()) {
+    if (t === '(' || t === ')') {
+      paren += t === '(' ? 1 : -1;
+      if (paren < 0) return null;
+    } else if (paren > 0) continue;
+    else if (t === '{') depth += 1;
+    else if (t === '}') {
+      depth -= 1;
+      if (depth < 0) return null;
+      if (depth === 0) [op, atStart] = ['', true];
+    } else if (depth === 0 && atStart) {
+      if (!['query', 'mutation', 'subscription', 'fragment'].includes(t)) return null;
+      [op, atStart] = [t, false];
+    } else if (depth === 1 && op === 'mutation') {
+      if (t === '...') return null;
+      if (GQL_NAME.test(t) && tokens[k - 1] !== '@' && tokens[k + 1] !== ':') fields.push(t);
+    }
+  }
+  return depth === 0 && paren === 0 ? fields : null;
+}
+
+function graphqlDocuments(call: GhCall, input: string | undefined): string[] {
+  const docs = call.fields.filter((f) => f.startsWith('query=')).map((f) => f.slice('query='.length));
+  if (input === undefined || !call.argv.includes('--input')) return docs;
+  try {
+    const body = JSON.parse(input) as unknown;
+    for (const op of Array.isArray(body) ? body : [body]) {
+      const query = (op as { query?: unknown } | null)?.query;
+      docs.push(typeof query === 'string' ? query : '!');
+    }
+  } catch {
+    docs.push(input);
+  }
+  return docs;
+}
+
+function writesOnlyAllowedMutations(call: GhCall, input: string | undefined): boolean {
+  const docs = graphqlDocuments(call, input);
+  if (docs.length === 0) return false;
+  return docs.every((doc) => mutationFields(doc)?.every((f) => WRITE_MUTATIONS.has(f) || PROJECT_MUTATION.test(f)) ?? false);
+}
+
+function isAllowedWrite(call: GhCall, input: string | undefined): boolean {
+  if (call.group === 'project') return true;
+  if (call.group !== 'api') return WRITE_SUBS[call.group]?.includes(call.sub) ?? false;
+  if (call.endpoint === null) return false;
+  if (call.endpoint === 'graphql') return writesOnlyAllowedMutations(call, input);
+  return WRITE_PATH.test(call.endpoint) && !DISMISS_PATH.test(call.endpoint);
 }
 
 const notRun = (call: GhCall): string => {
@@ -275,14 +354,12 @@ export function judgeGh(args: readonly string[], input?: string): GhVerdict {
   }
   const why = tokenSafety(call) ?? webRefusal(call) ?? workflowRefusal(call, input);
   if (why) return { kind: 'refused', why };
-  if (call.group === 'pr' && call.sub === 'merge' && call.argv.includes('--admin')) return { kind: 'refused', why: NO_ADMIN };
+  if (call.group === 'pr' && call.sub === 'merge' && call.argv.includes('--admin')) return { kind: 'refused', why: NO_ADMIN_MERGE };
   if (mergesOutsidePr(call, input)) return { kind: 'refused', why: MERGE_ONLY_BY_PR };
   if (approvesPr(args, call, input)) return { kind: 'refused', why: NO_PR_APPROVAL };
-  if (changesProtection(call, input)) return { kind: 'refused', why: NO_PROTECTION };
-  if (editsRepo(call, input)) return { kind: 'refused', why: NO_REPO_EDIT };
-  const read = isRead(call, input);
-  if (!read && setsApproved(call, input)) return { kind: 'refused', why: NO_APPROVED };
-  return read ? { kind: 'read' } : { kind: 'write' };
+  if (isRead(call, input)) return { kind: 'read' };
+  if (setsApproved(call, input)) return { kind: 'refused', why: NO_APPROVED };
+  return isAllowedWrite(call, input) ? { kind: 'write' } : { kind: 'refused', why: NO_ADMIN };
 }
 
 const ISSUE_SUBS: Record<string, readonly string[]> = { issue: ['create', 'comment', 'edit', 'close', 'reopen'], pr: ['comment'] };

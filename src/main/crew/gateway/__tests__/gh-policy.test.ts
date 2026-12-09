@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { companionRepos, isIssueWrite, judgeGh, MERGE_ONLY_BY_PR, NO_ADMIN, NO_APPROVED, NO_ENV_FILTER, NO_PR_APPROVAL, NO_PROTECTION, NO_REPO_EDIT, NO_URL_ENDPOINT, NO_WEB, NO_WORKFLOWS, readCall, readSource, TOKEN_SAFETY } from '../gh-policy';
+import { companionRepos, isIssueWrite, judgeGh, MERGE_ONLY_BY_PR, mutationFields, NO_ADMIN, NO_ADMIN_MERGE, NO_APPROVED, NO_ENV_FILTER, NO_PR_APPROVAL, NO_URL_ENDPOINT, NO_WEB, NO_WORKFLOWS, readCall, readSource, TOKEN_SAFETY } from '../gh-policy';
 
 const ORG = 'software-development-llc';
 const kind = (args: string[], input?: string) => judgeGh(args, input).kind;
@@ -50,10 +50,10 @@ describe('token safety', () => {
     ]) expect([args, why(args)]).toEqual([args, TOKEN_SAFETY]);
   });
 
-  test('the same flags under other commands, and these commands without them, are left alone', () => {
-    expect(kind(['secret', 'set', 'NAME', '--body', 'v', '-R', 'o/r'])).toBe('write');
-    expect(kind(['variable', 'set', 'NAME', '--body', 'v'])).toBe('write');
-    expect(kind(['repo', 'create', 'o/new', '--private'])).toBe('write');
+  test('these commands without the file flags are admin, and the same flag elsewhere is left alone', () => {
+    expect(why(['secret', 'set', 'NAME', '--body', 'v', '-R', 'o/r'])).toBe(NO_ADMIN);
+    expect(why(['variable', 'set', 'NAME', '--body', 'v'])).toBe(NO_ADMIN);
+    expect(why(['repo', 'create', 'o/new', '--private'])).toBe(NO_ADMIN);
     expect(kind(['api', '-X', 'POST', 'repos/o/r/issues', '-f', 'title=t'])).toBe('write');
   });
 
@@ -64,7 +64,7 @@ describe('token safety', () => {
   });
 
   test('--admin merges are refused', () => {
-    expect(why(['pr', 'merge', '7', '--admin'])).toBe(NO_ADMIN);
+    expect(why(['pr', 'merge', '7', '--admin'])).toBe(NO_ADMIN_MERGE);
   });
 });
 
@@ -96,7 +96,7 @@ describe('workflow runs', () => {
 describe('merging', () => {
   test('only gh pr merge without --admin merges; REST and GraphQL merges are refused, escaped or not', () => {
     expect(kind(['pr', 'merge', '5', '-R', 'o/r', '--squash'])).toBe('write');
-    expect(why(['pr', 'merge', '5', '--admin'])).toBe(NO_ADMIN);
+    expect(why(['pr', 'merge', '5', '--admin'])).toBe(NO_ADMIN_MERGE);
     expect(why(['api', '-X', 'PUT', 'repos/o/r/pulls/5/merge'])).toBe(MERGE_ONLY_BY_PR);
     expect(why(['api', '-X', 'PUT', '/repos/o/r//pulls/5/merge'])).toBe(MERGE_ONLY_BY_PR);
     expect(why(['api', 'graphql', '-f', 'query=mutation { mergePullRequest(input: {pullRequestId: "PR_1"}) { clientMutationId } }'])).toBe(MERGE_ONLY_BY_PR);
@@ -134,29 +134,140 @@ describe("the owner's own acts", () => {
   });
 
   test('branch protection and rulesets are never changed, by REST, GraphQL or gh ruleset', () => {
-    expect(why(['api', '-X', 'PUT', 'repos/o/r/branches/main/protection', '--input', '-'], '{}')).toBe(NO_PROTECTION);
-    expect(why(['api', '-X', 'DELETE', 'repos/o/r/branches/feat/x/protection/required_status_checks'])).toBe(NO_PROTECTION);
-    expect(why(['api', '-X', 'POST', 'repos/o/r/rulesets', '-f', 'name=r'])).toBe(NO_PROTECTION);
-    expect(why(['api', '-X', 'PUT', '/orgs/o/rulesets/7', '-f', 'enforcement=disabled'])).toBe(NO_PROTECTION);
-    expect(why(['api', '-X', 'POST', 'repos/o/r/tags/protection', '-f', 'pattern=v*'])).toBe(NO_PROTECTION);
-    expect(why(['api', 'graphql', '-f', 'query=mutation { deleteBranchProtectionRule(input: {branchProtectionRuleId: "BPR_1"}) { x } }'])).toBe(NO_PROTECTION);
-    expect(why(['api', 'graphql', '-f', 'query=mutation { updateRepositoryRuleset(input: {repositoryRulesetId: "RRS_1"}) { x } }'])).toBe(NO_PROTECTION);
-    expect(why(['ruleset', 'create', '-R', 'o/r'])).toBe(NO_PROTECTION);
+    expect(why(['api', '-X', 'PUT', 'repos/o/r/branches/main/protection', '--input', '-'], '{}')).toBe(NO_ADMIN);
+    expect(why(['api', '-X', 'DELETE', 'repos/o/r/branches/feat/x/protection/required_status_checks'])).toBe(NO_ADMIN);
+    expect(why(['api', '-X', 'POST', 'repos/o/r/rulesets', '-f', 'name=r'])).toBe(NO_ADMIN);
+    expect(why(['api', '-X', 'PUT', '/orgs/o/rulesets/7', '-f', 'enforcement=disabled'])).toBe(NO_ADMIN);
+    expect(why(['api', '-X', 'POST', 'repos/o/r/tags/protection', '-f', 'pattern=v*'])).toBe(NO_ADMIN);
+    expect(why(['api', 'graphql', '-f', 'query=mutation { deleteBranchProtectionRule(input: {branchProtectionRuleId: "BPR_1"}) { x } }'])).toBe(NO_ADMIN);
+    expect(why(['api', 'graphql', '-f', 'query=mutation { updateRepositoryRuleset(input: {repositoryRulesetId: "RRS_1"}) { x } }'])).toBe(NO_ADMIN);
+    expect(why(['ruleset', 'create', '-R', 'o/r'])).toBe(NO_ADMIN);
     expect(kind(['api', 'repos/o/r/branches/main/protection'])).toBe('read');
     expect(kind(['ruleset', 'view', '7', '-R', 'o/r'])).toBe('read');
   });
 
   test('a repo is never edited, renamed, archived, transferred or deleted', () => {
-    for (const sub of ['edit', 'delete', 'archive', 'unarchive', 'rename']) expect(why(['repo', sub, 'o/r'])).toBe(NO_REPO_EDIT);
-    expect(why(['api', '-X', 'PATCH', 'repos/o/r', '-f', 'default_branch=x'])).toBe(NO_REPO_EDIT);
-    expect(why(['api', '-X', 'DELETE', '/repos/o/r/'])).toBe(NO_REPO_EDIT);
-    expect(why(['api', 'repos/o/r', '-f', 'archived=true'])).toBe(NO_REPO_EDIT);
-    expect(why(['api', '-X', 'POST', 'repos/o/r/transfer', '-f', 'new_owner=x'])).toBe(NO_REPO_EDIT);
-    expect(why(['api', 'graphql', '-f', 'query=mutation { archiveRepository(input: {repositoryId: "R_1"}) { x } }'])).toBe(NO_REPO_EDIT);
-    expect(why(['api', 'graphql', '-f', 'query=mutation { updateRepository(input: {repositoryId: "R_1", name: "y"}) { x } }'])).toBe(NO_REPO_EDIT);
+    for (const sub of ['edit', 'delete', 'archive', 'unarchive', 'rename']) expect(why(['repo', sub, 'o/r'])).toBe(NO_ADMIN);
+    expect(why(['api', '-X', 'PATCH', 'repos/o/r', '-f', 'default_branch=x'])).toBe(NO_ADMIN);
+    expect(why(['api', '-X', 'DELETE', '/repos/o/r/'])).toBe(NO_ADMIN);
+    expect(why(['api', 'repos/o/r', '-f', 'archived=true'])).toBe(NO_ADMIN);
+    expect(why(['api', '-X', 'POST', 'repos/o/r/transfer', '-f', 'new_owner=x'])).toBe(NO_ADMIN);
+    expect(why(['api', 'graphql', '-f', 'query=mutation { archiveRepository(input: {repositoryId: "R_1"}) { x } }'])).toBe(NO_ADMIN);
+    expect(why(['api', 'graphql', '-f', 'query=mutation { updateRepository(input: {repositoryId: "R_1", name: "y"}) { x } }'])).toBe(NO_ADMIN);
     expect(kind(['api', 'repos/o/r'])).toBe('read');
     expect(kind(['repo', 'view', 'o/r'])).toBe('read');
     expect(kind(['api', '-X', 'PATCH', 'repos/o/r/issues/7', '-f', 'state=closed'])).toBe('write');
+  });
+});
+
+describe('administration is refused as one category', () => {
+  const refused = (cases: Array<[string[], string?]>) => {
+    for (const [args, input] of cases) expect([args, why(args, input)]).toEqual([args, NO_ADMIN]);
+  };
+  const written = (cases: Array<[string[], string?]>) => {
+    for (const [args, input] of cases) expect([args, kind(args, input)]).toEqual([args, 'write']);
+  };
+
+  test('repo settings, hooks, keys, collaborators, invitations and environments', () => {
+    refused([
+      [['repo', 'edit', 'o/r', '--visibility', 'public']],
+      [['repo', 'deploy-key', 'add', 'k.pub']],
+      [['repo', 'deploy-key', 'delete', '1']],
+      [['repo', 'fork', 'o/r']],
+      [['api', '-X', 'PATCH', 'repos/o/r', '-f', 'private=false']],
+      [['api', '-X', 'POST', 'repos/o/r/hooks', '-f', 'config[url]=https://x']],
+      [['api', '-X', 'DELETE', 'repos/o/r/hooks/1']],
+      [['api', '-X', 'POST', 'repos/o/r/keys', '-f', 'key=ssh-ed25519 x']],
+      [['api', '-X', 'PUT', 'repos/o/r/collaborators/someone', '-f', 'permission=admin']],
+      [['api', '-X', 'PATCH', 'repos/o/r/invitations/3', '-f', 'permissions=admin']],
+      [['api', '-X', 'PUT', 'repos/o/r/environments/prod', '--input', '-'], '{}'],
+      [['api', '-X', 'PUT', 'repos/o/r/actions/permissions', '-f', 'enabled=false']],
+      [['api', '-X', 'PUT', 'repos/o/r/vulnerability-alerts']],
+      [['api', '-X', 'POST', 'repos/o/r/forks']],
+    ]);
+  });
+
+  test('secrets and variables, by gh and REST', () => {
+    refused([
+      [['secret', 'set', 'TOKEN', '--body', 'x']],
+      [['secret', 'delete', 'TOKEN', '-R', 'o/r']],
+      [['variable', 'set', 'V', '--body', 'x', '--org', 'o']],
+      [['variable', 'delete', 'V']],
+      [['api', '-X', 'PUT', 'repos/o/r/actions/secrets/TOKEN', '-f', 'encrypted_value=x']],
+      [['api', '-X', 'POST', 'repos/o/r/actions/variables', '-f', 'name=V']],
+      [['api', '-X', 'DELETE', 'orgs/o/actions/secrets/TOKEN']],
+      [['api', '-X', 'PUT', 'repos/o/r/environments/prod/secrets/T', '-f', 'encrypted_value=x']],
+    ]);
+    expect(kind(['secret', 'list', '-R', 'o/r'])).toBe('read');
+    expect(kind(['api', 'repos/o/r/actions/variables'])).toBe('read');
+  });
+
+  test('every write under orgs/ but Projects, and org mutations', () => {
+    refused([
+      [['api', '-X', 'PATCH', 'orgs/o', '-f', 'default_repository_permission=admin']],
+      [['api', '-X', 'PUT', 'orgs/o/memberships/someone', '-f', 'role=admin']],
+      [['api', '-X', 'POST', 'orgs/o/hooks', '-f', 'name=web']],
+      [['api', '-X', 'POST', 'orgs/o/repos', '-f', 'name=new']],
+      [['api', '-X', 'POST', 'orgs/o/teams', '-f', 'name=t']],
+      [['api', '-X', 'POST', 'orgs/o/some-endpoint-github-adds-later', '-f', 'x=1']],
+      [['api', 'graphql', '-f', 'query=mutation { updateEnterpriseOwnerOrganizationRole(input: {}) { x } }']],
+      [['api', 'graphql', '-f', 'query=mutation { createRepository(input: {name: "x"}) { x } }']],
+    ]);
+    written([
+      [['api', '-X', 'POST', 'orgs/o/projectsV2/16/items', '-f', 'type=Issue']],
+      [['api', '-X', 'PATCH', '/users/u/projectsV2/2/items/9', '--input', '-'], '{}'],
+      [['api', 'graphql', '-f', 'query=mutation { updateProjectV2ItemFieldValue(input: {}) { clientMutationId } }']],
+      [['project', 'item-add', '16', '--owner', 'o', '--url', 'https://github.com/o/r/issues/1']],
+      [['project', 'field-create', '16', '--owner', 'o', '--name', 'x']],
+    ]);
+    expect(kind(['api', 'orgs/o/members'])).toBe('read');
+  });
+
+  test('protection, rulesets, transfer and cache deletes', () => {
+    refused([
+      [['ruleset', 'delete', '7']],
+      [['cache', 'delete', 'k']],
+      [['api', '-X', 'DELETE', 'repos/o/r/actions/caches?key=k']],
+      [['api', '-X', 'POST', 'repos/o/r/transfer', '-f', 'new_owner=x']],
+      [['api', 'graphql', '-f', 'query=mutation { a: addComment(input: {}) { x } b: transferRepository(input: {}) { x } }']],
+      [['api', '-X', 'POST', 'repos/o/r/pulls/5/reviews/9/dismissals', '-f', 'message=x']],
+    ]);
+  });
+
+  test('code, issues, comments, pull requests, labels, milestones and releases are writes', () => {
+    written([
+      [['issue', 'create', '-R', 'o/r', '--title', 't', '--body', 'b']],
+      [['issue', 'lock', '7']],
+      [['pr', 'create', '--title', 't', '--body', 'b']],
+      [['pr', 'edit', '5', '--add-reviewer', 'x']],
+      [['pr', 'ready', '5']],
+      [['pr', 'review', '5', '--request-changes', '-b', 'x']],
+      [['label', 'create', 'bug', '--color', 'ff0000']],
+      [['release', 'create', 'v1', '--generate-notes']],
+      [['repo', 'sync', 'o/r']],
+      [['api', '-X', 'PUT', 'repos/o/r/contents/a.ts', '-f', 'message=m', '-f', 'content=eA==']],
+      [['api', '-X', 'POST', 'repos/o/r/git/refs', '-f', 'ref=refs/heads/x', '-f', 'sha=abc']],
+      [['api', '-X', 'POST', 'repos/o/r/issues/7/comments', '-f', 'body=x']],
+      [['api', '-X', 'POST', 'repos/o/r/pulls/5/comments', '-f', 'body=x']],
+      [['api', '-X', 'POST', 'repos/o/r/pulls/5/requested_reviewers', '-f', 'reviewers[]=x']],
+      [['api', '-X', 'POST', 'repos/o/r/labels', '-f', 'name=x']],
+      [['api', '-X', 'PATCH', 'repos/o/r/milestones/2', '-f', 'state=closed']],
+      [['api', '-X', 'POST', 'repos/o/r/releases', '-f', 'tag_name=v1']],
+      [['api', 'graphql', '--input', '-'], JSON.stringify({ query: 'mutation($i: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $i) { commit { oid } } }' })],
+      [['api', 'graphql', '-f', 'query=mutation M { c: createIssue(input: {repositoryId: "R"}) @include(if: true) { issue { id } } addLabelsToLabelable(input: {}) { x } }']],
+    ]);
+  });
+
+  test('a GraphQL document that cannot be read with certainty is refused', () => {
+    refused([
+      [['api', 'graphql', '-f', 'query=mutation { ...F } fragment F on Mutation { deleteRepository(input: {}) { x } }']],
+      [['api', 'graphql', '-f', 'query=mutation { addComment(input: {}) { x } ']],
+      [['api', 'graphql', '-f', 'query=mutation { \\u0064eleteRepository(input: {}) { x } }']],
+      [['api', 'graphql', '--input', '-'], '[{"query":"mutation { addComment(input: {}) { x } }"},{"query":"mutation { deleteRepository(input: {}) { x } }"}]'],
+      [['api', '-X', 'POST', 'graphql']],
+    ]);
+    expect(mutationFields('mutation query { a: createIssue(input: {title: "mutation { deleteRepository }"}) { x } }')).toEqual(['createIssue']);
+    expect(mutationFields('query mutation { deleteRepository { x } }')).toEqual([]);
   });
 });
 
