@@ -259,12 +259,12 @@ function companionArgs(argv: readonly string[]): string[] {
 
 /** Where a read's text came from, so the gateway can tell whether a person outside the org could have written it. */
 export function readSource(call: GhCall): ReadSource {
+  if (call.group === 'search') {
+    const key = SEARCH_JSON[call.sub] as 'repository' | 'fullName' | undefined;
+    return key ? { kind: 'search', companion: [...companionArgs(call.argv), '--json', key], key } : { kind: 'unknown' };
+  }
   const repos = namedRepos(call);
   if (repos.length > 0) return { kind: 'repos', repos };
-  if (call.group === 'search' && SEARCH_JSON[call.sub]) {
-    const key = SEARCH_JSON[call.sub] as 'repository' | 'fullName';
-    return { kind: 'search', companion: [...companionArgs(call.argv), '--json', key], key };
-  }
   if (call.group === 'project') {
     const owner = valuesOf(call.argv, new Set(['--owner'])).at(-1)?.toLowerCase();
     if (owner !== CREW_ORG) return { kind: 'unknown' };

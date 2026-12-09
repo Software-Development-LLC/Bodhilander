@@ -489,3 +489,17 @@ describe('a Hub without owner tokens', () => {
     expect(ran).toEqual([]);
   });
 });
+
+describe('search', () => {
+  test('a search naming --repo is still traced by its answers, so a repo: qualifier cannot reach outside the clean set', async () => {
+    trust([CLEAN]);
+    const hits = (repos: string[]) => (args: string[]) => (args.includes('repository') ? { code: 0, stdout: JSON.stringify(repos.map((r) => ({ repository: { nameWithOwner: r } }))), stderr: '' } : { code: 0, stdout: 'hits', stderr: '' });
+    const outside = setup({ gh: hits(['someone/public']) });
+    await outside.gh(['search', 'issues', 'repo:someone/public bug', '--repo', CLEAN]);
+    expect(outside.ran.at(-1)?.args).toEqual(['search', 'issues', 'repo:someone/public bug', '--repo', CLEAN, '--json', 'repository']);
+    expect(outside.tainted()).toBe(true);
+    const clean = setup({ gh: hits([CLEAN]) });
+    await clean.gh(['search', 'issues', 'bug', '--repo', CLEAN]);
+    expect(clean.tainted()).toBe(false);
+  });
+});
