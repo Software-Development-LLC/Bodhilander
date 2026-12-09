@@ -153,7 +153,9 @@ function localShotRefusal(job: ToolsJob, url: string, tainted: boolean): string 
   if (tainted) return 'This thread read outside content, so it cannot screenshot a page on this machine.';
   const u = new URL(url);
   const port = buildServerPort(job.id);
-  return Number(u.port || (u.protocol === 'https:' ? 443 : 80)) === port ? null : `A build run screenshots only its own server, at http://localhost:${port}.`;
+  const fallback = u.protocol === 'https:' ? 443 : 80;
+  const asked = u.port ? Number(u.port) : fallback;
+  return asked === port ? null : `A build run screenshots only its own server, at http://localhost:${port}.`;
 }
 
 export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): McpServerHandler {

@@ -510,12 +510,17 @@ export function judgeGh(args: readonly string[], input?: string): GhVerdict {
 }
 
 const ISSUE_SUBS: Record<string, readonly string[]> = { issue: ['create', 'comment', 'edit', 'close', 'reopen'], pr: ['comment'], project: ['item-add', 'item-edit'] };
-const ISSUE_API = /^\/?repos\/[^/]+\/[^/]+\/issues(?:\/\d+(?:\/(?:comments|issue-field-values|labels|assignees))?|\/comments\/\d+)?\/?$/i;
+const ISSUE_PATH = /^\/?repos\/[^/]+\/[^/]+\/issues(\/.*)?$/i;
+const ISSUE_TAILS = /^(?:\/\d+(?:\/(?:comments|issue-field-values|labels|assignees))?|\/comments\/\d+)?\/?$/i;
+function isIssueApi(endpoint: string): boolean {
+  const m = ISSUE_PATH.exec(endpoint);
+  return m !== null && ISSUE_TAILS.test(m[1] ?? '');
+}
 const PR_URL = /\/pull\/\d+/i;
 
 /** A write an issues-level role may make: an issue, a comment, an issue field or a board item, never a pull request on a board. */
 export function isIssueWrite(call: GhCall): boolean {
-  if (call.group === 'api') return call.endpoint !== null && ISSUE_API.test(call.endpoint);
+  if (call.group === 'api') return call.endpoint !== null && isIssueApi(call.endpoint);
   if (call.group === 'project' && call.sub === 'item-add' && valuesOf(call.argv, new Set(['--url'])).some((u) => PR_URL.test(u))) return false;
   return ISSUE_SUBS[call.group]?.includes(call.sub) ?? false;
 }
