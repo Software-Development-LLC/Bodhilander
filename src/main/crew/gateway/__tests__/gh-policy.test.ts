@@ -442,6 +442,14 @@ describe('issue writes', () => {
 });
 
 describe('low-risk gaps', () => {
+  test('a GraphQL document with no mutation, sent as POST or on stdin, is never a write', () => {
+    for (const [args, input] of [
+      [['api', 'graphql', '-X', 'POST', '-f', 'query=query { repository(owner: "x", name: "y") { issue(number: 1) { body } } }']],
+      [['api', 'graphql', '--input', '-'], JSON.stringify({ query: 'query { viewer { login } }' })],
+      [['api', 'graphql', '--input', '-'], JSON.stringify([{ query: 'mutation { addComment(input: {}) { clientMutationId } }' }, { query: '{ viewer { login } }' }])],
+    ] as Array<[string[], string?]>) expect([args, judgeGh(args, input).kind]).toEqual([args, 'refused']);
+  });
+
   test('a GraphQL mutation is a write whatever the method', () => {
     const mutation = 'query=mutation { deleteRepository(input: {}) { x } }';
     for (const method of ['GET', 'HEAD', 'get']) expect([method, kind(['api', 'graphql', '-X', method, '-f', mutation])]).toEqual([method, 'refused']);

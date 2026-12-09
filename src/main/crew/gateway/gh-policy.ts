@@ -467,7 +467,10 @@ function graphqlDocuments(call: GhCall, input: string | undefined): string[] {
 function writesOnlyAllowedMutations(call: GhCall, input: string | undefined): boolean {
   const docs = graphqlDocuments(call, input);
   if (docs.length === 0) return false;
-  return docs.every((doc) => mutationFields(doc)?.every((f) => WRITE_MUTATIONS.has(f) || PROJECT_MUTATION.test(f)) ?? false);
+  return docs.every((doc) => {
+    const fields = mutationFields(doc);
+    return fields !== null && fields.length > 0 && fields.every((f) => WRITE_MUTATIONS.has(f) || PROJECT_MUTATION.test(f));
+  });
 }
 
 function writesCode(call: GhCall, input: string | undefined): boolean {
