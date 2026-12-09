@@ -59,6 +59,12 @@ export function parseRoleMd(md: string): RoleText {
   return { name: field('name'), description: field('description'), body: (front ? md.slice(front[0].length) : md).trim() };
 }
 
+/** The role's name and description, with the hire's own role text as the body when the Hub sends one. */
+export function hireRole(roleMd: string, roleText: unknown): RoleText {
+  const role = parseRoleMd(roleMd);
+  return typeof roleText === 'string' ? { ...role, body: roleText.trim() } : role;
+}
+
 /** The front matter's `fetchHosts` list: the hosts a tainted run may still fetch from. */
 export function parseFetchHosts(md: string): string[] {
   const lines = FRONT.exec(md)?.[1].split(/\r?\n/) ?? [];
@@ -470,7 +476,7 @@ export function handbookFor(
   return generateHandbook({
     hireName: typeof hire.name === 'string' ? hire.name : hireId,
     hireId,
-    role: parseRoleMd(role.roleMd),
+    role: hireRole(role.roleMd, hire.roleText),
     repos: strings(hire.repos),
     products: strings(hire.products),
     catalog,

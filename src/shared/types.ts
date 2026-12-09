@@ -1155,6 +1155,33 @@ export interface CrewHireDetail extends CrewHireSummary {
   title: string | null;
   /** Whether chat runs may call the Bodhi API; null when the Hub does not send it yet. */
   bodhiApi: boolean | null;
+  /** The hire's own role text, used in place of its role's; null or absent when the Hub does not send it. */
+  roleText?: string | null;
+}
+
+/** One file of a hire's skill bundle. */
+export interface CrewSkillFile {
+  path: string;
+  content: string;
+}
+
+export type CrewSettingValue = number | string | boolean | string[];
+
+/** A live setting the Hub publishes; scope is 'org' or a hire id. */
+export interface CrewSetting {
+  scope: string;
+  key: string;
+  value: CrewSettingValue;
+  defaultValue: CrewSettingValue;
+  updatedBy: string | null;
+  updatedAt: number | null;
+}
+
+/** The owner's GitHub authorization, as the Hub last said. */
+export interface CrewGithubAuth {
+  authorizedAt: number | null;
+  lostAt: number | null;
+  login: string | null;
 }
 
 /** The hire's tokens over the last 7 days, summed by the Hub. A failed read is a reason, never a zero. */

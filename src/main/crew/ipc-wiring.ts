@@ -2,7 +2,7 @@
 import { randomUUID } from 'crypto';
 import { app, safeStorage, shell } from 'electron';
 import log from 'electron-log';
-import type { CrewCardList, CrewChatEvent, CrewEditResult, CrewHireAccount, CrewHireInput, CrewHireResult, CrewLinkView, CrewOfficeImportResult, CrewPeople, CrewInterruptedRun } from '../../shared/types';
+import type { CrewCardList, CrewChatEvent, CrewEditResult, CrewGithubAuth, CrewHireAccount, CrewHireInput, CrewHireResult, CrewLinkView, CrewOfficeImportResult, CrewPeople, CrewInterruptedRun, CrewSetting, CrewSettingValue, CrewSkillFile } from '../../shared/types';
 import { getDatabase } from '../database';
 import { getAllAccounts } from '../repositories/accounts';
 import { getPreference } from '../repositories/preferences';
@@ -29,6 +29,9 @@ import { hirePaths } from './run/scope';
 import { hireTimeZone } from './holds';
 import { editAnswer, editResultFrom, routineHere } from './hub-edit';
 import type { RoutineRequest } from './routines';
+import { githubTrust } from './github-trust';
+import { liveSettings } from './live-settings';
+import { pinnedSkills } from './handbook';
 
 export function hubUsageRead(hub: HubClient, hireId: string, epoch: number, since: number): Promise<UsageFrame | null> {
   return hub.usageRead(hireId, epoch, since);
@@ -230,6 +233,65 @@ export async function pinSkillBundle(hireId: string, bundleId: string): Promise<
   return pinned.ok ? { ok: true } : { ok: false, error: `The pin was not applied (${pinned.why}).` };
 }
 
+export const setRoleText = (hireId: string, text: string): Promise<CrewEditResult> => answeredHireEdit(hireId, { roleText: text }, 'role text');
+
+export function skillFilesHere(hireId: string): CrewSkillFile[] | null {
+  try {
+    return pinnedSkills(getDatabase(), hireId);
+  } catch (err) {
+    log.warn("[Crew] could not read a hire's skill files", err);
+    return null;
+  }
+}
+
+/** A new bundle of the owner's files, pinned to the hire. */
+export async function saveSkillFiles(hireId: string, files: CrewSkillFile[]): Promise<CrewEditResult> {
+  const hub = getCrewHub();
+  if (!hub || hub.getStatus() !== 'online') return { ok: false, error: 'Crew is offline; try again once it reconnects.' };
+  const role = hireBody(hireId).roleId;
+  if (typeof role !== 'string' || !role) return { ok: false, error: 'This hire has not synced to this machine yet.' };
+  const created = await editAnswer(hub, { op: 'create', kind: 'skill_bundle', hireId, fields: { role, files } });
+  if (!created.ok || !created.objectId) return { ok: false, error: `The skills were not saved (${created.ok ? 'no bundle id' : created.why}).` };
+  const hash = await fetchedBundleHash(hub, created.objectId, HIRE_ANSWER_MS);
+  if (!hash) return { ok: false, error: "The new skill bundle hasn't reached this machine." };
+  const pinned = await pinEdit(hub, hireId, created.objectId, hash);
+  return pinned.ok ? { ok: true } : { ok: false, error: `The skills were saved but not pinned (${pinned.why}).` };
+}
+
+export function settingsHere(hub: HubClient | null): CrewSetting[] | null {
+  return hub?.has('live-settings') && liveSettings.received() ? liveSettings.list() : null;
+}
+
+export async function editSettingHere(scope: string, key: string, value: CrewSettingValue | null): Promise<CrewEditResult> {
+  const hub = getCrewHub();
+  if (!hub || hub.getStatus() !== 'online') return { ok: false, error: 'Crew is offline; try again once it reconnects.' };
+  const id = randomUUID();
+  const answer = editResultFrom(hub, id, HIRE_ANSWER_MS);
+  if (!hub.sendSettingEdit(scope, key, value, id)) return { ok: false, error: 'Crew Hub needs an update before settings can change.' };
+  const frame = await answer;
+  if (!frame) return { ok: false, error: "Crew Hub hasn't answered yet; the setting may still change." };
+  return frame.result === 'applied' ? { ok: true } : { ok: false, error: editRefusalText(frame, 'Crew Hub refused the setting.') };
+}
+
+export function githubAuthHere(hub: HubClient | null): CrewGithubAuth | null {
+  const auth = hub?.has('owner-token') ? githubTrust.authorization() : null;
+  return auth ? { authorizedAt: auth.authorizedAt, lostAt: auth.lostAt, login: auth.login } : null;
+}
+
+/** Opens the Hub's own authorize page; the machine never composes a GitHub URL. */
+export function authorizeGithubHere(hub: HubClient | null, open: (url: string) => Promise<void> = (url) => shell.openExternal(url)): boolean {
+  const url = hub?.has('owner-token') ? githubTrust.authorization()?.authorizeUrl : undefined;
+  let parsed: URL | null = null;
+  try {
+    parsed = url ? new URL(url) : null;
+  } catch {
+    parsed = null;
+  }
+  if (!url || parsed?.protocol !== 'https:') return false;
+  open(url).catch((err) => log.warn('[Crew] could not open the GitHub authorize page', err));
+  return true;
+}
+
 export async function importOfficeHere(hireId: string, handle: string): Promise<CrewOfficeImportResult> {
   const hub = getCrewHub();
   const dataDir = findOfficeData(app.getPath('appData'));
@@ -295,7 +357,7 @@ async function routineForPanel(req: RoutineRequest): Promise<CrewEditResult> {
   return result.ok ? { ok: true } : { ok: false, error: result.error };
 }
 
-const CHANGE_EVENTS = ['status', 'synced', 'job', 'renewed', 'epoch', 'revoked', 'edit-result', 'lapsed', 'welcome', 'directory'] as const;
+const CHANGE_EVENTS = ['status', 'synced', 'job', 'renewed', 'epoch', 'revoked', 'edit-result', 'lapsed', 'welcome', 'directory', 'settings', 'github-auth'] as const;
 
 const ACCOUNT_REFUSALS: Record<string, string> = {
   'unknown-account': "That account hasn't signed in, so Crew can't name it.",
@@ -422,6 +484,13 @@ export function wireCrewIpc(
     describeHire: (hireId, text) => describeHire(hireId, text).finally(notify),
     titleHire: (hireId, title) => titleHire(hireId, title).finally(notify),
     allowBodhiApi: (hireId, on) => allowBodhiApi(hireId, on).finally(notify),
+    setRoleText: (hireId, text) => setRoleText(hireId, text).finally(notify),
+    skillFiles: skillFilesHere,
+    saveSkillFiles: (hireId, files) => saveSkillFiles(hireId, files).finally(notify),
+    settings: () => settingsHere(hub()),
+    editSetting: (scope, key, value) => editSettingHere(scope, key, value).finally(notify),
+    githubAuth: () => githubAuthHere(hub()),
+    authorizeGithub: () => authorizeGithubHere(hub()),
     rehire: (hireId) => rehireHire(hireId).finally(notify),
     defaultTimezone: (hireId) => hireTimeZone(cachedHire(getDatabase(), hireId)),
     confirmLinkOwner: (isMe) => {

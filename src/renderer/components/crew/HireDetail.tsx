@@ -20,6 +20,8 @@ import { AppLoginTerminal, SignInTerminal } from './SignInTerminal';
 import { WindowsHireSignIn } from './settings/WindowsAccountSignIn';
 import { ProductPicker } from './HireModal';
 import { HireChat, windowChatApi, type CrewChatApi } from './HireChat';
+import { SkillsEditor, type SkillsApi } from './SkillsEditor';
+import { SettingsList, windowSettingsApi, type LiveSettingsApi } from './settings/LiveSettings';
 import './Crew.css';
 
 export interface HireDetailApi {
@@ -53,6 +55,12 @@ export interface HireDetailApi {
   updateRoutine(hireId: string, routineId: string, input: CrewRoutineInput): Promise<CrewEditResult>;
   deleteRoutine(hireId: string, routineId: string): Promise<CrewEditResult>;
   removeAllowRule(hireId: string, rule: string): Promise<CrewEditResult>;
+  /** Absent: this window cannot edit the hire's role text. */
+  setRoleText?(hireId: string, text: string): Promise<CrewEditResult>;
+  /** Absent: this window cannot edit the hire's skill files. */
+  skills?: SkillsApi;
+  /** Absent: this window shows no live settings. */
+  settings?: LiveSettingsApi;
   /** Absent: this window has no chat, and the hire shows its settings alone. */
   chat?: CrewChatApi;
 }
@@ -87,10 +95,17 @@ const windowApi = (): HireDetailApi => ({
   updateRoutine: (id, routineId, input) => window.electronAPI.crewUpdateRoutine(id, routineId, input),
   deleteRoutine: (id, routineId) => window.electronAPI.crewDeleteRoutine(id, routineId),
   removeAllowRule: (id, rule) => window.electronAPI.crewRemoveAllowRule(id, rule),
+  setRoleText: (id, text) => window.electronAPI.crewSetRoleText(id, text),
+  skills: {
+    getSkillFiles: (id) => window.electronAPI.crewGetSkillFiles(id),
+    saveSkillFiles: (id, files) => window.electronAPI.crewSaveSkillFiles(id, files),
+  },
+  settings: windowSettingsApi(),
   chat: windowChatApi(),
 });
 
 const JOB_DESCRIPTION_MAX = 8000;
+const ROLE_TEXT_MAX = 32000;
 const TITLE_MAX = 100;
 
 /** A draft that follows the saved value when it changes, unless its field has focus. */
@@ -149,21 +164,55 @@ const BodhiApiField: React.FC<{ hire: CrewHireDetail & { bodhiApi: boolean }; ap
   </section>
 );
 
-const JobDescription: React.FC<{ hire: CrewHireDetail & { jobDescription: string }; apply(result: Promise<CrewEditResult>, done: string): void; api: HireDetailApi }> = ({ hire, apply, api }) => {
-  const [draft, setDraft, field] = useSavedDraft<HTMLTextAreaElement>(hire.jobDescription);
+interface HireTextProps {
+  saved: string;
+  title: string;
+  max: number;
+  rows: number;
+  saveLabel: string;
+  done: string;
+  hint: string;
+  save(text: string): Promise<CrewEditResult>;
+  onSaved(): Promise<void>;
+}
+
+/** A block of the owner's text for one hire, saved as typed; the Hub's answer shows under it. */
+const HireText: React.FC<HireTextProps> = ({ saved, title, max, rows, saveLabel, done, hint, save, onSaved }) => {
+  const [draft, setDraft, field] = useSavedDraft<HTMLTextAreaElement>(saved);
+  const [saving, setSaving] = useState(false);
+  const [answer, setAnswer] = useState<{ ok: boolean; text: string } | null>(null);
+  const submit = async () => {
+    setSaving(true);
+    setAnswer(null);
+    try {
+      const r = await save(draft);
+      setAnswer(r.ok ? { ok: true, text: done } : { ok: false, text: r.error });
+      if (r.ok) await onSaved();
+    } catch (err) {
+      setAnswer({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setSaving(false);
+    }
+  };
   return (
     <section>
-      <h3>Job description</h3>
-      <textarea ref={field} className="crew-detail__job" aria-label="Job description" value={draft} onChange={(e) => setDraft(e.target.value)} rows={6} maxLength={JOB_DESCRIPTION_MAX} />
+      <h3>{title}</h3>
+      <textarea ref={field} className="crew-detail__job" aria-label={title} value={draft} onChange={(e) => setDraft(e.target.value)} rows={rows} maxLength={max} disabled={saving} />
       <div className="crew-detail__row">
         <span className="crew-detail__hint">
-          {draft.length} / {JOB_DESCRIPTION_MAX}
+          {draft.length} / {max}
         </span>
-        <button type="button" disabled={draft === hire.jobDescription} onClick={() => apply(api.setJobDescription(hire.hireId, draft), 'Job description saved. It takes effect on the next run.')}>
-          Save job description
+        <button type="button" disabled={saving || draft === saved} onClick={() => void submit()}>
+          {saving ? 'Saving…' : saveLabel}
         </button>
       </div>
-      <span className="crew-detail__hint">Added to this hire's instructions after its role. Takes effect on the next run. Leave empty for none.</span>
+      <span className="crew-detail__hint">{hint}</span>
+      {answer?.ok && <output className="crew-detail__hint">{answer.text}</output>}
+      {answer && !answer.ok && (
+        <div className="crew-detail__error" role="alert">
+          {answer.text}
+        </div>
+      )}
     </section>
   );
 };
@@ -684,7 +733,35 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
 
       <HireTeam hire={hire} catalog={catalog} people={people} apply={(r, done) => void apply(r, done)} api={api} />
 
-      {typeof hire.jobDescription === 'string' && <JobDescription hire={{ ...hire, jobDescription: hire.jobDescription }} api={api} apply={(r, done) => void apply(r, done)} />}
+      {typeof hire.roleText === 'string' && api.setRoleText && (
+        <HireText
+          saved={hire.roleText}
+          title="Role"
+          max={ROLE_TEXT_MAX}
+          rows={12}
+          saveLabel="Save role"
+          done="Role saved. It takes effect on the next run."
+          hint="This hire's instructions, in place of its role template's. Takes effect on the next run."
+          save={(text) => api.setRoleText!(hire.hireId, text)}
+          onSaved={loadHire}
+        />
+      )}
+
+      {typeof hire.jobDescription === 'string' && (
+        <HireText
+          saved={hire.jobDescription}
+          title="Job description"
+          max={JOB_DESCRIPTION_MAX}
+          rows={6}
+          saveLabel="Save job description"
+          done="Job description saved. It takes effect on the next run."
+          hint="Added to this hire's instructions after its role. Takes effect on the next run. Leave empty for none."
+          save={(text) => api.setJobDescription(hire.hireId, text)}
+          onSaved={loadHire}
+        />
+      )}
+
+      {typeof hire.roleText === 'string' && api.skills && <SkillsEditor hireId={hire.hireId} pinnedHash={hire.skillBundleHash} api={api.skills} onSaved={loadHire} />}
 
       <section>
         <h3>Repos</h3>
@@ -719,6 +796,8 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
           <span className="crew-detail__hint">{hire.dailyTokenCap === null ? 'Off' : formatTokens(hire.dailyTokenCap)}</span>
         </div>
       </section>
+
+      {api.settings && <SettingsList scope={hire.hireId} title="Hire settings" empty="No settings for this hire yet." api={api.settings} />}
 
       <section>
         <h3>Skill bundle</h3>

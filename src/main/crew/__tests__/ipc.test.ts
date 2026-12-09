@@ -2,9 +2,9 @@ import { beforeEach, describe, expect, mock, test } from 'bun:test';
 
 mock.module('electron-log', () => ({ default: { info() {}, warn() {}, error() {}, debug() {} } }));
 
-const { activityFor, crewStatusFrom, readHire, readHires, readHireUsage, registerCrewIpc, USAGE_WINDOW_MS } = await import('../ipc');
-import type { ClaudeAccount } from '../../../shared/types';
-import { MAX_JOB_DESCRIPTION, MAX_TITLE, type UsageFrame } from '../protocol';
+const { activityFor, crewStatusFrom, readHire, readHires, readHireUsage, registerCrewIpc, skillFilesProblem, USAGE_WINDOW_MS } = await import('../ipc');
+import type { ClaudeAccount, CrewGithubAuth, CrewSetting } from '../../../shared/types';
+import { MAX_JOB_DESCRIPTION, MAX_ROLE_TEXT, MAX_TITLE, type UsageFrame } from '../protocol';
 import { crewDb, HIRE, HIRE_B, MACHINE, uuid, type Db } from './crew-db';
 import { addAllowRule, allowRules } from '../approve/rules';
 
@@ -238,8 +238,18 @@ describe('the channels', () => {
   let renameAnswer: { ok: true } | { ok: false; error: string };
   let directory: { people: Record<string, unknown>[]; ownerId: string | null } | null;
   let personWrites: [string | null, Record<string, unknown>][];
+  let settings: CrewSetting[] | null;
+  let settingEdits: unknown[][];
+  let skillSaves: unknown[][];
+  let githubAuth: CrewGithubAuth | null;
+  let authorized: number;
 
   beforeEach(() => {
+    settings = null;
+    settingEdits = [];
+    skillSaves = [];
+    githubAuth = null;
+    authorized = 0;
     jobDescriptions = true;
     directory = null;
     personWrites = [];
@@ -310,6 +320,16 @@ describe('the channels', () => {
         edits.push({ hireId, fields: { bodhiApi: on } });
         return { ok: true };
       },
+      setRoleText: async (hireId: string, text: string) => {
+        edits.push({ hireId, fields: { roleText: text } });
+        return { ok: true };
+      },
+      skillFiles: (hireId) => (hireId === HIRE ? [{ path: 'triage/SKILL.md', content: 'Triage.' }] : null),
+      saveSkillFiles: async (hireId, files) => (skillSaves.push([hireId, files]), { ok: true }),
+      settings: () => settings,
+      editSetting: async (scope, key, value) => (settingEdits.push([scope, key, value]), { ok: true }),
+      githubAuth: () => githubAuth,
+      authorizeGithub: () => (authorized++, githubAuth !== null),
       now: () => NOW,
     });
   });
@@ -318,6 +338,7 @@ describe('the channels', () => {
 
   test('registers every crew channel', () => {
     expect([...handlers.keys()].sort()).toEqual([
+      'crew:authorizeGithub',
       'crew:beginLink',
       'crew:changeAccount',
       'crew:confirmLinkOwner',
@@ -325,8 +346,12 @@ describe('the channels', () => {
       'crew:createRoutine',
       'crew:decideInterrupted',
       'crew:deleteRoutine',
+      'crew:editSetting',
+      'crew:getGithubAuth',
       'crew:getHire',
       'crew:getHireUsage',
+      'crew:getSettings',
+      'crew:getSkillFiles',
       'crew:getStatus',
       'crew:hireAccounts',
       'crew:importFromOffice',
@@ -343,6 +368,7 @@ describe('the channels', () => {
       'crew:pinSkillBundle',
       'crew:rehire',
       'crew:removeAllowRule',
+      'crew:saveSkillFiles',
       'crew:setBodhiApi',
       'crew:setDailyCap',
       'crew:setJobDescription',
@@ -351,6 +377,7 @@ describe('the channels', () => {
       'crew:setName',
       'crew:setProducts',
       'crew:setRepos',
+      'crew:setRoleText',
       'crew:setTitle',
       'crew:unlink',
       'crew:updateRoutine',
@@ -465,6 +492,57 @@ describe('the channels', () => {
     expect((call('crew:getHire', HIRE) as { jobDescription: string | null }).jobDescription).toBeNull();
     expect(call('crew:setJobDescription', HIRE, 'x')).toEqual({ ok: false, error: 'Crew Hub needs an update before job descriptions can change.' });
     expect(edits).toHaveLength(0);
+  });
+
+  test('role text reaches the Hub only from a Hub that sends it, as plain text within its limit', async () => {
+    expect((call('crew:getHire', HIRE) as { roleText: string | null }).roleText).toBeNull();
+    expect(call('crew:setRoleText', HIRE, 'x')).toEqual({ ok: false, error: 'Crew Hub needs an update before role text can change.' });
+    putHire(db, HIRE, hireBody({ roleText: 'Triage the inbox.' }));
+    expect((call('crew:getHire', HIRE) as { roleText: string | null }).roleText).toBe('Triage the inbox.');
+    expect(await call('crew:setRoleText', HIRE, '')).toEqual({ ok: true });
+    expect(await call('crew:setRoleText', HIRE, 'x'.repeat(MAX_ROLE_TEXT))).toEqual({ ok: true });
+    for (const bad of [42, 'a\0b', 'x'.repeat(MAX_ROLE_TEXT + 1)]) expect(((await call('crew:setRoleText', HIRE, bad)) as { ok: boolean }).ok).toBe(false);
+    expect(((await call('crew:setRoleText', 'unknown', 'x')) as { ok: boolean }).ok).toBe(false);
+    expect(edits.map((e) => (e.fields.roleText as string).length)).toEqual([0, MAX_ROLE_TEXT]);
+  });
+
+  test("skill files are read for a known hire and saved only when they can make a bundle", async () => {
+    expect(call('crew:getSkillFiles', HIRE)).toEqual([{ path: 'triage/SKILL.md', content: 'Triage.' }]);
+    expect(call('crew:getSkillFiles', 'unknown')).toBeNull();
+    expect(await call('crew:saveSkillFiles', HIRE, [{ path: 'a/SKILL.md', content: 'A', extra: 1 }])).toEqual({ ok: true });
+    expect(skillSaves).toEqual([[HIRE, [{ path: 'a/SKILL.md', content: 'A' }]]]);
+    expect(((await call('crew:saveSkillFiles', 'unknown', [{ path: 'a', content: '' }])) as { ok: boolean }).ok).toBe(false);
+    expect(((await call('crew:saveSkillFiles', HIRE, [])) as { ok: boolean }).ok).toBe(false);
+    expect(skillSaves).toHaveLength(1);
+  });
+
+  test('a skill path stays inside skills/ and appears once', () => {
+    expect(skillFilesProblem([{ path: 'a/SKILL.md', content: '' }])).toBeNull();
+    for (const path of ['', '/etc/passwd', '../x', 'a/../../x', 'a\\b', 'a//b', './a']) expect(skillFilesProblem([{ path, content: '' }])).not.toBeNull();
+    expect(skillFilesProblem([{ path: 'a', content: '' }, { path: 'a', content: 'x' }])).toContain('twice');
+    expect(skillFilesProblem([{ path: 'a', content: 'x\0' }])).not.toBeNull();
+    expect(skillFilesProblem('nope')).not.toBeNull();
+  });
+
+  test('settings pass through as the Hub sent them, and an edit names a setting it sent with a value of a setting type', async () => {
+    expect(call('crew:getSettings')).toBeNull();
+    expect(call('crew:editSetting', 'org', 'gateway.timeoutMs', 5)).toEqual({ ok: false, error: 'That setting is not on this machine.' });
+    settings = [{ scope: 'org', key: 'gateway.timeoutMs', value: 600000, defaultValue: 600000, updatedBy: null, updatedAt: null }];
+    expect(call('crew:getSettings')).toEqual(settings);
+    expect(await call('crew:editSetting', 'org', 'gateway.timeoutMs', 5)).toEqual({ ok: true });
+    expect(await call('crew:editSetting', 'org', 'gateway.timeoutMs', null)).toEqual({ ok: true });
+    for (const bad of [{ a: 1 }, [1], Infinity, undefined]) expect(((await call('crew:editSetting', 'org', 'gateway.timeoutMs', bad)) as { ok: boolean }).ok).toBe(false);
+    expect(((await call('crew:editSetting', HIRE, 'gateway.timeoutMs', 5)) as { ok: boolean }).ok).toBe(false);
+    expect(settingEdits).toEqual([['org', 'gateway.timeoutMs', 5], ['org', 'gateway.timeoutMs', null]]);
+  });
+
+  test('the GitHub link is read and opened only through the main process', () => {
+    expect(call('crew:getGithubAuth')).toBeNull();
+    expect(call('crew:authorizeGithub')).toBe(false);
+    githubAuth = { authorizedAt: null, lostAt: null, login: null };
+    expect(call('crew:getGithubAuth')).toEqual(githubAuth);
+    expect(call('crew:authorizeGithub')).toBe(true);
+    expect(authorized).toBe(2);
   });
 
   test("a name is trimmed and can't be empty, and the Hub's refusal comes back as it was given", async () => {

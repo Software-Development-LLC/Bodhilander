@@ -647,3 +647,17 @@
   margin: 0;
   padding: 0;
 }
+
+.crew-settings__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.crew-settings__row + .crew-settings__row {
+  margin-top: 8px;
+}
+
+.crew-settings__row label {
+  min-width: 200px;
+}

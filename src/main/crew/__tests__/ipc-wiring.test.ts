@@ -4,11 +4,12 @@ import type { ClaudeAccount } from '../../../shared/types';
 import { EDIT_REFUSALS } from '../protocol';
 import type { EditInput } from '../sync';
 
+const opened: string[] = [];
 mock.module('electron-log', () => ({ default: { debug: () => {}, warn: () => {}, info: () => {}, error: () => {} } }));
 mock.module('electron', () => ({
   app: { getPath: () => '/nonexistent/userData', getAppPath: () => process.cwd(), isPackaged: false },
   safeStorage: { isEncryptionAvailable: () => false, encryptString: () => Buffer.alloc(0), decryptString: () => '' },
-  shell: { openExternal: async () => {} },
+  shell: { openExternal: async (url: string) => void opened.push(url) },
 }));
 const { crewDb } = await import('./crew-db');
 const { db, raw } = crewDb();
@@ -46,18 +47,28 @@ mock.module('../crew-main', () => ({
   crewWindowsIdentity: () => wslIdentity,
 }));
 const sent: EditInput[] = [];
+const features = new Set(['job-description']);
+const settingEdits: unknown[][] = [];
 const chatSent: unknown[][] = [];
 let chatOn = false;
 let editAnswer: Record<string, unknown> = { result: 'applied', objectId: 'made-1' };
 const hub = Object.assign(new EventEmitter(), {
   getStatus: () => 'online',
-  has: (feature: string) => feature === 'job-description',
+  has: (feature: string) => features.has(feature),
   chatReady: () => chatOn,
   chatSend: async (...args: unknown[]) => (chatSent.push(args), { state: 'ack' }),
   owner: () => null,
   products: () => [{ id: 'all', label: 'Everything' }, { id: 'care', label: 'Care' }],
   fence: { known: () => null },
   forgetHire: () => {},
+  cachedBody: (kind: string, id: string) => (kind === 'skill_bundle' && id === 'made-1' ? { hash: 'hash-1' } : undefined),
+  fetchObject: () => void setTimeout(() => hub.emit('synced'), 0),
+  sendSettingEdit(scope: string, key: string, value: unknown, id: string) {
+    if (!features.has('live-settings')) return null;
+    settingEdits.push([scope, key, value]);
+    setTimeout(() => hub.emit('edit-result', { type: 'edit_result', id, ...editAnswer }), 0);
+    return id;
+  },
   sendEdit(input: EditInput) {
     sent.push(input);
     setTimeout(() => hub.emit('edit-result', { type: 'edit_result', id: input.id ?? 'e1', ...editAnswer }), 0);
@@ -67,6 +78,8 @@ const hub = Object.assign(new EventEmitter(), {
 mock.module('../hub-service', () => ({ getCrewHub: () => hub, newLinkFlow: () => null }));
 
 const { wireCrewIpc, ownerIdIn, personWriteAnswer } = await import('../ipc-wiring');
+const { liveSettings } = await import('../live-settings');
+const { githubTrust } = await import('../github-trust');
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 const chatEvents: unknown[] = [];
 wireCrewIpc((channel, fn) => void handlers.set(channel, fn), () => {}, (event) => chatEvents.push(event));
@@ -158,6 +171,61 @@ describe('the Crew IPC wiring', () => {
       expect(await call('crew:setJobDescription', hireId, 'Triage.')).toEqual({ ok: false, error: "a hire's run can't edit its job description" });
     } finally {
       editAnswer = { result: 'applied', objectId: 'made-1' };
+    }
+  });
+
+  test('role text goes as an owner edit with no epoch, so the Hub never takes it for a run', async () => {
+    const hireId = '99999999-9999-4999-8999-999999999999';
+    raw.query(`INSERT OR IGNORE INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, '{"name":"Rae","state":"active","roleText":"Old."}')`).run(hireId);
+    expect(await call('crew:setRoleText', hireId, 'New.')).toEqual({ ok: true });
+    expect(sent.map((e) => [e.op, e.kind, e.epoch, e.fields])).toEqual([['update', 'hire', null, { roleText: 'New.' }]]);
+  });
+
+  test('saved skill files become a new bundle for the hire, pinned by the hash the Hub gave it', async () => {
+    const hireId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    raw.query(`INSERT OR IGNORE INTO crew_hire_cache (hire_id, rev, data) VALUES (?, 1, '{"name":"Sky","state":"active","roleId":"fresh-po","roleText":""}')`).run(hireId);
+    const files = [{ path: 'triage/SKILL.md', content: 'Triage.' }];
+    expect(await call('crew:saveSkillFiles', hireId, files)).toEqual({ ok: true });
+    expect(sent.map((e) => [e.op, e.kind, e.fields])).toEqual([
+      ['create', 'skill_bundle', { role: 'fresh-po', files }],
+      ['update', 'hire', { skillBundleId: 'made-1', skillBundleHash: 'hash-1' }],
+    ]);
+  });
+
+  test('settings show only from a Hub that advertised live-settings and sent them, and a refusal says why', async () => {
+    const entry = { scope: 'org', key: 'gateway.timeoutMs', value: 1000, defaultValue: 600000, updatedBy: 'b@x.com', updatedAt: 5 };
+    expect(call('crew:getSettings')).toBeNull();
+    liveSettings.apply({ entries: [entry], at: 10 });
+    expect(call('crew:getSettings')).toBeNull();
+    features.add('live-settings');
+    try {
+      expect(call('crew:getSettings')).toEqual([entry]);
+      expect(await call('crew:editSetting', 'org', 'gateway.timeoutMs', 2000)).toEqual({ ok: true });
+      editAnswer = { result: 'refused', code: 'setting-admin-only' };
+      expect(await call('crew:editSetting', 'org', 'gateway.timeoutMs', null)).toEqual({ ok: false, error: 'Only a Crew admin can change an org-wide setting.' });
+      expect(settingEdits).toEqual([['org', 'gateway.timeoutMs', 2000], ['org', 'gateway.timeoutMs', null]]);
+    } finally {
+      editAnswer = { result: 'applied', objectId: 'made-1' };
+      features.delete('live-settings');
+      liveSettings.clear();
+    }
+  });
+
+  test('the GitHub link shows only with owner-token, never hands the URL to the renderer, and opens only https', async () => {
+    githubTrust.applyAuth({ authorizedAt: null, lostAt: null, login: null, authorizeUrl: 'https://crew.example/link?github=1' });
+    expect(call('crew:getGithubAuth')).toBeNull();
+    expect(call('crew:authorizeGithub')).toBe(false);
+    features.add('owner-token');
+    try {
+      expect(call('crew:getGithubAuth')).toEqual({ authorizedAt: null, lostAt: null, login: null });
+      expect(call('crew:authorizeGithub')).toBe(true);
+      githubTrust.applyAuth({ authorizedAt: null, lostAt: null, login: null, authorizeUrl: 'file:///etc/passwd' });
+      expect(call('crew:authorizeGithub')).toBe(false);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(opened).toEqual(['https://crew.example/link?github=1']);
+    } finally {
+      features.delete('owner-token');
+      githubTrust.clear();
     }
   });
 
