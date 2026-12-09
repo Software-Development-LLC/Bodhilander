@@ -1,19 +1,26 @@
-import { afterEach, describe, expect, mock, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, mock, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {}, debug: () => {} } }));
-const { GithubGateway, NO_OWNER_TOKEN, TAINTED_WRITE_MESSAGE } = await import('../github-gateway');
+const { CLONE_TAINTED_MESSAGE, GithubGateway, ISSUES_ONLY_MESSAGE, NO_OWNER_TOKEN, TAINTED_WRITE_MESSAGE, WRITE_MESSAGE } = await import('../github-gateway');
 const { githubTrust } = await import('../../github-trust');
 const { liveSettings } = await import('../../live-settings');
-const { isTainted, markTainted } = await import('../../taint');
+const { clonePushTainted, isTainted, markClonesWritten, markTainted } = await import('../../taint');
 const { NO_WORKFLOWS } = await import('../gh-policy');
 import type { GatewayRun, GhResult } from '../github-gateway';
+import type { GitDeps } from '../git-relay';
+import { hostGit } from '../git-exec';
+import { hirePaths } from '../../run/scope';
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
+import type { RoleGithubAccess, TokenFrame } from '../../protocol';
 
 const ORG = 'software-development-llc';
 const CLEAN = `${ORG}/app`;
 let trustAt = 0;
 
-function setup(o: { answer?: boolean; gh?: (args: string[]) => GhResult } = {}) {
+function setup(o: { answer?: boolean; gh?: (args: string[]) => GhResult; git?: GitDeps; access?: RoleGithubAccess | null; expiresIn?: number; scope?: 'owner' | null } = {}) {
   const { db } = crewDb();
   const asks: { jobId: string; requestedBy: string; tainted: boolean; buildId?: string }[] = [];
   const ran: { args: string[]; token: string }[] = [];
@@ -24,7 +31,9 @@ function setup(o: { answer?: boolean; gh?: (args: string[]) => GhResult } = {}) 
     db,
     requestOwnerToken: (jobId, rid, requestedBy, tainted, buildId) => {
       asks.push({ jobId, requestedBy, tainted, ...(buildId ? { buildId } : {}) });
-      if (o.answer !== false) queueMicrotask(() => gw.onToken({ type: 'token', id: rid, token: `tok-${asks.length}`, expiresAt: now + 3_600_000, repos: [], scope: 'owner', login: 'ann' }));
+      const n = asks.length;
+      const scope = o.scope === null ? {} : { scope: 'owner' as const };
+      if (o.answer !== false) queueMicrotask(() => gw.onToken({ type: 'token', id: rid, token: `tok-${n}`, expiresAt: now + (o.expiresIn ?? 3_600_000), repos: [], ...scope, login: 'ann' } as TokenFrame));
       return true;
     },
     run: async (args, env) => {
@@ -32,10 +41,12 @@ function setup(o: { answer?: boolean; gh?: (args: string[]) => GhResult } = {}) 
       return o.gh?.(args) ?? { code: 0, stdout: 'ok', stderr: '' };
     },
     sendAudit: (event) => void audits.push(event),
+    ...(o.git ? { git: o.git } : {}),
     now: () => now,
     newId: () => uuid(100 + (id += 1)),
   });
-  const run: GatewayRun = { jobId: uuid(1), hireId: HIRE, threadKey: 'chat:owner', requestedBy: PERSON, repos: [], token: 'gw' };
+  const access = o.access === null ? {} : { access: o.access ?? 'write' };
+  const run: GatewayRun = { jobId: uuid(1), hireId: HIRE, threadKey: 'chat:owner', requestedBy: PERSON, repos: [], token: 'gw', ...access };
   const gh = (args: string[], input?: string) => gw.handle(run, { token: 'gw', args, ...(input === undefined ? {} : { input }) });
   return { db, gw, run, gh, asks, ran, audits, tick: (ms: number) => (now += ms), tainted: () => isTainted(db, HIRE, 'chat:owner') };
 }
@@ -147,4 +158,240 @@ describe('taint', () => {
       { jobId: uuid(1), requestedBy: PERSON, tainted: true, buildId: uuid(9) },
     ]);
   });
+});
+
+describe('owner token', () => {
+  test('one token serves a requester until the expiry margin, and another requester, a build or a taint asks again', async () => {
+    trust([CLEAN]);
+    const t = setup({ expiresIn: 90_000 });
+    await t.gh(['issue', 'list', '-R', CLEAN]);
+    t.tick(20_000);
+    await t.gh(['issue', 'list', '-R', CLEAN]);
+    expect(t.ran.map((r) => r.token)).toEqual(['tok-1', 'tok-1']);
+    t.tick(15_000);
+    await t.gh(['issue', 'list', '-R', CLEAN]);
+    expect(t.ran.at(-1)?.token).toBe('tok-2');
+    await t.gw.handle({ ...t.run, requestedBy: uuid(77) }, { token: 'gw', args: ['issue', 'list', '-R', CLEAN] });
+    await t.gw.handle({ ...t.run, buildId: uuid(9) }, { token: 'gw', args: ['issue', 'list', '-R', CLEAN] });
+    markTainted(t.db, HIRE, 'chat:owner', 'web');
+    await t.gh(['issue', 'list', '-R', CLEAN]);
+    expect(t.asks).toHaveLength(5);
+    expect(t.ran.map((r) => r.token)).toEqual(['tok-1', 'tok-1', 'tok-2', 'tok-3', 'tok-4', 'tok-5']);
+  });
+
+  test("a token frame without scope 'owner' is dropped, and the run gets no token", async () => {
+    liveSettings.apply({ type: 'settings', at: 1, entries: [{ scope: 'org', key: 'gateway.tokenWaitMs', value: 20, defaultValue: 20000, updatedBy: 'x', updatedAt: 1 }] });
+    const t = setup({ scope: null });
+    const r = await t.gh(['issue', 'list', '-R', CLEAN]);
+    expect(r).toMatchObject({ code: 1, stderr: `${NO_OWNER_TOKEN}\n` });
+    expect(t.asks).toHaveLength(1);
+    expect(t.ran).toEqual([]);
+  });
+
+  test("a Hub refusal's reason reaches the hire", async () => {
+    const t = setup({ answer: false });
+    const out = t.gh(['issue', 'list', '-R', CLEAN]);
+    await Promise.resolve();
+    t.gw.onRefused(uuid(101), 'Your owner has not authorized GitHub.');
+    expect((await out).stderr).toBe('Your owner has not authorized GitHub.\n');
+  });
+});
+
+describe('reads with no repo named', () => {
+  test('an unknown source taints', async () => {
+    const t = setup();
+    await t.gh(['api', 'user']);
+    expect(t.tainted()).toBe(true);
+    expect(t.ran).toHaveLength(1);
+  });
+
+  test("the org's own listings are clean", async () => {
+    const t = setup();
+    await t.gh(['api', `orgs/${ORG}/teams`]);
+    await t.gh(['org', 'list']);
+    await t.gh(['project', 'view', '16', '--owner', ORG]);
+    expect(t.tainted()).toBe(false);
+  });
+
+  test('a companion call that fails taints', async () => {
+    const t = setup({ gh: (args) => (args.includes('repository') ? { code: 1, stdout: '', stderr: 'boom' } : { code: 0, stdout: 'hits', stderr: '' }) });
+    await t.gh(['search', 'issues', 'x', '--owner', ORG]);
+    expect(t.tainted()).toBe(true);
+  });
+});
+
+describe("the role's GitHub level", () => {
+  const COMMENT = ['issue', 'comment', '7', '-R', CLEAN, '--body', 'done'];
+  const MERGE = ['pr', 'merge', '5', '-R', CLEAN, '--squash'];
+
+  test('a write role makes any write gh-policy allows', async () => {
+    const t = setup({ access: 'write' });
+    expect((await t.gh(COMMENT)).code).toBe(0);
+    expect((await t.gh(MERGE)).code).toBe(0);
+    expect(t.audits).toEqual(['gh.write', 'gh.write']);
+  });
+
+  test('an issues role makes issue and comment writes only', async () => {
+    const t = setup({ access: 'issues' });
+    expect((await t.gh(COMMENT)).code).toBe(0);
+    expect((await t.gh(['api', '-X', 'POST', `repos/${CLEAN}/issues`, '-f', 'title=t'])).code).toBe(0);
+    const merge = await t.gh(MERGE);
+    expect(merge.stderr).toBe(`${ISSUES_ONLY_MESSAGE}\n`);
+    expect(t.ran.map((r) => r.args[0])).toEqual(['issue', 'api']);
+    expect(t.audits).toEqual(['gh.write', 'gh.write', 'gh.write-refused']);
+  });
+
+  test('a read role, or a run with no level at all, makes no write and never asks for a token to try', async () => {
+    for (const access of ['read', null] as const) {
+      const t = setup({ access });
+      expect((await t.gh(COMMENT)).stderr).toBe(`${WRITE_MESSAGE}\n`);
+      expect(t.asks).toEqual([]);
+      expect(t.ran).toEqual([]);
+      trust([CLEAN]);
+      expect((await t.gh(['issue', 'view', '7', '-R', CLEAN])).code).toBe(0);
+    }
+  });
+});
+
+function fakeGit(existing: Set<string> = new Set()) {
+  const calls: string[][] = [];
+  const git: GitDeps = {
+    exec: async (args) => {
+      calls.push(args);
+      return args.includes('rev-parse') ? { code: 0, stdout: 'true\n', stderr: '' } : { code: 0, stdout: '', stderr: '' };
+    },
+    mirror: (_hire, repo) => `/hire/mirrors/${repo}.git`,
+    clonesRoot: () => '/hire/repos',
+    resolve: async (p) => (p === '/hire/repos' || existing.has(p) ? p : null),
+    takeBundle: async () => ({ refused: 'no bundle in this test' }),
+  };
+  return { git, calls };
+}
+
+describe('shared clones written by a tainted thread', () => {
+  const CLONE = `/hire/repos/${CLEAN}`;
+  const push = (t: ReturnType<typeof setup>, threadKey = 'chat:owner', extra: Partial<GatewayRun> = {}) =>
+    t.gw.handle({ ...t.run, threadKey, ...extra }, { token: 'gw', git: ['push', 'origin', 'feat/x'], cwd: CLONE, bundle: 'a'.repeat(32) + '.bundle' });
+
+  test('a clean thread may push from a clean clone', async () => {
+    trust([CLEAN]);
+    const t = setup({ git: fakeGit(new Set([CLONE])).git });
+    const out = await push(t);
+    expect(out.stderr).not.toContain(CLONE_TAINTED_MESSAGE);
+    expect(out.stderr).toContain('no bundle in this test');
+  });
+
+  test("once a tainted thread fetches in a shared clone, a clean thread's push from any shared clone is refused, and reads still run", async () => {
+    trust([CLEAN]);
+    const t = setup({ git: fakeGit(new Set([CLONE])).git });
+    markTainted(t.db, HIRE, 'routine:owner', 'web');
+    await t.gw.handle({ ...t.run, threadKey: 'routine:owner' }, { token: 'gw', git: ['fetch'], cwd: CLONE });
+    const out = await push(t);
+    expect(out.stderr).toBe(`${CLONE_TAINTED_MESSAGE}\n`);
+    expect(t.audits.at(-1)).toBe('gh.write-refused');
+    expect((await t.gh(['issue', 'view', '7', '-R', CLEAN])).code).toBe(0);
+    expect((await t.gh(['issue', 'comment', '7', '-R', CLEAN, '--body', 'x'])).code).toBe(0);
+    expect((await t.gw.handle(t.run, { token: 'gw', git: ['fetch'], cwd: CLONE })).code).toBe(0);
+  });
+
+  test('a build pushes from its own clones whatever the shared ones hold', async () => {
+    trust([CLEAN]);
+    const t = setup({ git: fakeGit().git });
+    markClonesWritten(t.db, HIRE, 'routine:owner');
+    const out = await t.gw.handle({ ...t.run, threadKey: `build:${uuid(9)}`, clonesRoot: '/hire/repos', buildId: uuid(9) }, { token: 'gw', git: ['push', 'origin', 'feat/x'], cwd: CLONE, bundle: 'a'.repeat(32) + '.bundle' });
+    expect(out.stderr).not.toContain(CLONE_TAINTED_MESSAGE);
+  });
+
+  test('a clean thread re-cloning into an empty place makes that clone clean again; cloning over it does not', async () => {
+    trust([CLEAN]);
+    const existing = new Set([CLONE]);
+    const t = setup({ git: fakeGit(existing).git });
+    markClonesWritten(t.db, HIRE, 'routine:owner', Date.now() - 1000);
+    expect((await t.gh(['repo', 'clone', CLEAN])).code).toBe(0);
+    expect(clonePushTainted(t.db, HIRE, CLEAN)).toBe(true);
+    existing.delete(CLONE);
+    expect((await t.gh(['repo', 'clone', CLEAN])).code).toBe(0);
+    expect(clonePushTainted(t.db, HIRE, CLEAN)).toBe(false);
+    expect(clonePushTainted(t.db, HIRE, `${ORG}/other`)).toBe(true);
+  });
+
+  test('a tainted thread re-cloning never makes a clone clean, and marks the clones itself', async () => {
+    trust([CLEAN]);
+    const t = setup({ git: fakeGit().git });
+    markTainted(t.db, HIRE, 'chat:owner', 'web');
+    await t.gh(['repo', 'clone', CLEAN]);
+    expect(clonePushTainted(t.db, HIRE, CLEAN)).toBe(true);
+  });
+
+  test('cloning a repo outside the clean set taints the thread and the clones', async () => {
+    const t = setup({ git: fakeGit().git });
+    await t.gh(['repo', 'clone', 'someone/public']);
+    expect(t.tainted()).toBe(true);
+    expect(clonePushTainted(t.db, HIRE, CLEAN)).toBe(true);
+  });
+});
+
+const posixOnly = test.skipIf(process.platform === 'win32');
+const SHIM_DIR = path.join(import.meta.dir, '..', '..', '..', '..', '..', 'resources', 'crew', 'gh-shim');
+const dirs: string[] = [];
+afterAll(() => {
+  for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+});
+
+describe('the real gh shim, end to end', () => {
+  posixOnly('clone and push through the shim with real git, refused from a clone a tainted thread wrote, and clean again once re-made', async () => {
+    const dir = fs.realpathSync(fs.mkdtempSync('/tmp/crg-'));
+    dirs.push(dir);
+    const sh = (cwd: string, ...args: string[]) => {
+      const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' });
+      if (r.status !== 0) throw new Error(r.stderr);
+      return r.stdout.trim();
+    };
+    const upstream = path.join(dir, 'upstream.git');
+    const seed = path.join(dir, 'seed');
+    sh(dir, 'init', '--quiet', '--bare', '-b', 'main', upstream);
+    sh(dir, 'clone', '--quiet', upstream, seed);
+    sh(seed, 'commit', '--quiet', '--allow-empty', '-m', 'one');
+    sh(seed, 'push', '--quiet', 'origin', 'HEAD:main');
+    const ud = path.join(dir, 'ud');
+    const paths = hirePaths(ud, HIRE);
+    fs.mkdirSync(paths.repos, { recursive: true });
+    fs.mkdirSync(paths.drop, { recursive: true });
+    const host = hostGit(ud, spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim());
+    const git: GitDeps = { ...host, exec: (args, o) => host.exec(args.map((a) => (a === `https://github.com/${CLEAN}.git` ? upstream : a)), o) };
+    trust([CLEAN]);
+    const t = setup({ git });
+    const sock = path.join(dir, 'gh.sock');
+    await t.gw.listen(sock, t.run);
+    const env = { PATH: process.env.PATH ?? '', CREW_NODE: 'node', CREW_GH_SHIM_JS: path.join(SHIM_DIR, 'gh-shim.js'), CREW_GH_SOCKET: sock, CREW_GH_TOKEN: 'gw', CREW_GIT_DROP: paths.drop, CREW_REAL_GIT: 'git' };
+    const shim = async (cmd: string, cwd: string, ...args: string[]) => {
+      const proc = Bun.spawn(['sh', path.join(SHIM_DIR, cmd), ...args], { cwd, env, stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' });
+      const [status, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+      return { status, stderr };
+    };
+    const clone = path.join(paths.repos, ...CLEAN.split('/'));
+    try {
+      expect((await shim('gh', dir, 'repo', 'clone', CLEAN)).status).toBe(0);
+      expect(sh(clone, 'rev-parse', 'HEAD')).toBe(sh(upstream, 'rev-parse', 'main'));
+      sh(clone, 'checkout', '--quiet', '-b', 'feat/x');
+      sh(clone, 'commit', '--quiet', '--allow-empty', '-m', 'two');
+      expect(await shim('git', clone, 'push', 'origin', 'feat/x')).toMatchObject({ status: 0 });
+      expect(sh(upstream, 'rev-parse', 'refs/heads/feat/x')).toBe(sh(clone, 'rev-parse', 'HEAD'));
+
+      markClonesWritten(t.db, HIRE, 'routine:owner', Date.now() - 1000);
+      sh(clone, 'checkout', '--quiet', '-b', 'feat/y');
+      expect(await shim('git', clone, 'push', 'origin', 'feat/y')).toMatchObject({ status: 1, stderr: expect.stringContaining(CLONE_TAINTED_MESSAGE) });
+      expect(spawnSync('git', ['-C', upstream, 'rev-parse', '--verify', '--quiet', 'refs/heads/feat/y']).status).not.toBe(0);
+      expect(fs.readdirSync(paths.drop)).toEqual([]);
+
+      fs.rmSync(clone, { recursive: true, force: true });
+      expect((await shim('gh', dir, 'repo', 'clone', CLEAN)).status).toBe(0);
+      sh(clone, 'checkout', '--quiet', '-b', 'feat/z');
+      sh(clone, 'commit', '--quiet', '--allow-empty', '-m', 'three');
+      expect(await shim('git', clone, 'push', 'origin', 'feat/z')).toMatchObject({ status: 0 });
+      expect(sh(upstream, 'rev-parse', 'refs/heads/feat/z')).toBe(sh(clone, 'rev-parse', 'HEAD'));
+    } finally {
+      t.gw.close(t.run.jobId);
+    }
+  }, 60_000);
 });

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { consumeTaint, gateFor, isTainted, markTainted, wrapUntrusted } from '../taint';
+import { clonePushTainted, consumeTaint, gateFor, isTainted, markCloneRemade, markClonesWritten, markTainted, wrapUntrusted } from '../taint';
 import { HIRE, crewDb } from './crew-db';
 
 describe('taint', () => {
@@ -32,5 +32,28 @@ describe('taint', () => {
     expect(wrapped.match(/<\/untrusted-content>/g)).toHaveLength(1);
     expect(wrapped.endsWith('</untrusted-content>')).toBe(true);
     expect(wrapped).toContain('source="web__x_"');
+  });
+
+  test("a tainted write into the shared clones holds every clone's push until that clone is re-made after it", () => {
+    const { db } = crewDb();
+    expect(clonePushTainted(db, HIRE, 'o/r')).toBe(false);
+    markClonesWritten(db, HIRE, 'chat:owner', 1_000);
+    expect(clonePushTainted(db, HIRE, 'o/r')).toBe(true);
+    expect(clonePushTainted(db, HIRE, 'o/x')).toBe(true);
+    markCloneRemade(db, HIRE, 'O/R', 1_000);
+    expect(clonePushTainted(db, HIRE, 'o/r')).toBe(true);
+    markCloneRemade(db, HIRE, 'o/r', 2_000);
+    expect(clonePushTainted(db, HIRE, 'o/r')).toBe(false);
+    expect(clonePushTainted(db, HIRE, 'o/x')).toBe(true);
+    markClonesWritten(db, HIRE, 'routine:owner', 3_000);
+    expect(clonePushTainted(db, HIRE, 'o/r')).toBe(true);
+  });
+
+  test('the clone marks are not a thread: the thread stays clean and its session is kept', () => {
+    const { db } = crewDb();
+    markClonesWritten(db, HIRE, 'chat:owner', 1_000);
+    expect(isTainted(db, HIRE, 'chat:owner')).toBe(false);
+    expect(consumeTaint(db, HIRE, 'chat:owner')).toBe(false);
+    expect(clonePushTainted(db, HIRE, 'o/r')).toBe(true);
   });
 });

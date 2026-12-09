@@ -6,6 +6,7 @@ const { RunLoop, ERROR_REPLY, heldNotice, threadKeyFor, spawnRun } = await impor
 import type { CrewJob, FinishedRun, HoldNoticeResult, Prepared, PreparedRun, RunChild } from '../loop';
 import { usageRecordFor } from '../../usage-report';
 import { RunSlots } from '../slots';
+import { clonePushTainted } from '../../taint';
 import { HIRE, HIRE_B, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
 
 class FakeChild implements RunChild {
@@ -802,5 +803,30 @@ describe('build runs', () => {
     expect(t.builds).toEqual([[uuid(1), 'stopped', '']]);
     expect(t.timers[0].cleared).toBe(true);
     expect(t.state(1).state).toBe('dead');
+  });
+});
+
+describe('clone taint', () => {
+  const bash = { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'git commit -am x' } }] } };
+  const web = { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'WebFetch', input: { url: 'https://example.com' } }] } };
+
+  test("a tainted owner thread's shell command marks the hire's shared clones; a clean one does not", async () => {
+    const t = setup();
+    t.job(1);
+    await t.loop.tick();
+    t.children[0].out(bash);
+    expect(clonePushTainted(t.raw as never, HIRE, 'o/r')).toBe(false);
+    t.children[0].out(web);
+    t.children[0].out(bash);
+    expect(clonePushTainted(t.raw as never, HIRE, 'o/r')).toBe(true);
+  });
+
+  test('a build thread never marks the shared clones: its clones are its own', async () => {
+    const t = setup();
+    t.job(1, HIRE, 'build');
+    await t.loop.tick();
+    t.children[0].out(web);
+    t.children[0].out(bash);
+    expect(clonePushTainted(t.raw as never, HIRE, 'o/r')).toBe(false);
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { companionRepos, judgeGh, NO_ADMIN, NO_APPROVED, NO_ENV_FILTER, NO_URL_ENDPOINT, NO_WEB, NO_WORKFLOWS, readCall, readSource, TOKEN_SAFETY } from '../gh-policy';
+import { companionRepos, isIssueWrite, judgeGh, NO_ADMIN, NO_APPROVED, NO_ENV_FILTER, NO_URL_ENDPOINT, NO_WEB, NO_WORKFLOWS, readCall, readSource, TOKEN_SAFETY } from '../gh-policy';
 
 const ORG = 'software-development-llc';
 const kind = (args: string[], input?: string) => judgeGh(args, input).kind;
@@ -36,6 +36,25 @@ describe('token safety', () => {
     expect(why(['api', 'https://evil.example/x'])).toBe(NO_URL_ENDPOINT);
     expect(why(['api', 'user', '--jq', '$ENV.GH_TOKEN'])).toBe(NO_ENV_FILTER);
     expect(why(['issue', 'list', '-q', 'env'])).toBe(NO_ENV_FILTER);
+  });
+
+  test('secrets and variables are never set from a file, and a repo is never created from a local folder', () => {
+    for (const args of [
+      ['secret', 'set', '-f', '.env', '-R', 'o/r'],
+      ['secret', 'set', '--env-file', '.env'],
+      ['secret', 'set', '--env-file=.env'],
+      ['variable', 'set', '-f', '.env'],
+      ['variable', 'set', '--env-file=/etc/hosts'],
+      ['repo', 'create', 'o/new', '--private', '--source', '.'],
+      ['repo', 'create', 'o/new', '--source=/Users'],
+    ]) expect([args, why(args)]).toEqual([args, TOKEN_SAFETY]);
+  });
+
+  test('the same flags under other commands, and these commands without them, are left alone', () => {
+    expect(kind(['secret', 'set', 'NAME', '--body', 'v', '-R', 'o/r'])).toBe('write');
+    expect(kind(['variable', 'set', 'NAME', '--body', 'v'])).toBe('write');
+    expect(kind(['repo', 'create', 'o/new', '--private'])).toBe('write');
+    expect(kind(['api', '-X', 'POST', 'repos/o/r/issues', '-f', 'title=t'])).toBe('write');
   });
 
   test('a run never opens a browser, but -w still names a workflow for run list', () => {
@@ -108,5 +127,40 @@ describe('where a read came from', () => {
     expect(companionRepos('[{"repository":{"nameWithOwner":"O/R"}},{"repository":{"nameWithOwner":"o/x"}}]', { kind: 'search', companion: [], key: 'repository' })).toEqual(['o/r', 'o/x']);
     expect(companionRepos('{"items":[{"content":{"repository":"O/R"}},{"content":{}}]}', { kind: 'board', companion: [] })).toEqual(['o/r']);
     expect(companionRepos('not json', { kind: 'board', companion: [] })).toBeNull();
+  });
+});
+
+describe('issue writes', () => {
+  const issue = (args: string[]) => isIssueWrite(readCall(args));
+
+  test('issues and comments, by subcommand or REST path, are issue writes', () => {
+    for (const args of [
+      ['issue', 'create', '-R', 'o/r', '--title', 't', '--body', 'b'],
+      ['issue', 'comment', '7', '--body', 'x'],
+      ['issue', 'edit', '7', '--add-label', 'bug'],
+      ['issue', 'close', '7'],
+      ['issue', 'reopen', '7'],
+      ['pr', 'comment', '5', '--body', 'x'],
+      ['api', '-X', 'POST', 'repos/o/r/issues', '-f', 'title=t'],
+      ['api', '-X', 'PATCH', '/repos/o/r/issues/7', '-f', 'state=closed'],
+      ['api', '-X', 'POST', 'repos/o/r/issues/7/comments', '-f', 'body=x'],
+      ['api', '-X', 'PATCH', 'repos/o/r/issues/comments/9', '-f', 'body=x'],
+    ]) expect([args, issue(args)]).toEqual([args, true]);
+  });
+
+  test('pull requests, merges, labels, releases, boards and graphql are not', () => {
+    for (const args of [
+      ['pr', 'create', '--title', 't', '--body', 'b'],
+      ['pr', 'merge', '5'],
+      ['issue', 'delete', '7'],
+      ['issue', 'transfer', '7', 'o/x'],
+      ['label', 'create', 'x'],
+      ['release', 'create', 'v1'],
+      ['project', 'item-edit', '--id', 'x'],
+      ['api', '-X', 'POST', 'repos/o/r/pulls', '-f', 'title=t'],
+      ['api', '-X', 'POST', 'repos/o/r/issues/7/labels', '-f', 'labels[]=x'],
+      ['api', '-X', 'POST', 'repos/o/r/issues/7/issue-field-values'],
+      ['api', 'graphql', '-f', 'query=mutation { addComment(input: {}) { clientMutationId } }'],
+    ]) expect([args, issue(args)]).toEqual([args, false]);
   });
 });

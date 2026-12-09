@@ -20,8 +20,39 @@ export function markTainted(db: Database.Database, hireId: string, threadKey: st
 /** Tainted by any source: the thread's next run starts a fresh session. */
 export const sessionTainted = (db: Database.Database, hireId: string, threadKey: string): boolean => isTainted(db, hireId, threadKey);
 
-/** A GitHub write is refused while the thread is tainted. Clones are only pushed as bundles, so they carry no taint of their own. */
+/** A GitHub write is refused while the thread is tainted. */
 export const writeTainted = (db: Database.Database, hireId: string, threadKey: string): boolean => isTainted(db, hireId, threadKey);
+
+const CLONES_KEY = '#clones';
+const remadeKey = (repo: string): string => `#remade:${repo.toLowerCase()}`;
+const stampOf = (db: Database.Database, hireId: string, key: string): string | null =>
+  (db.prepare(`SELECT tainted_at FROM crew_taint WHERE hire_id = ? AND thread_key = ?`).get(hireId, key) as { tainted_at: string } | undefined)?.tainted_at ?? null;
+const stamp = (db: Database.Database, hireId: string, key: string, source: string, at: number): void => {
+  db.prepare(
+    `INSERT INTO crew_taint (hire_id, thread_key, source, tainted_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(hire_id, thread_key) DO UPDATE SET source = excluded.source, tainted_at = excluded.tainted_at`,
+  ).run(hireId, key, source, new Date(at).toISOString());
+};
+
+/** A tainted thread wrote into the hire's shared clones: every clone there is suspect until it is re-made. */
+export function markClonesWritten(db: Database.Database, hireId: string, threadKey: string, at = Date.now()): void {
+  const first = stampOf(db, hireId, CLONES_KEY) === null;
+  stamp(db, hireId, CLONES_KEY, threadKey, at);
+  if (first) writeAudit(db, hireId, 'clones-tainted', { threadKey });
+}
+
+/** A clean thread cloned `repo` afresh into the shared clones folder. */
+export function markCloneRemade(db: Database.Database, hireId: string, repo: string, at = Date.now()): void {
+  stamp(db, hireId, remadeKey(repo), 'remade', at);
+}
+
+/** A push from the shared clone of `repo` is refused while a tainted write there is newer than the clone. */
+export function clonePushTainted(db: Database.Database, hireId: string, repo: string): boolean {
+  const written = stampOf(db, hireId, CLONES_KEY);
+  if (written === null) return false;
+  const remade = stampOf(db, hireId, remadeKey(repo));
+  return remade === null || remade <= written;
+}
 
 export function isTainted(db: Database.Database, hireId: string, threadKey: string): boolean {
   return !!db.prepare(`SELECT 1 FROM crew_taint WHERE hire_id = ? AND thread_key = ?`).get(hireId, threadKey);

@@ -17,12 +17,15 @@ import { githubTrust } from '../github-trust';
 import { liveSettings } from '../live-settings';
 import { GH_WRITE_DETAIL_KEYS, GH_WRITE_DETAIL_MAX, type RoleGithubAccess, type TokenFrame } from '../protocol';
 import { tokenMatches } from '../run/sockets';
-import { isTainted, markTainted, wrapUntrusted, writeTainted } from '../taint';
-import { companionRepos, judgeGh, namedRepos, readCall, readSource, TAINTED_WRITE_MESSAGE } from './gh-policy';
+import { clonePushTainted, isTainted, markCloneRemade, markClonesWritten, markTainted, wrapUntrusted, writeTainted } from '../taint';
+import { companionRepos, isIssueWrite, judgeGh, namedRepos, readCall, readSource, TAINTED_WRITE_MESSAGE } from './gh-policy';
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
 import type { RepoScope } from './argv';
 
 export const WRITE_MESSAGE = "This hire's role reads GitHub only. This command was not run.";
+export const ISSUES_ONLY_MESSAGE = "This hire's role writes issues and comments only. This command was not run.";
+export const CLONE_TAINTED_MESSAGE =
+  "A thread that read outside content wrote into this hire's clones, so nothing is pushed from them. Delete this clone, then clone it again with gh repo clone from a thread that has not read outside content.";
 export { TAINTED_WRITE_MESSAGE };
 export const WINDOWS_PUSH_MESSAGE = "Pushing from Windows isn't ready yet. Send your owner the change: the issue, the files, the diff, and what you tested.";
 export const GH_MISSING_MESSAGE = 'GitHub CLI not found on this machine; tell your owner.';
@@ -99,6 +102,13 @@ type GrantAnswer = Grant | { refused: string } | null;
 interface Pending {
   resolve(grant: GrantAnswer): void;
   timer: NodeJS.Timeout;
+}
+
+/** What the role's GitHub level says about a write: `write` makes any, `issues` only issues and comments, anything else none. */
+function writeRefusal(access: RoleGithubAccess | undefined, call: ReturnType<typeof readCall>): string | null {
+  if (access === 'write') return null;
+  if (access === 'issues') return isIssueWrite(call) ? null : ISSUES_ONLY_MESSAGE;
+  return WRITE_MESSAGE;
 }
 
 /** The only scope git-relay checks now: any repo, since GitHub decides what the owner's token reaches. */
@@ -240,21 +250,27 @@ export class GithubGateway {
     }
     if (verdict.kind === 'write') return this.handleWrite(run, args, input);
     const grant = await this.ownerGrant(run);
-    if (!grant || 'refused' in grant) return refusedResult(grant?.refused || NO_OWNER_TOKEN);
+    if (!grant || 'refused' in grant) return refusedResult(grant?.refused ?? NO_OWNER_TOKEN);
     const result = await this.runGh(args, grant.token, input);
     await this.taintRead(run, args, grant.token);
     return wrapped(result);
   }
 
   private async handleWrite(run: GatewayRun, args: string[], input: string | undefined): Promise<GhResult> {
-    const repo = namedRepos(readCall(args))[0];
+    const call = readCall(args);
+    const repo = namedRepos(call)[0];
     const detail = { command: `gh ${args.slice(0, 2).join(' ')}`, ...(repo ? { repo } : {}) };
+    const roleWhy = writeRefusal(run.access, call);
+    if (roleWhy) {
+      this.audit(run, 'gh.write-refused', { ...detail, reason: 'role' });
+      return refusedResult(roleWhy);
+    }
     if (writeTainted(this.deps.db, run.hireId, run.threadKey)) {
       this.audit(run, 'gh.write-refused', { ...detail, reason: 'tainted' });
       return refusedResult(TAINTED_WRITE_MESSAGE);
     }
     const grant = await this.ownerGrant(run);
-    if (!grant || 'refused' in grant) return refusedResult(grant?.refused || NO_OWNER_TOKEN);
+    if (!grant || 'refused' in grant) return refusedResult(grant?.refused ?? NO_OWNER_TOKEN);
     const result = await this.runGh(args, grant.token, input);
     this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });
     return wrapped(result);
@@ -307,7 +323,16 @@ export class GithubGateway {
     const fresh = await this.inTurn(run.hireId, () => refreshMirror(git, run.hireId, lower, token));
     if (fresh.code !== 0) return refusedResult(`Could not fetch ${lower} from GitHub.`);
     if (!githubTrust.isClean(lower)) markTainted(this.deps.db, run.hireId, run.threadKey, `github:${lower}`);
-    return { code: 0, stdout: '', stderr: '', then: [...trustMirror(git.mirror(run.hireId, lower)), 'clone', '--quiet', '--no-hardlinks', git.mirror(run.hireId, lower), `${run.clonesRoot ?? git.clonesRoot(run.hireId)}/${lower}`] };
+    const target = `${run.clonesRoot ?? git.clonesRoot(run.hireId)}/${lower}`;
+    if (run.clonesRoot === undefined) await this.noteSharedClone(run, lower, (await git.resolve(target)) === null);
+    return { code: 0, stdout: '', stderr: '', then: [...trustMirror(git.mirror(run.hireId, lower)), 'clone', '--quiet', '--no-hardlinks', git.mirror(run.hireId, lower), target] };
+  }
+
+  /** A tainted thread working in the shared clones marks them; a clean thread cloning afresh re-makes one clean. */
+  private async noteSharedClone(run: GatewayRun, repo: string, fresh: boolean): Promise<void> {
+    const { db } = this.deps;
+    if (isTainted(db, run.hireId, run.threadKey)) markClonesWritten(db, run.hireId, run.threadKey);
+    else if (fresh) markCloneRemade(db, run.hireId, repo);
   }
 
   private async handleGit(run: GatewayRun, args: string[], cwd: string, bundle?: string): Promise<GhResult> {
@@ -323,6 +348,7 @@ export class GithubGateway {
     const fresh = await this.inTurn(run.hireId, () => refreshMirror(git, run.hireId, clone.repo, token));
     if (fresh.code !== 0) return refusedResult(`Could not fetch ${clone.repo} from GitHub.`);
     if (!githubTrust.isClean(clone.repo)) markTainted(this.deps.db, run.hireId, run.threadKey, `github:${clone.repo}`);
+    if (run.clonesRoot === undefined) await this.noteSharedClone(run, clone.repo, false);
     return { code: 0, stdout: '', stderr: '', then: [...trustMirror(git.mirror(run.hireId, clone.repo)), ...args] };
   }
 
@@ -336,20 +362,27 @@ export class GithubGateway {
       this.audit(run, 'gh.write-refused', { command: 'git push', reason: 'platform' });
       return refusedResult(this.deps.pushOff);
     }
+    if (!git) return refusedResult('git push is not set up on this machine.');
+    const shared = run.clonesRoot === undefined ? await cloneRepo(git, run.hireId, cwd) : null;
     if (writeTainted(this.deps.db, run.hireId, run.threadKey)) {
+      if (shared) markClonesWritten(this.deps.db, run.hireId, run.threadKey);
       this.audit(run, 'gh.write-refused', { command: 'git push', reason: 'tainted' });
       return refusedResult(TAINTED_WRITE_MESSAGE);
     }
-    if (!git) return refusedResult('git push is not set up on this machine.');
-    const out = await this.inTurn(run.hireId, () => push(git, branchOwners(this.deps.db), { hireId: run.hireId, scope: OPEN_SCOPE, cwd, args: args.slice(1), bundle, token: () => this.tokenFor(run), writeToken: () => this.pushToken(run), branchPrefix: run.branchPrefix, clonesRoot: run.clonesRoot }));
+    if (shared && clonePushTainted(this.deps.db, run.hireId, shared.repo)) {
+      this.audit(run, 'gh.write-refused', { command: 'git push', repo: shared.repo, reason: 'clone-tainted' });
+      return refusedResult(CLONE_TAINTED_MESSAGE);
+    }
+    const out = await this.inTurn(run.hireId, () => push(git, branchOwners(this.deps.db), { hireId: run.hireId, scope: OPEN_SCOPE, cwd, args: args.slice(1), bundle, token: () => this.tokenFor(run), writeToken: (repo) => this.pushToken(run, repo), branchPrefix: run.branchPrefix, clonesRoot: run.clonesRoot }));
     const detail = { command: 'git push', ...(out.repo ? { repo: out.repo } : {}), ...(out.branch ? { branch: out.branch } : {}) };
     this.audit(run, out.code === 0 ? 'gh.write' : 'gh.write-refused', out.code === 0 ? detail : { ...detail, reason: out.refusedWhy ?? `git exit ${out.code}` });
     if (out.refusedWhy) return refusedResult(out.refusedWhy);
     return wrapped({ code: out.code, stdout: out.stdout, stderr: out.stderr });
   }
 
-  private async pushToken(run: GatewayRun): Promise<string | { why: string }> {
+  private async pushToken(run: GatewayRun, repo: string): Promise<string | { why: string }> {
     if (writeTainted(this.deps.db, run.hireId, run.threadKey)) return { why: TAINTED_WRITE_MESSAGE };
+    if (run.clonesRoot === undefined && clonePushTainted(this.deps.db, run.hireId, repo)) return { why: CLONE_TAINTED_MESSAGE };
     return (await this.tokenFor(run)) ?? { why: NO_OWNER_TOKEN };
   }
 

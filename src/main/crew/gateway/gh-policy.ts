@@ -40,6 +40,12 @@ const REFUSED_SUBS: Record<string, readonly string[]> = {
   attestation: ['download'],
 };
 const DISK_FLAGS = new Set(['--body-file', '--output', '-o', '-D', '--dir', '--hostname', '--env-file', '--clone', '--notes-file', '--template-file']);
+/** Flags that name a file on the gateway's disk only under these commands; elsewhere the same letter means something else. */
+const SUB_DISK_FLAGS: Record<string, ReadonlySet<string>> = {
+  'secret set': new Set(['-f', '--env-file']),
+  'variable set': new Set(['-f', '--env-file']),
+  'repo create': new Set(['--source']),
+};
 const FIELD_FLAGS = new Set(['-f', '--raw-field', '-F', '--field']);
 const TYPED_FIELD_FLAGS = new Set(['-F', '--field']);
 const READS_ENV = /\$ENV\b|(^|[^.\w$])env\b|\bgetenv\b/;
@@ -71,16 +77,18 @@ const valuesOf = (argv: readonly string[], names: ReadonlySet<string>): string[]
 export function readCall(args: readonly string[]): GhCall {
   const argv = readArgv(args, VALUE_FLAGS).argv;
   const plain: string[] = [];
-  for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === '--') {
+  let valueNext = false;
+  for (const [i, a] of argv.entries()) {
+    if (valueNext) {
+      valueNext = false;
+      continue;
+    }
+    if (a === '--') {
       plain.push(...argv.slice(i + 1));
       break;
     }
-    if (argv[i].startsWith('-') && argv[i] !== '-') {
-      if (VALUE_FLAGS.has(argv[i])) i += 1;
-      continue;
-    }
-    plain.push(argv[i]);
+    if (a.startsWith('-') && a !== '-') valueNext = VALUE_FLAGS.has(a);
+    else plain.push(a);
   }
   const [group = '', sub = '', ...rest] = plain;
   const method = valuesOf(argv, new Set(['-X', '--method'])).at(-1)?.toUpperCase() ?? null;
@@ -127,6 +135,7 @@ export function isRead(call: GhCall, input?: string): boolean {
 
 function tokenSafety(call: GhCall): string | null {
   if (call.argv.some((a) => DISK_FLAGS.has(flagName(a)))) return TOKEN_SAFETY;
+  if (readsLocalFile(call)) return TOKEN_SAFETY;
   if (call.group !== 'api' && call.argv.includes('-F')) return TOKEN_SAFETY;
   if (call.group === 'release' && call.sub === 'create' && call.positional.length > 1) return TOKEN_SAFETY;
   for (let i = 0; i < call.argv.length - 1; i += 1) {
@@ -136,6 +145,11 @@ function tokenSafety(call: GhCall): string | null {
   if (valuesOf(call.argv, FILTER_FLAGS).some((f) => READS_ENV.test(f))) return NO_ENV_FILTER;
   if (call.group === 'api' && call.endpoint !== null && GH_ORIGIN.test(call.endpoint)) return NO_URL_ENDPOINT;
   return null;
+}
+
+function readsLocalFile(call: GhCall): boolean {
+  const flags = SUB_DISK_FLAGS[`${call.group} ${call.sub}`];
+  return flags !== undefined && call.argv.some((a) => flags.has(flagName(a)));
 }
 
 function webRefusal(call: GhCall): string | null {
@@ -166,13 +180,18 @@ export function setsApproved(call: GhCall, input: string | undefined): boolean {
   return texts.some((t) => APPROVED_VALUE.test(t.replace(new RegExp(APPROVED_FIELD_NODE_ID, 'g'), '')));
 }
 
+const notRun = (call: GhCall): string => {
+  const command = [call.group, call.sub].filter(Boolean).join(' ');
+  return `gh ${command} is not run from a hire's gateway.`;
+};
+
 export type GhVerdict = { kind: 'refused'; why: string } | { kind: 'read' } | { kind: 'write' };
 
 export function judgeGh(args: readonly string[], input?: string): GhVerdict {
   const call = readCall(args);
   if (call.group === '') return { kind: 'refused', why: 'Give gh a command.' };
   if (REFUSED_GROUPS.has(call.group) || (REFUSED_SUBS[call.group]?.includes(call.sub) && !workflowRefusal(call, input))) {
-    return { kind: 'refused', why: call.group === 'repo' && call.sub === 'clone' ? TOKEN_SAFETY : `gh ${call.group}${call.sub ? ` ${call.sub}` : ''} is not run from a hire's gateway.` };
+    return { kind: 'refused', why: call.group === 'repo' && call.sub === 'clone' ? TOKEN_SAFETY : notRun(call) };
   }
   const why = tokenSafety(call) ?? webRefusal(call) ?? workflowRefusal(call, input);
   if (why) return { kind: 'refused', why };
@@ -180,6 +199,15 @@ export function judgeGh(args: readonly string[], input?: string): GhVerdict {
   const read = isRead(call, input);
   if (!read && setsApproved(call, input)) return { kind: 'refused', why: NO_APPROVED };
   return read ? { kind: 'read' } : { kind: 'write' };
+}
+
+const ISSUE_SUBS: Record<string, readonly string[]> = { issue: ['create', 'comment', 'edit', 'close', 'reopen'], pr: ['comment'] };
+const ISSUE_API = /^\/?repos\/[^/]+\/[^/]+\/issues(?:\/\d+(?:\/comments)?|\/comments\/\d+)?\/?$/i;
+
+/** A write an issues-level role may make: an issue or a comment, by gh subcommand or REST path. */
+export function isIssueWrite(call: GhCall): boolean {
+  if (call.group === 'api') return call.endpoint !== null && ISSUE_API.test(call.endpoint);
+  return ISSUE_SUBS[call.group]?.includes(call.sub) ?? false;
 }
 
 const REPO_ARG = /^([\w.-]+\/[\w.-]+)(?:#\d+)?$/;
@@ -216,12 +244,11 @@ const COMPANION_DROP = new Set(['--json', '-q', '--jq', '-t', '--template', '--w
 
 function companionArgs(argv: readonly string[]): string[] {
   const out: string[] = [];
-  for (let i = 0; i < argv.length; i += 1) {
-    if (COMPANION_DROP.has(argv[i])) {
-      if (argv[i] !== '--web') i += 1;
-      continue;
-    }
-    out.push(argv[i]);
+  let dropNext = false;
+  for (const a of argv) {
+    if (dropNext) dropNext = false;
+    else if (COMPANION_DROP.has(a)) dropNext = a !== '--web';
+    else out.push(a);
   }
   return out;
 }

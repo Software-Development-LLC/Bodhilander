@@ -17,8 +17,8 @@ import { sessionLost } from './sessions';
 import type { RunSlots, SlotKind } from './slots';
 import { parseRateLimitEvent, parseRejection, runUsage, type RunUsage } from './usage-stream';
 import { isResumeLead, wroteIn, type ResumeLead } from './interrupted';
-import { markTainted } from '../taint';
-import { useTaintSource } from './use-taint';
+import { isTainted, markClonesWritten, markTainted } from '../taint';
+import { mayWriteClones, useTaintSource } from './use-taint';
 
 export const ERROR_REPLY = 'I hit an error on this one.';
 export const MAX_ATTEMPTS = CREW_JOB_MAX_ATTEMPTS;
@@ -478,6 +478,8 @@ export class RunLoop {
     if (event.type === 'result') run.result = event;
     const outside = useTaintSource(event);
     if (outside) markTainted(this.deps.db, run.job.hireId, run.threadKey, outside);
+    const { hireId, kind, scope } = run.job;
+    if (kind !== 'build' && scope === 'owner' && mayWriteClones(event, hireId) && isTainted(this.deps.db, hireId, run.threadKey)) markClonesWritten(this.deps.db, hireId, run.threadKey);
     if (!run.wrote && wroteIn(event)) {
       run.wrote = true;
       this.deps.db.prepare(`UPDATE crew_job SET wrote = 1 WHERE id = ?`).run(run.job.id);
