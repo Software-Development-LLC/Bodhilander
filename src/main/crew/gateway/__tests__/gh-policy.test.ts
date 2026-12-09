@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { CODE_BY_PUSH, companionRepos, isIssueWrite, judgeGh, MERGE_ONLY_BY_PR, mutationFields, NO_ADMIN, NO_ADMIN_MERGE, NO_APPROVED, NO_ENV_FILTER, NO_PR_APPROVAL, NO_URL_ENDPOINT, NO_WEB, NO_WORKFLOWS, readCall, readSource, TOKEN_SAFETY } from '../gh-policy';
+import { CODE_BY_PUSH, companionRepos, isIssueWrite, judgeGh, namedRepos, MERGE_ONLY_BY_PR, mutationFields, NO_ADMIN, NO_ADMIN_MERGE, NO_APPROVED, NO_ENV_FILTER, NO_PR_APPROVAL, NO_URL_ENDPOINT, NO_WEB, NO_WORKFLOWS, readCall, readSource, TOKEN_SAFETY } from '../gh-policy';
 
 const ORG = 'software-development-llc';
 const kind = (args: string[], input?: string) => judgeGh(args, input).kind;
@@ -309,6 +309,18 @@ describe('Approved for Development', () => {
     expect(kind(graphql('singleSelectOptionId: 81923200'))).toBe('write');
     expect(kind(graphql('value: "Not Approved"'))).toBe('write');
     expect(kind(['api', '-X', 'POST', 'repos/o/r/issues/7/issue-field-values', '-F', 'field_id=50331898', '-f', 'value=Bot'])).toBe('write');
+  });
+});
+
+describe('reading argv', () => {
+  test('a short flag that is boolean under its command does not swallow the next argument', () => {
+    expect(readCall(['pr', 'create', '-d', '-R', 'o/r', '--title', 't']).argv).toContain('-R');
+    expect(namedRepos(readCall(['pr', 'create', '-d', '-R', 'o/r']))).toEqual(['o/r']);
+    expect(readCall(['pr', 'merge', '-d', '5']).positional).toEqual(['5']);
+    expect(readCall(['pr', 'review', '-r', '5', '-b', 'x']).positional).toEqual(['5']);
+    expect(readCall(['issue', 'view', '-c', '7']).positional).toEqual(['7']);
+    expect(readCall(['label', 'create', 'x', '-d', 'desc']).positional).toEqual(['x']);
+    expect(readCall(['issue', 'create', '-a', 'me', '-R', 'o/r']).positional).toEqual([]);
   });
 });
 

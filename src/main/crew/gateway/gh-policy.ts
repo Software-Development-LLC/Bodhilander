@@ -34,6 +34,23 @@ const VALUE_FLAGS = new Set([
   '--add-project', '--remove-project', '--subject', '--match-head-commit', '--color', '-d', '--description', '--name', '--ref', '--visibility',
 ]);
 
+/** Short flags that take no value under these commands, though the same letter does elsewhere. */
+const BOOLEAN_SHORTS: Record<string, readonly string[]> = {
+  'pr create': ['-d'],
+  'pr list': ['-d'],
+  'pr merge': ['-d'],
+  'pr review': ['-a', '-c', '-r'],
+  'pr view': ['-c'],
+  'issue view': ['-c'],
+  'release create': ['-d'],
+  'repo create': ['-c'],
+};
+
+function valueFlagsFor(args: readonly string[]): ReadonlySet<string> {
+  const booleans = BOOLEAN_SHORTS[`${args[0]} ${args[1]}`];
+  return booleans ? new Set([...VALUE_FLAGS].filter((f) => !booleans.includes(f))) : VALUE_FLAGS;
+}
+
 const REFUSED_GROUPS = new Set(['auth', 'extension', 'alias', 'codespace', 'browse', 'config', 'completion', 'gpg-key', 'ssh-key']);
 const REFUSED_SUBS: Record<string, readonly string[]> = {
   repo: ['clone'],
@@ -87,7 +104,8 @@ const valuesOf = (argv: readonly string[], names: ReadonlySet<string>): string[]
 };
 
 export function readCall(args: readonly string[]): GhCall {
-  const argv = readArgv(args, VALUE_FLAGS).argv;
+  const valueFlags = valueFlagsFor(args);
+  const argv = readArgv(args, valueFlags).argv;
   const plain: string[] = [];
   let valueNext = false;
   for (const [i, a] of argv.entries()) {
@@ -99,7 +117,7 @@ export function readCall(args: readonly string[]): GhCall {
       plain.push(...argv.slice(i + 1));
       break;
     }
-    if (a.startsWith('-') && a !== '-') valueNext = VALUE_FLAGS.has(a);
+    if (a.startsWith('-') && a !== '-') valueNext = valueFlags.has(a);
     else plain.push(a);
   }
   const [group = '', rawSub = '', ...rest] = plain;
