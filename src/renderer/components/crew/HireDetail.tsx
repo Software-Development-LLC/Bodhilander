@@ -199,7 +199,7 @@ const HireText: React.FC<HireTextProps> = ({ saved, title, max, rows, saveLabel,
   return (
     <section>
       <h3>{title}</h3>
-      {notice && <p className="crew-detail__hint" role="status">{notice}</p>}
+      {notice && <output className="crew-detail__hint">{notice}</output>}
       <textarea ref={field} className="crew-detail__job" aria-label={title} value={draft} onChange={(e) => setDraft(e.target.value)} rows={rows} maxLength={max} disabled={saving} />
       <div className="crew-detail__row">
         <span className="crew-detail__hint">

@@ -184,7 +184,7 @@ describe('reads denied by default on macOS', () => {
     expect(s.sandbox.filesystem.denyWrite).toContain(runtime);
     expect(s.sandbox.filesystem.denyRead).not.toContain(runtime);
     expect(s.sandbox.filesystem.denyRead).toContain(path.join('/ud', 'bodhilander.db'));
-    expect(buildRunSettings({ ...base, runtime: undefined }).sandbox.filesystem.denyRead).toContain(runtime);
+    expect(buildRunSettings({ ...base, runtime: undefined }).sandbox.filesystem.denyRead).toContain(path.join('/ud', 'crew-runtime'));
   });
 
   test('the file tools deny both spellings of /Users whole when the crew folder is outside it', () => {
