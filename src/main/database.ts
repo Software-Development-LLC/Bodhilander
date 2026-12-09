@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import { RUN_TABLES_SQL } from './run-tables-sql';
+import * as fs from 'fs';
 import * as path from 'path';
 import log from 'electron-log';
 import { RELAY_SHARING_SCHEMA } from './api/relay/grant-sql';
@@ -34,7 +35,7 @@ export function getDatabase(): Database.Database {
   // the check so a single VACUUM covers whatever either of them freed.
   const droppedCodeSearch = dropLegacyCodeSearchTables(db);
   const droppedMemory = dropLegacyMemoryTables(db);
-  const droppedCrew = dropLegacyCrewTables(db);
+  const droppedCrew = dropLegacyCrewTables(db, crewLeftoverDirs(userDataPath));
   if (droppedCodeSearch || droppedMemory || droppedCrew) {
     try {
       db.exec('VACUUM');
@@ -340,12 +341,19 @@ export function dropLegacyMemoryTables(database: Database.Database): boolean {
 
 const CREW_CLEANUP_PREF = 'legacyCrewCleanupDone';
 
+/** Folders only the removed Crew feature wrote: hire clones, notes, builds, and its WSL downloads and backups. */
+function crewLeftoverDirs(userData: string): string[] {
+  const dirs = [path.join(userData, 'crew'), path.join(userData, 'crew-knowledge')];
+  if (process.env.LOCALAPPDATA) dirs.push(path.join(process.env.LOCALAPPDATA, 'Bodhilander', 'crew'));
+  return dirs;
+}
+
 /**
- * Drop the removed Crew feature's tables and its stored settings, once. The
- * crew_* columns on claude_accounts stay, since dropping a column rebuilds the
- * table, but the encrypted token in them is cleared.
+ * Drop the removed Crew feature's tables, stored settings and folders, once.
+ * The crew_* columns on claude_accounts stay, since dropping a column rebuilds
+ * the table, but the encrypted token in them is cleared.
  */
-export function dropLegacyCrewTables(database: Database.Database): boolean {
+export function dropLegacyCrewTables(database: Database.Database, leftoverDirs: string[] = []): boolean {
   if (cleanupAlreadyRan(database, CREW_CLEANUP_PREF)) return false;
 
   let present: string[];
@@ -361,12 +369,27 @@ export function dropLegacyCrewTables(database: Database.Database): boolean {
   }
 
   let failed = 0;
-  for (const table of present) {
+  // Off so a crew_* parent drops even while a crew_* child still references it.
+  try {
+    database.exec('PRAGMA foreign_keys = OFF');
+    for (const table of present) {
+      try {
+        database.exec(`DROP TABLE IF EXISTS "${table}"`);
+      } catch (e) {
+        failed++;
+        log.warn(`[DB] could not drop ${table}:`, (e as Error).message);
+      }
+    }
+  } finally {
+    database.exec('PRAGMA foreign_keys = ON');
+  }
+
+  for (const dir of leftoverDirs) {
     try {
-      database.exec(`DROP TABLE IF EXISTS "${table}"`);
+      fs.rmSync(dir, { recursive: true, force: true });
     } catch (e) {
       failed++;
-      log.warn(`[DB] could not drop ${table}:`, (e as Error).message);
+      log.warn(`[DB] could not remove ${dir}:`, (e as Error).message);
     }
   }
 
