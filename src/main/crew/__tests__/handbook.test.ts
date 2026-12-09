@@ -701,7 +701,7 @@ describe('boards, issue fields and the Bodhi API', () => {
   });
 
   test('the sandbox line names the Bodhi API, as outside content, only where runs reach it', () => {
-    expect(book({ bodhiApi: true })).toContain('on the network reaches only the Bodhi API at https://api.gobodhi.com, with no credential. Calling it counts as reading outside content');
+    expect(book({ bodhiApi: true })).toContain('has no network except the Bodhi API, with no credential, through a local socket: `curl --unix-socket "$CREW_BODHI_API_SOCKET" http://api.gobodhi.com/<path>`. Calling it counts as reading outside content');
     expect(book()).toContain('and has no network.');
     expect(book()).not.toContain('api.gobodhi.com');
   });

@@ -34,7 +34,7 @@ function rootedFs(base: string): SocketFs {
   };
 }
 
-function setup(products: string[] = []) {
+function setup(products: string[] = [], bodhiApi?: { allowed(hireId: string): boolean; used(job: CrewJob, threadKey: string): void; upstream?: string }) {
   const { db } = crewDb();
   const base = fs.mkdtempSync('/tmp/crs-');
   made.push(base);
@@ -50,10 +50,76 @@ function setup(products: string[] = []) {
     github: () => ({ access: 'write' as const, products, roleWrites: { deploys: true }, branchPrefix: 'crew/ann/' }),
     buildClones: (hireId: string, buildId: string) => `/ud/crew/${hireId}/builds/${buildId}/repos`,
     buildRepo: (buildId: string) => (buildId === uuid(2) ? 'acme/api' : null),
-    uid: process.getuid!(), execPath: '/app/electron', relayScript: '/app/crew-mcp.js', shimDir: '/app/gh-shim', fsx: rootedFs(base),
+    uid: process.getuid!(), execPath: '/app/electron', relayScript: '/app/crew-mcp.js', shimDir: '/app/gh-shim', ...(bodhiApi ? {} : { fsx: rootedFs(base) }), bodhiApi,
   });
   return { host, manager, listened, runs, base, gateway };
 }
+
+/** A stand-in for the Bodhi API that records what reached it. */
+async function fakeApi(): Promise<{ url: string; seen: Array<{ method?: string; url?: string; host?: string }>; close(): void }> {
+  const http = await import('node:http');
+  const seen: Array<{ method?: string; url?: string; host?: string }> = [];
+  const server = http.createServer((req, res) => {
+    seen.push({ method: req.method, url: req.url, host: req.headers.host });
+    res.writeHead(200, { 'content-type': 'application/json' }).end('{"sites":["a customer typed this"]}');
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address() as { port: number };
+  return { url: `http://127.0.0.1:${port}`, seen, close: () => server.close() };
+}
+
+async function runIn(cmd: string[], env: Record<string, string>): Promise<{ code: number; out: string }> {
+  const proc = Bun.spawn(cmd, { env: { ...process.env, ...env }, stdout: 'pipe', stderr: 'pipe' });
+  const out = await new Response(proc.stdout).text();
+  return { code: await proc.exited, out };
+}
+
+describe('the Bodhi API proxy', () => {
+  posixOnly("an opted-in chat run gets a socket that forwards to the API and taints on each use, from a shell script or a Python file", async () => {
+    const api = await fakeApi();
+    const used: string[] = [];
+    const t = setup([], { allowed: (h) => h === HIRE, used: (j, key) => void used.push(`${j.hireId} ${key}`), upstream: api.url });
+    try {
+      const run = await t.manager.start(job, 'chat:owner', 'run-1');
+      const sock = run.env.CREW_BODHI_API_SOCKET;
+      expect(run.sockets).toEqual([expect.stringMatching(/gh/), sock]);
+      expect(used).toEqual([]);
+      const dir = fs.mkdtempSync('/tmp/crs-api-');
+      made.push(dir);
+      fs.writeFileSync(path.join(dir, 'sites.sh'), 'curl -s --unix-socket "$CREW_BODHI_API_SOCKET" http://api.gobodhi.com/v1/sites?x=1\n');
+      expect(await runIn(['sh', path.join(dir, 'sites.sh')], { CREW_BODHI_API_SOCKET: sock })).toEqual({ code: 0, out: '{"sites":["a customer typed this"]}' });
+      expect(used).toEqual([`${HIRE} chat:owner`]);
+      fs.writeFileSync(path.join(dir, 'sites.py'), [
+        'import os, socket',
+        's = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)',
+        's.connect(os.environ["CREW_BODHI_API_SOCKET"])',
+        's.sendall(b"GET /v1/residents HTTP/1.1\\r\\nHost: api.gobodhi.com\\r\\nConnection: close\\r\\n\\r\\n")',
+        'print(s.makefile("rb").read().decode().split("\\r\\n\\r\\n", 1)[1])',
+      ].join('\n'));
+      const py = await runIn(['python3', path.join(dir, 'sites.py')], { CREW_BODHI_API_SOCKET: sock });
+      expect(py.out).toContain('a customer typed this');
+      expect(used).toHaveLength(2);
+      expect(api.seen).toEqual([{ method: 'GET', url: '/v1/sites?x=1', host: new URL(api.url).host }, { method: 'GET', url: '/v1/residents', host: new URL(api.url).host }]);
+      t.manager.end(job.id);
+      expect(fs.existsSync(sock)).toBe(false);
+    } finally {
+      t.manager.endAll();
+      api.close();
+    }
+  });
+
+  posixOnly('a build, or a hire not opted in, gets no socket', async () => {
+    const t = setup([], { allowed: () => false, used: () => {} });
+    const run = await t.manager.start(job, 'chat:owner', 'run-1');
+    expect(run.env.CREW_BODHI_API_SOCKET).toBeUndefined();
+    expect(run.sockets).toHaveLength(1);
+    const opted = setup([], { allowed: () => true, used: () => {} });
+    const build = await opted.manager.start({ ...job, id: uuid(2), kind: 'build' }, `build:${uuid(2)}`, 'run-2');
+    expect(build.env.CREW_BODHI_API_SOCKET).toBeUndefined();
+    t.manager.endAll();
+    opted.manager.endAll();
+  });
+});
 
 describe('run services', () => {
   posixOnly("a run's gateway gets the role's writes and branch prefix; a build's also its id and own clones", async () => {

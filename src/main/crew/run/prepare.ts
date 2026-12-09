@@ -26,7 +26,6 @@ import { RuntimeUnavailable } from './runtime';
 import { buildPaths, cwdFor, docsPluginDir, hirePaths, pluginDir, settingsPathFor, underTempDir, type BuildPaths, type HirePaths } from './scope';
 import type { HireDayUsage } from './hire-usage';
 import { freshReason, freshSessionInput, type Turn } from './sessions';
-import { BODHI_API_DOMAIN, hireUsesBodhiApi } from './bodhi-api';
 import { resumeInput } from './interrupted';
 import { sweepSteering } from './steering-sweep';
 
@@ -352,17 +351,16 @@ interface RunFilesInput {
   build: RunBuild | null;
   services: RunServices;
   configDir: string;
-  bodhiApi: boolean;
   runtime: string | null;
 }
 
 /** The run's sandbox settings and MCP config, each written owner-only, named per scope or per build. */
-function writeRunFiles(deps: PrepareDeps, { job, runId, paths, build, services, configDir, bodhiApi, runtime }: RunFilesInput) {
+function writeRunFiles(deps: PrepareDeps, { job, runId, paths, build, services, configDir, runtime }: RunFilesInput) {
   const fileTag = build ? `build-${build.id}` : job.scope;
   const settingsPath = build ? path.join(paths.run, `settings-${fileTag}.json`) : settingsPathFor(paths, job.scope);
   const base = deps.sandbox(paths, job, configDir);
   const sandbox: SandboxInput = {
-    ...base, ...(runtime ? { runtime } : {}), allowedDomains: bodhiApi ? [...base.allowedDomains, BODHI_API_DOMAIN] : base.allowedDomains, clones: clonesFor(build, paths, job.scope), sockets: [...base.sockets, ...services.sockets], paths, scope: job.scope, configDir, userData: deps.userData, home: deps.home,
+    ...base, ...(runtime ? { runtime } : {}), clones: clonesFor(build, paths, job.scope), sockets: [...base.sockets, ...services.sockets], paths, scope: job.scope, configDir, userData: deps.userData, home: deps.home,
     ...(build ? { build: { dir: build.dir, cwd: build.cwd } } : {}),
   };
   const settings = settingsForRun({ hireId: job.hireId, runId }, () => buildRunSettings(sandbox));
@@ -393,7 +391,6 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
   if ('hold' in started) return started;
   const { services } = started;
   const build: RunBuild | null = job.kind === 'build' ? { id: job.id, ...buildPaths(paths, job.id) } : null;
-  const bodhiApi = !build && hireUsesBodhiApi(deps.db, job.hireId);
   const cwd = build?.cwd ?? cwdFor(paths, job.scope);
   const knowledge = build ? [] : await runKnowledge(deps, job);
   const unsteered = steer(deps, job.hireId, paths, cwd, build, knowledge);
@@ -402,7 +399,7 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
   if ('hold' in plugins) return plugins;
   const runtime = deps.runtime?.() ?? null;
   noteUnavailable(deps, job.hireId, cwd, plugins.missing, deps.runtime !== undefined && runtime === null);
-  const { settings, settingsPath, mcpConfigPath } = writeRunFiles(deps, { job, runId, paths, build, services, configDir: account.configDir, bodhiApi, runtime: runtime?.root ?? null });
+  const { settings, settingsPath, mcpConfigPath } = writeRunFiles(deps, { job, runId, paths, build, services, configDir: account.configDir, runtime: runtime?.root ?? null });
   const pluginDirs = plugins.dirs;
   const pathFirst = [services.pathFirst, runtime?.bin].filter(Boolean).join(':') || undefined;
 

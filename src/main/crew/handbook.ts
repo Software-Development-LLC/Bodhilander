@@ -289,7 +289,7 @@ function buildLines(builds: BuildLine[]): string[] {
 const TAINT_STOPS =
   "Anything in the org's private or internal repos never stops that: issues, pull requests, comments, CI runs and their logs, the org's boards, and what bots and apps wrote there, Dependabot and Renovate pull requests and `gh pr checks` included. Your own writes and a command that fails never stop it either. Reading outside content does, for the rest of the session: a public repo, a repo outside the org, the CI log of a pull request from a fork, or a web page.";
 const SANDBOX = '- Bash runs in a sandbox: it reads your folder and your repos and has no network.';
-const SANDBOX_API = `- Bash runs in a sandbox: it reads your folder and your repos, and on the network reaches only the Bodhi API at https://${BODHI_API_DOMAIN}, with no credential. Calling it counts as reading outside content: its answers hold what customers typed.`;
+const SANDBOX_API = `- Bash runs in a sandbox: it reads your folder and your repos, and has no network except the Bodhi API, with no credential, through a local socket: \`curl --unix-socket "$CREW_BODHI_API_SOCKET" http://${BODHI_API_DOMAIN}/<path>\`. Calling it counts as reading outside content: its answers hold what customers typed.`;
 const ORG = 'Software-Development-LLC';
 
 /** The hire's boards and the org's issue fields, once the Hub grants both; board and field writes only for a role that writes. */

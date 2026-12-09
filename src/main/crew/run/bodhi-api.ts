@@ -1,8 +1,8 @@
 import type Database from 'better-sqlite3';
 
-/** The Bodhi API, reachable with no credential from the chat runs of a hire opted in to it. Its answers carry customer-entered text. */
+/** The Bodhi API, reached through a per-run proxy socket by the chat runs of a hire opted in to it. Its answers carry customer-entered text. */
 export const BODHI_API_DOMAIN = 'api.gobodhi.com';
-/** Taints on use, when a command names the domain, never at run start; a command that hides the domain is a known gap. */
+/** Taints on use: every request through the run's proxy, and any command naming the domain. */
 export const BODHI_API_TAINT = 'gobodhi-api';
 
 /** Off unless the hire's record says true. */

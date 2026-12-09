@@ -4,7 +4,9 @@
  * directory with the GitHub gateway listening in it, and the shim's env.
  */
 import * as fs from 'fs';
+import type * as http from 'http';
 import * as path from 'path';
+import { listenBodhiApi } from './bodhi-api-proxy';
 import type { ApproveBroker } from '../approve/broker';
 import { resolveWriteRoots, type ResolvedRoots, type WriteRoots } from '../approve/write-roots';
 import { RUN_GIT } from '../gateway/git-relay';
@@ -51,6 +53,8 @@ export interface RunServicesDeps {
   /** The git the run's wrapper hands every local command to. */
   realGit?: string;
   fsx?: SocketFs;
+  /** The Bodhi API for chat runs of an opted-in hire: whether a hire may reach it, and what a use of it does. */
+  bodhiApi?: { allowed(hireId: string): boolean; used(job: CrewJob, threadKey: string): void; upstream?: string };
 }
 
 function canExec(file: string): boolean {
@@ -77,6 +81,7 @@ export function runGit(pathEnv: string | undefined, skip: string[], isExec: (fil
 
 interface Open {
   dir: string;
+  api?: http.Server;
 }
 
 export class RunServiceManager {
@@ -91,12 +96,16 @@ export class RunServiceManager {
     const root = socketRoot(this.deps.uid);
     ensureSocketRoot(root, this.deps.uid, this.deps.fsx);
     const dir = makeRunDir(root, runId, this.deps.fsx);
-    this.open.set(job.id, { dir });
+    const open: Open = { dir };
+    this.open.set(job.id, open);
     try {
       const ghSocket = socketPath(dir, 'gh');
       const gatewayToken = newRunToken();
       let writable: ResolvedRoots | null = null;
       await this.deps.gateway.listen(ghSocket, { jobId: job.id, hireId: job.hireId, threadKey, requestedBy: job.requestedBy, ...this.gatewayScope(job), token: gatewayToken });
+      const api = this.deps.bodhiApi;
+      const apiSocket = api && job.kind !== 'build' && api.allowed(job.hireId) ? socketPath(dir, 'bodhi-api') : null;
+      if (api && apiSocket) open.api = await listenBodhiApi(apiSocket, { onUse: () => api.used(job, threadKey), upstream: api.upstream });
       const mcpToken = this.deps.host.register({
         jobId: job.id,
         hireId: job.hireId,
@@ -111,7 +120,7 @@ export class RunServiceManager {
         },
         mcpToken,
         mcpServers: (tokenFile) => crewMcpServers({ execPath: this.deps.execPath, script: this.deps.relayScript, socket: this.deps.host.socketPath, tokenFile }),
-        sockets: [ghSocket],
+        sockets: apiSocket ? [ghSocket, apiSocket] : [ghSocket],
         pathFirst: this.deps.shimDir,
         env: {
           CREW_GH_SOCKET: ghSocket,
@@ -120,6 +129,7 @@ export class RunServiceManager {
           CREW_GH_SHIM_JS: path.join(this.deps.shimDir, 'gh-shim.js'),
           CREW_REAL_GIT: this.deps.realGit ?? RUN_GIT,
           ...serverPortEnv(job),
+          ...(apiSocket ? { CREW_BODHI_API_SOCKET: apiSocket } : {}),
           ...(this.deps.drop ? { CREW_GIT_DROP: this.deps.drop(job.hireId) } : {}),
         },
       };
@@ -142,6 +152,7 @@ export class RunServiceManager {
     this.deps.host.unregister(jobId);
     this.deps.gateway.close(jobId);
     const open = this.open.get(jobId);
+    open?.api?.close();
     if (open) removeRunDir(open.dir, this.deps.fsx);
     this.open.delete(jobId);
   }

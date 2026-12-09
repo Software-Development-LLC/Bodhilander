@@ -127,11 +127,12 @@ describe('preparing a run', () => {
     expect(s.sandbox.filesystem.allowWrite).toContain(path.join(t.root, 'repos'));
   });
 
-  test('a chat run of an opted-in hire may reach the Bodhi API and nothing else on the network; a build does not get it', async () => {
+  test('a chat run of an opted-in hire reaches the Bodhi API only through its proxy socket, never directly, and starts untainted', async () => {
     const t = setup({ bodhiApi: true });
     const p = (await prepareRun(t.deps, job(), 'chat:owner', 'run-1')) as PreparedRun;
     const s = JSON.parse(fs.readFileSync(p.args[p.args.indexOf('--settings') + 1], 'utf8'));
-    expect(s.sandbox.network.allowedDomains).toEqual(['api.gobodhi.com']);
+    expect(s.sandbox.network.allowedDomains).toEqual([]);
+    expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
   });
 
   for (const bodhiApi of [undefined, false]) {

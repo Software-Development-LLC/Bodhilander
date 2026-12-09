@@ -22,7 +22,8 @@ import { productBoards } from './product-boards';
 import { branchPrefixFor, buildHandbookFor, handbookFor, knowledgeProducts, pinnedSkills, restoreSkills } from './handbook';
 import { KnowledgeCache, type KnowledgeSnapshot } from './knowledge';
 import { readCheckLog } from './gateway/check-log';
-import { markTainted } from './taint';
+import { markClonesWritten, markTainted } from './taint';
+import { BODHI_API_TAINT, hireUsesBodhiApi } from './run/bodhi-api';
 import { inScope } from './gateway/argv';
 import type { CheckLogAnswer, CheckLogAsk, WorkJob } from './tools/work-tools';
 import { Holds, hireTimeZone } from './holds';
@@ -240,6 +241,13 @@ function ensureServices(): RunServiceManager {
     execPath: process.execPath,
     ...crewResourcePaths(),
     realGit: runGit(process.env.PATH, [crewResourcePaths().shimDir, os.homedir()]),
+    bodhiApi: {
+      allowed: (hireId) => process.platform !== 'win32' && hireUsesBodhiApi(db, hireId),
+      used: (job, threadKey) => {
+        markTainted(db, job.hireId, threadKey, BODHI_API_TAINT);
+        markClonesWritten(db, job.hireId, threadKey);
+      },
+    },
   });
   return services;
 }
