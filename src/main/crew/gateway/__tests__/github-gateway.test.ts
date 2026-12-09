@@ -236,6 +236,39 @@ describe('owner token', () => {
     expect(t.ran.map((r) => r.token)).toEqual(['tok-1', 'tok-1', 'tok-2', 'tok-3', 'tok-4', 'tok-2']);
   });
 
+  const BAD_CREDENTIALS: GhResult = { code: 1, stdout: '', stderr: 'HTTP 401: Bad credentials (https://api.github.com/graphql)\n' };
+
+  test('a revoked token is dropped, a fresh one asked for once, and the read run once more with it', async () => {
+    trust([CLEAN]);
+    const t = setup({ gh: (args) => (t.ran.at(-1)?.token === 'tok-1' ? BAD_CREDENTIALS : { code: 0, stdout: 'ok', stderr: '' }) });
+    const r = await t.gh(['issue', 'list', '-R', CLEAN, '--json', 'number']);
+    expect(r.code).toBe(0);
+    expect(t.ran.map((x) => x.token)).toEqual(['tok-1', 'tok-2']);
+    await t.gh(['issue', 'list', '-R', CLEAN, '--json', 'number']);
+    expect(t.asks).toHaveLength(2);
+    expect(t.ran.at(-1)?.token).toBe('tok-2');
+  });
+
+  test('a write and its merge-base lookup retry a revoked token the same way', async () => {
+    trust([CLEAN]);
+    const t = setup({ gh: (args) => (t.ran.at(-1)?.token === 'tok-1' ? BAD_CREDENTIALS : args.includes('baseRefName') ? { code: 0, stdout: '{"baseRefName":"feat/x"}', stderr: '' } : { code: 0, stdout: 'merged', stderr: '' }) });
+    const r = await t.gh(['pr', 'merge', '5', '-R', CLEAN, '--squash']);
+    expect(r.code).toBe(0);
+    expect(t.ran.map((x) => x.token)).toEqual(['tok-1', 'tok-2', 'tok-2']);
+    expect(t.asks).toHaveLength(2);
+  });
+
+  test('bad credentials twice is retried only once, and any other failure not at all', async () => {
+    trust([CLEAN]);
+    const t = setup({ gh: (args) => (args.includes('view') ? BAD_CREDENTIALS : { code: 1, stdout: '', stderr: 'HTTP 404: Not Found\n' }) });
+    const r = await t.gh(['issue', 'view', '7', '-R', CLEAN]);
+    expect(r.code).toBe(1);
+    expect(t.ran.map((x) => x.token)).toEqual(['tok-1', 'tok-2']);
+    await t.gh(['issue', 'list', '-R', CLEAN, '--json', 'number']);
+    expect(t.ran.map((x) => x.token)).toEqual(['tok-1', 'tok-2', 'tok-2']);
+    expect(t.asks).toHaveLength(2);
+  });
+
   test("a token frame without scope 'owner' is dropped at once, and the run gets no token", async () => {
     const t = setup({ scope: null });
     const r = await t.gh(['issue', 'list', '-R', CLEAN, '--json', 'number']);

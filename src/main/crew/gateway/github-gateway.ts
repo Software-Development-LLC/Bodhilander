@@ -137,6 +137,8 @@ const trustMirror = (mirror: string): string[] => ['-c', `safe.directory=${mirro
 const wireText = (v: unknown): unknown => (typeof v === 'string' ? v.slice(0, GH_WRITE_DETAIL_MAX) || '-' : v);
 /** A token is dropped this long before the Hub says it expires. */
 const EXPIRY_MARGIN_MS = 60_000;
+/** GitHub's answer to a revoked token: the Hub revokes an owner's token when a machine is unlinked or a hire let go. */
+const badCredentials = (result: GhResult): boolean => result.code !== 0 && /\bHTTP 401\b|\bBad credentials\b/.test(result.stderr);
 
 export class GithubGateway {
   private readonly cache = new Map<string, { grant: Grant; until: number }>();
@@ -199,6 +201,21 @@ export class GithubGateway {
       return grant;
     }
     return answer;
+  }
+
+  /** Forgets a token GitHub no longer accepts, under every key that holds it. */
+  private dropToken(token: string): void {
+    for (const [key, hit] of this.cache) if (hit.grant.token === token) this.cache.delete(key);
+  }
+
+  /** Runs gh with the owner's token; on bad credentials, asks the Hub once for a fresh token and runs it once more. */
+  private async ghAsOwner(run: GatewayRun, grant: Grant, args: string[], input?: string): Promise<{ result: GhResult; grant: Grant }> {
+    const result = await this.runGh(run.hireId, args, grant.token, input);
+    if (!badCredentials(result)) return { result, grant };
+    this.dropToken(grant.token);
+    const fresh = await this.ownerGrant(run);
+    if (!fresh || 'refused' in fresh) return { result, grant };
+    return { result: await this.runGh(run.hireId, args, fresh.token, input), grant: fresh };
   }
 
   async tokenFor(run: GatewayRun): Promise<string | null> {
@@ -272,9 +289,9 @@ export class GithubGateway {
       return refusedResult(verdict.why);
     }
     if (verdict.kind === 'write') return this.handleWrite(run, args, input);
-    const grant = await this.ownerGrant(run);
-    if (!grant || 'refused' in grant) return refusedResult(grant?.refused ?? NO_OWNER_TOKEN);
-    const result = await this.runGh(run.hireId, args, grant.token, input);
+    const asked = await this.ownerGrant(run);
+    if (!asked || 'refused' in asked) return refusedResult(asked?.refused ?? NO_OWNER_TOKEN);
+    const { result, grant } = await this.ghAsOwner(run, asked, args, input);
     if (result.code === 0) await this.taintRead(run, args, grant.token);
     else if (!isTainted(this.deps.db, run.hireId, run.threadKey)) return this.failedRead(args, result);
     return wrapped(result);
@@ -303,34 +320,36 @@ export class GithubGateway {
       this.audit(run, 'gh.write-refused', { ...detail, reason: 'tainted' });
       return refusedResult(TAINTED_WRITE_MESSAGE);
     }
-    const grant = await this.ownerGrant(run);
+    let grant = await this.ownerGrant(run);
     if (!grant || 'refused' in grant) return refusedResult(grant?.refused ?? NO_OWNER_TOKEN);
     if (writeTainted(this.deps.db, run.hireId, run.threadKey)) {
       this.audit(run, 'gh.write-refused', { ...detail, reason: 'tainted' });
       return refusedResult(TAINTED_WRITE_MESSAGE);
     }
-    if (!(await this.mergeBaseAllowed(run.hireId, call, grant.token))) {
+    const merge = await this.mergeBaseAllowed(run, call, grant);
+    if (!merge) {
       this.audit(run, 'gh.write-refused', { ...detail, reason: 'deploy-base' });
       return refusedResult(NO_DEPLOY_BASE);
     }
-    const result = await this.runGh(run.hireId, args, grant.token, input);
+    grant = merge;
+    const { result } = await this.ghAsOwner(run, grant, args, input);
     this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });
     if (writesInsideOrg(call) || !result.stdout) return wrapped(result);
     const url = createdUrl(result.stdout, repo);
     return wrapped({ ...result, stdout: [WRITE_OUTPUT_WITHHELD, url, ''].filter((line) => line !== null).join('\n') });
   }
 
-  /** A merge goes ahead only once its pull request's base is read back and is not one whose merges deploy. */
-  private async mergeBaseAllowed(hireId: string, call: GhCall, token: string): Promise<boolean> {
+  /** A merge goes ahead only once its pull request's base is read back and is not one whose merges deploy. Returns the grant to write with, or null. */
+  private async mergeBaseAllowed(run: GatewayRun, call: GhCall, grant: Grant): Promise<Grant | null> {
     const lookup = mergeLookup(call);
-    if (lookup === null) return true;
-    const answer = await this.runGh(hireId, lookup, token);
-    if (answer.code !== 0) return false;
+    if (lookup === null) return grant;
+    const { result: answer, grant: used } = await this.ghAsOwner(run, grant, lookup);
+    if (answer.code !== 0) return null;
     try {
       const base = (JSON.parse(answer.stdout) as { baseRefName?: unknown }).baseRefName;
-      return typeof base === 'string' && base !== '' && !DEPLOY_BASE.test(base);
+      return typeof base === 'string' && base !== '' && !DEPLOY_BASE.test(base) ? used : null;
     } catch {
-      return false;
+      return null;
     }
   }
 
