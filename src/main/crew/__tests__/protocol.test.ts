@@ -67,21 +67,21 @@ describe('the copied protocol', () => {
     expect([...MACHINE_FRAME_TYPES]).toEqual([
       'auth', 'ack', 'heartbeat', 'reply', 'typing', 'lease_revoked', 'file', 'send', 'card_raise', 'usage_record',
       'usage_read', 'sync_pull', 'edit', 'note_write', 'routine_fired', 'token_request', 'audit', 'unlink',
-      'artifact_request', 'chat_read', 'chat_send', 'card_answer', 'repos_read', 'knowledge_read', 'people_read', 'person_write', 'board_request',
+      'artifact_request', 'chat_read', 'chat_send', 'card_answer', 'repos_read', 'knowledge_read', 'people_read', 'person_write', 'board_request', 'setting_edit',
     ]);
     expect([...HUB_FRAME_TYPES]).toEqual([
       'challenge', 'welcome', 'deliver', 'ack', 'renew', 'refused', 'lease_revoke', 'error', 'change',
-      'sync_page', 'edit_result', 'card_decision', 'usage', 'token', 'artifact', 'chat_page', 'chat_message', 'chat_card', 'repos_page', 'knowledge_page', 'people_page', 'board_page',
+      'sync_page', 'edit_result', 'card_decision', 'usage', 'token', 'artifact', 'chat_page', 'chat_message', 'chat_card', 'repos_page', 'knowledge_page', 'people_page', 'board_page', 'github_auth', 'github_trust', 'settings',
     ]);
     expect([...BOARD_OPS]).toEqual(['view', 'field-list', 'item-list', 'item-add', 'item-edit', 'issue-field-set']);
     expect([...BOARD_ITEM_TYPES]).toEqual(['Issue', 'PullRequest']);
-    expect([...REFUSED_REASONS]).toEqual(['stale-epoch', 'not-home', 'unknown', 'wrong-hire', 'closed', 'scope', 'paused', 'malformed', 'rate-limited', 'denied']);
+    expect([...REFUSED_REASONS]).toEqual(['stale-epoch', 'not-home', 'unknown', 'wrong-hire', 'closed', 'scope', 'paused', 'malformed', 'rate-limited', 'denied', 'github-unlinked']);
     expect([...ERROR_REASONS]).toEqual(['protocol-version', 'bad-auth', 'pending', 'unlinked', 'auth-timeout', 'replaced']);
     expect([...LINK_ERRORS]).toEqual(['bad-request', 'bad-signature', 'clock-skew', 'replayed', 'already-linked']);
   });
 
   test('the people, grant, needs-you, build and check-log additions match the contract', () => {
-    expect([...HUB_FEATURES]).toEqual(['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy', 'chat', 'repo-list', 'job-description', 'tainted-upkeep', 'knowledge', 'boards', 'directory', 'permission-choices']);
+    expect([...HUB_FEATURES]).toEqual(['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy', 'chat', 'repo-list', 'job-description', 'tainted-upkeep', 'knowledge', 'boards', 'directory', 'permission-choices', 'owner-token', 'live-settings']);
     expect([...PERMISSION_CHOICES]).toEqual(['once', 'chat', 'always', 'reply']);
     expect([...CHAT_FROM]).toEqual(['owner', 'hire']);
     expect([...CHAT_VIA]).toEqual(['teams', 'bodhilander']);

@@ -221,22 +221,22 @@ describe("the scheduler's working hours", () => {
 describe('the gateway token request', () => {
   test('carries the thread taint to the Hub as given, and is false with no Hub', () => {
     const sent: unknown[][] = [];
-    const live = { sendTokenRequest: (...a: unknown[]) => (sent.push(a), true) };
+    const live = { sendOwnerTokenRequest: (...a: unknown[]) => (sent.push(a), true) };
     const request = tokenRequester(() => live as never);
-    expect(request('j', 'i', 'p', ['o/r'], 'write', true)).toBe(true);
-    expect(request('j', 'i2', 'p', ['o/r'], 'write', false)).toBe(true);
-    expect(sent).toEqual([['j', 'i', 'p', ['o/r'], 'write', true], ['j', 'i2', 'p', ['o/r'], 'write', false]]);
-    expect(tokenRequester(() => null)('j', 'i', 'p', [], 'read', true)).toBe(false);
+    expect(request('j', 'i', 'p', true)).toBe(true);
+    expect(request('j', 'i2', 'p', false, 'b1')).toBe(true);
+    expect(sent).toEqual([['j', 'i', 'p', true, undefined], ['j', 'i2', 'p', false, 'b1']]);
+    expect(tokenRequester(() => null)('j', 'i', 'p', true)).toBe(false);
   });
 });
 
 describe('machine-side tokens', () => {
   test('a hire token request reaches the Hub as given, and is false with no Hub', () => {
     const sent: unknown[][] = [];
-    const live = { sendHireTokenRequest: (...a: unknown[]) => (sent.push(a), true) };
-    expect(hireTokenRequester(() => live as never)(HIRE, 3, 'i', 'p', ['o/r'])).toBe(true);
-    expect(sent).toEqual([[HIRE, 3, 'i', 'p', ['o/r']]]);
-    expect(hireTokenRequester(() => null)(HIRE, 3, 'i', 'p', ['o/r'])).toBe(false);
+    const live = { sendHireOwnerTokenRequest: (...a: unknown[]) => (sent.push(a), true) };
+    expect(hireTokenRequester(() => live as never)(HIRE, 3, 'i', 'p')).toBe(true);
+    expect(sent).toEqual([[HIRE, 3, 'i', 'p']]);
+    expect(hireTokenRequester(() => null)(HIRE, 3, 'i', 'p')).toBe(false);
   });
 
   test('need no job: after a restart they are asked for under the epoch of a hire at home here, for its owner', async () => {
@@ -250,7 +250,7 @@ describe('machine-side tokens', () => {
     const tokens = autonomyToken(db, hub, () => MACHINE, () => gw);
     expect(await tokens.repo(hireId, ['o/r'])).toBe('repo-tok');
     expect(await tokens.board(hireId, 16, 'c1')).toEqual({ state: 'no-answer' });
-    expect(asked).toEqual([[hireId, 3, PERSON, ['o/r']]]);
+    expect(asked).toEqual([[hireId, 3, PERSON]]);
     expect(boards).toEqual([[{ hireId, epoch: 3 }, PERSON, false, { op: 'item-list', board: 16, after: 'c1' }]]);
     expect(await autonomyToken(db, hub, () => uuid(9), () => gw).repo(hireId, ['o/r'])).toBeNull();
     expect(await autonomyToken(db, hub, () => MACHINE, () => null).repo(hireId, ['o/r'])).toBeNull();
@@ -261,7 +261,7 @@ describe('a Hub refusal', () => {
   test('reaches the gateway with its id, why and reason', () => {
     const got: unknown[][] = [];
     forwardRefused({ onRefused: (...a: unknown[]) => void got.push(a) } as never, { type: 'refused', id: 'r1', reason: 'denied', why: 'tainted' });
-    expect(got).toEqual([['r1', 'tainted', 'denied']]);
+    expect(got).toEqual([['r1', 'tainted']]);
   });
 });
 
@@ -302,41 +302,18 @@ describe("the gateway's gh", () => {
   }));
 });
 
-describe("the gateway's tainted upkeep", () => {
-  test.skipIf(process.platform === 'win32')('is on only while a running Hub advertises it', () => onPlatform('darwin', async () => {
-    stopCrew();
-    userData = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-ud-'));
-    let advertised = true;
-    hub = Object.assign(fakeHub(), { has: (feature: string) => advertised && feature === 'tainted-upkeep' });
-    startCrew();
-    try {
-      await crewPrepareDeps({} as never).services({ id: uuid(9), hireId: HIRE } as never, 't', 'r').catch(() => null);
-      const upkeep = gateways.at(-1)!.taintedUpkeep!;
-      expect(upkeep()).toBe(true);
-      advertised = false;
-      expect(upkeep()).toBe(false);
-      advertised = true;
-      stopCrew();
-      expect(upkeep()).toBe(false);
-    } finally {
-      stopCrew();
-      fs.rmSync(userData, { recursive: true, force: true });
-      userData = '/nonexistent/userData';
-    }
-  }));
-});
 
 describe("the gateway's machine-side token requests", () => {
   test.skipIf(process.platform === 'win32')('reach the running Hub stamped with the epoch given', () => onPlatform('darwin', async () => {
     stopCrew();
     userData = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-ud-'));
     const sent: unknown[][] = [];
-    hub = Object.assign(fakeHub(), { has: () => false, sendHireTokenRequest: (...a: unknown[]) => (sent.push(a), true) });
+    hub = Object.assign(fakeHub(), { has: () => false, sendHireOwnerTokenRequest: (...a: unknown[]) => (sent.push(a), true) });
     startCrew();
     try {
       await crewPrepareDeps({} as never).services({ id: uuid(9), hireId: HIRE } as never, 't', 'r').catch(() => null);
-      expect(gateways.at(-1)!.requestHireToken!(HIRE, 3, 'i', PERSON, ['o/r'])).toBe(true);
-      expect(sent).toEqual([[HIRE, 3, 'i', PERSON, ['o/r']]]);
+      expect(gateways.at(-1)!.requestHireOwnerToken!(HIRE, 3, 'i', PERSON)).toBe(true);
+      expect(sent).toEqual([[HIRE, 3, 'i', PERSON]]);
     } finally {
       stopCrew();
       fs.rmSync(userData, { recursive: true, force: true });
@@ -345,34 +322,3 @@ describe("the gateway's machine-side token requests", () => {
   }));
 });
 
-describe('gh repo list through the running Crew', () => {
-  test.skipIf(process.platform === 'win32')('asks a Hub that lists repos, and its page reaches the hire', () => onPlatform('darwin', async () => {
-    const org = 'software-development-llc';
-    const asked: unknown[][] = [];
-    stopCrew();
-    userData = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-ud-'));
-    hub = Object.assign(fakeHub(), {
-      has: (feature: string) => feature === 'repo-list',
-      sendReposRead(jobId: string, id: string, requestedBy: string) {
-        asked.push([jobId, id, requestedBy]);
-        setTimeout(() => hub.emit('repos-page', { type: 'repos_page', id, hireId: HIRE, repos: [`${org}/app`, `${org}/api`] }), 0);
-        return true;
-      },
-    });
-    const before = gatewayInstances.length;
-    startCrew();
-    try {
-      await crewPrepareDeps({} as never).services({ id: uuid(9), hireId: HIRE } as never, 't', 'r').catch(() => null);
-      expect(gatewayInstances.length).toBe(before + 1);
-      const token = 'a'.repeat(64);
-      const run = { jobId: uuid(9), hireId: HIRE, threadKey: 'chat:owner', requestedBy: PERSON, repos: [], products: ['all'], token };
-      const got = await gatewayInstances.at(-1)!.handle(run, { token, args: ['repo', 'list', org] });
-      expect(got).toEqual({ code: 0, stdout: `${org}/app\n${org}/api\n`, stderr: '' });
-      expect(asked).toEqual([[uuid(9), expect.any(String), PERSON]]);
-    } finally {
-      stopCrew();
-      fs.rmSync(userData, { recursive: true, force: true });
-      userData = '/nonexistent/userData';
-    }
-  }));
-});

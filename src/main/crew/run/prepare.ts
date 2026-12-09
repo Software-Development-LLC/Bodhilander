@@ -15,7 +15,7 @@ import { SteeringUnavailable } from '../handbook';
 import { KNOWLEDGE_DIR, writeKnowledge, type KnowledgeSnapshot } from '../knowledge';
 import { writeAudit } from '../audit';
 import { clearChatRules } from '../approve/rules';
-import { apiTaintedThreads, clearCloneTaint, cloneRemakeDue, consumeTaint, markApiTainted, markClonesTainted, markTainted, sessionTainted, takeRemadeNotice } from '../taint';
+import { consumeTaint, markTainted, sessionTainted } from '../taint';
 import { runArgs, runEnv } from './env';
 import type { CrewJob, Prepared } from './loop';
 import { buildRunSettings, settingsForRun, type SandboxInput } from './sandbox-settings';
@@ -224,20 +224,6 @@ function forgetTaintedSession(db: Database.Database, hireId: string, threadKey: 
   })();
 }
 
-/** Clones a tainted session wrote to are set aside and re-made empty, unless this run resumes that session. */
-export function remakeTaintedClones(db: Database.Database, job: CrewJob, threadKey: string, repos: string, now: number): boolean {
-  if (!cloneRemakeDue(db, job.hireId, threadKey, job.kind === 'card')) return false;
-  if (fs.existsSync(repos)) {
-    const aside = `${repos}.tainted-${now}`;
-    fs.renameSync(repos, aside);
-    fs.rmSync(aside, { recursive: true, force: true });
-  }
-  fs.mkdirSync(repos, { recursive: true });
-  clearCloneTaint(db, job.hireId);
-  writeAudit(db, job.hireId, 'clones-remade', { threadKey });
-  return true;
-}
-
 /** The thread's session resumed, or a fresh one carrying the last turns when it can't be. A card decision resumes a tainted session, mark and all. */
 export function chooseSession(
   db: Database.Database,
@@ -251,11 +237,8 @@ export function chooseSession(
   const text = job.resumeLead ? resumeInput(job.resumeLead, job.text) : job.text;
   const chosen = pickSession(db, { ...job, text: speaker ? `${speaker}\n\n${text}` : text }, threadKey, now, timeZone, accountId);
   if (job.tainted) markTainted(db, job.hireId, threadKey, job.askId ? 'ask' : `hire:${job.fromHireId ?? 'unknown'}`);
-  return takeRemadeNotice(db, job.hireId) ? { ...chosen, input: `${CLONES_REMADE}\n\n${chosen.input}` } : chosen;
+  return chosen;
 }
-
-export const CLONES_REMADE =
-  'Your repo clones were re-made empty because an earlier session read untrusted content. Local commits that were not pushed are gone: clone again, and tell your owner if work was lost.';
 
 function pickSession(db: Database.Database, job: CrewJob, threadKey: string, now: number, timeZone: string | null, accountId: string): { sessionId: string | null; input: string } {
   const thread = db.prepare(`SELECT session_id, account_id, updated_at FROM crew_thread WHERE hire_id = ? AND thread_key = ?`).get(job.hireId, threadKey) as
@@ -374,11 +357,6 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
   const { services } = started;
   const build: RunBuild | null = job.kind === 'build' ? { id: job.id, ...buildPaths(paths, job.id) } : null;
   const bodhiApi = !build && hireUsesBodhiApi(deps.db, job.hireId);
-  for (const apiThread of !bodhiApi && !build ? apiTaintedThreads(deps.db, job.hireId) : []) {
-    markClonesTainted(deps.db, job.hireId, apiThread);
-    forgetTaintedSession(deps.db, job.hireId, apiThread);
-  }
-  if (!build) remakeTaintedClones(deps.db, job, threadKey, paths.repos, now);
   const cwd = build?.cwd ?? cwdFor(paths, job.scope);
   const knowledge = build ? [] : await runKnowledge(deps, job);
   const unsteered = steer(deps, job.hireId, paths, cwd, build, knowledge) ?? (build ? copyPlugin(deps, paths, account.configDir) : null);
@@ -386,7 +364,6 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
   const { settings, settingsPath, mcpConfigPath } = writeRunFiles(deps, { job, runId, paths, build, services, configDir: account.configDir, bodhiApi });
 
   const { sessionId, input } = chooseSession(deps.db, job, threadKey, now, deps.timeZone(job.hireId), account.id, deps.speaker?.(job) ?? null);
-  if (bodhiApi) markApiTainted(deps.db, job.hireId, threadKey);
   return {
     command: deps.claudePath,
     args: runArgs({ sessionId, settingsPath, mcpConfigPath, model: deps.model?.(job.hireId), ...(build ? { pluginDir: pluginDir(paths) } : {}) }),

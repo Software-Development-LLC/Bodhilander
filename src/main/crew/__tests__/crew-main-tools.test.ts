@@ -20,6 +20,7 @@ mock.module('electron', () => ({
   shell: { openExternal: async () => {} },
 }));
 const { crewDb, HIRE } = await import('./crew-db');
+const { githubTrust } = await import('../github-trust');
 const { db, raw } = crewDb();
 mock.module('../../database', () => ({ getDatabase: () => db }));
 mock.module('../../repositories/accounts', () => ({ getAllAccounts: () => [{ id: 'a1', label: 'Work', email: 'crew@example.com', configDir }] }));
@@ -41,7 +42,7 @@ const hub = Object.assign(new EventEmitter(), {
   owner: () => null,
   sendCard: (_jobId: string, raise: Record<string, unknown>) => (cardsSent.push(raise), true),
   sendMessage: (_jobId: string, send: Record<string, unknown>) => (messagesSent.push(send), true),
-  sendTokenRequest: (_jobId: string, id: string, _by: string, repos: string[], _access: string, _tainted: boolean, extra: unknown) => (tokenAsks.push({ id, repos, extra }), true),
+  sendOwnerTokenRequest: (_jobId: string, id: string, _by: string, tainted: boolean) => (tokenAsks.push({ id, repos: [], extra: { tainted } }), true),
   requestBoard: async (...a: unknown[]) => (boardAsks.push(a), { state: 'no-answer' }),
   getStatus: () => 'online',
   sendEdit: (edit: Record<string, unknown>) => {
@@ -203,21 +204,13 @@ describe('the work tools as the main process wires them', () => {
       const server = await engineer('job-w3');
       const asked = server.call('read_check_log', { repo: 'app', prNumber: 4 });
       for (let i = 0; i < 20 && tokenAsks.length === 0; i++) await new Promise((r) => setTimeout(r, 1));
-      expect(tokenAsks.at(-1)).toMatchObject({ repos: [`${ORG}/app`], extra: { logs: true } });
+      expect(tokenAsks.at(-1)).toMatchObject({ repos: [], extra: { tainted: false } });
       hub.emit('refused', { type: 'refused', id: tokenAsks.at(-1)?.id, reason: 'scope', why: 'The Crew GitHub App does not have Actions: read' });
       expect(await asked).toMatchObject({ isError: true, content: [{ text: 'The Crew GitHub App does not have Actions: read' }] });
       const outside = await server.call('read_check_log', { repo: 'other', prNumber: 4 });
       expect(outside.content[0].text).toBe(`${ORG}/other is not one of your repos.`);
     }));
 
-  test("a run's gateway asks the live Hub for board pages under the run's job", () =>
-    withCrew(async () => {
-      await engineer('job-w5');
-      const gw = (servicesDeps as Record<string, unknown>).gateway as { deps: { requestBoard?: (...a: unknown[]) => Promise<unknown> } };
-      const request = { op: 'item-list', board: 16 };
-      expect(await gw.deps.requestBoard?.('job-w5', 'owner-1', false, request)).toEqual({ state: 'no-answer' });
-      expect(boardAsks).toEqual([[{ jobId: 'job-w5' }, 'owner-1', false, request]]);
-    }));
 
   test("a run's gateway gets the role's writes and the hire's branch prefix; a build gets its own clones and handbook", () =>
     withCrew(async () => {
@@ -248,13 +241,10 @@ describe('read_check_log taint', () => {
     raw.query(`INSERT OR REPLACE INTO crew_role_cache (role_id, rev, data) VALUES ('engineer', 1, ?)`).run(JSON.stringify({ role: 'engineer', roleMd: ENGINEER_MD, githubAccess: 'write' }));
   };
   const job = { id: 'job-cl', hireId: HIRE, scope: 'owner' as const };
-  const asked: [string, number, string][] = [];
-  const read = (own: boolean, thread: string, verdict: () => Promise<string | null> = async () => null) => {
-    const gw = {
-      logsToken: async () => 'tok',
-      isOwnRepo: async (_r: string, t: string) => own && t === 'tok',
-      ciJobVerdict: (r: string, j: number, t: string) => (asked.push([r, j, t]), verdict()),
-    };
+  let trustAt = 0;
+  const read = (own: boolean, thread: string) => {
+    githubTrust.applyTrust({ cleanRepos: own ? [`${ORG}/app`] : [], at: (trustAt += 1) });
+    const gw = { logsToken: async () => 'tok' };
     return checkLogFor(db, job as never, thread, { repo: `${ORG}/app`, jobId: 5 }, gw as never, fetchLog);
   };
 
@@ -271,22 +261,11 @@ describe('read_check_log taint', () => {
     raw.query(`INSERT OR REPLACE INTO crew_role_cache (role_id, rev, data) VALUES ('engineer', 1, ?)`).run(JSON.stringify({ role: 'engineer', roleMd: ENGINEER_MD, githubAccess: 'write' }));
     raw.query(`INSERT INTO crew_job (id, hire_id, kind, epoch, scope, requested_by, text) VALUES ('job-bl', ?, 'build', 1, 'owner', 'owner-1', 'b')`).run(HIRE);
     raw.query(`INSERT INTO crew_build (id, hire_id, repo, issue, requested_by) VALUES ('job-bl', ?, ?, 12, 'owner-1')`).run(HIRE, `${ORG}/App`);
-    const gw = { logsToken: async () => 'tok', isOwnRepo: async () => true, ciJobVerdict: async () => null };
+    const gw = { logsToken: async () => 'tok' };
     const ask = (j: string, repo: string) => checkLogFor(db, { id: j, hireId: HIRE, scope: 'owner' } as never, 'chat:b', { repo, jobId: 5 }, gw as never, fetchLog);
     for (const repo of [`${ORG}/other`, `${ORG}/elsewhere`]) expect(await ask('job-bl', repo)).toEqual({ ok: false, reason: `${repo} is not one of your repos.` });
     expect((await ask('job-bl', `${ORG}/app`)).ok).toBe(true);
     expect(JSON.stringify(await ask('job-cl', `${ORG}/elsewhere`))).not.toContain('not one of your repos');
   });
 
-  test('a log from a run a bot started, or whose run cannot be checked, taints though the repo is the org own', async () => {
-    seedHire();
-    asked.length = 0;
-    expect((await read(true, 'chat:bot', async () => 'bot')).ok).toBe(true);
-    expect(asked).toEqual([[`${ORG}/app`, 5, 'tok']]);
-    expect(isTainted(db, HIRE, 'chat:bot')).toBe(true);
-    expect((await read(true, 'chat:fail', () => Promise.reject(new Error('down')))).ok).toBe(true);
-    expect(isTainted(db, HIRE, 'chat:fail')).toBe(true);
-    expect((await read(true, 'chat:person', async () => null)).ok).toBe(true);
-    expect(isTainted(db, HIRE, 'chat:person')).toBe(false);
-  });
 });

@@ -9,6 +9,8 @@ import log from 'electron-log';
 import { writeAudit } from './audit';
 import { dropRefusedCard, markCardAcked, recordCardDecision, recordCardRaise } from './card-log';
 import { EpochFence } from './epoch';
+import { githubTrust } from './github-trust';
+import { liveSettings } from './live-settings';
 import { LeaseClock, systemClocks, type Clocks } from './lease';
 import { LocalOutbox } from './local-outbox';
 import { applyNoteResult } from './notes';
@@ -49,6 +51,8 @@ import {
   type SyncPullFrame,
   type SyncRef,
   type TokenRequestFrame,
+  type SettingEditFrame,
+  type SettingValue,
   type ReposReadFrame,
   type KnowledgePageFrame,
   type KnowledgeReadFrame,
@@ -576,6 +580,17 @@ export class HubClient extends EventEmitter {
       case 'repos_page':
         this.emit('repos-page', frame);
         return;
+      case 'github_auth':
+        githubTrust.applyAuth(frame);
+        this.emit('github-auth', frame);
+        return;
+      case 'github_trust':
+        githubTrust.applyTrust(frame);
+        return;
+      case 'settings':
+        liveSettings.apply(frame);
+        this.emit('settings', frame);
+        return;
       case 'knowledge_page':
         this.knowledgeWaiters.get(frame.id)?.(frame);
         return;
@@ -980,6 +995,30 @@ export class HubClient extends EventEmitter {
     if (this.phase !== 'open' || (known !== null && epoch < known)) return false;
     this.send({ type: 'token_request', id, hireId, epoch, requestedBy, repos, ...(this.features.includes('token-taint') ? { tainted: false } : {}) });
     return true;
+  }
+
+  /** Ask for the hire owner's own token for a job's run. Live only, and only once the Hub offers `owner-token`. */
+  sendOwnerTokenRequest(jobId: string, id: string, requestedBy: string, tainted: boolean, buildId?: string): boolean {
+    const stamp = this.fence.stampFor(jobId);
+    if (!stamp || this.phase !== 'open' || !this.has('owner-token')) return false;
+    this.send({ type: 'token_request', id, hireId: stamp.hireId, epoch: stamp.epoch, requestedBy, scope: 'owner', tainted, ...(buildId ? { buildId } : {}) });
+    return true;
+  }
+
+  /** The owner's token for machine-side work, stamped with the hire's epoch rather than a job's. */
+  sendHireOwnerTokenRequest(hireId: string, epoch: number, id: string, requestedBy: string): boolean {
+    const known = this.fence.known(hireId);
+    if (this.phase !== 'open' || !this.has('owner-token') || (known !== null && epoch < known)) return false;
+    this.send({ type: 'token_request', id, hireId, epoch, requestedBy, scope: 'owner', tainted: false });
+    return true;
+  }
+
+  /** An owner's edit of a live setting; the answer comes back as an `edit-result` event with this id. Live only. */
+  sendSettingEdit(scope: string, key: string, value: SettingValue | null, id: string = randomUUID()): string | null {
+    if (this.phase !== 'open' || !this.has('live-settings')) return null;
+    const frame: SettingEditFrame = { type: 'setting_edit', id, scope, key, value };
+    this.send(frame);
+    return id;
   }
 
   /** Ask which repos a job's hire may list; answered as a `repos-page` or `refused` event with this id. Live only. */

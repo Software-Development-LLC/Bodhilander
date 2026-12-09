@@ -25,6 +25,8 @@ export const MAX_TOKEN_REPOS = 50;
 export const MAX_JOB_DESCRIPTION = 8000;
 // A hire's title, written by its owner, in UTF-16 code units.
 export const MAX_TITLE = 100;
+// A hire's role text, written by its owner, in UTF-16 code units.
+export const MAX_ROLE_TEXT = 32000;
 // How long a machine waits for a repos_read answer: longer than the Hub's own listing may take.
 export const REPO_LIST_WAIT_MS = 90_000;
 // The most hires in one lead chain, top lead to deepest report inclusive.
@@ -68,6 +70,7 @@ export const MACHINE_FRAME_TYPES = [
   'people_read',
   'person_write',
   'board_request',
+  'setting_edit',
 ] as const;
 export type MachineFrameType = (typeof MACHINE_FRAME_TYPES)[number];
 
@@ -94,6 +97,9 @@ export const HUB_FRAME_TYPES = [
   'knowledge_page',
   'people_page',
   'board_page',
+  'github_auth',
+  'github_trust',
+  'settings',
 ] as const;
 export type HubFrameType = (typeof HUB_FRAME_TYPES)[number];
 
@@ -109,6 +115,7 @@ export const REFUSED_REASONS = [
   'malformed',
   'rate-limited',
   'denied',
+  'github-unlinked',
 ] as const;
 export type RefusedReason = (typeof REFUSED_REASONS)[number];
 
@@ -213,7 +220,7 @@ export const ROLE_GITHUB_ACCESS = ['read', 'issues', 'write'] as const;
 export type RoleGithubAccess = (typeof ROLE_GITHUB_ACCESS)[number];
 
 // What a Hub advertises on `challenge`; a machine echoes on `auth` the ones it understands.
-export const HUB_FEATURES = ['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy', 'chat', 'repo-list', 'job-description', 'tainted-upkeep', 'knowledge', 'boards', 'directory', 'permission-choices'] as const;
+export const HUB_FEATURES = ['hire-send', 'token-taint', 'products', 'repo-grant', 'people', 'needs-you', 'build', 'check-logs', 'deploy', 'chat', 'repo-list', 'job-description', 'tainted-upkeep', 'knowledge', 'boards', 'directory', 'permission-choices', 'owner-token', 'live-settings'] as const;
 export type HubFeature = (typeof HUB_FEATURES)[number];
 export const MAX_FEATURES = 32;
 
@@ -266,6 +273,9 @@ export const EDIT_REFUSAL_CODES = [
   'lead-cycle',
   'lead-too-deep',
   'manager-invalid',
+  'setting-unknown',
+  'setting-invalid',
+  'setting-admin-only',
 ] as const;
 export type EditRefusalCode = (typeof EDIT_REFUSAL_CODES)[number];
 
@@ -383,9 +393,9 @@ export type SyncRef = { kind: SyncKind; objectId: string };
 export type SyncPullFrame = { type: 'sync_pull'; id: string; since: number; fetch?: SyncRef[] };
 export type AccountRef = { accountUuid: string; email: string; label: string };
 // repos is the explicit list; products are catalog ids resolved at token time. The scope is both.
-export type HireBody = { name: string; roleId: string; skillBundleId: string; skillBundleHash: string; repos: string[]; sharedWith: string[]; accountRef: AccountRef; homeMachineId: string | null; epoch: number; state: HireState; dailyTokenCap: number | null; ownerTimezone: string | null; ownerId: string; products: string[]; leadHireId: string | null; jobDescription: string; reportsToPersonId: string | null; title: string; bodhiApi: boolean };
+export type HireBody = { name: string; roleId: string; skillBundleId: string; skillBundleHash: string; repos: string[]; sharedWith: string[]; accountRef: AccountRef; homeMachineId: string | null; epoch: number; state: HireState; dailyTokenCap: number | null; ownerTimezone: string | null; ownerId: string; products: string[]; leadHireId: string | null; jobDescription: string; reportsToPersonId: string | null; title: string; bodhiApi: boolean; roleText?: string };
 // skillBundleId and skillBundleHash pin the hire's bundle: an update only, and only together.
-export type HireFields = { name?: string; roleId?: string; repos?: string[]; accountRef?: AccountRef; dailyTokenCap?: number | null; skillBundleId?: string; skillBundleHash?: string; products?: string[]; leadHireId?: string | null; jobDescription?: string; reportsToPersonId?: string | null; title?: string; bodhiApi?: boolean };
+export type HireFields = { name?: string; roleId?: string; repos?: string[]; accountRef?: AccountRef; dailyTokenCap?: number | null; skillBundleId?: string; skillBundleHash?: string; products?: string[]; leadHireId?: string | null; jobDescription?: string; reportsToPersonId?: string | null; title?: string; bodhiApi?: boolean; roleText?: string };
 export type RoutineBody = { hireId: string; cron: string; timezone: string; prompt: string; lastFired: number | null; lastRun: number | null; businessHoursOnly: boolean };
 export type RoutineFields = { cron?: string; timezone?: string; prompt?: string; businessHoursOnly?: boolean };
 export const NOTE_SCOPES = ['owner', 'shared'] as const;
@@ -432,7 +442,10 @@ export type TokenRequestFrame = {
   hireId: string;
   epoch: number;
   requestedBy: string;
-  repos: string[];
+  // Absent with scope 'owner'.
+  repos?: string[];
+  // With `owner-token`: the hire owner's own token, for every repo the owner and the App reach. No repos, access or logs.
+  scope?: 'owner';
   // Absent means read. A write names one repo.
   access?: GithubAccess;
   // A write is minted only when this is present and false: a run that read untrusted content gets none.
@@ -518,6 +531,9 @@ export type BoardRequestFrame = {
   issueFieldId?: number;
   value?: string | number;
 };
+export type SettingValue = number | string | boolean | string[];
+// With `live-settings`, from the owner's UI only, never a run's: value null resets the key to its default.
+export type SettingEditFrame = { type: 'setting_edit'; id: string; scope: string; key: string; value: SettingValue | null };
 
 export type MachineFrame =
   | AuthFrame
@@ -546,7 +562,8 @@ export type MachineFrame =
   | KnowledgeReadFrame
   | PeopleReadFrame
   | PersonWriteFrame
-  | BoardRequestFrame;
+  | BoardRequestFrame
+  | SettingEditFrame;
 
 // ---- Hub -> machine frames -----------------------------------------------------------------------
 
@@ -628,7 +645,16 @@ export type UsageFrame = {
   records: number;
 };
 // access: what was minted. An older Hub sends none, which means read.
-export type TokenFrame = { type: 'token'; id: string; token: string; expiresAt: number; repos: string[]; access?: GithubAccess };
+// With scope 'owner': repos is [], access is absent, and login is the owner's GitHub login.
+export type TokenFrame = { type: 'token'; id: string; token: string; expiresAt: number; repos: string[]; access?: GithubAccess; scope?: 'owner'; login?: string };
+// With `owner-token`: the owner's GitHub authorization, pushed after welcome and on every change. Times are epoch ms.
+export type GithubAuthFrame = { type: 'github_auth'; authorizedAt: number | null; lostAt: number | null; login: string | null; authorizeUrl: string };
+// With `owner-token`: the org's repos only org members can write to, owner/name lowercase. Any other repo is not clean.
+export type GithubTrustFrame = { type: 'github_trust'; cleanRepos: string[]; at: number };
+// scope is 'org' or a hire id. updatedBy and updatedAt are null while the key holds its default.
+export type SettingEntry = { scope: string; key: string; value: SettingValue; defaultValue: SettingValue; updatedBy: string | null; updatedAt: number | null };
+// With `live-settings`: every key for org scope and this owner's hires, pushed after welcome and on every change.
+export type SettingsFrame = { type: 'settings'; entries: SettingEntry[]; at: number };
 export type ArtifactFrame = { type: 'artifact'; id: string; name: string; url: string; expiresAt: number };
 // id: the inbound id for an owner message (a chat_send's own id), the outbox row id for a hire's.
 // via is on owner messages only.
@@ -725,7 +751,10 @@ export type HubFrame =
   | ReposPageFrame
   | KnowledgePageFrame
   | PeoplePageFrame
-  | BoardPageFrame;
+  | BoardPageFrame
+  | GithubAuthFrame
+  | GithubTrustFrame
+  | SettingsFrame;
 
 // ---- parsing -------------------------------------------------------------------------------------
 
@@ -764,6 +793,8 @@ function fits(v: Record<string, unknown>, spec: Spec): boolean {
 
 const OPT = true;
 const hireFrame: Spec = { hireId: [uuid], epoch: [int] };
+const settingValue: Check = v =>
+  (typeof v === 'number' && Number.isFinite(v)) || typeof v === 'boolean' || (typeof v === 'string' && v.length <= MAX_TEXT) || list(text(300), 500)(v);
 
 const PAYLOADS: Record<MachineCardKind, Spec> = {
   permission: { tool: [nonEmpty(200)], summary: [text(4000)] },
@@ -849,7 +880,7 @@ const SPECS: Record<MachineFrameType, Spec> = {
     deleted: [bool],
   },
   routine_fired: { type: [bool], id: [uuid], ...hireFrame, routineId: [uuid], dueAt: [int], startedAt: [int] },
-  token_request: { type: [bool], id: [uuid], ...hireFrame, requestedBy: [uuid], repos: [list(repo, MAX_TOKEN_REPOS)], access: [oneOf(GITHUB_ACCESS), OPT], tainted: [bool, OPT], logs: [bool, OPT], buildId: [uuid, OPT] },
+  token_request: { type: [bool], id: [uuid], ...hireFrame, requestedBy: [uuid], repos: [list(repo, MAX_TOKEN_REPOS), OPT], scope: [oneOf(['owner']), OPT], access: [oneOf(GITHUB_ACCESS), OPT], tainted: [bool, OPT], logs: [bool, OPT], buildId: [uuid, OPT] },
   audit: { type: [bool], id: [uuid], hireId: [uuid, OPT], epoch: [int, OPT], event: [nonEmpty(64)], at: [int], detail: [record] },
   unlink: { type: [bool], id: [uuid], machineId: [uuid] },
   artifact_request: { type: [bool], id: [uuid], name: [nonEmpty(200)] },
@@ -884,6 +915,7 @@ const SPECS: Record<MachineFrameType, Spec> = {
     issueFieldId: [v => Number.isSafeInteger(v) && (v as number) > 0, OPT],
     value: [v => (typeof v === 'string' && v.length <= 1024) || (typeof v === 'number' && Number.isFinite(v)), OPT],
   },
+  setting_edit: { type: [bool], id: [uuid], scope: [nonEmpty(64)], key: [nonEmpty(100)], value: [v => v === null || settingValue(v)] },
 };
 // `type` is checked by the switch, not by the spec.
 for (const spec of Object.values(SPECS)) spec.type = [v => typeof v === 'string'];
@@ -967,8 +999,11 @@ function boardKeysFit(o: Record<string, unknown>): boolean {
   return o.op !== 'item-edit' || keys.filter(k => may.includes(k)).length === 1;
 }
 
-// A logs token reads one repo and is never a write or a build's; a buildId is only on a write.
+// An owner token names no repos, access or logs. A logs token reads one repo and is never a write or a build's;
+// a buildId is only on a write.
 function tokenKindFits(o: Record<string, unknown>): boolean {
+  if (o.scope === 'owner') return o.repos === undefined && o.access === undefined && o.logs === undefined;
+  if (o.repos === undefined) return false;
   if (o.logs === true && (o.access === 'write' || o.buildId !== undefined || (o.repos as unknown[]).length !== 1)) return false;
   return o.buildId === undefined || o.access === 'write';
 }

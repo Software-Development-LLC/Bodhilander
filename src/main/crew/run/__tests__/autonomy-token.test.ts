@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { HIRE, PERSON, crewDb } from '../../__tests__/crew-db';
-import { TOKEN_REUSE_MS, type Grant } from '../../gateway/github-gateway';
+import type { Grant } from '../../gateway/github-gateway';
+import { MACHINE_SETTING_DEFAULTS } from '../../live-settings';
 import { autonomyTokens } from '../autonomy-token';
 
 const APP = 'software-development-llc/app';
@@ -8,17 +9,17 @@ const APP = 'software-development-llc/app';
 function setup(o: { epoch?: number | null; owner?: string | null; grant?: Partial<Grant> | null } = {}) {
   const { raw, db } = crewDb();
   raw.query(`INSERT INTO crew_hire_cache (hire_id, rev, epoch, data) VALUES (?, 1, 3, ?)`).run(HIRE, JSON.stringify({ ownerId: o.owner === undefined ? PERSON : o.owner }));
-  const asked: [string, number, string, string[]][] = [];
+  const asked: [string, number, string][] = [];
   const boards: unknown[][] = [];
   let clock = 1_000;
   let n = 0;
   const tokens = autonomyTokens({
     db,
     epoch: () => (o.epoch === undefined ? 3 : o.epoch),
-    grant: async (hireId, epoch, requestedBy, repos) => {
-      asked.push([hireId, epoch, requestedBy, repos]);
+    grant: async (hireId, epoch, requestedBy) => {
+      asked.push([hireId, epoch, requestedBy]);
       n += 1;
-      return o.grant === null ? null : { token: `repo-${n}`, repos, access: 'read', ...o.grant };
+      return o.grant === null ? null : { token: `repo-${n}`, login: 'ann', ...o.grant };
     },
     requestBoard: async (...a) => (boards.push(a), { state: 'no-answer' }),
     now: () => clock,
@@ -31,7 +32,7 @@ describe('autonomyTokens', () => {
     const { raw, tokens, asked } = setup();
     expect(raw.query(`SELECT COUNT(*) AS n FROM crew_job`).get()).toEqual({ n: 0 });
     expect(await tokens.repo(HIRE, [APP])).toBe('repo-1');
-    expect(asked).toEqual([[HIRE, 3, PERSON, [APP]]]);
+    expect(asked).toEqual([[HIRE, 3, PERSON]]);
   });
 
   test('a board page is an item-list the Hub reads for the owner under the epoch, with no token asked for', async () => {
@@ -57,7 +58,7 @@ describe('autonomyTokens', () => {
     const { tokens, asked, advance } = setup();
     expect(await tokens.repo(HIRE, [APP])).toBe('repo-1');
     expect(await tokens.repo(HIRE, [APP.toUpperCase()])).toBe('repo-1');
-    advance(TOKEN_REUSE_MS);
+    advance(MACHINE_SETTING_DEFAULTS['gateway.tokenReuseMs'] as number);
     expect(await tokens.repo(HIRE, [APP])).toBe('repo-2');
     expect(asked).toHaveLength(2);
   });

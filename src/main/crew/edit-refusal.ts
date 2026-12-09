@@ -13,6 +13,9 @@ const PLAIN: Record<EditRefusalCode, string> = {
   'lead-cycle': 'That lead would put the hire under itself.',
   'lead-too-deep': `A chain of leads can be at most ${MAX_LEAD_CHAIN} hires long.`,
   'manager-invalid': 'A hire reports to one of your hires or to a person in the directory, not both.',
+  'setting-unknown': "Crew Hub doesn't have a setting by that name.",
+  'setting-invalid': "That value doesn't fit the setting.",
+  'setting-admin-only': 'Only a Crew admin can change an org-wide setting.',
 };
 
 /** Refusals the Hub sends without a code, known by their words. */

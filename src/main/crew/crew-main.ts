@@ -18,7 +18,7 @@ import { startCrewRuntime, type CrewRuntime } from './crew-runtime';
 import { hostGit } from './gateway/git-exec';
 import { wslGit } from './gateway/wsl-git';
 import { GithubGateway, runGh, WINDOWS_PUSH_MESSAGE, type GatewayRun } from './gateway/github-gateway';
-import { productBoards } from './gateway/board-plan';
+import { productBoards } from './product-boards';
 import { branchPrefixFor, buildHandbookFor, handbookFor, knowledgeProducts, pinnedSkills, restoreSkills, roleFetchHosts } from './handbook';
 import { KnowledgeCache, type KnowledgeSnapshot } from './knowledge';
 import { readCheckLog } from './gateway/check-log';
@@ -28,7 +28,8 @@ import type { CheckLogAnswer, CheckLogAsk, WorkJob } from './tools/work-tools';
 import { Holds, hireTimeZone } from './holds';
 import { MACHINE_ID_PREF, type HubClient } from './hub-client';
 import { getCrewHub, setCrewHubReplaced, setCrewInterrupt, startCrewHub, stopCrewHub } from './hub-service';
-import type { RefusedFrame, ReposPageFrame, TokenFrame } from './protocol';
+import type { RefusedFrame, TokenFrame } from './protocol';
+import { githubTrust } from './github-trust';
 import { roleLevel } from './protocol-parse';
 import { hoursLookup, speakerFor } from './people';
 import type { CrewJob, Prepared } from './run/loop';
@@ -116,22 +117,17 @@ export function crewResourcePaths(): { relayScript: string; shimDir: string } {
 
 /** A Hub refusal reaches the gateway with its reason, which decides whether it is the taint refusal. */
 export function forwardRefused(gw: Pick<GithubGateway, 'onRefused'>, frame: RefusedFrame): void {
-  gw.onRefused(frame.id, frame.why, frame.reason);
+  gw.onRefused(frame.id, frame.why);
 }
 
-/** The gateway's job-free read token request, sent on whichever Hub is live. */
-export function hireTokenRequester(hub: () => Pick<HubClient, 'sendHireTokenRequest'> | null): NonNullable<ConstructorParameters<typeof GithubGateway>[0]['requestHireToken']> {
-  return (hireId, epoch, id, requestedBy, repos) => hub()?.sendHireTokenRequest(hireId, epoch, id, requestedBy, repos) ?? false;
+/** The gateway's job-free owner token request, sent on whichever Hub is live. */
+export function hireTokenRequester(hub: () => Pick<HubClient, 'sendHireOwnerTokenRequest'> | null): NonNullable<ConstructorParameters<typeof GithubGateway>[0]['requestHireOwnerToken']> {
+  return (hireId, epoch, id, requestedBy) => hub()?.sendHireOwnerTokenRequest(hireId, epoch, id, requestedBy) ?? false;
 }
 
-/** The gateway's board request, sent on whichever Hub is live under the job's stamp. */
-export function boardRequester(hub: () => Pick<HubClient, 'requestBoard'> | null): NonNullable<ConstructorParameters<typeof GithubGateway>[0]['requestBoard']> {
-  return (jobId, requestedBy, tainted, request) => hub()?.requestBoard({ jobId }, requestedBy, tainted, request) ?? Promise.resolve({ state: 'unavailable' });
-}
-
-/** The gateway's token request, sent on whichever Hub is live, carrying the thread's taint as given. */
-export function tokenRequester(hub: () => Pick<HubClient, 'sendTokenRequest'> | null): ConstructorParameters<typeof GithubGateway>[0]['requestToken'] {
-  return (jobId, id, requestedBy, repos, access, tainted, extra) => hub()?.sendTokenRequest(jobId, id, requestedBy, repos, access, tainted, extra) ?? false;
+/** The gateway's owner token request, sent on whichever Hub is live, carrying the thread's taint as given. */
+export function tokenRequester(hub: () => Pick<HubClient, 'sendOwnerTokenRequest'> | null): ConstructorParameters<typeof GithubGateway>[0]['requestOwnerToken'] {
+  return (jobId, id, requestedBy, tainted, buildId) => hub()?.sendOwnerTokenRequest(jobId, id, requestedBy, tainted, buildId) ?? false;
 }
 
 function hireRepos(hireId: string): string[] {
@@ -175,7 +171,7 @@ export function autonomyToken(db: ReturnType<typeof getDatabase>, hub: TurnHub &
   return autonomyTokens({
     db,
     epoch: (hireId) => hireRunsHere(db, hub, machineId(), hireId),
-    grant: async (hireId, epoch, requestedBy, repos) => (await gw()?.hireGrant(hireId, epoch, requestedBy, repos)) ?? null,
+    grant: async (hireId, epoch, requestedBy) => (await gw()?.hireGrant(hireId, epoch, requestedBy)) ?? null,
     requestBoard: (hireId, epoch, requestedBy, request) => hub.requestBoard({ hireId, epoch }, requestedBy, false, request),
   });
 }
@@ -193,15 +189,11 @@ function ensureServices(): RunServiceManager {
   host ??= new McpHost(db, hostSocketPath(app.getPath('userData')));
   gateway ??= new GithubGateway({
     db,
-    requestToken: tokenRequester(() => runtimeHub),
-    requestHireToken: hireTokenRequester(() => runtimeHub),
-    requestRepos: (jobId, id, requestedBy) => runtimeHub?.sendReposRead(jobId, id, requestedBy) ?? false,
-    listsRepos: () => runtimeHub?.has('repo-list') ?? false,
-    requestBoard: boardRequester(() => runtimeHub),
+    requestOwnerToken: tokenRequester(() => runtimeHub),
+    requestHireOwnerToken: hireTokenRequester(() => runtimeHub),
     run: gatewayRunGh(),
     git: process.platform === 'win32' ? wslGit(realWslExec()) : hostGit(app.getPath('userData'), runGit(process.env.PATH, [crewResourcePaths().shimDir, os.homedir()])),
     pushOff: process.platform === 'win32' ? WINDOWS_PUSH_MESSAGE : undefined,
-    taintedUpkeep: () => runtimeHub?.has('tainted-upkeep') ?? false,
     sendAudit: (event, detail, hireId) => {
       runtimeHub?.sendAudit(event, detail, hireId);
     },
@@ -263,11 +255,8 @@ function crewToolDeps(db: ReturnType<typeof getDatabase>): Parameters<typeof cre
   };
 }
 
-async function logTaint(gw: Pick<GithubGateway, 'isOwnRepo' | 'ciJobVerdict'>, repo: string, jobs: number[], token: string): Promise<string | null> {
-  if (!(await gw.isOwnRepo(repo, token))) return 'outside-repo';
-  const verdicts = await Promise.all(jobs.map((j) => gw.ciJobVerdict(repo, j, token).catch(() => 'check-failed')));
-  return verdicts.find((v) => v !== null) ?? null;
-}
+/** A workflow log is written by the repo's own code, so it is outside content only when the repo is. */
+const logTaint = (repo: string): string | null => (githubTrust.isClean(repo) ? null : 'outside-repo');
 
 function buildRepos(db: ReturnType<typeof getDatabase>, buildId: string): string[] {
   const row = db.prepare(`SELECT repo FROM crew_build WHERE id = ?`).get(buildId) as { repo: string } | undefined;
@@ -280,7 +269,7 @@ export async function checkLogFor(
   job: WorkJob,
   threadKey: string,
   ask: CheckLogAsk,
-  gw: Pick<GithubGateway, 'logsToken' | 'isOwnRepo' | 'ciJobVerdict'> | null = gateway,
+  gw: Pick<GithubGateway, 'logsToken'> | null = gateway,
   fetchLog: (url: string, init?: RequestInit) => Promise<Response> = (url, init) => fetch(url, init),
 ): Promise<CheckLogAnswer> {
   if (!gw) return { ok: false, reason: 'GitHub is not set up on this machine yet.' };
@@ -298,7 +287,7 @@ export async function checkLogFor(
   };
   const answer = await readCheckLog({ logsToken, fetch: fetchLog }, ask);
   if (!answer.ok) return answer;
-  const why = token === null ? 'check-failed' : await logTaint(gw, ask.repo, answer.jobs, token);
+  const why = token === null ? 'check-failed' : logTaint(ask.repo);
   if (why !== null) markTainted(db, job.hireId, threadKey, `github:${why}`);
   return answer;
 }
@@ -472,14 +461,11 @@ function attach(hub: HubClient): CrewRuntime {
     },
   });
   const onToken = (frame: TokenFrame) => gateway?.onToken(frame);
-  const onReposPage = (frame: ReposPageFrame) => gateway?.onReposPage(frame);
   const onRefused = (frame: RefusedFrame) => gateway && forwardRefused(gateway, frame);
   hub.on('token', onToken);
-  hub.on('repos-page', onReposPage);
   hub.on('refused', onRefused);
   detachHub = () => {
     hub.off('token', onToken);
-    hub.off('repos-page', onReposPage);
     hub.off('refused', onRefused);
   };
   return runtime;

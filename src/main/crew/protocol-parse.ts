@@ -184,6 +184,23 @@ function isBoardAnswer(f: Obj): boolean {
   return f.item === undefined || isBoardItem(f.item);
 }
 
+const isHttpsUrl = (v: unknown): boolean => {
+  if (!isNonEmpty(v)) return false;
+  try {
+    const u = new URL(v);
+    return u.protocol === 'https:' || (u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1'));
+  } catch {
+    return false;
+  }
+};
+
+export const isSettingValue = (v: unknown): boolean =>
+  (typeof v === 'number' && Number.isFinite(v)) || typeof v === 'boolean' || isStr(v) || (Array.isArray(v) && v.every(isStr));
+
+const isSettingEntry = (v: unknown): boolean =>
+  isObj(v) && isNonEmpty(v.scope) && isNonEmpty(v.key) && isSettingValue(v.value) && isSettingValue(v.defaultValue) &&
+  (v.updatedBy === null || isStr(v.updatedBy)) && (v.updatedAt === null || isEpoch(v.updatedAt));
+
 const SHAPES: Partial<Record<HubFrameType, (f: Obj) => boolean>> = {
   challenge: (f) => isInt(f.version) && isNonEmpty(f.nonce) && isEpoch(f.hubTime),
   welcome: (f) => isUuidV4(f.machineId) && isEpoch(f.hubTime) && isStr(f.ownerName) && isStr(f.ownerUpn),
@@ -219,7 +236,9 @@ const SHAPES: Partial<Record<HubFrameType, (f: Obj) => boolean>> = {
     isUuidV4(f.id) && isUuidV4(f.hireId) && isEpoch(f.epoch) && isUuidV4(f.raiseId) && (f.decision === 'approved' || f.decision === 'denied') && isNonEmpty(f.decidedBy) &&
     (f.choice === undefined || ([...NEEDS_YOU_CHOICES, ...PERMISSION_CHOICES] as readonly unknown[]).includes(f.choice)) &&
     (f.text === undefined || (isStr(f.text) && f.text.length <= MAX_TEXT)),
-  token: (f) => isUuidV4(f.id) && isNonEmpty(f.token) && isEpoch(f.expiresAt) && Array.isArray(f.repos) && f.repos.every(isNonEmpty),
+  token: (f) =>
+    isUuidV4(f.id) && isNonEmpty(f.token) && isEpoch(f.expiresAt) && Array.isArray(f.repos) && f.repos.every(isNonEmpty) &&
+    (f.scope === undefined || f.scope === 'owner') && (f.login === undefined || isNonEmpty(f.login)),
   usage: (f) =>
     isUuidV4(f.id) &&
     isUuidV4(f.hireId) &&
@@ -243,6 +262,10 @@ const SHAPES: Partial<Record<HubFrameType, (f: Obj) => boolean>> = {
     (f.cursor === undefined || isNonEmpty(f.cursor)) &&
     (f.withheld === undefined || isEpoch(f.withheld)) &&
     (f.outside === undefined || typeof f.outside === 'boolean'),
+  github_auth: (f) =>
+    (f.authorizedAt === null || isEpoch(f.authorizedAt)) && (f.lostAt === null || isEpoch(f.lostAt)) && (f.login === null || isNonEmpty(f.login)) && isHttpsUrl(f.authorizeUrl),
+  github_trust: (f) => Array.isArray(f.cleanRepos) && f.cleanRepos.every(isNonEmpty) && isEpoch(f.at),
+  settings: (f) => Array.isArray(f.entries) && f.entries.every(isSettingEntry) && isEpoch(f.at),
 };
 
 /**

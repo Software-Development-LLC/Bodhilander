@@ -1684,7 +1684,7 @@ describe('no token reaches the Hub', () => {
     try {
       const t = setup();
       t.client.start();
-      t.sock().hub({ type: 'challenge', version: 2, nonce: 'n1', hubTime: t.c.w, features: ['chat', 'repo-list', 'knowledge', 'directory', 'boards'] });
+      t.sock().hub({ type: 'challenge', version: 2, nonce: 'n1', hubTime: t.c.w, features: ['chat', 'repo-list', 'knowledge', 'directory', 'boards', 'owner-token', 'live-settings'] });
       t.sock().hub({ type: 'welcome', machineId: MACHINE, hubTime: t.c.w, ownerName: 'Ann', ownerUpn: 'ann@x' });
       t.sock().hub(renewFor(1));
       t.sock().hub(deliver(1));
@@ -1707,6 +1707,8 @@ describe('no token reaches the Hub', () => {
       t.client.sendRoutineFired(uuid(1), uuid(24), 1, 2);
       t.client.sendTokenRequest(uuid(1), uuid(22), PERSON, ['o/r']);
       t.client.sendReposRead(uuid(1), uuid(25), PERSON);
+      t.client.sendOwnerTokenRequest(uuid(1), uuid(26), PERSON, false);
+      t.client.sendSettingEdit('org', 'gateway.timeoutMs', 60000, uuid(27));
       void t.client.knowledgeRead(HIRE, 1, 'care');
       void t.client.requestBoard({ jobId: uuid(1) }, PERSON, false, { op: 'item-list', board: 16 });
       t.client.sendPersonWrite(null, { name: 'Bo' });

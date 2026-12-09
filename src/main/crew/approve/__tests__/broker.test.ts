@@ -12,7 +12,7 @@ const { MAX_ALLOW_RULES } = await import('../always-allow');
 import type { CardRaise } from '../broker';
 import type { CardDecisionFrame } from '../../protocol';
 import { HIRE, PERSON, crewDb, uuid } from '../../__tests__/crew-db';
-import { clearCloneTaint, markTainted } from '../../taint';
+import { markTainted } from '../../taint';
 import { initializeCrewTables } from '../../crew-tables-sql';
 import { resolveWriteRoots } from '../write-roots';
 
@@ -125,33 +125,7 @@ describe('approve broker', () => {
     }
   });
 
-  test("another thread's taint marks the hire's clones, so a write inside the roots still raises the card", () => {
-    const t = setup();
-    markTainted(t.db, HIRE, 'chat:other', 'issue-body');
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'brk-'));
-    try {
-      const run = { ...RUN, writable: () => resolveWriteRoots({ allow: [root], deny: [] }) };
-      void t.broker.ask(run, { tool_name: 'Write', input: { file_path: path.join(root, 'x', 'file'), content: 'x' } });
-      expect(t.raised.map(([, , r]) => r.payload.tool)).toEqual(['Write']);
-      expect(t.raw.query(`SELECT COUNT(*) AS n FROM crew_audit WHERE event = 'permission-auto'`).get()).toEqual({ n: 0 });
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  });
 
-  test('a tainted thread keeps the card after its clones were re-made', () => {
-    const t = setup();
-    markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
-    clearCloneTaint(t.db, HIRE);
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'brk-'));
-    try {
-      const run = { ...RUN, writable: () => resolveWriteRoots({ allow: [root], deny: [] }) };
-      void t.broker.ask(run, { tool_name: 'Write', input: { file_path: path.join(root, 'a.md'), content: 'x' } });
-      expect(t.raised.map(([, , r]) => [r.payload.tool, r.tainted])).toEqual([['Write', true]]);
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  });
 
   test.skipIf(process.platform === 'win32')('the roots are checked when asked: a path made a symlink out after the answer was allowed then, and only the next ask sees it', async () => {
     const t = setup();

@@ -7,7 +7,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type Database from 'better-sqlite3';
 import { CREW_ORG } from './gateway/argv';
-import { productBoards } from './gateway/board-plan';
+import { productBoards } from './product-boards';
 import { codeSpan, KNOWLEDGE_DIR, knowledgeAbout, safeKnowledgePath, type KnowledgeSnapshot } from './knowledge';
 import { BODHI_API_DOMAIN } from './run/bodhi-api';
 import { managerLines, ownerLine, peersOf, peopleLines, type PeopleContext } from './people';

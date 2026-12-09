@@ -27,6 +27,7 @@ const ACTIONS: Record<RefusedReason, RefusalAction> = {
   'rate-limited': 'fail-call',
   denied: 'fail-call',
   malformed: 'dead-job',
+  'github-unlinked': 'fail-call',
 };
 
 interface Row {

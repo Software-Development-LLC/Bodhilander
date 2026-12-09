@@ -13,7 +13,6 @@ const { CrewSignIn } = await import('../crew-token');
 const { HOLD_SETUP, HOLD_SIGNED_OUT, SETUP_REASONS } = await import('../run/prepare');
 const { SteeringUnavailable } = await import('../handbook');
 const { markTainted, clonesTainted } = await import('../taint');
-const { CLONES_REMADE } = await import('../run/prepare');
 import { WSL_KNOWLEDGE_UNPACK, type KnowledgeSnapshot } from '../knowledge';
 import type { SkillFile } from '../protocol';
 import type { ClaudeAccount } from '../../../shared/types';
@@ -298,46 +297,10 @@ describe('a run prepared inside BodhiCrew', () => {
     expect(await resumed('America/Los_Angeles')).toBeNull();
   });
 
-  test('tainted clones are removed inside BodhiCrew before the run, the mark cleared, and the hire told', async () => {
-    const t = setup();
-    const repos = `/home/crew/.bodhilander/crew/hires/${HIRE}/repos`;
-    markTainted(t.db, HIRE, 'chat:x', 'issue-body');
-    const p = (await t.runs.prepare(job(), 'chat:owner', 'run-1')) as PreparedRun;
-    expect(t.scripts.some((s) => s.startsWith(`umask 077 && rm -rf '${repos}' && mkdir -p`))).toBe(true);
-    expect(clonesTainted(t.db, HIRE)).toBe(false);
-    expect(p.input).toContain(CLONES_REMADE);
-  });
 
-  test('clean clones are never removed, and the hire is told nothing', async () => {
-    const t = setup();
-    const p = (await t.runs.prepare(job(), 'chat:owner', 'run-1')) as PreparedRun;
-    expect(t.scripts.some((s) => s.includes(`rm -rf '/home/crew/.bodhilander/crew/hires/${HIRE}/repos'`))).toBe(false);
-    expect(p.input).not.toContain(CLONES_REMADE);
-  });
 
-  test('a run that fails after the clones were removed leaves the notice for the next session', async () => {
-    const t = setup({ writeFailsOnce: true });
-    markTainted(t.db, HIRE, 'chat:x', 'issue-body');
-    await expect(t.runs.prepare(job(), 'chat:owner', 'run-1')).rejects.toThrow();
-    expect(clonesTainted(t.db, HIRE)).toBe(false);
-    expect(((await t.runs.prepare(job(), 'chat:owner', 'run-2')) as PreparedRun).input).toContain(CLONES_REMADE);
-  });
 
-  test('a failed folder setup keeps the clone mark, so the next run removes them', async () => {
-    const t = setup({ regenFails: true });
-    markTainted(t.db, HIRE, 'chat:x', 'issue-body');
-    await t.runs.prepare(job(), 'chat:owner', 'run-1');
-    expect(clonesTainted(t.db, HIRE)).toBe(true);
-  });
 
-  test('a card resuming a tainted session inside BodhiCrew keeps the clones and re-marks them', async () => {
-    const t = setup();
-    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 's-1', 'a1', '2026-11-27 11:59:00')`).run(HIRE);
-    markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
-    await t.runs.prepare(job({ kind: 'card', text: 'carry on' }), 'chat:owner', 'run-1');
-    expect(t.scripts.some((s) => s.includes(`rm -rf '/home/crew/.bodhilander/crew/hires/${HIRE}/repos'`))).toBe(false);
-    expect(clonesTainted(t.db, HIRE)).toBe(true);
-  });
 
   test('a session made under another account is not resumed inside BodhiCrew either', async () => {
     const t = setup();

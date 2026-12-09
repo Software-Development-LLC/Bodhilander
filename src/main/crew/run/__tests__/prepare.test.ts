@@ -9,7 +9,7 @@ mock.module('../../../account-identity', () => ({
   resolveAccountIdentity: (dir: string) => ({ loggedIn: true, ...(identities[dir] ?? { accountUuid: null, email: null }) }),
 }));
 
-const { prepareRun, HOLD_MISSING, HOLD_SIGNED_OUT, HOLD_SETUP, CLONES_REMADE, SETUP_REASONS } = await import('../prepare');
+const { prepareRun, HOLD_MISSING, HOLD_SIGNED_OUT, HOLD_SETUP, SETUP_REASONS } = await import('../prepare');
 const { CrewSignIn } = await import('../../crew-token');
 const { SocketRootError } = await import('../sockets');
 const { ServicesNotReady } = await import('../services');
@@ -336,56 +336,10 @@ describe('preparing a run', () => {
     expect(rulesInForce(t.db, HIRE, 'chat:other', 'owner')).toEqual(['Bash(ls lib)']);
   });
 
-  test('a run that holds after the clones were re-made leaves the notice for the next session', async () => {
-    const t = setup();
-    markTainted(t.db, HIRE, 'chat:x', 'issue-body');
-    const held = { ...t.deps, handbook: () => { throw new SteeringUnavailable('the role has not synced'); } };
-    expect(await prepareRun(held, job(), 'chat:owner', 'run-1')).toMatchObject({ hold: HOLD_SETUP, reason: SETUP_REASONS.steering });
-    expect(clonesTainted(t.db, HIRE)).toBe(false);
-    expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-2')) as PreparedRun).input).toContain(CLONES_REMADE);
-    expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-3')) as PreparedRun).input).not.toContain(CLONES_REMADE);
-  });
 
-  test('the hire is told when its clones were re-made, and not otherwise', async () => {
-    const t = setup();
-    markTainted(t.db, HIRE, 'chat:x', 'issue-body');
-    expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-1')) as PreparedRun).input).toContain(CLONES_REMADE);
-    expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-2')) as PreparedRun).input).not.toContain(CLONES_REMADE);
-  });
 
-  test('clones a tainted session could write to are re-made empty before the next fresh run, and writes are clean again', async () => {
-    const t = setup();
-    const repos = hirePaths(t.deps.userData, HIRE).repos;
-    fs.mkdirSync(path.join(repos, 'app'), { recursive: true });
-    fs.writeFileSync(path.join(repos, 'app', 'planted'), 'x');
-    markTainted(t.db, HIRE, 'chat:other', 'issue-body');
-    expect(clonesTainted(t.db, HIRE)).toBe(true);
-    await prepareRun(t.deps, job(), 'chat:owner', 'run-1');
-    expect(fs.existsSync(path.join(repos, 'app'))).toBe(false);
-    expect(fs.existsSync(repos)).toBe(true);
-    expect(clonesTainted(t.db, HIRE)).toBe(false);
-  });
 
-  test('a card that resumes a tainted session keeps the clones and their mark', async () => {
-    const t = setup();
-    const repos = hirePaths(t.deps.userData, HIRE).repos;
-    fs.mkdirSync(path.join(repos, 'app'), { recursive: true });
-    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 'parked-sess', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
-    markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
-    await prepareRun(t.deps, job({ kind: 'card', text: 'carry on' }), 'chat:owner', 'run-1');
-    expect(fs.existsSync(path.join(repos, 'app'))).toBe(true);
-    expect(clonesTainted(t.db, HIRE)).toBe(true);
-  });
 
-  test('a card resuming a tainted session after the clones were re-made marks them again', async () => {
-    const t = setup();
-    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:x', 'parked-sess', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
-    markTainted(t.db, HIRE, 'chat:x', 'issue-body');
-    await prepareRun(t.deps, job(), 'chat:owner', 'run-1');
-    expect(clonesTainted(t.db, HIRE)).toBe(false);
-    await prepareRun(t.deps, job({ kind: 'card', text: 'carry on' }), 'chat:x', 'run-2');
-    expect(clonesTainted(t.db, HIRE)).toBe(true);
-  });
 
   test('a card decision on a tainted thread resumes the parked session, and the thread stays tainted', async () => {
     const t = setup();
@@ -478,76 +432,6 @@ describe('a job another hire sent', () => {
   });
 });
 
-describe('a run of a hire opted in to the Bodhi API', () => {
-  test('taints its thread, yet the next run keeps the session and the clones', async () => {
-    const t = setup({ bodhiApi: true });
-    const repos = hirePaths(t.deps.userData, HIRE).repos;
-    fs.mkdirSync(path.join(repos, 'app'), { recursive: true });
-    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 'old', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
-    expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-1')) as PreparedRun).sessionId).toBe('old');
-    expect(t.raw.query(`SELECT source FROM crew_taint WHERE thread_key = 'chat:owner'`).all()).toEqual([{ source: 'gobodhi-api' }]);
-    expect(clonesTainted(t.db, HIRE)).toBe(false);
-    const next = (await prepareRun(t.deps, job(), 'chat:owner', 'run-2')) as PreparedRun;
-    expect(next.sessionId).toBe('old');
-    expect(next.input).not.toContain(CLONES_REMADE);
-    expect(fs.existsSync(path.join(repos, 'app'))).toBe(true);
-    expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(true);
-  });
-
-  test('once access is turned off, the next run starts a fresh session and the thread is clean again', async () => {
-    const t = setup({ bodhiApi: true });
-    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 'old', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
-    expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-1')) as PreparedRun).sessionId).toBe('old');
-    t.raw.query(`UPDATE crew_hire_cache SET data = json_set(data, '$.bodhiApi', json('false')) WHERE hire_id = ?`).run(HIRE);
-    expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-2')) as PreparedRun).sessionId).toBeNull();
-    expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
-  });
-
-  test('once access is turned off, the clones that API-reaching session wrote to are re-made before the clean run', async () => {
-    const t = setup({ bodhiApi: true });
-    await prepareRun(t.deps, job(), 'chat:owner', 'run-1');
-    const repos = hirePaths(t.deps.userData, HIRE).repos;
-    fs.mkdirSync(path.join(repos, 'app'), { recursive: true });
-    t.raw.query(`UPDATE crew_hire_cache SET data = json_set(data, '$.bodhiApi', json('false')) WHERE hire_id = ?`).run(HIRE);
-    const next = (await prepareRun(t.deps, job(), 'chat:owner', 'run-2')) as PreparedRun;
-    expect(fs.existsSync(path.join(repos, 'app'))).toBe(false);
-    expect(next.input).toContain(CLONES_REMADE);
-    expect(writeTainted(t.db, HIRE, 'chat:owner')).toBe(false);
-  });
-
-  test('once access is turned off, a run on another thread also finds the clones re-made', async () => {
-    const t = setup({ bodhiApi: true });
-    await prepareRun(t.deps, job(), 'chat:owner', 'run-1');
-    const repos = hirePaths(t.deps.userData, HIRE).repos;
-    fs.mkdirSync(path.join(repos, 'app'), { recursive: true });
-    t.raw.query(`UPDATE crew_hire_cache SET data = json_set(data, '$.bodhiApi', json('false')) WHERE hire_id = ?`).run(HIRE);
-    const other = (await prepareRun(t.deps, job(), 'check-in:owner', 'run-2')) as PreparedRun;
-    expect(fs.existsSync(path.join(repos, 'app'))).toBe(false);
-    expect(other.input).toContain(CLONES_REMADE);
-    expect(writeTainted(t.db, HIRE, 'check-in:owner')).toBe(false);
-    expect(isTainted(t.db, HIRE, 'chat:owner')).toBe(false);
-    fs.mkdirSync(path.join(repos, 'app'), { recursive: true });
-    const again = (await prepareRun(t.deps, job(), 'chat:owner', 'run-3')) as PreparedRun;
-    expect(again.sessionId).toBeNull();
-    expect(fs.existsSync(path.join(repos, 'app'))).toBe(true);
-  });
-
-  test('does not hide an earlier taint, which still resets the session', async () => {
-    const t = setup({ bodhiApi: true });
-    t.raw.query(`INSERT INTO crew_thread (hire_id, thread_key, session_id, account_id, updated_at) VALUES (?, 'chat:owner', 'old', 'a1', '2026-11-27 11:00:00')`).run(HIRE);
-    await prepareRun(t.deps, job(), 'chat:owner', 'run-1');
-    markTainted(t.db, HIRE, 'chat:owner', 'issue-body');
-    markApiTainted(t.db, HIRE, 'chat:owner');
-    expect(((await prepareRun(t.deps, job(), 'chat:owner', 'run-2')) as PreparedRun).sessionId).toBeNull();
-  });
-
-  test('a card resuming the session leaves the clones unmarked', async () => {
-    const t = setup({ bodhiApi: true });
-    await prepareRun(t.deps, job(), 'chat:owner', 'run-1');
-    await prepareRun(t.deps, job({ kind: 'card' }), 'chat:owner', 'run-2');
-    expect(clonesTainted(t.db, HIRE)).toBe(false);
-  });
-});
 
 describe('usage holds before a run', () => {
   test('on Windows the usage holds apply too, before anything is prepared inside WSL2', async () => {
