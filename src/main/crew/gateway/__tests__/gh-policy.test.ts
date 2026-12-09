@@ -191,6 +191,10 @@ describe('Approved for Development', () => {
 describe('where a read came from', () => {
   test('named repos, org-wide search and board items are each traced to their repos', () => {
     expect(readSource(readCall(['issue', 'view', '7', '-R', 'O/R']))).toEqual({ kind: 'repos', repos: ['o/r'] });
+    expect(readSource(readCall(['issue', 'list', '-R', `${ORG}/app`, '-S', 'repo:outsider/x bug']))).toEqual({ kind: 'unknown' });
+    expect(readSource(readCall(['pr', 'list', '-R', `${ORG}/app`, '--search=is:open ORG:other']))).toEqual({ kind: 'unknown' });
+    expect(readSource(readCall(['issue', 'list', '-R', `${ORG}/app`, '-S', 'label:bug user:someone']))).toEqual({ kind: 'unknown' });
+    expect(readSource(readCall(['issue', 'list', '-R', `${ORG}/app`, '-S', 'label:bug is:open']))).toEqual({ kind: 'repos', repos: [`${ORG}/app`] });
     expect(readSource(readCall(['api', `repos/${ORG}/app/pulls/3`]))).toEqual({ kind: 'repos', repos: [`${ORG}/app`] });
     expect(readSource(readCall(['pr', 'view', 'https://github.com/o/r/pull/3']))).toEqual({ kind: 'repos', repos: ['o/r'] });
     const search = readSource(readCall(['search', 'issues', 'bug', '--owner', ORG, '--json', 'title']));

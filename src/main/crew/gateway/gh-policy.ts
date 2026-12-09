@@ -325,6 +325,9 @@ export type ReadSource =
   | { kind: 'unknown' };
 
 const SEARCH_JSON: Record<string, string> = { issues: 'repository', prs: 'repository', commits: 'repository', code: 'repository', repos: 'fullName' };
+const SEARCH_FLAGS = new Set(['-S', '--search']);
+/** A search qualifier that widens a list beyond its -R repo: GitHub ORs it with the repo the list names. */
+const SCOPE_QUALIFIER = /(?:^|[\s"'(-])(?:repo|org|user|owner)\s*:/i;
 const COMPANION_DROP = new Set(['--json', '-q', '--jq', '-t', '--template', '--web']);
 
 function companionArgs(argv: readonly string[]): string[] {
@@ -340,6 +343,7 @@ function companionArgs(argv: readonly string[]): string[] {
 
 /** Where a read's text came from, so the gateway can tell whether a person outside the org could have written it. */
 export function readSource(call: GhCall): ReadSource {
+  if (call.group !== 'search' && valuesOf(call.argv, SEARCH_FLAGS).some((q) => SCOPE_QUALIFIER.test(q))) return { kind: 'unknown' };
   if (call.group === 'search') {
     const key = SEARCH_JSON[call.sub] as 'repository' | 'fullName' | undefined;
     return key ? { kind: 'search', companion: [...companionArgs(call.argv), '--json', key], key } : { kind: 'unknown' };
