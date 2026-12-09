@@ -265,7 +265,9 @@ describe('administration is refused as one category', () => {
       [['api', 'graphql', '-f', 'query=mutation { \\u0064eleteRepository(input: {}) { x } }']],
       [['api', 'graphql', '--input', '-'], '[{"query":"mutation { addComment(input: {}) { x } }"},{"query":"mutation { deleteRepository(input: {}) { x } }"}]'],
       [['api', '-X', 'POST', 'graphql']],
+      [['api', 'graphql', '-f', 'query=mutation { ... @include(if: true) { deleteRepository(input: {}) { x } } }']],
     ]);
+    expect(mutationFields('mutate { deleteRepository { x } }')).toBeNull();
     expect(mutationFields('mutation query { a: createIssue(input: {title: "mutation { deleteRepository }"}) { x } }')).toEqual(['createIssue']);
     expect(mutationFields('query mutation { deleteRepository { x } }')).toEqual([]);
   });
