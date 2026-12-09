@@ -1,7 +1,7 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
 import { HIRE, PERSON, crewDb } from '../../__tests__/crew-db';
 import type { Grant } from '../../gateway/github-gateway';
-import { MACHINE_SETTING_DEFAULTS } from '../../live-settings';
+import { MACHINE_SETTING_DEFAULTS, liveSettings } from '../../live-settings';
 import { autonomyTokens } from '../autonomy-token';
 
 const APP = 'software-development-llc/app';
@@ -26,6 +26,8 @@ function setup(o: { epoch?: number | null; owner?: string | null; grant?: Partia
   });
   return { raw, tokens, asked, boards, advance: (ms: number) => (clock += ms) };
 }
+
+afterEach(() => liveSettings.clear());
 
 describe('autonomyTokens', () => {
   test('after a restart, with no job of the hire on this machine, a token is asked for under its epoch and for its owner', async () => {
@@ -61,6 +63,20 @@ describe('autonomyTokens', () => {
     advance(MACHINE_SETTING_DEFAULTS['gateway.tokenReuseMs'] as number);
     expect(await tokens.repo(HIRE, [APP])).toBe('repo-2');
     expect(asked).toHaveLength(2);
+  });
+
+  test("a repo token is reused for the hire's own tokenReuseMs, over the org's", async () => {
+    const setting = (scope: string, value: number) => ({ scope, key: 'gateway.tokenReuseMs', value, defaultValue: 0, updatedBy: 'x', updatedAt: 1 });
+    liveSettings.apply({ at: 1, entries: [setting('org', 3_600_000), setting(HIRE, 1000)] as never });
+    const short = setup();
+    await short.tokens.repo(HIRE, [APP]);
+    short.advance(2000);
+    expect(await short.tokens.repo(HIRE, [APP])).toBe('repo-2');
+    liveSettings.apply({ at: 2, entries: [setting('org', 1000), setting(HIRE, 3_600_000)] as never });
+    const long = setup();
+    await long.tokens.repo(HIRE, [APP]);
+    long.advance(2000);
+    expect(await long.tokens.repo(HIRE, [APP])).toBe('repo-1');
   });
 
   test('a refused repo token is not kept', async () => {

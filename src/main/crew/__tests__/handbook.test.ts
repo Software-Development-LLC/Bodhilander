@@ -683,6 +683,13 @@ describe('boards, issue fields and the Bodhi API', () => {
     expect(md).not.toContain('Fresh (15)');
   });
 
+  test('an issues role is told to add issues to a board, never pull requests', () => {
+    const issues = book({ githubAccess: 'issues' });
+    expect(issues).toContain('- Add an issue with `gh project item-add 16 --owner Software-Development-LLC --url <issue url>`');
+    expect(issues).not.toContain('issue or PR url');
+    expect(book()).toContain('- Add an issue or PR with `gh project item-add 16 --owner Software-Development-LLC --url <issue or PR url>`');
+  });
+
   test('a read role gets no board or field writes, and a Hub without boards names no board and no field', () => {
     const read = book({ githubAccess: 'read' });
     expect(read).toContain('Care (16)');

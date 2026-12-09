@@ -5,11 +5,11 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {}, debug: () => {} } }));
-const { CLONE_TAINTED_MESSAGE, FAILED_OUTSIDE_READ, WRITE_OUTPUT_WITHHELD, GithubGateway, ISSUES_ONLY_MESSAGE, runGh, NO_OWNER_TOKEN, TAINTED_WRITE_MESSAGE, TOKEN_NOT_ASKED, WRITE_MESSAGE } = await import('../github-gateway');
+const { CLONE_TAINTED_MESSAGE, FAILED_OUTSIDE_READ, NAME_THE_REPO, WRITE_OUTPUT_WITHHELD, GithubGateway, ISSUES_ONLY_MESSAGE, runGh, NO_OWNER_TOKEN, TAINTED_WRITE_MESSAGE, TOKEN_NOT_ASKED, WRITE_MESSAGE } = await import('../github-gateway');
 const { githubTrust } = await import('../../github-trust');
 const { liveSettings } = await import('../../live-settings');
 const { clonePushTainted, isTainted, markClonesWritten, markTainted } = await import('../../taint');
-const { NO_ADMIN_MERGE, NO_DOT_PATH, NO_WORKFLOWS } = await import('../gh-policy');
+const { NO_ADMIN_MERGE, NO_DOT_PATH, NO_WORKFLOWS, THREAD_QUERY } = await import('../gh-policy');
 import type { GatewayRun, GhResult } from '../github-gateway';
 import type { GitDeps } from '../git-relay';
 import { hostGit } from '../git-exec';
@@ -21,7 +21,7 @@ const ORG = 'software-development-llc';
 const CLEAN = `${ORG}/app`;
 let trustAt = 0;
 
-function setup(o: { answer?: boolean; gh?: (args: string[]) => GhResult; git?: GitDeps; access?: RoleGithubAccess | null; expiresIn?: number; scope?: 'owner' | null } = {}) {
+function setup(o: { answer?: boolean; gh?: (args: string[]) => GhResult; thread?: (args: string[]) => GhResult; git?: GitDeps; access?: RoleGithubAccess | null; expiresIn?: number; scope?: 'owner' | null } = {}) {
   const { db } = crewDb();
   const asks: { jobId: string; requestedBy: string; tainted: boolean; buildId?: string }[] = [];
   const ran: { args: string[]; token: string; hireId?: string }[] = [];
@@ -41,6 +41,7 @@ function setup(o: { answer?: boolean; gh?: (args: string[]) => GhResult; git?: G
     run: async (args, env, _input, hireId) => {
       ran.push({ args, token: env.GH_TOKEN, ...(hireId ? { hireId } : {}) });
       envs.push({ ...env });
+      if (isTrace(args)) return o.thread?.(args) ?? thread();
       return o.gh?.(args) ?? { code: 0, stdout: 'ok', stderr: '' };
     },
     sendAudit: (event) => void audits.push(event),
@@ -53,6 +54,26 @@ function setup(o: { answer?: boolean; gh?: (args: string[]) => GhResult; git?: G
   const gh = (args: string[], input?: string) => gw.handle(run, { token: 'gw', args, ...(input === undefined ? {} : { input }) });
   return { db, gw, run, gh, asks, ran, envs, audits, tick: (ms: number) => (now += ms), tainted: () => isTainted(db, HIRE, 'chat:owner') };
 }
+
+const isTrace = (args: string[]) => args.includes(`query=${THREAD_QUERY}`);
+const page = (nodes: unknown[]) => ({ pageInfo: { hasNextPage: false }, nodes });
+const thread = (o: { role?: string; ref?: string } = {}): GhResult => ({
+  code: 0,
+  stderr: '',
+  stdout: JSON.stringify({
+    data: {
+      repository: {
+        issueOrPullRequest: {
+          __typename: 'Issue',
+          authorAssociation: 'MEMBER',
+          author: { __typename: 'User' },
+          comments: page([{ authorAssociation: o.role ?? 'MEMBER', author: { __typename: 'User' } }]),
+          timelineItems: page(o.ref ? [{ __typename: 'CrossReferencedEvent', source: { __typename: 'Issue', repository: { nameWithOwner: o.ref } } }] : []),
+        },
+      },
+    },
+  }),
+});
 
 const trust = (clean: string[]) => githubTrust.applyTrust({ cleanRepos: clean, at: (trustAt += 1) });
 
@@ -245,17 +266,19 @@ describe('reads with no repo named', () => {
     expect(t.tainted()).toBe(false);
   });
 
-  test('a gh call that fails never taints, and withholds its output unless it read only clean repos', async () => {
+  test("a gh call that fails never taints; its output is withheld unless it read clean repos and no conversation, and gh's errors pass", async () => {
     trust([CLEAN]);
-    const t = setup({ gh: () => ({ code: 1, stdout: 'partial page', stderr: 'an outsider wrote this' }) });
-    for (const args of [['pr', 'view', '3'], ['issue', 'view', '7', '-R', 'someone/public'], ['api', 'graphql', '-f', 'query=query { viewer { login } }']]) {
-      expect([args, await t.gh(args)]).toEqual([args, { code: 1, stdout: '', stderr: `${FAILED_OUTSIDE_READ}\n` }]);
+    const t = setup({ gh: () => ({ code: 1, stdout: 'partial page', stderr: 'gh: Not Found (HTTP 404)' }) });
+    for (const [args, hint] of [[['pr', 'view', '3'], true], [['api', 'graphql', '-f', 'query=query { viewer { login } }'], true], [['issue', 'view', '7', '-R', 'someone/public'], false], [['issue', 'view', '7', '-R', CLEAN], false], [['api', `repos/${CLEAN}/issues/7/timeline`], false]] as Array<[string[], boolean]>) {
+      const r = await t.gh(args);
+      expect([args, r.code, r.stdout, r.stderr.startsWith(`${FAILED_OUTSIDE_READ}${hint ? ` ${NAME_THE_REPO}` : ''}\n<untrusted-content`), r.stderr.includes('gh: Not Found (HTTP 404)')]).toEqual([args, 1, '', true, true]);
     }
+    expect(t.ran.some((r) => isTrace(r.args))).toBe(false);
+    expect(await t.gh(['api', 'users/someone', '--verbose'])).toEqual({ code: 1, stdout: '', stderr: `${FAILED_OUTSIDE_READ} ${NAME_THE_REPO}\n` });
     expect(t.tainted()).toBe(false);
-    const own = await t.gh(['issue', 'view', '7', '-R', CLEAN]);
+    const own = await t.gh(['issue', 'list', '-R', CLEAN]);
     expect(own.code).toBe(1);
     expect(own.stdout).toContain('partial page');
-    expect(own.stderr).toContain('an outsider wrote this');
     const ok = setup();
     await ok.gh(['pr', 'view', '3']);
     expect(ok.tainted()).toBe(true);
@@ -297,6 +320,19 @@ describe("the role's GitHub level", () => {
     expect(merge.stderr).toBe(`${ISSUES_ONLY_MESSAGE}\n`);
     expect(t.ran.map((r) => r.args[0])).toEqual(['issue', 'api']);
     expect(t.audits).toEqual(['gh.write', 'gh.write', 'gh.write-refused']);
+  });
+
+  test('an issues role is refused locks, sub-issues, reactions and any other issues path off its list, before gh runs', async () => {
+    trust([CLEAN]);
+    const t = setup({ access: 'issues' });
+    for (const args of [
+      ['api', '-X', 'PUT', `repos/${CLEAN}/issues/7/lock`, '-f', 'lock_reason=spam'],
+      ['api', '-X', 'DELETE', `repos/${CLEAN}/issues/7/lock`],
+      ['api', '-X', 'POST', `repos/${CLEAN}/issues/7/sub_issues`, '-F', 'sub_issue_id=9'],
+      ['api', '-X', 'POST', `repos/${CLEAN}/issues/7/reactions`, '-f', 'content=+1'],
+    ]) expect([args, (await t.gh(args)).stderr]).toEqual([args, `${ISSUES_ONLY_MESSAGE}\n`]);
+    expect(t.ran).toEqual([]);
+    expect((await setup({ access: 'write' }).gh(['api', '-X', 'PUT', `repos/${CLEAN}/issues/7/lock`])).code).toBe(0);
   });
 
   test('an issues role sets issue fields and adds and moves board items, never Approved', async () => {
@@ -658,6 +694,75 @@ describe('boards, org paths and dot segments', () => {
   });
 });
 
+describe('a conversation in a clean repo', () => {
+  const VIEW = ['issue', 'view', '7', '-R', CLEAN, '--json', 'body,comments'];
+
+  test('stays clean when every author is a member or a bot and every cross-reference is a clean repo', async () => {
+    trust([CLEAN]);
+    const t = setup({ thread: () => thread({ ref: CLEAN }) });
+    expect((await t.gh(VIEW)).code).toBe(0);
+    expect(t.ran.map((r) => isTrace(r.args))).toEqual([false, true]);
+    expect(t.ran[1].args.slice(-6)).toEqual(['-f', `owner=${ORG}`, '-f', 'name=app', '-F', 'number=7']);
+    expect(t.tainted()).toBe(false);
+  });
+
+  test('taints on an outside author, an outside cross-reference, or a trace that fails', async () => {
+    trust([CLEAN]);
+    for (const [name, answer] of [
+      ['outside author', thread({ role: 'CONTRIBUTOR' })],
+      ['outside cross-reference', thread({ ref: 'stranger/public' })],
+      ['trace failed', { code: 1, stdout: '', stderr: 'boom' }],
+    ] as Array<[string, GhResult]>) {
+      for (const args of [VIEW, ['pr', 'view', '12', '-R', CLEAN, '--comments']]) {
+        const t = setup({ thread: () => answer });
+        await t.gh(args);
+        expect([name, args[0], t.tainted()]).toEqual([name, args[0], true]);
+      }
+    }
+  });
+
+  test('a REST timeline or comments read is traced by re-reading it unfiltered', async () => {
+    trust([CLEAN]);
+    const member = { author_association: 'MEMBER', user: { type: 'User' }, body: 'ok' };
+    const xref = { event: 'cross-referenced', actor: { type: 'User' }, source: { type: 'issue', issue: { author_association: 'NONE', user: { type: 'User' }, repository: { full_name: 'stranger/public' } } } };
+    const timeline = `repos/${CLEAN}/issues/7/timeline`;
+    const clean = setup({ gh: () => ({ code: 0, stdout: JSON.stringify([member]), stderr: '' }) });
+    await clean.gh(['api', `repos/${CLEAN}/issues/7/comments`, '--jq', '.[].body']);
+    expect(clean.ran.map((r) => r.args)).toEqual([['api', `repos/${CLEAN}/issues/7/comments`, '--jq', '.[].body'], ['api', `repos/${CLEAN}/issues/7/comments`]]);
+    expect(clean.tainted()).toBe(false);
+    const outside = setup({ gh: () => ({ code: 0, stdout: JSON.stringify([member, xref]), stderr: '' }) });
+    await outside.gh(['api', timeline, '--jq', '.[] | select(.event == "commented") | .body']);
+    expect(outside.tainted()).toBe(true);
+  });
+
+  test('a GraphQL timeline read names no repo the gateway can check, so it taints', async () => {
+    trust([CLEAN]);
+    const t = setup({ gh: () => ({ code: 0, stdout: '{"data":{}}', stderr: '' }) });
+    await t.gh(['api', 'graphql', '-f', `query=query { repository(owner: "${ORG}", name: "app") { issue(number: 7) { timelineItems(first: 50) { nodes { __typename } } } } }`]);
+    expect(t.tainted()).toBe(true);
+  });
+});
+
+describe('a write to an org repo not yet known clean', () => {
+  test('brings back the URL it made in that repo, and nothing else', async () => {
+    trust([CLEAN]);
+    const fresh = `${ORG}/fresh`;
+    const url = `https://github.com/Software-Development-LLC/fresh/issues/5`;
+    const made = setup({ gh: () => ({ code: 0, stdout: `${url}\n`, stderr: '' }) });
+    const r = await made.gh(['issue', 'create', '-R', fresh, '--title', 't', '--body', 'b']);
+    expect(r.stdout).toContain(WRITE_OUTPUT_WITHHELD);
+    expect(r.stdout).toContain(url);
+    const api = setup({ gh: () => ({ code: 0, stdout: JSON.stringify({ html_url: `https://github.com/${fresh}/issues/5#issuecomment-1`, body: 'an outsider wrote this' }), stderr: '' }) });
+    const posted = await api.gh(['api', '-X', 'POST', `repos/${fresh}/issues/5/comments`, '-f', 'body=x']);
+    expect([posted.stdout.includes(`https://github.com/${fresh}/issues/5#issuecomment-1`), posted.stdout.includes('an outsider wrote this')]).toEqual([true, false]);
+    for (const stdout of ['an outsider wrote this', `https://github.com/${ORG}/elsewhere/issues/5`, 'https://github.com/stranger/fresh/issues/5']) {
+      const o = setup({ gh: () => ({ code: 0, stdout, stderr: '' }) });
+      const out = await o.gh(['issue', 'create', '-R', fresh, '--title', 't', '--body', 'b']);
+      expect([stdout, out.stdout.includes(WRITE_OUTPUT_WITHHELD), out.stdout.includes(stdout)]).toEqual([stdout, true, false]);
+    }
+  });
+});
+
 describe('a Hub without owner tokens', () => {
   test('when the token request cannot be sent, the hire is told the Hub is offline or old, and nothing reaches gh', async () => {
     const { db } = crewDb();
@@ -693,7 +798,31 @@ describe("a hire's own gateway limits", () => {
     const t = setup();
     await t.gh(['issue', 'view', '7', '-R', CLEAN]);
     await t.gh(['search', 'issues', 'x', '--owner', ORG]);
-    expect(t.ran.map((r) => r.hireId)).toEqual([HIRE, HIRE, HIRE]);
+    expect(t.ran.map((r) => r.hireId)).toEqual([HIRE, HIRE, HIRE, HIRE]);
+  });
+
+  test("the owner token is reused for the hire's own tokenReuseMs, over the org's", async () => {
+    trust([CLEAN]);
+    liveSettings.apply({ type: 'settings', at: 1, entries: [setting('org', 'gateway.tokenReuseMs', 3_600_000), setting(HIRE, 'gateway.tokenReuseMs', 1000)] as never });
+    const t = setup();
+    await t.gh(['issue', 'list', '-R', CLEAN]);
+    t.tick(2000);
+    await t.gh(['issue', 'list', '-R', CLEAN]);
+    expect(t.asks).toHaveLength(2);
+    liveSettings.apply({ type: 'settings', at: 2, entries: [setting('org', 'gateway.tokenReuseMs', 1000), setting(HIRE, 'gateway.tokenReuseMs', 3_600_000)] as never });
+    const long = setup();
+    await long.gh(['issue', 'list', '-R', CLEAN]);
+    long.tick(2000);
+    await long.gh(['issue', 'list', '-R', CLEAN]);
+    expect(long.asks).toHaveLength(1);
+  });
+
+  test("a token request waits the hire's own tokenWaitMs, over the org's", async () => {
+    liveSettings.apply({ type: 'settings', at: 1, entries: [setting('org', 'gateway.tokenWaitMs', 60_000), setting(HIRE, 'gateway.tokenWaitMs', 5)] as never });
+    const t = setup({ answer: false });
+    const started = Date.now();
+    expect((await t.gh(['issue', 'list', '-R', CLEAN])).stderr).toBe(`${NO_OWNER_TOKEN}\n`);
+    expect(Date.now() - started).toBeLessThan(5000);
   });
 
   posixOnly("runGh holds output to the hire's own maxOutputBytes, over the org's", async () => {

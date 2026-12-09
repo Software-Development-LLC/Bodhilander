@@ -24,6 +24,7 @@ export const NO_WEB = 'A run cannot open a browser.';
 export const NO_URL_ENDPOINT = 'gh api takes a path on github.com, not a URL.';
 export const NO_ENV_FILTER = 'A --jq or --template filter cannot read the environment.';
 export const NO_DOT_PATH = 'gh api takes a plain path: no . or .. segments, and no encoded dots or slashes.';
+export const NO_WRITE_QUERY = 'A write takes its values as fields (-f, -F or --input -), never as a ? query string on the path.';
 
 /** Flags whose next argument is their value, so normalising never reads a value as a flag. */
 const VALUE_FLAGS = new Set([
@@ -510,7 +511,8 @@ export function judgeGh(args: readonly string[], input?: string): GhVerdict {
   const fieldWhy = issueFieldRefusal(call, input);
   if (fieldWhy) return { kind: 'refused', why: fieldWhy };
   if (writesCode(call, input)) return { kind: 'refused', why: CODE_BY_PUSH };
-  return isAllowedWrite(call, input) ? { kind: 'write' } : { kind: 'refused', why: NO_ADMIN };
+  if (!isAllowedWrite(call, input)) return { kind: 'refused', why: NO_ADMIN };
+  return call.group === 'api' && call.endpoint?.includes('?') ? { kind: 'refused', why: NO_WRITE_QUERY } : { kind: 'write' };
 }
 
 const ISSUE_SUBS: Record<string, readonly string[]> = { issue: ['create', 'comment', 'edit', 'close', 'reopen'], pr: ['comment'], project: ['item-add', 'item-edit'] };
@@ -553,8 +555,15 @@ export function namedRepos(call: GhCall): string[] {
   return [...out];
 }
 
+/** A second read of the same conversation that says who wrote each part and where each cross-reference came from. */
+export interface ThreadTrace {
+  args: string[];
+  shape: 'rest' | 'graphql';
+}
+
 export type ReadSource =
-  | { kind: 'repos'; repos: string[] }
+  /** `trace` is set when the text is a conversation, and null when one is but cannot be traced. */
+  | { kind: 'repos'; repos: string[]; trace?: ThreadTrace | null }
   /** No repo named: the gateway runs `companion` and reads which repos the answer came from. */
   | { kind: 'search'; companion: string[]; key: 'repository' | 'fullName' }
   | { kind: 'org' }
@@ -564,17 +573,42 @@ const SEARCH_JSON: Record<string, string> = { issues: 'repository', prs: 'reposi
 const SEARCH_FLAGS = new Set(['-S', '--search']);
 /** A search qualifier that widens a list beyond its -R repo: GitHub ORs it with the repo the list names. */
 const SCOPE_QUALIFIER = /(?:^|[\s"'(-])(?:repo|org|user|owner)\s*:/i;
-const COMPANION_DROP = new Set(['--json', '-q', '--jq', '-t', '--template', '--web']);
+const COMPANION_DROP = new Set(['--json', '-q', '--jq', '-t', '--template']);
+const COMPANION_SWITCHES = new Set(['--web', '-i', '--include', '--silent', '--verbose']);
 
 function companionArgs(argv: readonly string[]): string[] {
   const out: string[] = [];
   let dropNext = false;
   for (const a of argv) {
     if (dropNext) dropNext = false;
-    else if (COMPANION_DROP.has(a)) dropNext = a !== '--web';
-    else out.push(a);
+    else if (COMPANION_DROP.has(a)) dropNext = true;
+    else if (!COMPANION_SWITCHES.has(a)) out.push(a);
   }
   return out;
+}
+
+/** REST reads of an issue's or pull request's conversation: its timeline, comments or reviews. */
+const THREAD_PATH = /^\/?repos\/[^/]+\/[^/?#]+\/(?:[^?#]*\/)?(?:timeline|comments|reviews)(?:\/\d+)?\/?(?:[?#].*)?$/i;
+const VIEW_NUMBER = /^#?(\d+)$|\/(?:issues|pull)\/(\d+)(?:[/?#]|$)/i;
+const WHO = 'pageInfo { hasNextPage } nodes { authorAssociation author { __typename } }';
+const CROSS_REFS =
+  'timelineItems(first: 100, itemTypes: [CROSS_REFERENCED_EVENT]) { pageInfo { hasNextPage } nodes { __typename ... on CrossReferencedEvent { source { __typename ... on Issue { repository { nameWithOwner } } ... on PullRequest { repository { nameWithOwner } } } } } }';
+export const THREAD_QUERY =
+  'query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issueOrPullRequest(number: $number) { __typename ' +
+  `... on Issue { authorAssociation author { __typename } comments(first: 100) { ${WHO} } ${CROSS_REFS} } ` +
+  `... on PullRequest { authorAssociation author { __typename } comments(first: 100) { ${WHO} } reviews(first: 100) { pageInfo { hasNextPage } nodes { authorAssociation author { __typename } comments(first: 100) { ${WHO} } } } ${CROSS_REFS} } } } }`;
+
+function threadTrace(call: GhCall, repos: readonly string[]): ThreadTrace | null | undefined {
+  if (call.group === 'api') {
+    if (call.endpoint === null || !THREAD_PATH.test(call.endpoint)) return undefined;
+    const args = companionArgs(call.argv);
+    return { args: args.includes('--paginate') && !args.includes('--slurp') ? [...args, '--slurp'] : args, shape: 'rest' };
+  }
+  if ((call.group !== 'issue' && call.group !== 'pr') || call.sub !== 'view') return undefined;
+  const m = VIEW_NUMBER.exec(call.positional[0] ?? '');
+  if (repos.length !== 1 || !m) return null;
+  const [owner, name] = repos[0].split('/');
+  return { args: ['api', 'graphql', '-f', `query=${THREAD_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${m[1] ?? m[2]}`], shape: 'graphql' };
 }
 
 /** Where a read's text came from, so the gateway can tell whether a person outside the org could have written it. */
@@ -585,7 +619,10 @@ export function readSource(call: GhCall): ReadSource {
     return key ? { kind: 'search', companion: [...companionArgs(call.argv), '--json', key], key } : { kind: 'unknown' };
   }
   const repos = namedRepos(call);
-  if (repos.length > 0) return { kind: 'repos', repos };
+  if (repos.length > 0) {
+    const trace = threadTrace(call, repos);
+    return trace === undefined ? { kind: 'repos', repos } : { kind: 'repos', repos, trace };
+  }
   if (call.group === 'project') {
     if (!READ_SUBS.project.includes(call.sub)) return { kind: 'org' };
     return valuesOf(call.argv, new Set(['--owner'])).at(-1)?.toLowerCase() === CREW_ORG ? { kind: 'org' } : { kind: 'unknown' };
@@ -608,4 +645,71 @@ export function companionRepos(stdout: string, source: Extract<ReadSource, { kin
   } catch {
     return null;
   }
+}
+
+const MEMBER_ROLES = new Set(['OWNER', 'MEMBER']);
+const isBot = (o: Record<string, unknown>): boolean =>
+  [o.user, o.actor, o.author].some((a) => {
+    const who = a as { type?: unknown; __typename?: unknown } | null | undefined;
+    return who?.type === 'Bot' || who?.__typename === 'Bot';
+  });
+
+function crossRefRepo(o: Record<string, unknown>): string | null | undefined {
+  const source = o.source as { issue?: { repository?: { full_name?: unknown } }; repository?: { nameWithOwner?: unknown } } | null | undefined;
+  if (o.event === 'cross-referenced') return typeof source?.issue?.repository?.full_name === 'string' ? source.issue.repository.full_name : null;
+  if (o.__typename === 'CrossReferencedEvent') return typeof source?.repository?.nameWithOwner === 'string' ? source.repository.nameWithOwner : null;
+  return undefined;
+}
+
+function outsider(v: unknown, isClean: (repo: string) => boolean): string | null {
+  if (Array.isArray(v)) {
+    for (const x of v) {
+      const why = outsider(x, isClean);
+      if (why) return why;
+    }
+    return null;
+  }
+  if (typeof v !== 'object' || v === null) return null;
+  const o = v as Record<string, unknown>;
+  if (o.hasNextPage === true) return 'check-failed';
+  const key = ['author_association', 'authorAssociation'].find((k) => k in o);
+  if (key !== undefined && !(typeof o[key] === 'string' && MEMBER_ROLES.has(o[key])) && !isBot(o)) return 'outside-author';
+  const ref = crossRefRepo(o);
+  if (ref === null) return 'check-failed';
+  if (ref !== undefined && !isClean(ref.toLowerCase())) return ref.toLowerCase();
+  return outsider(Object.values(o), isClean);
+}
+
+/** Why a traced conversation could hold text from outside the org, or null when every author and cross-reference is the org's. */
+export function threadOutsider(stdout: string, trace: ThreadTrace, isClean: (repo: string) => boolean): string | null {
+  let data: unknown;
+  try {
+    data = JSON.parse(stdout);
+  } catch {
+    return 'check-failed';
+  }
+  if (trace.shape === 'graphql') {
+    const d = data as { errors?: unknown; data?: { repository?: { issueOrPullRequest?: unknown } } } | null;
+    const node = d?.data?.repository?.issueOrPullRequest;
+    if (d?.errors !== undefined || typeof node !== 'object' || node === null) return 'check-failed';
+  }
+  return outsider(data, isClean);
+}
+
+const ORG_ITEM_URL = new RegExp(`^https://github\\.com/(${CREW_ORG}/[a-z0-9._-]+)/(?:issues|pull)/\\d+(?:#(?:issuecomment|discussion_r|pullrequestreview)-\\d+)?$`, 'i');
+
+/** The issue, pull request or comment URL a write made in `repo`, read from gh's one-line answer or the API's html_url. */
+export function createdUrl(stdout: string, repo: string | undefined): string | null {
+  const text = stdout.trim();
+  let url = text;
+  if (!ORG_ITEM_URL.test(text)) {
+    try {
+      const v = (JSON.parse(text) as { html_url?: unknown } | null)?.html_url;
+      url = typeof v === 'string' ? v : '';
+    } catch {
+      return null;
+    }
+  }
+  const m = ORG_ITEM_URL.exec(url);
+  return m && repo !== undefined && m[1].toLowerCase() === repo.toLowerCase() ? url : null;
 }

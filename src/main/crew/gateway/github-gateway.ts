@@ -18,7 +18,7 @@ import { liveSettings } from '../live-settings';
 import { GH_WRITE_DETAIL_KEYS, GH_WRITE_DETAIL_MAX, type RoleGithubAccess, type TokenFrame } from '../protocol';
 import { tokenMatches } from '../run/sockets';
 import { clonePushTainted, isTainted, markCloneRemade, markClonesWritten, markTainted, wrapUntrusted, writeTainted } from '../taint';
-import { companionRepos, isIssueWrite, isRead, judgeGh, namedRepos, readCall, readSource, TAINTED_WRITE_MESSAGE } from './gh-policy';
+import { companionRepos, createdUrl, isIssueWrite, isRead, judgeGh, namedRepos, readCall, readSource, TAINTED_WRITE_MESSAGE, threadOutsider } from './gh-policy';
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
 import type { RepoScope } from './argv';
 
@@ -78,6 +78,10 @@ function writesInsideOrg(call: ReturnType<typeof readCall>): boolean {
 }
 
 export const FAILED_OUTSIDE_READ = 'gh failed, and its output could hold text from outside the org, so it is withheld. Your writes still work.';
+export const NAME_THE_REPO = 'This read names no repo: name it with -R owner/repo, or use a repos/owner/repo path.';
+/** gh's own error lines, passed on beside a withheld output; --verbose puts GitHub's answer there too. */
+const STDERR_MAX = 2000;
+const ghErrors = (call: ReturnType<typeof readCall>, stderr: string): string => (call.argv.includes('--verbose') ? '' : stderr.slice(0, STDERR_MAX));
 
 export interface GhResult {
   code: number;
@@ -113,6 +117,7 @@ type GrantAnswer = Grant | { refused: string } | null;
 interface Pending {
   resolve(grant: GrantAnswer): void;
   timer: NodeJS.Timeout;
+  hireId: string;
 }
 
 /** What the role's GitHub level says about a write: `write` makes any, `issues` only issues, comments, issue fields and board items, anything else none. */
@@ -155,8 +160,9 @@ export class GithubGateway {
       log.warn(`[Crew] dropped a token frame scoped ${String(frame.scope ?? 'repo')}; the gateway takes only owner tokens`);
       return pending.resolve(null);
     }
-    const until = Math.min(frame.expiresAt - EXPIRY_MARGIN_MS, this.now() + liveSettings.get('gateway.tokenReuseMs'));
-    if (until <= this.now()) return pending.resolve(null);
+    const expires = frame.expiresAt - EXPIRY_MARGIN_MS;
+    if (expires <= this.now()) return pending.resolve(null);
+    const until = Math.min(expires, this.now() + liveSettings.get('gateway.tokenReuseMs', pending.hireId));
     pending.resolve({ token: frame.token, login: frame.login ?? null, until } as Grant & { until: number });
   }
 
@@ -175,7 +181,7 @@ export class GithubGateway {
         this.pending.delete(id);
         resolve(null);
       }, liveSettings.get('gateway.tokenWaitMs', hireId));
-      this.pending.set(id, { resolve, timer });
+      this.pending.set(id, { resolve, timer, hireId });
       if (!send(id)) this.onRefused(id, TOKEN_NOT_ASKED);
     });
   }
@@ -271,10 +277,18 @@ export class GithubGateway {
     if (!grant || 'refused' in grant) return refusedResult(grant?.refused ?? NO_OWNER_TOKEN);
     const result = await this.runGh(run.hireId, args, grant.token, input);
     if (result.code === 0) await this.taintRead(run, args, grant.token);
-    else if (!isTainted(this.deps.db, run.hireId, run.threadKey) && (await this.outsideRead(run.hireId, args, grant.token)) !== null) {
-      return { code: result.code, stdout: '', stderr: `${FAILED_OUTSIDE_READ}\n` };
-    }
+    else if (!isTainted(this.deps.db, run.hireId, run.threadKey)) return this.failedRead(args, result);
     return wrapped(result);
+  }
+
+  /** A failed read never taints. Its output is passed on only when it read clean repos and no conversation; gh's error lines always are. */
+  private failedRead(args: string[], result: GhResult): GhResult {
+    const call = readCall(args);
+    const source = readSource(call);
+    if (source.kind === 'org' || (source.kind === 'repos' && source.trace === undefined && source.repos.every((r) => githubTrust.isClean(r)))) return wrapped(result);
+    const hint = source.kind === 'unknown' ? ` ${NAME_THE_REPO}` : '';
+    const errors = ghErrors(call, result.stderr);
+    return { code: result.code, stdout: '', stderr: `${FAILED_OUTSIDE_READ}${hint}\n${errors && wrapUntrusted('github', errors)}` };
   }
 
   private async handleWrite(run: GatewayRun, args: string[], input: string | undefined): Promise<GhResult> {
@@ -298,7 +312,9 @@ export class GithubGateway {
     }
     const result = await this.runGh(run.hireId, args, grant.token, input);
     this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });
-    return wrapped(writesInsideOrg(call) ? result : { ...result, stdout: result.stdout ? `${WRITE_OUTPUT_WITHHELD}\n` : '' });
+    if (writesInsideOrg(call) || !result.stdout) return wrapped(result);
+    const url = createdUrl(result.stdout, repo);
+    return wrapped({ ...result, stdout: `${WRITE_OUTPUT_WITHHELD}\n${url ? `${url}\n` : ''}` });
   }
 
   /** Marks the thread when a read could hold text a person outside the org wrote. Bots and apps never taint. */
@@ -315,7 +331,13 @@ export class GithubGateway {
     const source = readSource(readCall(args));
     if (source.kind === 'org') return null;
     if (source.kind === 'unknown') return 'unnamed';
-    if (source.kind === 'repos') return source.repos.find((r) => !githubTrust.isClean(r)) ?? null;
+    if (source.kind === 'repos') {
+      const outside = source.repos.find((r) => !githubTrust.isClean(r));
+      if (outside !== undefined || source.trace === undefined) return outside ?? null;
+      if (source.trace === null) return 'check-failed';
+      const answer = await this.runGh(hireId, source.trace.args, token);
+      return answer.code === 0 ? threadOutsider(answer.stdout, source.trace, (r) => githubTrust.isClean(r)) : 'check-failed';
+    }
     const companion = await this.runGh(hireId, source.companion, token);
     const repos = companion.code === 0 ? companionRepos(companion.stdout, source) : null;
     if (repos === null) return 'check-failed';

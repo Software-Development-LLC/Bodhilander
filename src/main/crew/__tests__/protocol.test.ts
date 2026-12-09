@@ -335,6 +335,17 @@ describe('parseHubFrame', () => {
   });
 });
 
+describe('github_trust frames', () => {
+  test('parse only with a list of non-empty repo names and an epoch', () => {
+    const frame = (o: Record<string, unknown>) => parseHubFrame(JSON.stringify({ type: 'github_trust', cleanRepos: ['o/r'], at: 1, ...o })).ok;
+    expect(frame({})).toBe(true);
+    expect(frame({ cleanRepos: [] })).toBe(true);
+    for (const bad of [{ cleanRepos: 'all' }, { cleanRepos: [''] }, { cleanRepos: [1] }, { cleanRepos: null }, { cleanRepos: undefined }, { at: 'now' }, { at: -1 }]) {
+      expect([bad, frame(bad)]).toEqual([bad, false]);
+    }
+  });
+});
+
 describe('cutText', () => {
   test('drops NUL and replaces a lone surrogate, so the reply stays sendable', () => {
     expect(cutText('a\0b\uD800c\uDC00d\u{1F600}')).toBe('ab\uFFFDc\uFFFDd\u{1F600}');

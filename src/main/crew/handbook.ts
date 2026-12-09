@@ -303,7 +303,8 @@ function boardLines(input: HandbookInput): string[] {
     const names = boards.map((b) => `${b.label} (${b.board})`).join(', ');
     lines.push(`- Your boards: ${names}. Keep to these unless a task names another of the org's boards.`);
     lines.push(`- Read one with \`gh project item-list ${n} --owner ${ORG} --limit 400 --format json\` (without \`--limit\` you get 30 items), \`gh project view ${n} --owner ${ORG}\` or \`gh project field-list ${n} --owner ${ORG}\`. Reading or changing the org's boards never stops your writes.`);
-    if (writes) lines.push(`- Add an issue or PR with \`gh project item-add ${n} --owner ${ORG} --url <issue or PR url>\`, and move one with \`gh project item-edit --project-id <PVT_ id> --id <item id> --field-id <field id> --single-select-option-id <option id>\`. Never \`--project\` or \`--add-project\` on an issue or PR.`);
+    const item = input.githubAccess === 'write' ? 'issue or PR' : 'issue';
+    if (writes) lines.push(`- Add an ${item} with \`gh project item-add ${n} --owner ${ORG} --url <${item} url>\`, and move one with \`gh project item-edit --project-id <PVT_ id> --id <item id> --field-id <field id> --single-select-option-id <option id>\`. Never \`--project\` or \`--add-project\` on an issue or PR.`);
   }
   lines.push(`- "Approved for Development" is an org-level issue field. It is not a board Status column and not a label; "Approved" means approved to build. Read it per issue with \`gh api repos/${ORG}/<repo>/issues/<n>/issue-field-values --jq '.[]|select(.issue_field_name=="Approved for Development")|.single_select_option.name'\`.`);
   lines.push(`- Org issue fields (name, field id: options): ${ISSUE_FIELDS} The board's own Priority and Approved columns are unused; ignore them and never ask to change the board's fields.`);

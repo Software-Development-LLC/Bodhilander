@@ -1,6 +1,4 @@
 import { describe, expect, test } from 'bun:test';
-import * as fs from 'fs';
-import * as path from 'path';
 import { GithubTrust } from '../github-trust';
 import { LiveSettings, MACHINE_SETTING_DEFAULTS } from '../live-settings';
 import { parseHubFrame, assertSendable } from '../protocol-parse';
@@ -71,22 +69,9 @@ describe('the clean repo set', () => {
 });
 
 describe('the keys the Hub leaves to this machine', () => {
-  const HUB_MACHINE_READ = ['gateway.maxOutputBytes', 'gateway.timeoutMs', 'gateway.tokenReuseMs', 'gateway.tokenWaitMs'];
-  const PER_HIRE = ['gateway.maxOutputBytes', 'gateway.timeoutMs'];
-  const sources = (dir: string): string[] =>
-    fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => {
-      const p = path.join(dir, d.name);
-      if (d.isDirectory()) return d.name === '__tests__' ? [] : sources(p);
-      return d.name.endsWith('.ts') && !d.name.endsWith('.test.ts') ? [fs.readFileSync(p, 'utf8')] : [];
-    });
-  const code = sources(path.join(import.meta.dir, '..')).join('\n');
+  const HUB_MACHINE_READ = ['gateway.maxOutputBytes', 'gateway.timeoutMs', 'gateway.tokenReuseMs', 'gateway.tokenWaitMs', 'screenshot.timeoutMs', 'screenshot.maxBytes'];
 
-  test('each has a default and a reader here, and the per-hire ones are read for the hire', () => {
-    for (const key of HUB_MACHINE_READ) {
-      expect([key, key in MACHINE_SETTING_DEFAULTS]).toEqual([key, true]);
-      expect([key, code.includes(`liveSettings.get('${key}'`)]).toEqual([key, true]);
-    }
-    for (const key of PER_HIRE) expect([key, new RegExp(`liveSettings\\.get\\('${key.replace('.', '\\.')}', hireId\\)`).test(code)]).toEqual([key, true]);
-    for (const key of Object.keys(MACHINE_SETTING_DEFAULTS)) expect([key, code.includes(`liveSettings.get('${key}'`)]).toEqual([key, true]);
+  test("are exactly the Hub's MACHINE_READ_SETTINGS, each with a default; each reader's per-hire test sits beside it", () => {
+    expect(Object.keys(MACHINE_SETTING_DEFAULTS).sort()).toEqual([...HUB_MACHINE_READ].sort());
   });
 });

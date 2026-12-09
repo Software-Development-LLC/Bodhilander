@@ -55,16 +55,18 @@ describe('the pinning proxy', () => {
       c.on('close', () => resolve(got));
       c.on('error', () => resolve(got));
     });
-  const withProxy = async (local: boolean, body: (port: number, site: number) => Promise<void>) => {
+  const withProxy = async (local: boolean, body: (port: number, site: number, other: number) => Promise<void>) => {
     const site = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('page', { headers: { connection: 'close' } }) });
-    const proc = Bun.spawn(['python3', '-c', `${PINNING_PROXY_PY}\nimport sys, time\nprint(serve(${local ? 'True' : 'False'}), flush=True)\ntime.sleep(60)`], { stdout: 'pipe', stderr: 'ignore' });
+    const other = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('secret', { headers: { connection: 'close' } }) });
+    const proc = Bun.spawn(['python3', '-c', `${PINNING_PROXY_PY}\nimport sys, time\nprint(serve(${local ? `True, ${site.port}` : 'False'}), flush=True)\ntime.sleep(60)`], { stdout: 'pipe', stderr: 'ignore' });
     const reader = proc.stdout.getReader();
     const port = Number(new TextDecoder().decode((await reader.read()).value).trim());
     try {
-      await body(port, site.port);
+      await body(port, site.port, other.port);
     } finally {
       proc.kill();
       site.stop(true);
+      other.stop(true);
     }
   };
 
@@ -92,6 +94,28 @@ describe('the pinning proxy', () => {
       expect((await ask(port, 'CONNECT 1.1.1.1:443 HTTP/1.1\r\n\r\n')).split('\r\n')[0]).toBe('HTTP/1.1 403 Forbidden');
     });
   }, 30_000);
+
+  posixOnly("a localhost page reaches only its own port: a redirect, iframe or fetch to another loopback port, or the proxy's, is refused", async () => {
+    await withProxy(true, async (port, site, other) => {
+      expect((await ask(port, `GET http://127.0.0.1:${site}/ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`)).split('\r\n')[0]).toBe('HTTP/1.1 200 OK');
+      for (const req of [
+        `GET http://127.0.0.1:${other}/ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n`,
+        `GET http://localhost:${other}/api HTTP/1.1\r\nHost: localhost\r\n\r\n`,
+        `CONNECT 127.0.0.1:${other} HTTP/1.1\r\n\r\n`,
+        `GET ws://127.0.0.1:${other}/socket HTTP/1.1\r\nUpgrade: websocket\r\n\r\n`,
+        `GET http://127.0.0.1:${port}/ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n`,
+        'GET http://127.0.0.1/ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n',
+      ]) {
+        const got = await ask(port, req);
+        expect([req, got.split('\r\n')[0], got.includes('secret')]).toEqual([req, 'HTTP/1.1 403 Forbidden', false]);
+      }
+    });
+  }, 30_000);
+
+  test("the screenshot script gives the proxy the page's own port as the only one a local page may load", () => {
+    expect(SCREENSHOT_PY).toContain('allowed = page_port if local else None');
+    expect(SCREENSHOT_PY).toContain('port = serve(local, allowed)');
+  });
 });
 
 function setup(shot: (req: ScreenshotRequest) => { ok: true; path: string } | { ok: false; reason: string }, kind?: string) {
@@ -185,6 +209,37 @@ describe('taking the screenshot', () => {
     const missing = macScreenshotter({ userData, pins: PINS, runtime: async () => { throw new Error('python3 is not installed'); }, exec: async () => ({ code: 0, stdout: '', stderr: '' }) });
     expect(await missing({ hireId: HIRE, scope: 'owner' }, { url: 'https://example.com/', width: 1, height: 1, local: false })).toMatchObject({ ok: false, reason: expect.stringContaining('python3') });
     fs.rmSync(userData, { recursive: true, force: true });
+  });
+
+  test("each hire's screenshot timeout and size limit are its own, over the org's", () => {
+    const setting = (scope: string, key: string, value: number) => ({ scope, key, value, defaultValue: 0, updatedBy: 'x', updatedAt: 1 });
+    liveSettings.apply({ at: 1, entries: [setting('org', 'screenshot.timeoutMs', 40_000), setting('org', 'screenshot.maxBytes', 2_000_000), setting(HIRE, 'screenshot.timeoutMs', 12_345), setting(HIRE, 'screenshot.maxBytes', 3_456_789)] as never });
+    try {
+      const rt = runtimePaths(WSL_RUNTIME_DIR, posix.join);
+      const req = { url: 'https://example.com/', width: 1280, height: 800, local: false };
+      const tail = (hireId: string) => wslScreenshotScript(rt, hireId, 'owner', req, new Date('2026-12-08T10:00:00Z')).script.split(' && ')[1];
+      expect(tail(HIRE)).toContain(" '0' '12345' '3456789'");
+      expect(tail('another-hire')).toContain(" '0' '40000' '2000000'");
+    } finally {
+      liveSettings.clear();
+    }
+  });
+
+  posixOnly("on a Mac the screenshot limits are the hire's own too", async () => {
+    const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-shot-'));
+    const rt = runtimePaths(path.join(userData, 'crew-runtime'));
+    fs.mkdirSync(path.join(rt.browsers, 'chromium_headless_shell-1255'), { recursive: true });
+    const args: string[][] = [];
+    const shooter = macScreenshotter({ userData, pins: PINS, runtime: async () => rt, exec: async (_cmd, a) => (args.push(a), fs.writeFileSync(a[4], 'png'), { code: 0, stdout: '', stderr: '' }) });
+    const setting = (scope: string, key: string, value: number) => ({ scope, key, value, defaultValue: 0, updatedBy: 'x', updatedAt: 1 });
+    liveSettings.apply({ at: 1, entries: [setting(HIRE, 'screenshot.timeoutMs', 12_345), setting(HIRE, 'screenshot.maxBytes', 3_456_789)] as never });
+    try {
+      await shooter({ hireId: HIRE, scope: 'owner' }, { url: 'https://example.com/', width: 1280, height: 800, local: false });
+      expect(args[0].slice(-2)).toEqual(['12345', '3456789']);
+    } finally {
+      liveSettings.clear();
+      fs.rmSync(userData, { recursive: true, force: true });
+    }
   });
 
   test('in BodhiCrew it runs as crew with the image runtime, and the URL is quoted', () => {

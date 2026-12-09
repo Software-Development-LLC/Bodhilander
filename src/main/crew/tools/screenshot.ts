@@ -54,13 +54,16 @@ export function screenshotRequest(args: Record<string, unknown>): ScreenshotRequ
 
 /**
  * A proxy every browser connection goes through. It resolves each host once, checks every address, and connects
- * to the one it checked, so a redirect, a WebSocket or a rebinding host cannot reach a private address.
+ * to the one it checked, so a redirect, a WebSocket or a rebinding host cannot reach a private address. A local
+ * page reaches loopback on its own port only.
  */
 export const PINNING_PROXY_PY = String.raw`
 import ipaddress, select, socket, threading
 from urllib.parse import urlsplit
 FORBIDDEN = b'HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
-def pinned(host, port, local):
+def pinned(host, port, local, allowed=None):
+    if local and port != allowed:
+        return None
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         ips = [ipaddress.ip_address(i[4][0].split('%')[0]) for i in infos]
@@ -88,7 +91,7 @@ def target(head):
     if u.scheme not in ('http', 'ws') or not u.hostname:
         raise ValueError(where)
     return method, u.hostname, u.port or 80
-def handle(c, local):
+def handle(c, local, allowed):
     up = None
     try:
         head = b''
@@ -98,7 +101,7 @@ def handle(c, local):
                 return
             head += data
         method, host, port = target(head)
-        info = pinned(host, port, local)
+        info = pinned(host, port, local, allowed)
         if info is None:
             c.sendall(FORBIDDEN)
             return
@@ -119,14 +122,14 @@ def handle(c, local):
         c.close()
         if up:
             up.close()
-def serve(local):
+def serve(local, allowed=None):
     s = socket.socket()
     s.bind(('127.0.0.1', 0))
     s.listen(64)
     def loop():
         while True:
             c, _ = s.accept()
-            threading.Thread(target=handle, args=(c, local), daemon=True).start()
+            threading.Thread(target=handle, args=(c, local, allowed), daemon=True).start()
     threading.Thread(target=loop, daemon=True).start()
     return s.getsockname()[1]
 `;
@@ -137,9 +140,11 @@ from playwright.sync_api import sync_playwright
 url, out, width, height, local = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5] == '1'
 timeout_ms, max_bytes = int(sys.argv[6]), int(sys.argv[7])
 u = urlsplit(url)
-if not u.hostname or pinned(u.hostname, u.port or (443 if u.scheme == 'https' else 80), local) is None:
+page_port = u.port or (443 if u.scheme == 'https' else 80)
+allowed = page_port if local else None
+if not u.hostname or pinned(u.hostname, page_port, local, allowed) is None:
     sys.exit('the page is not on localhost' if local else 'the page is not on a public address (only a localhost page may load localhost)')
-port = serve(local)
+port = serve(local, allowed)
 with sync_playwright() as pw:
     browser = pw.chromium.launch(headless=True, proxy={'server': 'http://127.0.0.1:%d' % port}, args=['--proxy-bypass-list=<-loopback>', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'])
     page = browser.new_page(viewport={'width': width, 'height': height})
