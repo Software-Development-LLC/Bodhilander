@@ -20,6 +20,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
 });
 const SHIPPED_VERSIONS = path.join(__dirname, '..', '..', '..', '..', 'resources', 'crew-agent', 'versions.json');
+const SHIPPED_LOCK = path.join(path.dirname(SHIPPED_VERSIONS), 'requirements.txt');
 
 /** The shipped versions.json with its hashes pinned, and both bundles present: a build that can set up. */
 function builtResources(dir: string, rootfsSha = 'a'.repeat(64)): { rootfs: { name: string } } {
@@ -27,6 +28,7 @@ function builtResources(dir: string, rootfsSha = 'a'.repeat(64)): { rootfs: { na
   v.rootfs.sha256 = rootfsSha;
   v.node.sha256 = 'c'.repeat(64);
   fs.writeFileSync(path.join(dir, 'versions.json'), JSON.stringify(v));
+  fs.copyFileSync(SHIPPED_LOCK, path.join(dir, 'requirements.txt'));
   fs.writeFileSync(path.join(dir, v.node.file), 'node');
   fs.writeFileSync(path.join(dir, 'claude.tgz'), 'claude');
   return v;
@@ -93,6 +95,7 @@ describe('Crew on Windows, as the main process runs it', () => {
   test("a build whose hashes are placeholders says it can't set up Crew, and changes nothing", async () => {
     const dir = tmp();
     fs.copyFileSync(SHIPPED_VERSIONS, path.join(dir, 'versions.json'));
+    fs.copyFileSync(SHIPPED_LOCK, path.join(dir, 'requirements.txt'));
     const calls: string[] = [];
     const audits: Array<[string, Record<string, unknown>]> = [];
     const { db } = crewDb();
