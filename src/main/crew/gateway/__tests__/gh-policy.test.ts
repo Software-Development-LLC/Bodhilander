@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { companionRepos, isIssueWrite, judgeGh, MERGE_ONLY_BY_PR, mutationFields, NO_ADMIN, NO_ADMIN_MERGE, NO_APPROVED, NO_ENV_FILTER, NO_PR_APPROVAL, NO_URL_ENDPOINT, NO_WEB, NO_WORKFLOWS, readCall, readSource, TOKEN_SAFETY } from '../gh-policy';
+import { CODE_BY_PUSH, companionRepos, isIssueWrite, judgeGh, MERGE_ONLY_BY_PR, mutationFields, NO_ADMIN, NO_ADMIN_MERGE, NO_APPROVED, NO_ENV_FILTER, NO_PR_APPROVAL, NO_URL_ENDPOINT, NO_WEB, NO_WORKFLOWS, readCall, readSource, TOKEN_SAFETY } from '../gh-policy';
 
 const ORG = 'software-development-llc';
 const kind = (args: string[], input?: string) => judgeGh(args, input).kind;
@@ -234,7 +234,22 @@ describe('administration is refused as one category', () => {
     ]);
   });
 
-  test('code, issues, comments, pull requests, labels, milestones and releases are writes', () => {
+  test('code reaches GitHub only by git push, never by REST, GraphQL or gh repo sync', () => {
+    for (const [args, input] of [
+      [['repo', 'sync', 'o/r', '--branch', 'main']],
+      [['api', '-X', 'PUT', 'repos/o/r/contents/a.ts', '-f', 'message=m', '-f', 'branch=production']],
+      [['api', '-X', 'PATCH', 'repos/o/r/git/refs/heads/main', '-f', 'sha=abc', '-F', 'force=true']],
+      [['api', '-X', 'POST', '/repos/o/r/git/trees', '--input', '-'], '{}'],
+      [['api', '-X', 'POST', 'repos/o/r/merges', '-f', 'base=development', '-f', 'head=x']],
+      [['api', '-X', 'POST', 'repos/o/r/merge-upstream', '-f', 'branch=main']],
+      [['api', 'graphql', '--input', '-'], JSON.stringify({ query: 'mutation($i: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $i) { commit { oid } } }' })],
+      [['api', 'graphql', '-f', 'query=mutation { updateRef(input: {refId: "R", oid: "x", force: true}) { x } }']],
+      [['api', 'graphql', '-f', 'query=mutation { mergeBranch(input: {base: "main", head: "x"}) { x } }']],
+    ] as Array<[string[], string?]>) expect([args, why(args, input)]).toEqual([args, CODE_BY_PUSH]);
+    expect(kind(['api', 'repos/o/r/contents/a.ts'])).toBe('read');
+  });
+
+  test('issues, comments, pull requests, labels, milestones and releases are writes', () => {
     written([
       [['issue', 'create', '-R', 'o/r', '--title', 't', '--body', 'b']],
       [['issue', 'lock', '7']],
@@ -244,16 +259,12 @@ describe('administration is refused as one category', () => {
       [['pr', 'review', '5', '--request-changes', '-b', 'x']],
       [['label', 'create', 'bug', '--color', 'ff0000']],
       [['release', 'create', 'v1', '--generate-notes']],
-      [['repo', 'sync', 'o/r']],
-      [['api', '-X', 'PUT', 'repos/o/r/contents/a.ts', '-f', 'message=m', '-f', 'content=eA==']],
-      [['api', '-X', 'POST', 'repos/o/r/git/refs', '-f', 'ref=refs/heads/x', '-f', 'sha=abc']],
       [['api', '-X', 'POST', 'repos/o/r/issues/7/comments', '-f', 'body=x']],
       [['api', '-X', 'POST', 'repos/o/r/pulls/5/comments', '-f', 'body=x']],
       [['api', '-X', 'POST', 'repos/o/r/pulls/5/requested_reviewers', '-f', 'reviewers[]=x']],
       [['api', '-X', 'POST', 'repos/o/r/labels', '-f', 'name=x']],
       [['api', '-X', 'PATCH', 'repos/o/r/milestones/2', '-f', 'state=closed']],
       [['api', '-X', 'POST', 'repos/o/r/releases', '-f', 'tag_name=v1']],
-      [['api', 'graphql', '--input', '-'], JSON.stringify({ query: 'mutation($i: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $i) { commit { oid } } }' })],
       [['api', 'graphql', '-f', 'query=mutation M { c: createIssue(input: {repositoryId: "R"}) @include(if: true) { issue { id } } addLabelsToLabelable(input: {}) { x } }']],
     ]);
   });

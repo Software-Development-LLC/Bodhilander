@@ -17,6 +17,7 @@ export const MERGE_ONLY_BY_PR = 'A pull request is merged only with gh pr merge,
 export const NO_WORKFLOWS = 'A hire never starts, re-runs or cancels a workflow. Ask for a deploy with request_deploy; the Hub dispatches it once the owner approves.';
 export const NO_APPROVED = "Approved for Development = Approved is a person's approval for a build. A hire never sets it; Needs Review and Not Approved are fine. Ask your owner.";
 export const NO_PR_APPROVAL = "A hire never approves a pull request: under the owner's token it would count as the owner's review. Ask your owner to review it.";
+export const CODE_BY_PUSH = 'Code reaches GitHub only through git push, which checks the branch first. Commit in your clone and push a branch.';
 export const NO_WEB = 'A run cannot open a browser.';
 export const NO_URL_ENDPOINT = 'gh api takes a path on github.com, not a URL.';
 export const NO_ENV_FILTER = 'A --jq or --template filter cannot read the environment.';
@@ -245,16 +246,14 @@ const WRITE_SUBS: Record<string, readonly string[]> = {
   pr: ['create', 'edit', 'merge', 'comment', 'review', 'close', 'reopen', 'ready', 'lock', 'unlock', 'update-branch', 'revert'],
   label: ['create', 'edit', 'delete', 'clone'],
   release: ['create', 'edit', 'delete', 'delete-asset'],
-  repo: ['sync'],
 };
 const WRITE_PATH = new RegExp(
-  '^/?(?:repos/[^/]+/[^/]+/(?:git/(?:refs|blobs|trees|commits|tags)|contents|merges|merge-upstream|issues|pulls|labels|milestones|releases|comments|commits/[^/?#]+/comments)' +
+  '^/?(?:repos/[^/]+/[^/]+/(?:issues|pulls|labels|milestones|releases|comments|commits/[^/?#]+/comments)' +
     '|(?:orgs|users)/[^/]+/projectsV2)(?:[/?#]|$)',
   'i',
 );
 const DISMISS_PATH = /\/reviews\/[^/]+\/dismissals(?:[/?#]|$)/i;
 const WRITE_MUTATIONS = new Set([
-  'createCommitOnBranch', 'createRef', 'updateRef', 'updateRefs', 'deleteRef', 'mergeBranch', 'createLinkedBranch', 'deleteLinkedBranch',
   'createIssue', 'updateIssue', 'closeIssue', 'reopenIssue', 'pinIssue', 'unpinIssue', 'lockLockable', 'unlockLockable', 'addSubIssue',
   'removeSubIssue', 'reprioritizeSubIssue', 'addBlockedBy', 'removeBlockedBy', 'updateIssueIssueType', 'setIssueFieldValue',
   'addAssigneesToAssignable', 'removeAssigneesFromAssignable', 'replaceActorsForAssignable',
@@ -267,47 +266,70 @@ const WRITE_MUTATIONS = new Set([
   'addLabelsToLabelable', 'removeLabelsFromLabelable', 'clearLabelsFromLabelable', 'createLabel', 'updateLabel', 'deleteLabel', '__typename',
 ]);
 const PROJECT_MUTATION = /ProjectV2/;
+const CODE_PATH = /^\/?repos\/[^/]+\/[^/]+\/(?:git|contents|merges|merge-upstream)(?:[/?#]|$)/i;
+const CODE_MUTATIONS = /\b(?:createCommitOnBranch|createRef|updateRefs?|deleteRef|mergeBranch|createLinkedBranch)\b/;
 
-const GQL_TOKEN = /[\s,\uFEFF]+|#[^\n\r]*|"""(?:\\"""|(?!""")[\s\S])*"""|"(?:\\.|[^"\\\n\r])*"|\.\.\.|[_A-Za-z][_0-9A-Za-z]*|-?\d[\d.eE+-]*|[{}()[\]:!$=@|&]/y;
+const GQL_SKIP = [/[\s,﻿]+/y, /#[^\n\r]*/y];
+const GQL_STRING = [/"""(?:\\"""|(?!""")[\s\S])*"""/y, /"(?:\\.|[^"\\\n\r])*"/y];
+const GQL_LEXEMES = [/\.\.\./y, /[_A-Za-z]\w*/y, /-?\d[\d.eE+-]*/y, /[{}()[\]:!$=@|&]/y];
 const GQL_NAME = /^[_A-Za-z]/;
+
+function lexeme(doc: string, at: number, patterns: readonly RegExp[]): string | null {
+  for (const re of patterns) {
+    re.lastIndex = at;
+    const m = re.exec(doc);
+    if (m) return m[0];
+  }
+  return null;
+}
 
 function gqlTokens(doc: string): string[] | null {
   const out: string[] = [];
-  GQL_TOKEN.lastIndex = 0;
-  while (GQL_TOKEN.lastIndex < doc.length) {
-    const m = GQL_TOKEN.exec(doc);
-    if (!m) return null;
-    const t = m[0];
-    if (!/^[\s,\uFEFF#]/.test(t)) out.push(t.startsWith('"') ? '"' : t);
+  let at = 0;
+  while (at < doc.length) {
+    const skip = lexeme(doc, at, GQL_SKIP);
+    const str = skip === null ? lexeme(doc, at, GQL_STRING) : null;
+    const t = skip ?? str ?? lexeme(doc, at, GQL_LEXEMES);
+    if (t === null) return null;
+    if (skip === null) out.push(str === null ? t : '"');
+    at += t.length;
   }
   return out;
+}
+
+interface GqlScan { depth: number; paren: number; op: string; atStart: boolean; fields: string[] }
+
+function scanBrace(s: GqlScan, t: string): boolean {
+  s.depth += t === '{' ? 1 : -1;
+  if (s.depth === 0) [s.op, s.atStart] = ['', true];
+  return s.depth >= 0;
+}
+
+function scanToken(s: GqlScan, tokens: readonly string[], k: number): boolean {
+  const t = tokens[k];
+  if (t === '(' || t === ')') {
+    s.paren += t === '(' ? 1 : -1;
+    return s.paren >= 0;
+  }
+  if (s.paren > 0) return true;
+  if (t === '{' || t === '}') return scanBrace(s, t);
+  if (s.depth === 0 && s.atStart) {
+    [s.op, s.atStart] = [t, false];
+    return ['query', 'mutation', 'subscription', 'fragment'].includes(t);
+  }
+  if (s.depth !== 1 || s.op !== 'mutation') return true;
+  if (t === '...') return false;
+  if (GQL_NAME.test(t) && tokens[k - 1] !== '@' && tokens[k + 1] !== ':') s.fields.push(t);
+  return true;
 }
 
 /** The root fields of every mutation in a GraphQL document, or null when it cannot be read with certainty. */
 export function mutationFields(doc: string): string[] | null {
   const tokens = gqlTokens(doc);
   if (!tokens) return null;
-  const fields: string[] = [];
-  let depth = 0, paren = 0, op = '', atStart = true;
-  for (const [k, t] of tokens.entries()) {
-    if (t === '(' || t === ')') {
-      paren += t === '(' ? 1 : -1;
-      if (paren < 0) return null;
-    } else if (paren > 0) continue;
-    else if (t === '{') depth += 1;
-    else if (t === '}') {
-      depth -= 1;
-      if (depth < 0) return null;
-      if (depth === 0) [op, atStart] = ['', true];
-    } else if (depth === 0 && atStart) {
-      if (!['query', 'mutation', 'subscription', 'fragment'].includes(t)) return null;
-      [op, atStart] = [t, false];
-    } else if (depth === 1 && op === 'mutation') {
-      if (t === '...') return null;
-      if (GQL_NAME.test(t) && tokens[k - 1] !== '@' && tokens[k + 1] !== ':') fields.push(t);
-    }
-  }
-  return depth === 0 && paren === 0 ? fields : null;
+  const s: GqlScan = { depth: 0, paren: 0, op: '', atStart: true, fields: [] };
+  for (const k of tokens.keys()) if (!scanToken(s, tokens, k)) return null;
+  return s.depth === 0 && s.paren === 0 ? s.fields : null;
 }
 
 function graphqlDocuments(call: GhCall, input: string | undefined): string[] {
@@ -329,6 +351,13 @@ function writesOnlyAllowedMutations(call: GhCall, input: string | undefined): bo
   const docs = graphqlDocuments(call, input);
   if (docs.length === 0) return false;
   return docs.every((doc) => mutationFields(doc)?.every((f) => WRITE_MUTATIONS.has(f) || PROJECT_MUTATION.test(f)) ?? false);
+}
+
+function writesCode(call: GhCall, input: string | undefined): boolean {
+  if (call.group === 'repo') return call.sub === 'sync';
+  if (call.group !== 'api' || call.endpoint === null) return false;
+  if (call.endpoint === 'graphql') return CODE_MUTATIONS.test(decodedBody(call, input));
+  return CODE_PATH.test(call.endpoint);
 }
 
 function isAllowedWrite(call: GhCall, input: string | undefined): boolean {
@@ -359,6 +388,7 @@ export function judgeGh(args: readonly string[], input?: string): GhVerdict {
   if (approvesPr(args, call, input)) return { kind: 'refused', why: NO_PR_APPROVAL };
   if (isRead(call, input)) return { kind: 'read' };
   if (setsApproved(call, input)) return { kind: 'refused', why: NO_APPROVED };
+  if (writesCode(call, input)) return { kind: 'refused', why: CODE_BY_PUSH };
   return isAllowedWrite(call, input) ? { kind: 'write' } : { kind: 'refused', why: NO_ADMIN };
 }
 
