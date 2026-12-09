@@ -174,10 +174,12 @@ interface HireTextProps {
   hint: string;
   save(text: string): Promise<CrewEditResult>;
   onSaved(): Promise<void>;
+  /** Shown above the text until it is saved; saving unchanged text clears it. */
+  notice?: string;
 }
 
 /** A block of the owner's text for one hire, saved as typed; the Hub's answer shows under it. */
-const HireText: React.FC<HireTextProps> = ({ saved, title, max, rows, saveLabel, done, hint, save, onSaved }) => {
+const HireText: React.FC<HireTextProps> = ({ saved, title, max, rows, saveLabel, done, hint, save, onSaved, notice }) => {
   const [draft, setDraft, field] = useSavedDraft<HTMLTextAreaElement>(saved);
   const [saving, setSaving] = useState(false);
   const [answer, setAnswer] = useState<{ ok: boolean; text: string } | null>(null);
@@ -197,12 +199,13 @@ const HireText: React.FC<HireTextProps> = ({ saved, title, max, rows, saveLabel,
   return (
     <section>
       <h3>{title}</h3>
+      {notice && <p className="crew-detail__hint" role="status">{notice}</p>}
       <textarea ref={field} className="crew-detail__job" aria-label={title} value={draft} onChange={(e) => setDraft(e.target.value)} rows={rows} maxLength={max} disabled={saving} />
       <div className="crew-detail__row">
         <span className="crew-detail__hint">
           {draft.length} / {max}
         </span>
-        <button type="button" disabled={saving || draft === saved} onClick={() => void submit()}>
+        <button type="button" disabled={saving || (draft === saved && !notice)} onClick={() => void submit()}>
           {saving ? 'Saving…' : saveLabel}
         </button>
       </div>
@@ -744,6 +747,7 @@ export const HireDetail: React.FC<HireDetailProps> = ({ hireId, api: injected, n
           hint="This hire's instructions, in place of its role template's. Takes effect on the next run."
           save={(text) => api.setRoleText!(hire.hireId, text)}
           onSaved={loadHire}
+          notice={hire.roleBehind ? 'Role updated — review. This hire\'s role has changed since this text was set; save it to keep it as it is.' : undefined}
         />
       )}
 

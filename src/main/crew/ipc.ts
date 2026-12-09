@@ -204,6 +204,20 @@ function pinnableBundles(db: Database.Database, roleId: string): { id: string; f
   });
 }
 
+/** Whether the hire's role has moved on from the version its role text was seeded from or last saved against; the first version seen seeds it. */
+function roleBehind(db: Database.Database, hireId: string, version: unknown): boolean {
+  if (typeof version !== 'string' || !version) return false;
+  db.prepare(`INSERT OR IGNORE INTO crew_role_seen (hire_id, role_version) VALUES (?, ?)`).run(hireId, version);
+  const seen = db.prepare(`SELECT role_version FROM crew_role_seen WHERE hire_id = ?`).get(hireId) as { role_version: string };
+  return seen.role_version !== version;
+}
+
+export function acceptRoleVersion(db: Database.Database, hireId: string): void {
+  const row = hireRows(db, hireId)[0];
+  const version = row ? parse(row.data)?.roleVersion : undefined;
+  if (typeof version === 'string' && version) db.prepare(`INSERT OR REPLACE INTO crew_role_seen (hire_id, role_version) VALUES (?, ?)`).run(hireId, version);
+}
+
 export function readHire(db: Database.Database, hireId: string, machineId: string | null, resolveAccount: ResolveAccount): CrewHireDetail | null {
   const row = hireRows(db, hireId)[0];
   const body = row ? parse(row.data) : null;
@@ -229,6 +243,7 @@ export function readHire(db: Database.Database, hireId: string, machineId: strin
     title: typeof body.title === 'string' ? body.title : null,
     bodhiApi: typeof body.bodhiApi === 'boolean' ? body.bodhiApi : null,
     roleText: typeof body.roleText === 'string' ? body.roleText : null,
+    roleBehind: typeof body.roleText === 'string' && roleBehind(db, hireId, body.roleVersion),
   };
 }
 
@@ -532,7 +547,10 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
     if (typeof readHire(deps.db(), hireId, deps.machineId(), deps.resolveAccount)?.roleText !== 'string') return refuse('Crew Hub needs an update before role text can change.');
     if (typeof text !== 'string' || text.includes('\0')) return refuse('Role text is plain text.');
     if (text.length > MAX_ROLE_TEXT) return refuse(`Role text holds at most ${MAX_ROLE_TEXT} characters.`);
-    return deps.setRoleText(hireId, text);
+    return deps.setRoleText(hireId, text).then((r) => {
+      if (r.ok) acceptRoleVersion(deps.db(), hireId);
+      return r;
+    });
   });
   deps.handle('crew:getSkillFiles', (hireId) => (known(hireId) ? deps.skillFiles(hireId) : null));
   deps.handle('crew:saveSkillFiles', (hireId, files) => {

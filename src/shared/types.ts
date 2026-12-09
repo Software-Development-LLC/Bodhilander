@@ -1157,6 +1157,8 @@ export interface CrewHireDetail extends CrewHireSummary {
   bodhiApi: boolean | null;
   /** The hire's own role text, used in place of its role's; null or absent when the Hub does not send it. */
   roleText?: string | null;
+  /** The hire's role changed since its role text was set or last saved. */
+  roleBehind?: boolean;
 }
 
 /** One file of a hire's skill bundle. */

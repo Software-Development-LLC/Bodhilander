@@ -506,6 +506,21 @@ describe('the channels', () => {
     expect(edits.map((e) => (e.fields.roleText as string).length)).toEqual([0, MAX_ROLE_TEXT]);
   });
 
+  test("a hire's role text is behind once the Hub's role version moves past the one it was seeded with, until it is saved again", async () => {
+    const behind = () => (call('crew:getHire', HIRE) as { roleBehind?: boolean }).roleBehind;
+    putHire(db, HIRE, hireBody({ roleText: 'Triage.' }));
+    expect(behind()).toBe(false);
+    putHire(db, HIRE, hireBody({ roleText: 'Triage.', roleVersion: 'a'.repeat(64) }));
+    expect(behind()).toBe(false);
+    putHire(db, HIRE, hireBody({ roleText: 'Triage.', roleVersion: 'b'.repeat(64) }));
+    expect(behind()).toBe(true);
+    expect(behind()).toBe(true);
+    expect(await call('crew:setRoleText', HIRE, 'Triage.')).toEqual({ ok: true });
+    expect(behind()).toBe(false);
+    putHire(db, HIRE, hireBody({ roleVersion: 'c'.repeat(64) }));
+    expect(behind()).toBe(false);
+  });
+
   test("skill files are read for a known hire and saved only when they can make a bundle", async () => {
     expect(call('crew:getSkillFiles', HIRE)).toEqual([{ path: 'triage/SKILL.md', content: 'Triage.' }]);
     expect(call('crew:getSkillFiles', 'unknown')).toBeNull();

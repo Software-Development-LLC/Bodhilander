@@ -295,6 +295,12 @@ export const CREW_TABLES_SQL = `
       created_at INTEGER NOT NULL,
       PRIMARY KEY (hire_id, thread_key, rule)
     );
+
+    -- The role version a hire's role text was seeded from or last accepted against.
+    CREATE TABLE IF NOT EXISTS crew_role_seen (
+      hire_id TEXT PRIMARY KEY,
+      role_version TEXT NOT NULL
+    );
 `;
 
 export function initializeCrewTables(database: Database.Database): void {

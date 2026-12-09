@@ -844,6 +844,21 @@ describe('role text, skills and hire settings', () => {
     await screen.findByText('Role saved. It takes effect on the next run.');
   });
 
+  test('a role that changed since the text was set shows a review hint on the editor, and saving the text unchanged clears it', async () => {
+    let behind = true;
+    const sent: string[] = [];
+    const a = api({ getHire: async () => detail({ roleText: 'Triage.', roleBehind: behind }), setRoleText: async (_id, text) => ((behind = false), sent.push(text), { ok: true }) });
+    render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
+    expect((await screen.findByRole('status')).textContent).toContain('Role updated — review');
+    const save = screen.getByRole('button', { name: 'Save role' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    await screen.findByText('Role saved. It takes effect on the next run.');
+    expect(sent).toEqual(['Triage.']);
+    expect(screen.queryByText(/Role updated — review/)).toBeNull();
+    expect((screen.getByRole('button', { name: 'Save role' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   test("the Hub's refusal of role text shows beside the box", async () => {
     const a = api({ getHire: async () => detail({ roleText: '' }), setRoleText: async () => ({ ok: false, error: "a hire's run can't edit its role" }) });
     render(<HireDetail hireId="h1" api={a} now={() => NOW} />);
