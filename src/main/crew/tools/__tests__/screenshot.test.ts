@@ -82,12 +82,13 @@ describe('the pinning proxy', () => {
     });
   }, 30_000);
 
-  posixOnly('a localhost page reaches loopback through it, and still never a private address a redirect names', async () => {
+  posixOnly('a localhost page reaches loopback through it, and never a private or public address, so it stays untainted', async () => {
     await withProxy(true, async (port, site) => {
       const page = await ask(port, `GET http://127.0.0.1:${site}/ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`);
       expect(page.split('\r\n')[0]).toBe('HTTP/1.1 200 OK');
       expect(page.endsWith('page')).toBe(true);
       expect((await ask(port, 'GET http://10.0.0.1/ HTTP/1.1\r\nHost: 10.0.0.1\r\n\r\n')).split('\r\n')[0]).toBe('HTTP/1.1 403 Forbidden');
+      expect((await ask(port, 'CONNECT 1.1.1.1:443 HTTP/1.1\r\n\r\n')).split('\r\n')[0]).toBe('HTTP/1.1 403 Forbidden');
     });
   }, 30_000);
 });

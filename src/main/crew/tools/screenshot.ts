@@ -1,7 +1,7 @@
 /**
  * Playwright's headless Chromium from the Crew runtime, run as the run's user,
  * writing a PNG into the run's folder. A public page may load only public
- * addresses; a localhost page may also load loopback ones.
+ * addresses, and a localhost page only loopback ones, so it never needs a taint.
  */
 import { randomBytes } from 'crypto';
 import * as fs from 'fs';
@@ -66,7 +66,7 @@ def pinned(host, port, local):
         ips = [ipaddress.ip_address(i[4][0].split('%')[0]) for i in infos]
     except (OSError, ValueError):
         return None
-    if not ips or not all(a.is_global or (local and a.is_loopback) for a in ips):
+    if not ips or not all(a.is_loopback if local else a.is_global for a in ips):
         return None
     return infos[0]
 def pipe(a, b):
@@ -138,7 +138,7 @@ url, out, width, height, local = sys.argv[1], sys.argv[2], int(sys.argv[3]), int
 timeout_ms, max_bytes = int(sys.argv[6]), int(sys.argv[7])
 u = urlsplit(url)
 if not u.hostname or pinned(u.hostname, u.port or (443 if u.scheme == 'https' else 80), local) is None:
-    sys.exit('the page is not on a public address' + ('' if local else ' (only a localhost page may load localhost)'))
+    sys.exit('the page is not on localhost' if local else 'the page is not on a public address (only a localhost page may load localhost)')
 port = serve(local)
 with sync_playwright() as pw:
     browser = pw.chromium.launch(headless=True, proxy={'server': 'http://127.0.0.1:%d' % port}, args=['--proxy-bypass-list=<-loopback>', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'])
