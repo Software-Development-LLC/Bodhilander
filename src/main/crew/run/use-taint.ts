@@ -16,13 +16,15 @@ const toolUses = (event: Record<string, unknown>): { name: unknown; input: Recor
   });
 };
 
+export const isLocalUrl = (url: string): boolean => LOCAL_URL.test(url);
+
 /** What a tool call reads from outside: web pages, search results, the Bodhi API, or a page screenshotted off this machine. */
 export function useTaintSource(event: Record<string, unknown>): string | null {
   for (const { name, input } of toolUses(event)) {
     if (name === 'WebFetch') return `WebFetch:${text(input.url)}`;
     if (name === 'WebSearch') return `WebSearch:${text(input.query)}`;
     if (name === 'Bash' && text(input.command).includes(BODHI_API_DOMAIN)) return BODHI_API_TAINT;
-    if (name === SCREENSHOT_TOOL && !LOCAL_URL.test(text(input.url))) return `screenshot:${text(input.url)}`;
+    if (name === SCREENSHOT_TOOL && !isLocalUrl(text(input.url))) return `screenshot:${text(input.url)}`;
   }
   return null;
 }

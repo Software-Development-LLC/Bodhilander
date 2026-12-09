@@ -22,7 +22,8 @@ import { buildRunSettings, settingsForRun, type SandboxInput } from './sandbox-s
 import { ServicesNotReady, type RunServices } from './services';
 import { SocketRootError } from './sockets';
 import { installedPluginsOff, PluginUnavailable } from './plugin-copy';
-import { buildPaths, cwdFor, hirePaths, pluginDir, settingsPathFor, underTempDir, type BuildPaths, type HirePaths } from './scope';
+import { RuntimeUnavailable } from './runtime';
+import { buildPaths, cwdFor, docsPluginDir, hirePaths, pluginDir, settingsPathFor, underTempDir, type BuildPaths, type HirePaths } from './scope';
 import type { HireDayUsage } from './hire-usage';
 import { freshReason, freshSessionInput, type Turn } from './sessions';
 import { BODHI_API_DOMAIN, hireUsesBodhiApi } from './bodhi-api';
@@ -39,7 +40,10 @@ export const SETUP_REASONS = {
   services: "the Crew tools host on this machine isn't running",
   repair: 'Crew setup on this machine needs repair',
   temp: 'my folder on this machine is inside a temporary folder',
-  plugin: "the bodhi plugin isn't installed for my Claude account on this machine",
+  plugin: "the bodhi plugin isn't installed for my Claude account on this machine, and Crew couldn't install it",
+  docs: "the document skills aren't installed for my Claude account on this machine, and Crew couldn't install them",
+  python: "Python 3 isn't installed on this machine, so I can't make documents. Install it (for example with Homebrew) and I'll set the rest up myself",
+  runtime: "Crew couldn't set up Python and Chromium on this machine",
 } as const;
 
 /** A setup hold for a known failure, or null when the error is not one setup can clear. */
@@ -48,7 +52,8 @@ export function setupHold(err: unknown): { hold: string; reason: string; detail:
   if (err instanceof SteeringUnavailable) reason = SETUP_REASONS.steering;
   else if (err instanceof ServicesNotReady) reason = SETUP_REASONS.services;
   else if (err instanceof SocketRootError) reason = SETUP_REASONS.repair;
-  else if (err instanceof PluginUnavailable) reason = SETUP_REASONS.plugin;
+  else if (err instanceof PluginUnavailable) reason = err.plugin === 'docs' ? SETUP_REASONS.docs : SETUP_REASONS.plugin;
+  else if (err instanceof RuntimeUnavailable) reason = err.kind === 'python' ? SETUP_REASONS.python : SETUP_REASONS.runtime;
   return reason ? { hold: HOLD_SETUP, reason, detail: (err as Error).message } : null;
 }
 
@@ -70,8 +75,12 @@ export interface PrepareDeps {
   knowledge?(job: CrewJob): Promise<KnowledgeSnapshot[]>;
   /** A build run's CLAUDE.md; throws SteeringUnavailable when it cannot be written. */
   buildHandbook?(hireId: string, buildId: string): string;
-  /** Copies the account's bodhi plugin to `dest` for a build; throws PluginUnavailable when none is installed. */
-  buildPlugin?(configDir: string, dest: string): void;
+  /** Repairs the account's bodhi plugin when it must, then copies it to `dest`; throws PluginUnavailable when it cannot. */
+  buildPlugin?(configDir: string, dest: string, run?: { job: CrewJob; threadKey: string }): void | Promise<void>;
+  /** The same for the document skills; absent, runs go without them. */
+  docsPlugin?(configDir: string, dest: string): void | Promise<void>;
+  /** The Python and Chromium runtime, built when it must be; throws RuntimeUnavailable when it cannot. Absent, runs go without it. */
+  runtime?(): Promise<{ root: string; bin: string }>;
   holds: Holds;
   usage(accountId: string): AccountUsage | null;
   accountCap(accountId: string): CrewAccountCap;
@@ -193,12 +202,24 @@ function steer(deps: PrepareDeps, hireId: string, paths: HirePaths, cwd: string,
   }
 }
 
-/** Every run gets a fresh copy of the bodhi plugin its account has installed. */
-function copyPlugin(deps: PrepareDeps, paths: HirePaths, configDir: string): Held | null {
+/** Every run gets fresh copies of the bodhi plugin and the document skills, the account repaired first when it lacks either. */
+async function copyPlugins(deps: PrepareDeps, paths: HirePaths, configDir: string, run: { job: CrewJob; threadKey: string }): Promise<Held | null> {
   try {
     if (!deps.buildPlugin) throw new PluginUnavailable('this machine cannot copy the bodhi plugin');
-    deps.buildPlugin(configDir, pluginDir(paths));
+    await deps.buildPlugin(configDir, pluginDir(paths), run);
+    await deps.docsPlugin?.(configDir, docsPluginDir(paths));
     return null;
+  } catch (err) {
+    const held = setupHold(err);
+    if (held) return held;
+    throw err;
+  }
+}
+
+/** The runtime's folder and bin, or the setup hold when it cannot be built. */
+async function runRuntime(deps: PrepareDeps): Promise<{ runtime: { root: string; bin: string } | null } | Held> {
+  try {
+    return { runtime: (await deps.runtime?.()) ?? null };
   } catch (err) {
     const held = setupHold(err);
     if (held) return held;
@@ -319,15 +340,16 @@ interface RunFilesInput {
   services: RunServices;
   configDir: string;
   bodhiApi: boolean;
+  runtime: string | null;
 }
 
 /** The run's sandbox settings and MCP config, each written owner-only, named per scope or per build. */
-function writeRunFiles(deps: PrepareDeps, { job, runId, paths, build, services, configDir, bodhiApi }: RunFilesInput) {
+function writeRunFiles(deps: PrepareDeps, { job, runId, paths, build, services, configDir, bodhiApi, runtime }: RunFilesInput) {
   const fileTag = build ? `build-${build.id}` : job.scope;
   const settingsPath = build ? path.join(paths.run, `settings-${fileTag}.json`) : settingsPathFor(paths, job.scope);
   const base = deps.sandbox(paths, job, configDir);
   const sandbox: SandboxInput = {
-    ...base, allowedDomains: bodhiApi ? [...base.allowedDomains, BODHI_API_DOMAIN] : base.allowedDomains, clones: clonesFor(build, paths, job.scope), sockets: [...base.sockets, ...services.sockets], paths, scope: job.scope, configDir, userData: deps.userData, home: deps.home,
+    ...base, ...(runtime ? { runtime } : {}), allowedDomains: bodhiApi ? [...base.allowedDomains, BODHI_API_DOMAIN] : base.allowedDomains, clones: clonesFor(build, paths, job.scope), sockets: [...base.sockets, ...services.sockets], paths, scope: job.scope, configDir, userData: deps.userData, home: deps.home,
     ...(build ? { build: { dir: build.dir, cwd: build.cwd } } : {}),
   };
   const settings = settingsForRun({ hireId: job.hireId, runId }, () => buildRunSettings(sandbox));
@@ -359,16 +381,20 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
   const bodhiApi = !build && hireUsesBodhiApi(deps.db, job.hireId);
   const cwd = build?.cwd ?? cwdFor(paths, job.scope);
   const knowledge = build ? [] : await runKnowledge(deps, job);
-  const unsteered = steer(deps, job.hireId, paths, cwd, build, knowledge) ?? copyPlugin(deps, paths, account.configDir);
+  const unsteered = steer(deps, job.hireId, paths, cwd, build, knowledge) ?? (await copyPlugins(deps, paths, account.configDir, { job, threadKey }));
   if (unsteered) return unsteered;
-  const { settings, settingsPath, mcpConfigPath } = writeRunFiles(deps, { job, runId, paths, build, services, configDir: account.configDir, bodhiApi });
+  const rt = await runRuntime(deps);
+  if ('hold' in rt) return rt;
+  const { settings, settingsPath, mcpConfigPath } = writeRunFiles(deps, { job, runId, paths, build, services, configDir: account.configDir, bodhiApi, runtime: rt.runtime?.root ?? null });
+  const pluginDirs = deps.docsPlugin ? [pluginDir(paths), docsPluginDir(paths)] : [pluginDir(paths)];
+  const pathFirst = [services.pathFirst, rt.runtime?.bin].filter(Boolean).join(':') || undefined;
 
   const { sessionId, input } = chooseSession(deps.db, job, threadKey, now, deps.timeZone(job.hireId), account.id, deps.speaker?.(job) ?? null);
   return {
     command: deps.claudePath,
-    args: runArgs({ sessionId, settingsPath, mcpConfigPath, model: deps.model?.(job.hireId), pluginDir: pluginDir(paths) }),
+    args: runArgs({ sessionId, settingsPath, mcpConfigPath, model: deps.model?.(job.hireId), pluginDirs }),
     cwd,
-    env: runEnv(deps.env, { configDir: account.configDir, ghConfigDir: paths.ghConfig, shellDir: paths.shell, tokenOnFd: token !== null, pathFirst: services.pathFirst, extra: build ? { ...services.env, BODHI_ROOT: build.bodhiRoot } : services.env, home: deps.home, reopened: settings.sandbox.filesystem.allowRead, gitConfig: gitConfigPath(paths) }),
+    env: runEnv(deps.env, { configDir: account.configDir, ghConfigDir: paths.ghConfig, shellDir: paths.shell, tokenOnFd: token !== null, pathFirst, extra: build ? { ...services.env, BODHI_ROOT: build.bodhiRoot } : services.env, home: deps.home, reopened: settings.sandbox.filesystem.allowRead, gitConfig: gitConfigPath(paths) }),
     input,
     accountId: account.id,
     sessionId,

@@ -1,0 +1,80 @@
+/**
+ * What a Mac run is given beyond its sandbox: the bodhi plugin and the
+ * document skills on its account, repaired when missing, and the shared
+ * Python and Chromium runtime.
+ */
+import { execFile } from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { parseVersions, type CrewVersions } from './artifacts';
+import type { CrewJob } from './run/loop';
+import { BODHI_PLUGIN, docsPlugin, preparePlugin, systemGit, type GitRun, type PluginSpec, type RepairDeps } from './run/plugin-repair';
+import { CREW_RUNTIME, MacRuntime, type RuntimeExec } from './run/runtime';
+import { macScreenshotter, type Screenshotter } from './tools/screenshot';
+
+export type OwnerToken = (run: { job: CrewJob; threadKey: string }) => Promise<string | null>;
+
+export interface ProvisionDeps {
+  userData: string;
+  resourcesDir: string;
+  /** Every Claude config dir on this machine, the hire's own included. */
+  configDirs(): string[];
+  git: string;
+  ownerToken: OwnerToken;
+  log(line: string): void;
+  platform?: NodeJS.Platform;
+  arch?: string;
+}
+
+let versions: CrewVersions | null = null;
+
+export function crewVersions(resourcesDir: string): CrewVersions {
+  versions ??= parseVersions(fs.readFileSync(path.join(resourcesDir, 'versions.json'), 'utf8'));
+  return versions;
+}
+
+/** A command run outside any sandbox, with the app's PATH and nothing else of its environment changed. */
+export const execRuntime: RuntimeExec = (cmd, args, env) =>
+  new Promise((resolve) => {
+    execFile(cmd, args, { env: { ...process.env, ...env }, timeout: 20 * 60_000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+      const code = err ? (typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : 1) : 0;
+      resolve({ code, stdout: String(stdout), stderr: String(stderr) || (err?.message ?? '') });
+    });
+  });
+
+/** The account folders a missing plugin may be copied from: every other Bodhilander account, then the default one. */
+export function donorDirs(configDirs: readonly string[], home: string, own: string): string[] {
+  return [...new Set([...configDirs, path.join(home, '.claude')])].filter((d) => path.resolve(d) !== path.resolve(own));
+}
+
+export interface Provision {
+  buildPlugin(configDir: string, dest: string, run?: { job: CrewJob; threadKey: string }): Promise<void>;
+  docsPlugin(configDir: string, dest: string): Promise<void>;
+  runtime(): Promise<{ root: string; bin: string }>;
+  screenshot: Screenshotter;
+  runtimeRoot: string;
+}
+
+export function macProvision(deps: ProvisionDeps): Provision {
+  const pins = crewVersions(deps.resourcesDir);
+  const git: GitRun = systemGit(deps.git);
+  const root = path.join(deps.userData, CREW_RUNTIME);
+  const rt = new MacRuntime({ root, pins: { python: pins.python, chromium: pins.chromium }, exec: execRuntime, platform: deps.platform ?? process.platform, arch: deps.arch ?? process.arch, log: deps.log });
+  const repair = (configDir: string, token: RepairDeps['token']): RepairDeps => ({ donors: donorDirs(deps.configDirs(), os.homedir(), configDir), git, token });
+  const prepare = async (spec: PluginSpec, configDir: string, dest: string, token?: RepairDeps['token']) => {
+    const { outcome, source } = await preparePlugin(spec, configDir, dest, repair(configDir, token));
+    if (outcome !== 'present') deps.log(`[Crew] ${spec.plugin}@${spec.marketplace} ${outcome} into ${configDir}`);
+    deps.log(`[Crew] run plugin: ${spec.plugin} ${path.basename(source)}`);
+  };
+  return {
+    buildPlugin: (configDir, dest, run) => prepare(BODHI_PLUGIN, configDir, dest, run ? () => deps.ownerToken(run) : undefined),
+    docsPlugin: (configDir, dest) => prepare(docsPlugin(pins.documentSkills), configDir, dest),
+    runtime: async () => {
+      const p = await rt.ensure();
+      return { root: p.root, bin: p.bin };
+    },
+    screenshot: macScreenshotter({ userData: deps.userData, runtime: () => rt.ensure(), pins, exec: execRuntime }),
+    runtimeRoot: root,
+  };
+}

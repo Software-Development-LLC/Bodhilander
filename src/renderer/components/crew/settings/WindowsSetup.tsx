@@ -28,6 +28,7 @@ const STEP_TEXT: Record<string, string> = {
   'wsl-conf': 'Configuring WSL',
   shipped: "Installing Crew's tools",
   apt: 'Installing system packages',
+  runtime: 'Installing Python and Chromium for documents and screenshots',
   interop: 'Checking Windows interop',
 };
 

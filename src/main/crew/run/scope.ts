@@ -64,6 +64,11 @@ export function pluginDir(paths: HirePaths): string {
   return path.join(paths.root, 'plugin');
 }
 
+/** The document skills, copied the same way. */
+export function docsPluginDir(paths: HirePaths): string {
+  return path.join(paths.root, 'plugin-docs');
+}
+
 const isBuildId = (id: string): boolean => /^[A-Za-z0-9-]+$/.test(id);
 
 const listDirs = (dir: string): string[] => {

@@ -11,8 +11,12 @@ const versions: CrewVersions = {
   node: { version: '24.22.3', file: 'node.tar.xz', sha256: 'b'.repeat(64) },
   claude: { version: '2.1.332' },
   crewAgent: { version: '1.0.0' },
-  apt: { bubblewrap: '0.9.0', socat: '1.8.0.0' },
+  apt: { bubblewrap: '0.9.0', socat: '1.8.0.0', 'python3-venv': '3.12.3' },
+  documentSkills: { marketplace: 'anthropic-agent-skills', plugin: 'document-skills', repo: 'anthropics/skills', sha: 'c'.repeat(40), skills: ['xlsx', 'docx', 'pptx', 'pdf'] },
+  python: { openpyxl: '3.1.5', 'python-docx': '1.2.0' },
+  chromium: { revision: '1255', version: '159.0.8154.6', files: { linux64: { url: 'https://cdn.example/linux64.zip', sha256: 'd'.repeat(64) } } },
 };
+const RUNTIME_MARKER = JSON.stringify({ python: versions.python, chromium: '1255' });
 
 interface User { name: string; uid: number; gid: number }
 
@@ -23,6 +27,8 @@ class FakeDistro {
   wslConf = '';
   shipped = { node: '', claude: '', agent: '' };
   aptOk = false;
+  runtime = '';
+  aptInstalled = '';
   hiresContent = false;
   usermodFails = 0;
   interop: WslResult = { code: 1, stdout: '', stderr: '<3>WSL (12) ERROR: UtilAcceptVsock:281: accept4 failed 110' };
@@ -61,13 +67,15 @@ class FakeDistro {
       case '/mnt/c/Windows/System32/whoami.exe':
         return this.interop;
     }
+    if (line.includes('runtime/ready.json') && line.includes('test -x')) return this.runtime ? ok(this.runtime) : no();
+    if (line.includes('runtime/ready.json.tmp')) return (this.runtime = String(opts?.input ?? '')), ok();
     if (line.includes('/etc/wsl.conf')) return (this.wslConf = String(opts?.input ?? '')), ok();
     if (line.includes('groupdel') || line.includes('groupmod')) return ok();
     if (line.includes('node/bin/node --version') || cmd[0].endsWith('node/bin/node')) return this.shipped.node ? ok(`v${this.shipped.node}`) : no();
     if (cmd[0].endsWith('bin/claude')) return this.shipped.claude ? ok(`${this.shipped.claude} (Claude Code)`) : no();
     if (cmd[0].endsWith('bin/crew-agent')) return this.shipped.agent ? ok(this.shipped.agent) : no();
     if (line.includes('dpkg --compare-versions')) return this.aptOk ? ok() : no();
-    if (line.includes('apt-get install')) return (this.aptOk = true), ok();
+    if (line.includes('apt-get install')) return (this.aptInstalled = line), (this.aptOk = true), ok();
     if (line.includes('npm install')) return (this.shipped.claude = versions.claude.version), ok();
     if (line.includes('tar -xJf')) return (this.shipped.node = versions.node.version), ok();
     if (line.includes('crew-agent.tmp') || line.includes('crew-agent.mjs.tmp')) return (this.shipped.agent = versions.crewAgent.version), ok();
@@ -218,7 +226,7 @@ describe('the setup order', () => {
     const d = new FakeDistro();
     const t = setup(d);
     expect(await runSetup(t.deps)).toEqual({ ok: true });
-    expect(t.steps).toEqual(['wsl', 'link', 'download', 'import', 'user', 'wsl-conf', 'shipped', 'apt', 'interop']);
+    expect(t.steps).toEqual(['wsl', 'link', 'download', 'import', 'user', 'wsl-conf', 'shipped', 'apt', 'runtime', 'interop']);
     expect(d.calls.find((c) => c[0] === '--import')).toEqual(['--import', 'BodhiCrew', 'C:\\L\\wsl', 'C:\\L\\download\\rootfs.tar.gz', '--version', '2']);
     expect(t.removed).toEqual(['C:\\L\\download\\rootfs.tar.gz']);
     expect(d.wslConf).toBe(WSL_CONF);
@@ -283,7 +291,7 @@ describe('the setup order', () => {
     d.wslConf = WSL_CONF;
     const t = setup(d);
     expect(await runSetup(t.deps)).toEqual({ ok: true });
-    expect(t.steps).toEqual(['wsl', 'shipped', 'apt', 'interop']);
+    expect(t.steps).toEqual(['wsl', 'shipped', 'apt', 'runtime', 'interop']);
     expect(d.calls.some((c) => c[0] === '--import' || c.includes('useradd'))).toBe(false);
   });
 
@@ -309,6 +317,7 @@ describe('the check before each run', () => {
     d.wslConf = WSL_CONF;
     d.shipped = { node: versions.node.version, claude: versions.claude.version, agent: versions.crewAgent.version };
     d.aptOk = true;
+    d.runtime = RUNTIME_MARKER;
     return d;
   };
 
@@ -327,7 +336,7 @@ describe('the check before each run', () => {
     expect(await machineCheck(agent.exec, versions)).toMatchObject({ ok: false, audit: { shipped: ['crew-agent'] } });
     const apt = ready();
     apt.aptOk = false;
-    expect(await machineCheck(apt.exec, versions)).toMatchObject({ ok: false, audit: { apt: ['bubblewrap', 'socat'] } });
+    expect(await machineCheck(apt.exec, versions)).toMatchObject({ ok: false, audit: { apt: ['bubblewrap', 'socat', 'python3-venv'] } });
   });
 
   test('a WSL1 BodhiCrew is never ready', async () => {
@@ -362,6 +371,7 @@ describe('the gate a Windows run waits on', () => {
     d.wslConf = WSL_CONF;
     d.shipped = { node: versions.node.version, claude: versions.claude.version, agent: versions.crewAgent.version };
     d.aptOk = true;
+    d.runtime = RUNTIME_MARKER;
     return d;
   };
 
@@ -446,5 +456,47 @@ describe('the shipped helpers', () => {
     const files = { nodeTarball: 'n', claudePackage: 'c', crewAgent: 'a', helpers: [{ from: 'r', to: '/home/crew/.bodhilander/crew/bin/crew-mcp.js', mode: '0444' }] };
     expect(await installShipped(exec, files, { read: () => 'x' })).toEqual({ ok: true });
     expect(dests.at(-1)).toBe('/home/crew/.bodhilander/crew/bin/crew-mcp.js');
+  });
+});
+
+describe('the document and screenshot runtime in BodhiCrew', () => {
+  const { runtimeScript, installRuntime, machineCheck: check } = require('../wsl-setup') as typeof import('../wsl-setup');
+
+  test('the script builds the venv with every pinned package and checks Chromium against its pinned hash', () => {
+    const script = runtimeScript(versions);
+    expect(script).toContain('python3 -m venv /home/crew/.bodhilander/crew/runtime/venv');
+    expect(script).toContain("'openpyxl==3.1.5' 'python-docx==1.2.0'");
+    expect(script).toContain(`'https://cdn.example/linux64.zip' '${'d'.repeat(64)}' /home/crew/.bodhilander/crew/runtime/ms-playwright/chromium_headless_shell-1255`);
+    expect(script).toContain("'import openpyxl, docx'");
+    expect(script.indexOf('rm -f /home/crew/.bodhilander/crew/runtime/ready.json')).toBeLessThan(script.indexOf('python3 -m venv'));
+  });
+
+  test('it installs as crew, adds Chromium libraries as root, and marks the pins last', async () => {
+    const d = new FakeDistro();
+    expect(await installRuntime(d.exec, versions)).toEqual({ ok: true });
+    const users = d.calls.filter((c) => c.includes('sh')).map((c) => c[c.indexOf('-u') + 1]);
+    expect(users).toEqual(['crew', 'root', 'crew']);
+    expect(d.calls[1].join(' ')).toContain('-m playwright install-deps chromium');
+    expect(d.runtime).toBe(RUNTIME_MARKER);
+  });
+
+  test('apt installs every pinned package, python3-venv with them', async () => {
+    const d = new FakeDistro();
+    await runSetup(setup(d).deps);
+    expect(d.aptInstalled).toContain('install -y -q bubblewrap socat python3-venv');
+  });
+
+  test('a finished PC whose runtime is missing or on older pins needs repair before any run', async () => {
+    const d = new FakeDistro();
+    d.listed = '  NAME  STATE  VERSION\n  BodhiCrew  Stopped  2\n';
+    d.users = [{ name: 'root', uid: 0, gid: 0 }, { name: 'crew', uid: 1000, gid: 1000 }];
+    d.wslConf = WSL_CONF;
+    d.shipped = { node: versions.node.version, claude: versions.claude.version, agent: versions.crewAgent.version };
+    d.aptOk = true;
+    expect(await check(d.exec, versions)).toMatchObject({ ok: false, message: NEEDS_REPAIR });
+    d.runtime = JSON.stringify({ python: { openpyxl: '3.1.4' }, chromium: '1200' });
+    expect(await check(d.exec, versions)).toMatchObject({ ok: false, message: NEEDS_REPAIR });
+    d.runtime = RUNTIME_MARKER;
+    expect(await check(d.exec, versions)).toEqual({ ok: true });
   });
 });

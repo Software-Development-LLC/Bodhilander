@@ -45,8 +45,8 @@ describe('WSL2 run settings', () => {
 
   test('only the run own paths are opened again, the install dirs read-only', () => {
     const s = buildWslRunSettings(input()).sandbox;
-    expect(s.filesystem.allowRead).toEqual([`${H}/owner`, `${H}/circle`, `${H}/projects/repo`, `${H}/git-drop`, `${H}/skills`, `${H}/empty-shell`, `${H}/gh-config`, `${H}/git`, `${H}/mirrors`, WSL_NODE_DIR, WSL_BIN_DIR, '/tmp/cr-1000/abcdefgh']);
-    expect(s.filesystem.denyWrite).toEqual(expect.arrayContaining([`${H}/git`, `${H}/mirrors`, WSL_NODE_DIR, WSL_BIN_DIR, '/mnt', '/run/WSL', '/init']));
+    expect(s.filesystem.allowRead).toEqual([`${H}/owner`, `${H}/circle`, `${H}/projects/repo`, `${H}/git-drop`, `${H}/skills`, `${H}/empty-shell`, `${H}/gh-config`, `${H}/git`, `${H}/mirrors`, `${H}/plugin`, `${H}/plugin-docs`, WSL_NODE_DIR, WSL_BIN_DIR, '/home/crew/.bodhilander/crew/runtime', '/tmp/cr-1000/abcdefgh']);
+    expect(s.filesystem.denyWrite).toEqual(expect.arrayContaining([`${H}/git`, `${H}/mirrors`, `${H}/plugin`, `${H}/plugin-docs`, WSL_NODE_DIR, WSL_BIN_DIR, '/home/crew/.bodhilander/crew/runtime', '/mnt', '/run/WSL', '/init']));
     expect(s.filesystem.allowRead).not.toContain(`${H}/run`);
     expect(s.filesystem.allowWrite).toContain(`${H}/git-drop`);
     expect(s.network.allowAllUnixSockets).toBe(true);

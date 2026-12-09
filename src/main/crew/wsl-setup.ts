@@ -3,7 +3,9 @@
  * distro, then the checks that gate the PC as a hire's home. Each step has a
  * probe, so an interrupted setup restarts at the first unfinished one.
  */
+import { posix } from 'path';
 import { isPinnedSha, type CrewVersions } from './artifacts';
+import { chromiumDir, importCheck, INSTALL_CHROMIUM_PY, pipArgs, runtimeMarker, runtimePaths, type RuntimePins } from './run/runtime';
 import { CREW_DIR, CREW_HOME, DISTRO, asCrew, asRoot, checkWsl, crewDataEmpty, type WslCheck, type WslExec, type WslResult } from './wsl';
 
 export const HOLD_SETUP = 'held:setup';
@@ -217,8 +219,8 @@ export async function installShipped(exec: WslExec, files: ShippedFiles, source:
   return { ok: true };
 }
 
-export async function installApt(exec: WslExec): Promise<StepResult> {
-  const r = await exec(asRoot('sh', '-c', 'DEBIAN_FRONTEND=noninteractive apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q bubblewrap socat'));
+export async function installApt(exec: WslExec, packages: readonly string[] = ['bubblewrap', 'socat']): Promise<StepResult> {
+  const r = await exec(asRoot('sh', '-c', `DEBIAN_FRONTEND=noninteractive apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q ${packages.join(' ')}`));
   return r.code === 0 ? { ok: true } : hold(NEEDS_REPAIR, { step: 'apt', error: firstLine(r.stderr) });
 }
 
@@ -242,7 +244,45 @@ export const installLock = new InstallLock();
 
 // ---- the setup order -----------------------------------------------------------------------
 
-export type SetupStep = 'wsl' | 'link' | 'download' | 'import' | 'user' | 'wsl-conf' | 'shipped' | 'apt' | 'interop';
+// ---- the document and screenshot runtime -----------------------------------------------------
+
+export const RUNTIME = runtimePaths(`${CREW_DIR}/runtime`, posix.join);
+const shq = (s: string): string => "'" + s.replaceAll("'", String.raw`'\''`) + "'";
+const runtimePins = (v: CrewVersions): RuntimePins => ({ python: v.python, chromium: v.chromium });
+
+/** The venv, the pinned packages and the pinned Chromium, built by the crew user; the marker is written last. */
+export function runtimeScript(v: CrewVersions): string {
+  const pins = runtimePins(v);
+  const file = pins.chromium.files.linux64;
+  const venv = posix.dirname(RUNTIME.bin);
+  return [
+    `mkdir -p ${RUNTIME.root} ${RUNTIME.browsers}`,
+    `rm -f ${RUNTIME.marker}`,
+    `rm -rf ${venv}`,
+    `python3 -m venv ${venv}`,
+    `${RUNTIME.python} ${pipArgs(pins).map(shq).join(' ')}`,
+    `${RUNTIME.python} -I -c ${shq(INSTALL_CHROMIUM_PY)} ${shq(file.url)} ${shq(file.sha256)} ${chromiumDir(RUNTIME, pins.chromium, posix.join)}`,
+    `${RUNTIME.python} -I -c ${shq(importCheck(pins))}`,
+  ].join(' && ');
+}
+
+export async function runtimeCurrent(exec: WslExec, v: CrewVersions): Promise<boolean> {
+  const pins = runtimePins(v);
+  const r = await exec(asCrew('sh', '-c', `test -x ${RUNTIME.python} && test -d ${chromiumDir(RUNTIME, pins.chromium, posix.join)} && cat ${RUNTIME.marker}`));
+  return r.code === 0 && r.stdout === runtimeMarker(pins);
+}
+
+/** Chromium's system libraries come from Playwright's own list for its pinned version, installed as root. */
+export async function installRuntime(exec: WslExec, v: CrewVersions): Promise<StepResult> {
+  const built = await exec(asCrew('sh', '-c', runtimeScript(v)));
+  if (built.code !== 0) return hold(NEEDS_REPAIR, { step: 'runtime', error: firstLine(built.stderr) });
+  const deps = await exec(asRoot('sh', '-c', `DEBIAN_FRONTEND=noninteractive ${RUNTIME.python} -m playwright install-deps chromium`));
+  if (deps.code !== 0) return hold(NEEDS_REPAIR, { step: 'runtime', error: firstLine(deps.stderr) });
+  const marked = await writeIntoDistro(exec, RUNTIME.marker, runtimeMarker(runtimePins(v)), '0444');
+  return marked.code === 0 ? { ok: true } : hold(NEEDS_REPAIR, { step: 'runtime', error: firstLine(marked.stderr) });
+}
+
+export type SetupStep = 'wsl' | 'link' | 'download' | 'import' | 'user' | 'wsl-conf' | 'shipped' | 'apt' | 'runtime' | 'interop';
 
 export interface SetupDeps {
   exec: WslExec;
@@ -289,7 +329,8 @@ export async function runSetup(deps: SetupDeps): Promise<SetupOutcome> {
     ['user', async () => classifyUser(await readUsers(exec)).state === 'ok', () => setupUser(exec)],
     ['wsl-conf', () => wslConfMatches(exec), () => writeWslConf(exec)],
     ['shipped', async () => (await shippedMismatches(exec, deps.versions)).length === 0, () => installShipped(exec, deps.shipped, deps.source)],
-    ['apt', async () => (await aptBelowMinimum(exec, deps.versions)).length === 0, () => installApt(exec)],
+    ['apt', async () => (await aptBelowMinimum(exec, deps.versions)).length === 0, () => installApt(exec, Object.keys(deps.versions.apt))],
+    ['runtime', () => runtimeCurrent(exec, deps.versions), () => installRuntime(exec, deps.versions)],
     ['interop', async () => false, () => checkInterop(exec)],
   ];
   for (const [step, done, run] of steps) {
@@ -311,6 +352,7 @@ export async function machineCheck(exec: WslExec, versions: CrewVersions): Promi
   const shipped = await shippedMismatches(exec, versions);
   const apt = await aptBelowMinimum(exec, versions);
   if (shipped.length || apt.length) return hold(NEEDS_REPAIR, { step: 'versions', shipped, apt });
+  if (!(await runtimeCurrent(exec, versions))) return hold(NEEDS_REPAIR, { step: 'runtime' });
   return { ok: true };
 }
 

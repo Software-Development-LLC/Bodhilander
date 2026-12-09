@@ -8,8 +8,12 @@ import * as path from 'path';
 export const BODHI_PLUGIN_CACHE = ['plugins', 'cache', 'bodhi-marketplace', 'bodhi'];
 const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
 
-/** A build cannot run team-up without it, so the run is held rather than started. */
-export class PluginUnavailable extends Error {}
+/** A run cannot start without its plugins, so it is held rather than started. */
+export class PluginUnavailable extends Error {
+  constructor(message: string, readonly plugin: 'bodhi' | 'docs' = 'bodhi') {
+    super(message);
+  }
+}
 
 /** The highest plain `x.y.z` name, compared number by number. */
 export function newestVersion(names: readonly string[]): string | null {
@@ -25,7 +29,7 @@ export function newestVersion(names: readonly string[]): string | null {
 const inside = (p: string, root: string): boolean => p === root || p.startsWith(`${root}${path.sep}`);
 
 /** Copies a tree as real files. A linked file is copied only when it resolves inside `root`, and a linked folder never is, so no link reaches out of the plugin or loops. */
-function copyTree(src: string, dest: string, root: string): void {
+export function copyTree(src: string, dest: string, root: string): void {
   const link = fs.lstatSync(src).isSymbolicLink();
   if (link && !inside(fs.realpathSync(src), root)) return;
   const st = fs.statSync(src);
@@ -38,7 +42,7 @@ function copyTree(src: string, dest: string, root: string): void {
   }
 }
 
-const readJson = (file: string): Record<string, unknown> | null => {
+export const readJson = (file: string): Record<string, unknown> | null => {
   try {
     const value: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
     return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
@@ -67,7 +71,7 @@ function stripToGuards(plugin: string): void {
   fs.writeFileSync(hooksFile, JSON.stringify({ ...config, hooks: kept }, null, 2));
 }
 
-const listed = (dir: string): string[] => {
+export const listed = (dir: string): string[] => {
   try {
     return fs.readdirSync(dir);
   } catch {
@@ -75,22 +79,33 @@ const listed = (dir: string): string[] => {
   }
 };
 
-/** Replaces `dest` with the newest bodhi plugin installed for the account, and returns the version copied. */
-export function copyBodhiPlugin(configDir: string, dest: string): string {
-  const cache = path.join(configDir, ...BODHI_PLUGIN_CACHE);
-  const version = newestVersion(listed(cache));
-  if (!version) throw new PluginUnavailable(`no bodhi plugin is installed under ${cache}`);
+/** Replaces `dest` with a stripped copy of `source`, or of its listed skills alone under a manifest naming it. */
+export function copyPluginTree(source: string, dest: string, only?: { name: string; skills: readonly string[] }): void {
   fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
   const fresh = `${dest}.new`;
   const old = `${dest}.old`;
   fs.rmSync(fresh, { recursive: true, force: true });
-  const source = fs.realpathSync(path.join(cache, version));
-  copyTree(source, fresh, source);
+  const real = fs.realpathSync(source);
+  if (only) {
+    fs.mkdirSync(path.join(fresh, '.claude-plugin'), { recursive: true });
+    fs.writeFileSync(path.join(fresh, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: only.name }, null, 2));
+    for (const skill of only.skills) copyTree(path.join(real, 'skills', skill), path.join(fresh, 'skills', skill), real);
+  } else {
+    copyTree(real, fresh, real);
+  }
   stripToGuards(fresh);
   fs.rmSync(old, { recursive: true, force: true });
   if (fs.existsSync(dest)) fs.renameSync(dest, old);
   fs.renameSync(fresh, dest);
   fs.rmSync(old, { recursive: true, force: true });
+}
+
+/** Replaces `dest` with the newest bodhi plugin installed for the account, and returns the version copied. */
+export function copyBodhiPlugin(configDir: string, dest: string): string {
+  const cache = path.join(configDir, ...BODHI_PLUGIN_CACHE);
+  const version = newestVersion(listed(cache));
+  if (!version) throw new PluginUnavailable(`no bodhi plugin is installed under ${cache}`);
+  copyPluginTree(path.join(cache, version), dest);
   return version;
 }
 

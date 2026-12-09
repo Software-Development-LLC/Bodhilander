@@ -43,7 +43,9 @@ import { hireRunsHere, type TurnHub } from './run/owner-turn';
 import { resolveAccountRef } from './account-ref';
 import { HireDayUsage } from './run/hire-usage';
 import { hireAccountRef, prepareRun, type PrepareDeps } from './run/prepare';
-import { copyBodhiPlugin } from './run/plugin-copy';
+import { macProvision, type Provision } from './crew-provision';
+import { PluginUnavailable } from './run/plugin-copy';
+import { wslScreenshotter } from './tools/screenshot';
 import { sendFileAccess } from './run/sandbox-settings';
 import { absoluteBin } from './run/claude-bin';
 import { buildPaths, hirePaths, sweepBuildDirs } from './run/scope';
@@ -78,6 +80,7 @@ let host: McpHost | null = null;
 let gateway: GithubGateway | null = null;
 let services: RunServiceManager | null = null;
 let detachHub: (() => void) | null = null;
+let provision: Provision | null = null;
 let windowsCrew: WindowsCrew | null = null;
 let leftoverWslRuns: LeftoverRun[] = [];
 const holds = new Holds();
@@ -118,6 +121,22 @@ export function crewResourcePaths(): { relayScript: string; shimDir: string } {
 /** A Hub refusal reaches the gateway with its reason, which decides whether it is the taint refusal. */
 export function forwardRefused(gw: Pick<GithubGateway, 'onRefused'>, frame: RefusedFrame): void {
   gw.onRefused(frame.id, frame.why);
+}
+
+const crewAgentDir = (): string => (app.isPackaged ? path.join(process.resourcesPath, 'crew-agent') : path.join(app.getAppPath(), 'resources', 'crew-agent'));
+
+/** Plugin repair on every platform; the runtime and screenshots it builds are the Mac's, as BodhiCrew carries its own. */
+export function crewProvision(): Provision {
+  provision ??= macProvision({
+    userData: app.getPath('userData'),
+    resourcesDir: crewAgentDir(),
+    configDirs: () => getAllAccounts().map((a) => a.configDir),
+    git: runGit(process.env.PATH, [crewResourcePaths().shimDir, os.homedir()]),
+    ownerToken: async ({ job, threadKey }) =>
+      (await gateway?.tokenFor({ jobId: job.id, hireId: job.hireId, threadKey, requestedBy: job.requestedBy, repos: [], ...(job.kind === 'build' ? { buildId: job.id } : {}), token: '' })) ?? null,
+    log: (line) => log.info(line),
+  });
+  return provision;
 }
 
 /** The gateway's job-free owner token request, sent on whichever Hub is live. */
@@ -248,6 +267,7 @@ function crewToolDeps(db: ReturnType<typeof getDatabase>): Parameters<typeof cre
     },
     fetchTransport: httpsTransport,
     fetchHosts: (hireId) => roleFetchHosts(db, hireId),
+    screenshot: process.platform === 'win32' ? wslScreenshotter(realWslExec()) : crewProvision().screenshot,
     editRoutine: routineHere,
     has: (feature) => runtimeHub?.has(feature) ?? false,
     hireGithub: (hireId) => ({ ...hireGithub(hireId), repos: hireRepos(hireId) }),
@@ -292,6 +312,17 @@ export async function checkLogFor(
   return answer;
 }
 
+/** A Windows run's plugin copies, prepared from the hire's Windows-side account into a staging folder. */
+async function stageWslPlugins(job: CrewJob, threadKey: string, accountId: string): Promise<{ bodhi: string; docs: string }> {
+  const account = getAllAccounts().find((a) => a.id === accountId);
+  if (!account) throw new PluginUnavailable(`no Claude account ${accountId} on this PC`);
+  const stage = path.join(app.getPath('userData'), 'crew-stage', job.hireId);
+  const staged = { bodhi: path.join(stage, 'plugin'), docs: path.join(stage, 'plugin-docs') };
+  await crewProvision().buildPlugin(account.configDir, staged.bodhi, { job, threadKey });
+  await crewProvision().docsPlugin(account.configDir, staged.docs);
+  return staged;
+}
+
 /** On Windows every run is prepared inside BodhiCrew; nothing is built off Windows. */
 function ensureWindowsCrew(signIn: CrewSignIn): WindowsCrew | null {
   if (process.platform !== 'win32') return null;
@@ -299,7 +330,7 @@ function ensureWindowsCrew(signIn: CrewSignIn): WindowsCrew | null {
   ensureServices();
   const db = getDatabase();
   const res = crewResourcePaths();
-  const dir = app.isPackaged ? path.join(process.resourcesPath, 'crew-agent') : path.join(app.getAppPath(), 'resources', 'crew-agent');
+  const dir = crewAgentDir();
   windowsCrew = createWindowsCrew({
     db,
     signIn,
@@ -314,6 +345,7 @@ function ensureWindowsCrew(signIn: CrewSignIn): WindowsCrew | null {
     handbook: (hireId, knowledge) => handbookFor(db, hireId, runtimeHub?.products() ?? null, (f) => runtimeHub?.has(f) ?? false, process.platform, knowledge, directoryOf(runtimeHub)),
     knowledge: hireKnowledge,
     skills: (hireId) => pinnedSkills(db, hireId),
+    stagePlugins: (job, threadKey, accountId) => stageWslPlugins(job, threadKey, accountId),
     timeZone: (hireId) => hireTimeZone(cachedHire(db, hireId)),
     speaker: (job) => speakerFor(job, runtimeHub?.directory() ?? null, cachedHire(db, job.hireId)?.ownerId ?? null),
     audit: (event, detail) => writeAudit(db, null, event, detail),
@@ -360,6 +392,7 @@ function reopenedForRuns(): string[] {
 export function crewPrepareDeps(signIn: CrewSignIn): PrepareDeps {
   const userData = app.getPath('userData');
   const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
+  const mac = process.platform === 'win32' ? null : crewProvision();
   return {
     windows: ensureWindowsCrew(signIn)?.windows,
     db: getDatabase(),
@@ -375,9 +408,9 @@ export function crewPrepareDeps(signIn: CrewSignIn): PrepareDeps {
     handbook: (hireId, knowledge) => handbookFor(getDatabase(), hireId, runtimeHub?.products() ?? null, (f) => runtimeHub?.has(f) ?? false, process.platform, knowledge, directoryOf(runtimeHub)),
     knowledge: hireKnowledge,
     buildHandbook: (hireId, buildId) => buildHandbookFor(getDatabase(), hireId, buildId),
-    buildPlugin: (configDir, dest) => {
-      log.info(`[Crew] build plugin: bodhi ${copyBodhiPlugin(configDir, dest)}`);
-    },
+    buildPlugin: mac ? (configDir, dest, run) => mac.buildPlugin(configDir, dest, run) : undefined,
+    docsPlugin: mac ? (configDir, dest) => mac.docsPlugin(configDir, dest) : undefined,
+    runtime: mac ? () => mac.runtime() : undefined,
     restoreSkills: (paths, hireId) => restoreSkills(paths, pinnedSkills(getDatabase(), hireId)),
     holds,
     usage: getUsage,
@@ -410,6 +443,7 @@ function attach(hub: HubClient): CrewRuntime {
   const db = getDatabase();
   const signIn = new CrewSignIn(db, safeStorage);
   const prepareDeps = crewPrepareDeps(signIn);
+  void prepareDeps.runtime?.().catch((err: unknown) => log.warn(`[Crew] runtime setup: ${(err as Error).message}`));
   runtimeHub = hub;
   runtime = startCrewRuntime({
     db,

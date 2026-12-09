@@ -170,6 +170,7 @@ export const CREW_TOOL_NAMES = [
   'send',
   'send_file',
   'web_fetch',
+  'screenshot',
   'note_read',
   'note_write',
   'skill_propose',

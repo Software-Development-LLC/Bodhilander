@@ -64,8 +64,8 @@ export interface RunArgsInput {
   settingsPath: string;
   mcpConfigPath: string;
   model?: string;
-  /** The run's stripped copy of the bodhi plugin. */
-  pluginDir?: string;
+  /** The run's stripped plugin copies: bodhi, then the document skills. */
+  pluginDirs?: readonly string[];
 }
 
 /** The prompt goes on stdin, so no input can be read as a flag. */
@@ -80,7 +80,7 @@ export function runArgs(input: RunArgsInput): string[] {
     '--permission-prompt-tool', PERMISSION_PROMPT_TOOL,
     '--allowedTools', ALLOWED_TOOLS,
     '--disallowedTools', DISALLOWED_TOOLS,
-    ...(input.pluginDir ? ['--plugin-dir', input.pluginDir] : []),
+    ...(input.pluginDirs ?? []).flatMap((dir) => ['--plugin-dir', dir]),
     ...(input.model ? ['--model', input.model] : []),
     '--output-format', 'stream-json',
     '--verbose',
@@ -89,7 +89,7 @@ export function runArgs(input: RunArgsInput): string[] {
 
 export type { RunScope };
 
-const WSL_TOOL_DIRS = ['/home/crew/.bodhilander/crew/bin', '/home/crew/.bodhilander/crew/node/bin'];
+const WSL_TOOL_DIRS = ['/home/crew/.bodhilander/crew/bin', '/home/crew/.bodhilander/crew/node/bin', '/home/crew/.bodhilander/crew/runtime/venv/bin'];
 export const WSL_PATH = [...WSL_TOOL_DIRS, '/usr/local/bin', '/usr/bin', '/bin'].join(':');
 const WSL_DROPPED = ['WSL_INTEROP', 'WSLENV', 'WSL_DISTRO_NAME', 'DISPLAY', 'WAYLAND_DISPLAY', 'PULSE_SERVER', 'XDG_RUNTIME_DIR'];
 
