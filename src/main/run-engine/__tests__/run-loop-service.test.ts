@@ -12,15 +12,15 @@
  */
 import { afterAll, describe, expect, test, beforeEach, mock } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { ghBehindShim } from './gh-behind-shim';
+import { ghOnPath } from './gh-on-path';
 
 let db: Database;
 const advanceCalls: { runId: string; repo: string; kind: string }[] = [];
 let pending: (gate: unknown) => { toolUseId: string; toolName: string; input: unknown; askedAt: string }[];
 let wrote = true;
 
-const shimmed = ghBehindShim();
-mock.module('electron', () => ({ app: { getPath: () => shimmed.appRoot, isPackaged: false, getAppPath: () => shimmed.appRoot } }));
+const ghFixture = ghOnPath();
+mock.module('electron', () => ({ app: { getPath: () => ghFixture.appRoot, isPackaged: false, getAppPath: () => ghFixture.appRoot } }));
 mock.module('electron-log', () => ({ default: { info() {}, warn() {}, error() {} } }));
 mock.module('../../database', () => ({ getDatabase: () => db }));
 mock.module('../driver', () => ({
@@ -273,9 +273,9 @@ test('a gate launch waits for a token refresh in flight on its account', async (
 });
 
 describe('the gh the run engine launches', () => {
-  async function underShimmedPath(fn: () => Promise<unknown>): Promise<void> {
+  async function underTestPath(fn: () => Promise<unknown>): Promise<void> {
     const realPath = process.env.PATH;
-    process.env.PATH = shimmed.pathEnv;
+    process.env.PATH = ghFixture.pathEnv;
     ghLaunched.length = 0;
     try {
       await fn();
@@ -284,24 +284,24 @@ describe('the gh the run engine launches', () => {
     }
   }
 
-  test.skipIf(process.platform === 'win32')('answering a permission drives the owner with the gh off PATH, not the Crew shim', async () => {
-    await underShimmedPath(() => service.answerRunPermission('C:/ud', 'run-1', 'repo-a', 't1', 'allow', ''));
-    expect(ghLaunched).toEqual([shimmed.gh]);
+  test.skipIf(process.platform === 'win32')('answering a permission drives the owner with the absolute gh off PATH', async () => {
+    await underTestPath(() => service.answerRunPermission('C:/ud', 'run-1', 'repo-a', 't1', 'allow', ''));
+    expect(ghLaunched).toEqual([ghFixture.gh]);
   });
 
-  test.skipIf(process.platform === 'win32')('arming an initiative checks the gh off PATH, not the Crew shim', async () => {
-    await underShimmedPath(() => service.armInitiativeDir('C:/i'));
-    expect(armedWith.at(-1)?.ghPath).toBe(shimmed.gh);
+  test.skipIf(process.platform === 'win32')('arming an initiative checks the absolute gh off PATH', async () => {
+    await underTestPath(() => service.armInitiativeDir('C:/i'));
+    expect(armedWith.at(-1)?.ghPath).toBe(ghFixture.gh);
   });
 
-  test.skipIf(process.platform === 'win32')('the loop it starts reads PRs with the gh off PATH, not the Crew shim', async () => {
-    await underShimmedPath(async () => {
+  test.skipIf(process.platform === 'win32')('the loop it starts reads PRs with the absolute gh off PATH', async () => {
+    await underTestPath(async () => {
       service.startRunLoopService();
       await loopWith!.discoverPr(runs.getRun('run-1'), runs.listOwners('run-1')[0]).catch(() => null);
     });
     service.stopRunLoopService();
-    expect(ghLaunched).toEqual([shimmed.gh]);
+    expect(ghLaunched).toEqual([ghFixture.gh]);
   });
 });
 
-afterAll(() => shimmed.cleanup());
+afterAll(() => ghFixture.cleanup());

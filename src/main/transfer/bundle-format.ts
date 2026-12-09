@@ -183,9 +183,6 @@ const PORTABLE_PREFERENCE_KEYS = new Set([
   'accountFailbackEnabled',
   'usageWarnThreshold',
   'usageStatuslineSink',
-  // Former hires hidden from the Crew sidebar. Portable because hire ids are
-  // Hub-scoped and name no one on this machine, so they are safe to hand on.
-  'crewRemovedHires',
 ]);
 
 /**
@@ -205,10 +202,8 @@ export const PROVIDER_KEY_PREFIX = 'providerApiKey.';
  * outstanding *here*. Carried to a third machine it would describe a restore
  * that never happened there, naming folders to relink that machine has never
  * had and accounts it was never asked to sign in to.
- *
- * `crew.` names this machine to the Crew Hub; a copy would claim its identity.
  */
-const LOCAL_PREFERENCE_PREFIXES = [PROVIDER_KEY_PREFIX, 'providerApiKeyUse.', 'relay.', 'arrival.', 'crew.'] as const;
+const LOCAL_PREFERENCE_PREFIXES = [PROVIDER_KEY_PREFIX, 'providerApiKeyUse.', 'relay.', 'arrival.'] as const;
 
 /**
  * Keys classified as staying home. Redundant for the filter now that the
@@ -232,6 +227,7 @@ const LOCAL_PREFERENCE_KEYS = new Set([
   'legacyCodeSearchCleanupDone',
   'legacyMemoryCleanupDone',
   'legacyMemoryMcpCleanupDone',
+  'legacyCrewCleanupDone',
   'quotaCooldownsCleared',
   // Records a restart-to-install in progress on THIS machine's app bundle
   // (#294). Meaningless anywhere else, and a stale value on the destination

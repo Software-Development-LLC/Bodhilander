@@ -3,7 +3,6 @@ import { RUN_TABLES_SQL } from './run-tables-sql';
 import * as path from 'path';
 import log from 'electron-log';
 import { RELAY_SHARING_SCHEMA } from './api/relay/grant-sql';
-import { initializeCrewTables } from './crew/crew-tables-sql';
 
 let db: Database.Database | null = null;
 export function getDatabase(): Database.Database {
@@ -26,7 +25,6 @@ export function getDatabase(): Database.Database {
   initializeTables(db);
   initializeArenaTables(db);
   initializeRunTables(db);
-  initializeCrewTables(db);
   clearCooldownsFromOutputScanning(db);
 
   // Reclaim for the removed code-indexing and memory features. Each drop
@@ -36,7 +34,8 @@ export function getDatabase(): Database.Database {
   // the check so a single VACUUM covers whatever either of them freed.
   const droppedCodeSearch = dropLegacyCodeSearchTables(db);
   const droppedMemory = dropLegacyMemoryTables(db);
-  if (droppedCodeSearch || droppedMemory) {
+  const droppedCrew = dropLegacyCrewTables(db);
+  if (droppedCodeSearch || droppedMemory || droppedCrew) {
     try {
       db.exec('VACUUM');
       log.info('[DB] VACUUM complete — reclaimed legacy feature disk space');
@@ -337,6 +336,58 @@ export function dropLegacyMemoryTables(database: Database.Database): boolean {
   }
 
   return true;
+}
+
+const CREW_CLEANUP_PREF = 'legacyCrewCleanupDone';
+
+/**
+ * Drop the removed Crew feature's tables and its stored settings, once. The
+ * crew_* columns on claude_accounts stay, since dropping a column rebuilds the
+ * table, but the encrypted token in them is cleared.
+ */
+export function dropLegacyCrewTables(database: Database.Database): boolean {
+  if (cleanupAlreadyRan(database, CREW_CLEANUP_PREF)) return false;
+
+  let present: string[];
+  try {
+    present = (
+      database
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'crew\\_%' ESCAPE '\\'")
+        .all() as { name: string }[]
+    ).map((r) => r.name);
+  } catch (e) {
+    log.warn('[DB] could not check for legacy Crew tables:', (e as Error).message);
+    return false;
+  }
+
+  let failed = 0;
+  for (const table of present) {
+    try {
+      database.exec(`DROP TABLE IF EXISTS "${table}"`);
+    } catch (e) {
+      failed++;
+      log.warn(`[DB] could not drop ${table}:`, (e as Error).message);
+    }
+  }
+
+  try {
+    database.prepare("DELETE FROM preferences WHERE key LIKE 'crew.%' OR key = 'crewRemovedHires'").run();
+    const cols = database.prepare('PRAGMA table_info(claude_accounts)').all() as { name: string }[];
+    if (cols.some((col) => col.name === 'crew_token_enc')) {
+      database.exec('UPDATE claude_accounts SET crew_token_enc = NULL WHERE crew_token_enc IS NOT NULL');
+    }
+  } catch (e) {
+    failed++;
+    log.warn('[DB] could not clear legacy Crew settings:', (e as Error).message);
+  }
+
+  if (failed === 0) {
+    markCleanupRan(database, CREW_CLEANUP_PREF, 'Crew');
+  } else {
+    log.warn(`[DB] legacy Crew cleanup incomplete (${failed} step(s) failed); will retry next launch`);
+  }
+  if (present.length > 0) log.info('[DB] Removed legacy Crew tables:', present.join(', '));
+  return present.length > 0;
 }
 
 function initializeTables(database: Database.Database): void {
