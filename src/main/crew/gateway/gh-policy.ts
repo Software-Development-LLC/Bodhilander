@@ -17,6 +17,7 @@ export const NO_APPROVED = "Approved for Development = Approved is a person's ap
 export const NO_WEB = 'A run cannot open a browser.';
 export const NO_URL_ENDPOINT = 'gh api takes a path on github.com, not a URL.';
 export const NO_ENV_FILTER = 'A --jq or --template filter cannot read the environment.';
+export const NO_DOT_PATH = 'gh api takes a plain path: no . or .. segments, and no encoded dots or slashes.';
 
 /** Flags whose next argument is their value, so normalising never reads a value as a flag. */
 const VALUE_FLAGS = new Set([
@@ -54,6 +55,7 @@ const FILTER_FLAGS = new Set(['-q', '--jq', '-t', '--template']);
 const WORKFLOW_PATH = /^\/?repos\/[^/]+\/[^/]+\/(actions\/|dispatches(?:[/?#]|$)|check-suites\/[^/]+\/rerequest|check-runs\/[^/]+\/rerequest)/i;
 const WORKFLOW_MUTATIONS = /\b(rerequestCheckSuite|createWorkflowDispatch|cancelWorkflowRun|rerunWorkflowRun|enableWorkflow|disableWorkflow)\b/;
 const GH_ORIGIN = /:\/\//;
+const DOT_PATH = /(?:^|\/)\.{1,2}(?:[/?#]|$)|%2e|%2f|%5c|\\/i;
 
 export interface GhCall {
   /** argv as gh reads it: grouped short flags split, `--flag=value` given as flag then value. */
@@ -144,6 +146,7 @@ function tokenSafety(call: GhCall): string | null {
   }
   if (valuesOf(call.argv, FILTER_FLAGS).some((f) => READS_ENV.test(f))) return NO_ENV_FILTER;
   if (call.group === 'api' && call.endpoint !== null && GH_ORIGIN.test(call.endpoint)) return NO_URL_ENDPOINT;
+  if (call.group === 'api' && call.endpoint !== null && DOT_PATH.test(call.endpoint)) return NO_DOT_PATH;
   return null;
 }
 
@@ -213,7 +216,8 @@ export function isIssueWrite(call: GhCall): boolean {
 const REPO_ARG = /^([\w.-]+\/[\w.-]+)(?:#\d+)?$/;
 const GITHUB_URL = /github\.com\/([\w.-]+\/[\w.-]+)/i;
 const API_REPO = /^\/?repos\/([^/]+\/[^/?#]+)/i;
-const API_ORG = /^\/?orgs\/([^/?#]+)/i;
+/** Org paths whose answers only org members write: the org itself, its teams, members and repo list. */
+const CLEAN_ORG_PATH = new RegExp(`^/?orgs/${CREW_ORG}(?:/(?:members|repos|teams(?:/[^/?#]+(?:/(?:members|repos))?)?))?/?(?:[?#].*)?$`, 'i');
 
 /** The repos a call names, lowercased: -R/--repo, an api repos/ path, an owner/name argument or a github.com URL. */
 export function namedRepos(call: GhCall): string[] {
@@ -262,11 +266,13 @@ export function readSource(call: GhCall): ReadSource {
     return { kind: 'search', companion: [...companionArgs(call.argv), '--json', key], key };
   }
   if (call.group === 'project') {
+    const owner = valuesOf(call.argv, new Set(['--owner'])).at(-1)?.toLowerCase();
+    if (owner !== CREW_ORG) return { kind: 'unknown' };
     if (call.sub !== 'item-list') return { kind: 'org' };
     return { kind: 'board', companion: [...companionArgs(call.argv).filter((a) => a !== '--format' && a !== 'json'), '--format', 'json'] };
   }
   if (call.group === 'org' || (call.group === 'repo' && call.sub === 'list' && call.endpoint?.toLowerCase() === CREW_ORG)) return { kind: 'org' };
-  if (call.group === 'api' && call.endpoint && API_ORG.exec(call.endpoint)?.[1].toLowerCase() === CREW_ORG) return { kind: 'org' };
+  if (call.group === 'api' && call.endpoint && CLEAN_ORG_PATH.test(call.endpoint)) return { kind: 'org' };
   return { kind: 'unknown' };
 }
 

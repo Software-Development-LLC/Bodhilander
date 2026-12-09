@@ -18,7 +18,7 @@ import { liveSettings } from '../live-settings';
 import { GH_WRITE_DETAIL_KEYS, GH_WRITE_DETAIL_MAX, type RoleGithubAccess, type TokenFrame } from '../protocol';
 import { tokenMatches } from '../run/sockets';
 import { clonePushTainted, isTainted, markCloneRemade, markClonesWritten, markTainted, wrapUntrusted, writeTainted } from '../taint';
-import { companionRepos, isIssueWrite, judgeGh, namedRepos, readCall, readSource, TAINTED_WRITE_MESSAGE } from './gh-policy';
+import { companionRepos, isIssueWrite, isRead, judgeGh, namedRepos, readCall, readSource, TAINTED_WRITE_MESSAGE } from './gh-policy';
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
 import type { RepoScope } from './argv';
 
@@ -245,7 +245,9 @@ export class GithubGateway {
     const input = typeof request.input === 'string' ? request.input : undefined;
     const verdict = judgeGh(args, input);
     if (verdict.kind === 'refused') {
-      this.audit(run, 'gh.write-refused', { command: `gh ${args.slice(0, 2).join(' ')}`, reason: verdict.why });
+      const detail = { command: `gh ${args.slice(0, 2).join(' ')}`, reason: verdict.why };
+      if (isRead(readCall(args), input)) writeAudit(this.deps.db, run.hireId, 'gh.refused', { jobId: run.jobId, ...detail });
+      else this.audit(run, 'gh.write-refused', detail);
       return refusedResult(verdict.why);
     }
     if (verdict.kind === 'write') return this.handleWrite(run, args, input);
@@ -273,6 +275,7 @@ export class GithubGateway {
     if (!grant || 'refused' in grant) return refusedResult(grant?.refused ?? NO_OWNER_TOKEN);
     const result = await this.runGh(args, grant.token, input);
     this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });
+    await this.taintRead(run, args, grant.token);
     return wrapped(result);
   }
 

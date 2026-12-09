@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { BODHI_API_TAINT } from '../bodhi-api';
 import { mayWriteClones, useTaintSource } from '../use-taint';
+import { buildPaths, hirePaths } from '../scope';
 
 const call = (name: string, input: Record<string, unknown>) => ({ type: 'assistant', message: { content: [{ type: 'text', text: 'x' }, { type: 'tool_use', name, input }] } });
 const HIRE = '11111111-1111-4111-8111-111111111111';
@@ -54,5 +55,12 @@ describe("writes into the hire's shared clones", () => {
     expect(mayWriteClones(call('Edit', { file_path: '/u/crew/someone-else/repos/o/r/a.ts' }), HIRE)).toBe(false);
     expect(mayWriteClones(call('Read', { file_path: shared }), HIRE)).toBe(false);
     expect(mayWriteClones({ type: 'result', result: 'Bash' }, HIRE)).toBe(false);
+  });
+
+  test("matches the hire's real clone layout, and not a build's", () => {
+    const paths = hirePaths('/Users/ann/Library/Application Support/Bodhilander', HIRE);
+    expect(mayWriteClones(call('Edit', { file_path: `${paths.repos}/o/r/a.ts` }), HIRE)).toBe(true);
+    const build = buildPaths(paths, '22222222-2222-4222-8222-222222222222');
+    expect(mayWriteClones(call('Write', { file_path: `${build.repos}/o/r/a.ts` }), HIRE)).toBe(false);
   });
 });

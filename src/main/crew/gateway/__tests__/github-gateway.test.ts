@@ -8,7 +8,7 @@ const { CLONE_TAINTED_MESSAGE, GithubGateway, ISSUES_ONLY_MESSAGE, NO_OWNER_TOKE
 const { githubTrust } = await import('../../github-trust');
 const { liveSettings } = await import('../../live-settings');
 const { clonePushTainted, isTainted, markClonesWritten, markTainted } = await import('../../taint');
-const { NO_WORKFLOWS } = await import('../gh-policy');
+const { NO_DOT_PATH, NO_WORKFLOWS } = await import('../gh-policy');
 import type { GatewayRun, GhResult } from '../github-gateway';
 import type { GitDeps } from '../git-relay';
 import { hostGit } from '../git-exec';
@@ -225,6 +225,7 @@ describe("the role's GitHub level", () => {
   const MERGE = ['pr', 'merge', '5', '-R', CLEAN, '--squash'];
 
   test('a write role makes any write gh-policy allows', async () => {
+    trust([CLEAN]);
     const t = setup({ access: 'write' });
     expect((await t.gh(COMMENT)).code).toBe(0);
     expect((await t.gh(MERGE)).code).toBe(0);
@@ -232,6 +233,7 @@ describe("the role's GitHub level", () => {
   });
 
   test('an issues role makes issue and comment writes only', async () => {
+    trust([CLEAN]);
     const t = setup({ access: 'issues' });
     expect((await t.gh(COMMENT)).code).toBe(0);
     expect((await t.gh(['api', '-X', 'POST', `repos/${CLEAN}/issues`, '-f', 'title=t'])).code).toBe(0);
@@ -239,6 +241,19 @@ describe("the role's GitHub level", () => {
     expect(merge.stderr).toBe(`${ISSUES_ONLY_MESSAGE}\n`);
     expect(t.ran.map((r) => r.args[0])).toEqual(['issue', 'api']);
     expect(t.audits).toEqual(['gh.write', 'gh.write', 'gh.write-refused']);
+  });
+
+  test('a write role merges a pull request by every merge method, and with --auto; branch protection decides the rest', async () => {
+    trust([CLEAN]);
+    const t = setup({ access: 'write' });
+    const forms = [['--merge'], ['--squash'], ['--rebase'], ['--auto'], ['--squash', '--auto'], ['--auto', '--merge', '--delete-branch']];
+    for (const f of forms) expect((await t.gh(['pr', 'merge', '5', '-R', CLEAN, ...f])).code).toBe(0);
+    expect(t.ran.map((r) => r.args)).toEqual(forms.map((f) => ['pr', 'merge', '5', '-R', CLEAN, ...f]));
+    expect(t.audits).toEqual(forms.map(() => 'gh.write'));
+    expect(t.tainted()).toBe(false);
+    expect((await t.gh(['pr', 'merge', '5', '-R', CLEAN, '--squash', '--admin'])).code).toBe(1);
+    const issues = setup({ access: 'issues' });
+    expect((await issues.gh(['pr', 'merge', '5', '-R', CLEAN, '--squash'])).stderr).toBe(`${ISSUES_ONLY_MESSAGE}\n`);
   });
 
   test('a read role, or a run with no level at all, makes no write and never asks for a token to try', async () => {
@@ -394,4 +409,83 @@ describe('the real gh shim, end to end', () => {
       t.gw.close(t.run.jobId);
     }
   }, 60_000);
+});
+
+describe('what a write brings back', () => {
+  test('a write to a repo outside the clean set taints, and so does a graphql mutation; a write to a clean repo does not', async () => {
+    trust([CLEAN]);
+    const t = setup();
+    await t.gh(['api', '-X', 'PATCH', `repos/${CLEAN}/issues/7`, '-f', 'state=closed']);
+    expect(t.tainted()).toBe(false);
+    await t.gh(['api', '-X', 'PATCH', 'repos/someone/public/issues/7', '-f', 'state=closed']);
+    expect(t.tainted()).toBe(true);
+    const g = setup();
+    await g.gh(['api', 'graphql', '-f', 'query=mutation { addComment(input: {subjectId: "I_1", body: "x"}) { subject { ... on Issue { body } } } }']);
+    expect(g.tainted()).toBe(true);
+  });
+
+  test('a write that is refused brings nothing back and taints nothing', async () => {
+    const t = setup({ access: 'read' });
+    await t.gh(['api', '-X', 'PATCH', 'repos/someone/public/issues/7', '-f', 'state=closed']);
+    expect(t.tainted()).toBe(false);
+  });
+});
+
+describe('boards, org paths and dot segments', () => {
+  test("a board read is clean only under the org's own --owner", async () => {
+    const t = setup();
+    await t.gh(['project', 'view', '16', '--owner', ORG]);
+    await t.gh(['project', 'field-list', '16', '--owner', ORG.toUpperCase()]);
+    expect(t.tainted()).toBe(false);
+    for (const args of [['project', 'view', '3', '--owner', 'outsider'], ['project', 'field-list', '3', '--owner', 'outsider'], ['project', 'list'], ['project', 'item-list', '3', '--owner', 'outsider']]) {
+      const o = setup();
+      await o.gh(args);
+      expect([args, o.tainted()]).toEqual([args, true]);
+    }
+  });
+
+  test('only the org paths only members write are clean; any other org path taints', async () => {
+    const t = setup();
+    for (const p of [`orgs/${ORG}`, `/orgs/${ORG}/teams`, `orgs/${ORG}/teams/eng/members`, `orgs/${ORG}/members?per_page=100`, `orgs/${ORG}/repos`]) await t.gh(['api', p]);
+    expect(t.tainted()).toBe(false);
+    for (const p of [`orgs/${ORG}/issues`, `orgs/${ORG}/teams/eng/discussions`, `orgs/${ORG}/projectsV2/1/items`, 'orgs/outsider']) {
+      const o = setup();
+      await o.gh(['api', p]);
+      expect([p, o.tainted()]).toEqual([p, true]);
+    }
+  });
+
+  test('a path with dot segments or encoded dots and slashes is refused before gh runs', async () => {
+    trust([CLEAN]);
+    const t = setup();
+    for (const p of [`repos/${CLEAN}/../../someone/public/issues`, `repos/${CLEAN}/%2e%2e/%2E%2E/someone/public`, `repos/${CLEAN}%2fx`, `repos/${CLEAN}/./issues`, `repos/${CLEAN}/..`]) {
+      expect([p, (await t.gh(['api', p])).stderr]).toEqual([p, `${NO_DOT_PATH}\n`]);
+    }
+    expect(t.ran).toEqual([]);
+    expect(t.audits).toEqual([]);
+    expect(t.tainted()).toBe(false);
+  });
+
+  test('a refused read is kept in the local audit and never shipped as a write', async () => {
+    const t = setup();
+    await t.gh(['api', `repos/${CLEAN}/../x`]);
+    expect(t.audits).toEqual([]);
+    const rows = t.db.prepare(`SELECT event FROM crew_audit WHERE hire_id = ?`).all(HIRE) as { event: string }[];
+    expect(rows.map((r) => r.event)).toContain('gh.refused');
+    await t.gh(['workflow', 'run', 'deploy.yml', '-R', CLEAN]);
+    expect(t.audits).toEqual(['gh.write-refused']);
+  });
+});
+
+describe('a Hub without owner tokens', () => {
+  test('when the token request cannot be sent, the hire is told and nothing reaches gh', async () => {
+    const { db } = crewDb();
+    const ran: string[][] = [];
+    const gw = new GithubGateway({ db, requestOwnerToken: () => false, run: async (args) => (ran.push(args), { code: 0, stdout: '', stderr: '' }) });
+    const run: GatewayRun = { jobId: uuid(1), hireId: HIRE, threadKey: 'chat:owner', requestedBy: PERSON, repos: [], token: 'gw', access: 'write' };
+    for (const args of [['issue', 'list', '-R', CLEAN], ['issue', 'comment', '7', '-R', CLEAN, '--body', 'x']]) {
+      expect(await gw.handle(run, { token: 'gw', args })).toMatchObject({ code: 1, stderr: `${NO_OWNER_TOKEN}\n` });
+    }
+    expect(ran).toEqual([]);
+  });
 });
