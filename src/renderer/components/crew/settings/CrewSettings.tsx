@@ -7,7 +7,7 @@ export const CrewSettings: React.FC<{ githubApi?: GithubAuthApi; settingsApi?: L
   const [github] = useState(() => githubApi ?? windowGithubAuthApi());
   const [settings] = useState(() => settingsApi ?? windowSettingsApi());
   return (
-    <div className="crew-settings">
+    <div className="crew-detail crew-settings">
       <GithubAuthorization api={github} />
       <SettingsList
         scope="org"
