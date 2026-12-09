@@ -135,8 +135,16 @@ export function crewProvision(): Provision {
     ownerToken: async ({ job, threadKey }) =>
       (await gateway?.tokenFor({ jobId: job.id, hireId: job.hireId, threadKey, requestedBy: job.requestedBy, repos: [], ...(job.kind === 'build' ? { buildId: job.id } : {}), token: '' })) ?? null,
     log: (line) => log.info(line),
+    setupFailed: (what, reason) => reportSetupFailure(null, what, reason),
   });
   return provision;
+}
+
+/** A tool runs go without, or setup that failed in the background: logged, audited here and sent to the Hub. */
+function reportSetupFailure(hireId: string | null, what: string, reason: string): void {
+  log.warn(`[Crew] setup: ${what}: ${reason}`);
+  writeAudit(getDatabase(), hireId, 'crew-setup-failed', { what, reason });
+  runtimeHub?.sendAudit('crew-setup-failed', { what, reason }, hireId ?? undefined);
 }
 
 /** The gateway's job-free owner token request, sent on whichever Hub is live. */
@@ -144,9 +152,9 @@ export function hireTokenRequester(hub: () => Pick<HubClient, 'sendHireOwnerToke
   return (hireId, epoch, id, requestedBy) => hub()?.sendHireOwnerTokenRequest(hireId, epoch, id, requestedBy) ?? false;
 }
 
-/** The gateway's owner token request, sent on whichever Hub is live, carrying the thread's taint as given. */
+/** The gateway's owner token request, sent on whichever Hub is live. A Hub refuses an owner token asked for as tainted. */
 export function tokenRequester(hub: () => Pick<HubClient, 'sendOwnerTokenRequest'> | null): ConstructorParameters<typeof GithubGateway>[0]['requestOwnerToken'] {
-  return (jobId, id, requestedBy, tainted, buildId) => hub()?.sendOwnerTokenRequest(jobId, id, requestedBy, tainted, buildId) ?? false;
+  return (jobId, id, requestedBy, buildId) => hub()?.sendOwnerTokenRequest(jobId, id, requestedBy, false, buildId) ?? false;
 }
 
 function hireRepos(hireId: string): string[] {
@@ -415,6 +423,8 @@ export function crewPrepareDeps(signIn: CrewSignIn): PrepareDeps {
     buildPlugin: mac ? (configDir, dest, run) => mac.buildPlugin(configDir, dest, run) : undefined,
     docsPlugin: mac ? (configDir, dest) => mac.docsPlugin(configDir, dest) : undefined,
     runtime: mac ? () => mac.runtime() : undefined,
+    setupBroken: () => mac?.pinsError ?? null,
+    setupFailed: (hireId, what, reason) => reportSetupFailure(hireId, what, reason),
     restoreSkills: (paths, hireId) => restoreSkills(paths, pinnedSkills(getDatabase(), hireId)),
     holds,
     usage: getUsage,
@@ -441,20 +451,6 @@ export function crewPrepareDeps(signIn: CrewSignIn): PrepareDeps {
   };
 }
 
-let runtimeSetup: Promise<void> | null = null;
-
-/** Once per process; a failure clears the slot so the next attach tries again. Runs still ensure it themselves. */
-function setUpRuntime(ensure: (() => Promise<unknown>) | undefined): Promise<void> | null {
-  if (!ensure) return null;
-  log.info('[Crew] runtime setup started');
-  return ensure().then(
-    () => log.info('[Crew] runtime setup done'),
-    (err: unknown) => {
-      runtimeSetup = null;
-      log.warn(`[Crew] runtime setup: ${(err as Error).message}`);
-    },
-  );
-}
 
 function attach(hub: HubClient): CrewRuntime {
   runtime?.stop();
@@ -462,7 +458,7 @@ function attach(hub: HubClient): CrewRuntime {
   const db = getDatabase();
   const signIn = new CrewSignIn(db, safeStorage);
   const prepareDeps = crewPrepareDeps(signIn);
-  runtimeSetup ??= setUpRuntime(prepareDeps.runtime);
+  prepareDeps.runtime?.();
   runtimeHub = hub;
   runtime = startCrewRuntime({
     db,

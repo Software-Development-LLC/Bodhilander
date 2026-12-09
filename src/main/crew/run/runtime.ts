@@ -143,13 +143,21 @@ export interface MacRuntimeDeps {
   arch: string;
   pythons?: readonly string[];
   log?(line: string): void;
+  /** A background build failed; told once per distinct reason. */
+  onFailure?(err: RuntimeUnavailable): void;
+  now?(): number;
 }
+
+/** How long a failed background build waits before a run starts another. */
+export const RUNTIME_RETRY_MS = 10 * 60_000;
 
 const firstLine = (s: string): string => s.trim().split('\n').pop() ?? '';
 
 /** The Mac runtime under userData. `ensure` builds it at most once at a time, and returns at once when it is current. */
 export class MacRuntime {
   private building: Promise<RuntimePaths> | null = null;
+  private failedAt = Number.NEGATIVE_INFINITY;
+  private failure: string | null = null;
   readonly paths: RuntimePaths;
 
   constructor(private readonly deps: MacRuntimeDeps) {
@@ -170,6 +178,26 @@ export class MacRuntime {
       this.building = null;
     });
     return this.building;
+  }
+
+  /** The runtime when it is current; otherwise null, with a build started in the background. A run never waits on it. */
+  ready(): RuntimePaths | null {
+    if (this.current()) return this.paths;
+    const now = this.deps.now?.() ?? Date.now();
+    if (this.building === null && now - this.failedAt >= RUNTIME_RETRY_MS) {
+      this.ensure().then(
+        () => {
+          this.failure = null;
+        },
+        (err: unknown) => {
+          this.failedAt = this.deps.now?.() ?? Date.now();
+          const failed = err instanceof RuntimeUnavailable ? err : new RuntimeUnavailable((err as Error).message, 'repair');
+          if (failed.message !== this.failure) this.deps.onFailure?.(failed);
+          this.failure = failed.message;
+        },
+      );
+    }
+    return null;
   }
 
   private async step(what: string, cmd: string, args: string[], env?: Record<string, string>): Promise<void> {

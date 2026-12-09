@@ -169,7 +169,7 @@ describe('reads denied by default on macOS', () => {
 
   test('an owner run re-opens its scope roots, clones and its own run inputs, never run/; it writes owner, circle and clones', () => {
     const s = buildRunSettings({ ...input('owner'), clones: ['/ud/crew/h1/owner/repos/app'] });
-    expect(s.sandbox.filesystem.allowRead).toEqual([paths.owner, paths.circle, '/ud/crew/h1/owner/repos/app', paths.skills, paths.shell, paths.ghConfig, paths.git, paths.mirrors, '/ud/crew/h1/plugin', '/ud/crew/h1/plugin-docs']);
+    expect(s.sandbox.filesystem.allowRead).toEqual([paths.owner, paths.circle, '/ud/crew/h1/owner/repos/app', paths.skills, paths.shell, paths.ghConfig, paths.git, paths.mirrors, path.join('/ud/crew/h1', 'plugin'), path.join('/ud/crew/h1', 'plugin-docs')]);
     expect(s.sandbox.filesystem.allowRead).not.toContain(paths.run);
     expect(s.sandbox.filesystem.allowWrite).toEqual([paths.owner, paths.circle, '/ud/crew/h1/owner/repos/app', paths.drop]);
     expect(s.sandbox.filesystem.denyWrite).toContain(paths.git);
@@ -183,7 +183,7 @@ describe('reads denied by default on macOS', () => {
     expect(s.sandbox.filesystem.allowRead).toContain(runtime);
     expect(s.sandbox.filesystem.denyWrite).toContain(runtime);
     expect(s.sandbox.filesystem.denyRead).not.toContain(runtime);
-    expect(s.sandbox.filesystem.denyRead).toContain('/ud/bodhilander.db');
+    expect(s.sandbox.filesystem.denyRead).toContain(path.join('/ud', 'bodhilander.db'));
     expect(buildRunSettings({ ...base, runtime: undefined }).sandbox.filesystem.denyRead).toContain(runtime);
   });
 
@@ -200,7 +200,7 @@ describe('reads denied by default on macOS', () => {
 
   test('a circle run re-opens circle and clones, never owner, and writes circle only', () => {
     const s = buildRunSettings({ ...input('circle'), clones: ['/ud/crew/h1/clones/app'] });
-    expect(s.sandbox.filesystem.allowRead).toEqual([paths.circle, '/ud/crew/h1/clones/app', paths.skills, paths.shell, paths.ghConfig, paths.git, '/ud/crew/h1/plugin', '/ud/crew/h1/plugin-docs']);
+    expect(s.sandbox.filesystem.allowRead).toEqual([paths.circle, '/ud/crew/h1/clones/app', paths.skills, paths.shell, paths.ghConfig, paths.git, path.join('/ud/crew/h1', 'plugin'), path.join('/ud/crew/h1', 'plugin-docs')]);
     expect(s.sandbox.filesystem.allowWrite).toEqual([paths.circle]);
     expect(s.sandbox.filesystem.denyRead).toContain(paths.mirrors);
     expect(s.permissions.deny).toContain(`Read(/${paths.mirrors}/**)`);

@@ -32,5 +32,5 @@ export function useTaintSource(event: Record<string, unknown>): string | null {
 /** Whether a tool call could write into the hire's shared clones: a file tool aimed there, or any shell command, whose cwd is unknown. */
 export function mayWriteClones(event: Record<string, unknown>, hireId: string): boolean {
   const shared = `/${hireId}/repos/`;
-  return toolUses(event).some(({ name, input }) => name === 'Bash' || (FILE_TOOLS.has(text(name)) && text(input.file_path ?? input.notebook_path).includes(shared)));
+  return toolUses(event).some(({ name, input }) => name === 'Bash' || (FILE_TOOLS.has(text(name)) && text(input.file_path ?? input.notebook_path).replaceAll('\\', '/').includes(shared)));
 }

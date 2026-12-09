@@ -49,6 +49,18 @@ describe('taint', () => {
     expect(clonePushTainted(db, HIRE, 'o/r')).toBe(true);
   });
 
+  test('an upgraded hire with a CURRENT_TIMESTAMP clones row compares by time, not by text', () => {
+    const { db } = crewDb();
+    db.prepare(`INSERT INTO crew_taint (hire_id, thread_key, source, tainted_at) VALUES (?, '#clones', 'chat:owner', '2026-12-01 10:00:00')`).run(HIRE);
+    expect(clonePushTainted(db, HIRE, 'o/r')).toBe(true);
+    markCloneRemade(db, HIRE, 'o/r', Date.parse('2026-12-01T09:00:00Z'));
+    expect(clonePushTainted(db, HIRE, 'o/r')).toBe(true);
+    markCloneRemade(db, HIRE, 'o/r', Date.parse('2026-12-01T10:00:01Z'));
+    expect(clonePushTainted(db, HIRE, 'o/r')).toBe(false);
+    db.prepare(`UPDATE crew_taint SET tainted_at = 'garbled' WHERE thread_key = '#clones'`).run();
+    expect(clonePushTainted(db, HIRE, 'o/r')).toBe(true);
+  });
+
   test('the clone marks are not a thread: the thread stays clean and its session is kept', () => {
     const { db } = crewDb();
     markClonesWritten(db, HIRE, 'chat:owner', 1_000);

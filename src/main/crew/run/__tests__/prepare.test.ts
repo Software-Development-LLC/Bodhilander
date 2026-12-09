@@ -9,7 +9,7 @@ mock.module('../../../account-identity', () => ({
   resolveAccountIdentity: (dir: string) => ({ loggedIn: true, ...(identities[dir] ?? { accountUuid: null, email: null }) }),
 }));
 
-const { prepareRun, HOLD_MISSING, HOLD_SIGNED_OUT, HOLD_SETUP, SETUP_REASONS } = await import('../prepare');
+const { prepareRun, HOLD_MISSING, HOLD_SIGNED_OUT, HOLD_SETUP, SETUP_REASONS, UNAVAILABLE } = await import('../prepare');
 const { CrewSignIn } = await import('../../crew-token');
 const { SocketRootError } = await import('../sockets');
 const { ServicesNotReady } = await import('../services');
@@ -240,8 +240,14 @@ describe('preparing a run', () => {
     expect(p.args.slice(p.args.indexOf('--plugin-dir'), p.args.indexOf('--plugin-dir') + 2)).toEqual(['--plugin-dir', path.join(t.root, 'plugin')]);
     expect(JSON.parse(fs.readFileSync(p.args[p.args.indexOf('--settings') + 1], 'utf8'))).toHaveProperty('enabledPlugins');
     const { PluginUnavailable } = await import('../plugin-copy');
-    const missing = { ...t.deps, buildPlugin: () => { throw new PluginUnavailable('no bodhi plugin'); } };
-    expect(await prepareRun(missing, job(), 'chat:owner', 'run-2')).toMatchObject({ hold: HOLD_SETUP, reason: SETUP_REASONS.plugin });
+    const failed: string[][] = [];
+    const missing = { ...t.deps, buildPlugin: () => { throw new PluginUnavailable('no bodhi plugin'); }, setupFailed: (h: string, what: string, why: string) => void failed.push([h, what, why]) };
+    const without = (await prepareRun(missing, job(), 'chat:owner', 'run-2')) as PreparedRun;
+    expect(without).not.toHaveProperty('hold');
+    expect(without.args).not.toContain('--plugin-dir');
+    expect(failed).toEqual([[HIRE, 'plugin', 'no bodhi plugin']]);
+    expect(fs.readFileSync(path.join(without.cwd, 'CLAUDE.md'), 'utf8')).toContain(UNAVAILABLE.bodhi);
+    expect(await prepareRun({ ...t.deps, buildPlugin: undefined }, job(), 'chat:owner', 'run-3')).not.toHaveProperty('hold');
   });
 
   posixOnly('a prepared account missing the bodhi plugin is repaired from another account, not held', async () => {
@@ -263,10 +269,10 @@ describe('preparing a run', () => {
     expect(fs.readFileSync(path.join(t.root, 'plugin', 'commands', 'team-up.md'), 'utf8')).toBe('team-up');
     expect(fs.existsSync(path.join(config, 'plugins', 'marketplaces', 'bodhi-marketplace'))).toBe(true);
     const lone = { ...deps, buildPlugin: async (c: string, d: string) => void (await preparePlugin(BODHI_PLUGIN, `${c}-empty`, d, { donors: [] })) };
-    expect(await prepareRun(lone, job(), 'chat:owner', 'run-2')).toMatchObject({ hold: HOLD_SETUP, reason: SETUP_REASONS.plugin });
+    expect(await prepareRun(lone, job(), 'chat:owner', 'run-2')).not.toHaveProperty('hold');
   });
 
-  posixOnly('the document skills are the second --plugin-dir, and an account that cannot get them is held with its own reason', async () => {
+  posixOnly('the document skills are the second --plugin-dir, and an account that cannot get them runs without them', async () => {
     const t = setup();
     const copied: string[] = [];
     const deps = { ...t.deps, buildPlugin: (_c: string, d: string) => void copied.push(d), docsPlugin: (_c: string, d: string) => void copied.push(d) };
@@ -277,22 +283,43 @@ describe('preparing a run', () => {
     expect(settings.sandbox.filesystem.allowRead).toContain(path.join(t.root, 'plugin-docs'));
     const { PluginUnavailable } = await import('../plugin-copy');
     const missing = { ...deps, docsPlugin: () => { throw new PluginUnavailable('no document skills', 'docs'); } };
-    expect(await prepareRun(missing, job(), 'chat:owner', 'run-2')).toMatchObject({ hold: HOLD_SETUP, reason: SETUP_REASONS.docs });
+    const without = (await prepareRun(missing, job(), 'chat:owner', 'run-2')) as PreparedRun;
+    expect(without.args.filter((a, i) => without.args[i - 1] === '--plugin-dir')).toEqual([path.join(t.root, 'plugin')]);
+    expect(fs.readFileSync(path.join(without.cwd, 'CLAUDE.md'), 'utf8')).toContain(UNAVAILABLE.docs);
   });
 
-  posixOnly("the runtime's venv is on the run's PATH after the shim and readable by the sandbox; a Mac without python3 holds", async () => {
+  posixOnly("the runtime's venv is on the run's PATH after the shim and readable by the sandbox", async () => {
     const t = setup();
     const runtime = { root: path.join(t.userData, 'crew-runtime'), bin: path.join(t.userData, 'crew-runtime', 'venv', 'bin') };
-    const p = (await prepareRun({ ...t.deps, runtime: async () => runtime }, job(), 'chat:owner', 'run-1')) as PreparedRun;
+    const p = (await prepareRun({ ...t.deps, runtime: () => runtime }, job(), 'chat:owner', 'run-1')) as PreparedRun;
     expect(p.env.PATH.split(':').slice(0, 2)).toEqual(['/shim', runtime.bin]);
     const settings = JSON.parse(fs.readFileSync(p.args[p.args.indexOf('--settings') + 1], 'utf8'));
     expect(settings.sandbox.filesystem.allowRead).toContain(runtime.root);
     expect(settings.sandbox.filesystem.denyWrite).toContain(runtime.root);
-    const { RuntimeUnavailable } = await import('../runtime');
-    const noPython = { ...t.deps, runtime: async () => { throw new RuntimeUnavailable('python3 (3.11 or later) is not installed', 'python'); } };
-    expect(await prepareRun(noPython, job(), 'chat:owner', 'run-2')).toMatchObject({ hold: HOLD_SETUP, reason: SETUP_REASONS.python, detail: expect.stringContaining('python3') });
-    const broken = { ...t.deps, runtime: async () => { throw new RuntimeUnavailable('pip failed', 'repair'); } };
-    expect(await prepareRun(broken, job(), 'chat:owner', 'run-3')).toMatchObject({ hold: HOLD_SETUP, reason: SETUP_REASONS.runtime });
+    expect(fs.readFileSync(path.join(p.cwd, 'CLAUDE.md'), 'utf8')).not.toContain(UNAVAILABLE.runtime);
+  });
+
+  posixOnly('a Mac whose only python3 is 3.9 starts its chat run at once without the runtime, and says documents are unavailable', async () => {
+    const t = setup();
+    const { MacRuntime } = await import('../runtime');
+    const root = path.join(t.userData, 'crew-runtime');
+    const py = path.join(t.userData, 'python3');
+    fs.writeFileSync(py, '');
+    const failures: string[] = [];
+    const exec = async (_cmd: string, args: string[]) => ({ code: args[0] === '-c' ? 1 : 0, stdout: '', stderr: '' });
+    const pins = { python: { openpyxl: '3.1.5' }, lock: '', chromium: { revision: '1', version: '1', files: { 'mac-arm64': { url: 'u', sha256: 'a'.repeat(64) } } } };
+    const rt = new MacRuntime({ root, pins, exec, platform: 'darwin', arch: 'arm64', pythons: [py], onFailure: (e) => void failures.push(`${e.kind}: ${e.message}`) });
+    const p = (await prepareRun({ ...t.deps, runtime: () => rt.ready() }, job(), 'chat:owner', 'run-1')) as PreparedRun;
+    expect(p).not.toHaveProperty('hold');
+    expect(p.env.PATH.split(':')).not.toContain(rt.paths.bin);
+    expect(fs.readFileSync(path.join(p.cwd, 'CLAUDE.md'), 'utf8')).toContain(UNAVAILABLE.runtime);
+    await Bun.sleep(5);
+    expect(failures).toEqual(['python: python3 (3.11 or later) is not installed']);
+  });
+
+  test("unreadable pins hold every run for setup repair", async () => {
+    const t = setup();
+    expect(await prepareRun({ ...t.deps, setupBroken: () => 'versions.json has no pinned Chromium' }, job(), 'chat:owner', 'run-1')).toEqual({ hold: HOLD_SETUP, reason: SETUP_REASONS.repair, detail: 'versions.json has no pinned Chromium' });
   });
 
   posixOnly('a build whose account has no bodhi plugin is held for setup, and so is one on a machine that cannot copy it', async () => {

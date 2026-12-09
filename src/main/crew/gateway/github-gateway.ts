@@ -93,8 +93,8 @@ export interface GhResult {
 
 export interface GatewayDeps {
   db: Database.Database;
-  /** Asks the Hub for the owner's token; false when it was not sent. */
-  requestOwnerToken(jobId: string, id: string, requestedBy: string, tainted: boolean, buildId?: string): boolean;
+  /** Asks the Hub for the owner's token; false when it was not sent. The gateway enforces taint itself. */
+  requestOwnerToken(jobId: string, id: string, requestedBy: string, buildId?: string): boolean;
   /** The same, stamped with the hire's epoch, for work the machine does with no job running. */
   requestHireOwnerToken?(hireId: string, epoch: number, id: string, requestedBy: string): boolean;
   /** `input` is gh's stdin, for `--input -`; `hireId` picks that hire's output and time limits. */
@@ -188,12 +188,11 @@ export class GithubGateway {
 
   /** The owner's token for a run, kept per hire, requester and build until the reuse window or its expiry. */
   async ownerGrant(run: GatewayRun): Promise<GrantAnswer> {
-    const tainted = isTainted(this.deps.db, run.hireId, run.threadKey);
-    const key = [run.hireId, run.requestedBy, run.buildId ?? '', tainted ? 't' : ''].join('\n');
+    const key = [run.hireId, run.requestedBy, run.buildId ?? ''].join('\n');
     const hit = this.cache.get(key);
     if (hit && this.now() < hit.until) return hit.grant;
     this.cache.delete(key);
-    const answer = await this.awaitGrant(run.hireId, (id) => this.deps.requestOwnerToken(run.jobId, id, run.requestedBy, tainted, run.buildId));
+    const answer = await this.awaitGrant(run.hireId, (id) => this.deps.requestOwnerToken(run.jobId, id, run.requestedBy, run.buildId));
     if (answer && 'token' in answer) {
       const { until, ...grant } = answer as Grant & { until: number };
       this.cache.set(key, { grant, until });

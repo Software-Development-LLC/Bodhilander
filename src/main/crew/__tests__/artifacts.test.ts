@@ -61,7 +61,7 @@ function deps(over: Partial<DownloadDeps> & { answers?: ArtifactAnswer[]; replie
 const spec = { name: 'rootfs/ubuntu.tar.gz', sha256: SHA, file: '/dl/img' };
 
 describe('versions.json', () => {
-  const LOCK = fs.readFileSync(path.join(__dirname, '../../../../resources/crew-agent/requirements.txt'), 'utf8');
+  const LOCK = fs.readFileSync(path.join(__dirname, '../../../../resources/crew-agent/requirements.txt'), 'utf8').replaceAll('\r\n', '\n');
 
   test('the shipped file parses, and its blob name passes the Hub pattern', () => {
     const raw = fs.readFileSync(path.join(__dirname, '../../../../resources/crew-agent/versions.json'), 'utf8');

@@ -367,12 +367,12 @@ describe('reading argv', () => {
 
 describe('where a read came from', () => {
   test('named repos, org-wide search and board items are each traced to their repos', () => {
-    expect(readSource(readCall(['issue', 'list', '-R', 'O/R']))).toEqual({ kind: 'repos', repos: ['o/r'] });
+    expect(readSource(readCall(['issue', 'list', '-R', 'O/R', '--json', 'number']))).toEqual({ kind: 'repos', repos: ['o/r'] });
     expect(readSource(readCall(['issue', 'list', '-R', `${ORG}/app`, '-S', 'repo:outsider/x bug']))).toEqual({ kind: 'unknown' });
     expect(readSource(readCall(['pr', 'list', '-R', `${ORG}/app`, '--search=is:open ORG:other']))).toEqual({ kind: 'unknown' });
     expect(readSource(readCall(['issue', 'list', '-R', `${ORG}/app`, '-S', 'label:bug user:someone']))).toEqual({ kind: 'unknown' });
-    expect(readSource(readCall(['issue', 'list', '-R', `${ORG}/app`, '-S', 'label:bug is:open']))).toEqual({ kind: 'repos', repos: [`${ORG}/app`] });
-    expect(readSource(readCall(['api', `repos/${ORG}/app/pulls/3`]))).toEqual({ kind: 'repos', repos: [`${ORG}/app`] });
+    expect(readSource(readCall(['issue', 'list', '-R', `${ORG}/app`, '-S', 'label:bug is:open', '--json', 'number,state']))).toEqual({ kind: 'repos', repos: [`${ORG}/app`] });
+    expect(readSource(readCall(['api', `repos/${ORG}/app/pulls/3`]))).toMatchObject({ kind: 'repos', repos: [`${ORG}/app`], trace: { shape: 'graphql' } });
     expect(readSource(readCall(['pr', 'view', 'https://github.com/o/r/pull/3']))).toMatchObject({ kind: 'repos', repos: ['o/r'] });
     const search = readSource(readCall(['search', 'issues', 'bug', '--owner', ORG, '--json', 'title']));
     expect(search).toEqual({ kind: 'search', companion: ['search', 'issues', 'bug', '--owner', ORG, '--json', 'repository'], key: 'repository' });
@@ -481,7 +481,47 @@ describe('a conversation read is traced by who wrote it', () => {
       expect([p, traceOf(['api', p])]).toEqual([p, { args: ['api', p], shape: 'rest' }]);
     }
     expect(traceOf(['issue', 'view', 'abc', '-R', `${ORG}/app`])).toBeNull();
-    for (const args of [['issue', 'list', '-R', `${ORG}/app`], ['api', `repos/${ORG}/app/issues/7`], ['pr', 'diff', '3', '-R', `${ORG}/app`]]) expect([args, traceOf(args)]).toEqual([args, undefined]);
+  });
+
+  test('fail closed: a REST issue or pull request is traced, a fork diff or run log is checked, and any other conversation read taints', () => {
+    for (const [p, n] of [[`repos/${ORG}/app/issues/7`, '7'], [`/repos/${ORG}/app/pulls/12/`, '12']]) {
+      expect([p, traceOf(['api', p])]).toEqual([p, { args: ['api', 'graphql', '-f', `query=${THREAD_QUERY}`, '-f', `owner=${ORG}`, '-f', 'name=app', '-F', `number=${n}`], shape: 'graphql' }]);
+    }
+    expect(traceOf(['pr', 'diff', '3', '-R', `${ORG}/app`])).toEqual({ args: ['api', `repos/${ORG}/app/pulls/3`], shape: 'head', repo: `${ORG}/app` });
+    expect(traceOf(['run', 'view', '9', '--log', '-R', `${ORG}/app`])).toEqual({ args: ['api', `repos/${ORG}/app/actions/runs/9`], shape: 'head', repo: `${ORG}/app` });
+    for (const args of [
+      ['issue', 'list', '-R', `${ORG}/app`],
+      ['issue', 'list', '-R', `${ORG}/app`, '--json', 'number,body'],
+      ['pr', 'list', '-R', `${ORG}/app`, '--json', 'number', '-t', '{{.}}'],
+      ['issue', 'status', '-R', `${ORG}/app`],
+      ['api', `repos/${ORG}/app/issues`],
+      ['api', `repos/${ORG}/app/pulls/3/files`],
+      ['api', `repos/${ORG}/app/actions/runs/9/logs`],
+      ['run', 'view', '--log', '-R', `${ORG}/app`],
+      ['run', 'view', '9', '--log-failed', '--job', '4', '-R', `${ORG}/app`],
+      ['pr', 'diff', 'feat/x', '-R', `${ORG}/app`],
+    ]) expect([args, traceOf(args)]).toEqual([args, null]);
+    for (const args of [
+      ['api', `repos/${ORG}/app`],
+      ['api', `repos/${ORG}/app/contents/src/a.ts`],
+      ['api', `repos/${ORG}/app/git/trees/main?recursive=1`],
+      ['api', `repos/${ORG}/app/git/refs/heads/main`],
+      ['api', `repos/${ORG}/app/commits/abc/check-runs`],
+      ['api', `repos/${ORG}/app/actions/runs/9`],
+      ['issue', 'list', '-R', `${ORG}/app`, '--json', 'number,state,labels'],
+      ['run', 'view', '9', '-R', `${ORG}/app`],
+      ['pr', 'checks', '3', '-R', `${ORG}/app`],
+      ['repo', 'view', `${ORG}/app`],
+    ]) expect([args, traceOf(args)]).toEqual([args, undefined]);
+  });
+
+  test('a head trace taints a fork, and not the repo itself or another clean repo', () => {
+    const head = { args: [], shape: 'head' as const, repo: `${ORG}/app` };
+    expect(threadOutsider(JSON.stringify({ head: { repo: { full_name: `${ORG}/App` } } }), head, clean)).toBeNull();
+    expect(threadOutsider(JSON.stringify({ head_repository: { full_name: `${ORG}/app` } }), head, clean)).toBeNull();
+    expect(threadOutsider(JSON.stringify({ head: { repo: { full_name: 'stranger/app' } } }), head, clean)).toBe('fork');
+    expect(threadOutsider(JSON.stringify({ head_repository: { full_name: 'stranger/app' } }), head, clean)).toBe('fork');
+    expect(threadOutsider(JSON.stringify({ head: { repo: null } }), head, clean)).toBe('check-failed');
   });
 
   test('members and bots are the org; anyone else, an outside cross-reference or a truncated page is not', () => {

@@ -27,6 +27,11 @@ const CLONES_KEY = '#clones';
 const remadeKey = (repo: string): string => `#remade:${repo.toLowerCase()}`;
 const stampOf = (db: Database.Database, hireId: string, key: string): string | null =>
   (db.prepare(`SELECT tainted_at FROM crew_taint WHERE hire_id = ? AND thread_key = ?`).get(hireId, key) as { tainted_at: string } | undefined)?.tainted_at ?? null;
+
+/** A stamp in ms. Older rows hold SQLite's CURRENT_TIMESTAMP, `YYYY-MM-DD HH:MM:SS` in UTC; newer ones ISO. NaN when unreadable. */
+export function stampMs(stamp: string): number {
+  return Date.parse(stamp.includes('T') ? stamp : `${stamp.trim().replace(' ', 'T')}Z`);
+}
 const stamp = (db: Database.Database, hireId: string, key: string, source: string, at: number): void => {
   db.prepare(
     `INSERT INTO crew_taint (hire_id, thread_key, source, tainted_at) VALUES (?, ?, ?, ?)
@@ -51,7 +56,9 @@ export function clonePushTainted(db: Database.Database, hireId: string, repo: st
   const written = stampOf(db, hireId, CLONES_KEY);
   if (written === null) return false;
   const remade = stampOf(db, hireId, remadeKey(repo));
-  return remade === null || remade <= written;
+  if (remade === null) return true;
+  const [w, r] = [stampMs(written), stampMs(remade)];
+  return Number.isNaN(w) || Number.isNaN(r) || r <= w;
 }
 
 export function isTainted(db: Database.Database, hireId: string, threadKey: string): boolean {

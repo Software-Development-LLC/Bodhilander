@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
-import { INSTALL_CHROMIUM_PY, MacRuntime, RuntimeUnavailable, chromiumPlatform, findPython, importCheck, pipArgs, type RuntimeExec } from '../runtime';
+import { INSTALL_CHROMIUM_PY, MacRuntime, RUNTIME_RETRY_MS, RuntimeUnavailable, chromiumPlatform, findPython, importCheck, pipArgs, type RuntimeExec } from '../runtime';
 
 const posixOnly = test.skipIf(process.platform === 'win32');
 const roots: string[] = [];
@@ -95,6 +95,33 @@ describe('the Mac runtime', () => {
     expect(err).toBeInstanceOf(RuntimeUnavailable);
     expect(err).toMatchObject({ kind: 'repair', message: expect.stringContaining('no matching distribution') });
     expect(pip.rt.current()).toBe(false);
+  });
+
+  posixOnly('with a 3.9 python3, ready() answers null at once, reports the failure once, and retries only after the wait', async () => {
+    const failures: RuntimeUnavailable[] = [];
+    let now = 0;
+    const t = runtime({ pythonOk: false });
+    const rt = new MacRuntime({ root: t.rt.paths.root, pins: PINS, exec: t.exec, platform: 'darwin', arch: 'arm64', pythons: [t.py], onFailure: (e) => void failures.push(e), now: () => now });
+    expect(rt.ready()).toBeNull();
+    await Bun.sleep(5);
+    expect(failures.map((f) => f.kind)).toEqual(['python']);
+    const asked = t.calls.length;
+    expect(rt.ready()).toBeNull();
+    await Bun.sleep(5);
+    expect(t.calls.length).toBe(asked);
+    now += RUNTIME_RETRY_MS;
+    expect(rt.ready()).toBeNull();
+    await Bun.sleep(5);
+    expect(t.calls.length).toBeGreaterThan(asked);
+    expect(failures).toHaveLength(1);
+  });
+
+  posixOnly('ready() hands back a current runtime without building', async () => {
+    const t = runtime();
+    await t.rt.ensure();
+    const before = t.calls.length;
+    expect(t.rt.ready()).toEqual(t.rt.paths);
+    expect(t.calls.length).toBe(before);
   });
 
   posixOnly('a changed lock makes a built runtime stale', async () => {

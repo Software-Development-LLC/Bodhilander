@@ -23,7 +23,7 @@ let trustAt = 0;
 
 function setup(o: { answer?: boolean; gh?: (args: string[]) => GhResult; thread?: (args: string[]) => GhResult; git?: GitDeps; access?: RoleGithubAccess | null; expiresIn?: number; scope?: 'owner' | null } = {}) {
   const { db } = crewDb();
-  const asks: { jobId: string; requestedBy: string; tainted: boolean; buildId?: string }[] = [];
+  const asks: { jobId: string; requestedBy: string; buildId?: string }[] = [];
   const ran: { args: string[]; token: string; hireId?: string }[] = [];
   const envs: Record<string, string>[] = [];
   const audits: string[] = [];
@@ -31,8 +31,8 @@ function setup(o: { answer?: boolean; gh?: (args: string[]) => GhResult; thread?
   let id = 0;
   const gw: InstanceType<typeof GithubGateway> = new GithubGateway({
     db,
-    requestOwnerToken: (jobId, rid, requestedBy, tainted, buildId) => {
-      asks.push({ jobId, requestedBy, tainted, ...(buildId ? { buildId } : {}) });
+    requestOwnerToken: (jobId, rid, requestedBy, buildId) => {
+      asks.push({ jobId, requestedBy, ...(buildId ? { buildId } : {}) });
       const n = asks.length;
       const scope = o.scope === null ? {} : { scope: 'owner' as const };
       if (o.answer !== false) queueMicrotask(() => gw.onToken({ type: 'token', id: rid, token: `tok-${n}`, expiresAt: now + (o.expiresIn ?? 3_600_000), repos: [], ...scope, login: 'ann' } as TokenFrame));
@@ -90,14 +90,14 @@ describe('pass-through gh', () => {
     expect(r.code).toBe(0);
     expect(r.stdout).toContain('hits');
     expect(t.ran[0]).toEqual({ args: ['search', 'issues', 'login bug', '--owner', ORG], token: 'tok-1', hireId: HIRE });
-    expect(t.asks).toEqual([{ jobId: uuid(1), requestedBy: PERSON, tainted: false }]);
+    expect(t.asks).toEqual([{ jobId: uuid(1), requestedBy: PERSON }]);
     expect(t.tainted()).toBe(false);
   });
 
   test("gh gets the token, a throwaway config dir that is gone afterwards, no prompts, and nothing of the app's env", async () => {
     trust([CLEAN]);
     const t = setup();
-    await t.gh(['issue', 'list', '-R', CLEAN]);
+    await t.gh(['issue', 'list', '-R', CLEAN, '--json', 'number']);
     const [env] = t.envs;
     expect(Object.keys(env).sort()).toEqual(['GH_CONFIG_DIR', 'GH_PROMPT_DISABLED', 'GH_TOKEN', 'NO_COLOR']);
     expect(env.GH_PROMPT_DISABLED).toBe('1');
@@ -107,19 +107,19 @@ describe('pass-through gh', () => {
   test('the owner token is reused inside the live reuse window and asked again after it', async () => {
     trust([CLEAN]);
     const t = setup();
-    await t.gh(['issue', 'list', '-R', CLEAN]);
-    await t.gh(['issue', 'list', '-R', CLEAN]);
+    await t.gh(['issue', 'list', '-R', CLEAN, '--json', 'number']);
+    await t.gh(['issue', 'list', '-R', CLEAN, '--json', 'number']);
     expect(t.asks).toHaveLength(1);
     liveSettings.apply({ type: 'settings', at: 1, entries: [{ scope: 'org', key: 'gateway.tokenReuseMs', value: 1000, defaultValue: 300000, updatedBy: 'x', updatedAt: 1 }] });
     t.tick(400_000);
-    await t.gh(['issue', 'list', '-R', CLEAN]);
+    await t.gh(['issue', 'list', '-R', CLEAN, '--json', 'number']);
     expect(t.asks).toHaveLength(2);
   });
 
   test('with no token from the Hub, nothing runs and the hire is told how the owner fixes it', async () => {
     liveSettings.apply({ type: 'settings', at: 1, entries: [{ scope: 'org', key: 'gateway.tokenWaitMs', value: 5, defaultValue: 20000, updatedBy: 'x', updatedAt: 1 }] });
     const t = setup({ answer: false });
-    const r = await t.gh(['issue', 'list', '-R', CLEAN]);
+    const r = await t.gh(['issue', 'list', '-R', CLEAN, '--json', 'number']);
     expect(r).toMatchObject({ code: 1, stderr: `${NO_OWNER_TOKEN}\n` });
     expect(t.ran).toEqual([]);
   });
@@ -152,7 +152,7 @@ describe('taint', () => {
   test('no bot or app ever taints: who wrote the text is not looked up at all', async () => {
     trust([CLEAN]);
     const t = setup({ gh: () => ({ code: 0, stdout: '[{"author":{"login":"dependabot[bot]","is_bot":true}}]', stderr: '' }) });
-    await t.gh(['pr', 'list', '-R', CLEAN, '--json', 'author']);
+    await t.gh(['pr', 'list', '-R', CLEAN, '--json', 'number,labels']);
     expect(t.ran).toHaveLength(1);
     expect(t.tainted()).toBe(false);
   });
@@ -197,47 +197,47 @@ describe('taint', () => {
     trust([CLEAN]);
     for (const expiresIn of [-1, 30_000]) {
       const t = setup({ expiresIn });
-      const r = await t.gh(['issue', 'list', '-R', CLEAN]);
+      const r = await t.gh(['issue', 'list', '-R', CLEAN, '--json', 'number']);
       expect(r.stderr).toBe(`${NO_OWNER_TOKEN}\n`);
       expect(t.ran).toEqual([]);
     }
   });
 
-  test("a tainted thread's token request says so, and a build's carries its build id", async () => {
+  test("a tainted thread asks for the owner token like a clean one, and a build's carries its build id", async () => {
     trust([CLEAN]);
     const t = setup();
     markTainted(t.db, HIRE, 'chat:owner', 'web');
-    await t.gh(['issue', 'list', '-R', CLEAN]);
-    await t.gw.handle({ ...t.run, buildId: uuid(9) }, { token: 'gw', args: ['issue', 'list', '-R', CLEAN] });
+    await t.gh(['issue', 'list', '-R', CLEAN, '--json', 'number']);
+    await t.gw.handle({ ...t.run, buildId: uuid(9) }, { token: 'gw', args: ['issue', 'list', '-R', CLEAN, '--json', 'number'] });
     expect(t.asks).toEqual([
-      { jobId: uuid(1), requestedBy: PERSON, tainted: true },
-      { jobId: uuid(1), requestedBy: PERSON, tainted: true, buildId: uuid(9) },
+      { jobId: uuid(1), requestedBy: PERSON },
+      { jobId: uuid(1), requestedBy: PERSON, buildId: uuid(9) },
     ]);
   });
 });
 
 describe('owner token', () => {
-  test('one token serves a requester until the expiry margin, and another requester, a build or a taint asks again', async () => {
+  test('one token serves a requester until the expiry margin, and another requester or a build asks again; a taint does not', async () => {
     trust([CLEAN]);
     const t = setup({ expiresIn: 90_000 });
-    await t.gh(['issue', 'list', '-R', CLEAN]);
+    await t.gh(['issue', 'list', '-R', CLEAN, '--json', 'number']);
     t.tick(20_000);
-    await t.gh(['issue', 'list', '-R', CLEAN]);
+    await t.gh(['issue', 'list', '-R', CLEAN, '--json', 'number']);
     expect(t.ran.map((r) => r.token)).toEqual(['tok-1', 'tok-1']);
     t.tick(15_000);
-    await t.gh(['issue', 'list', '-R', CLEAN]);
+    await t.gh(['issue', 'list', '-R', CLEAN, '--json', 'number']);
     expect(t.ran.at(-1)?.token).toBe('tok-2');
-    await t.gw.handle({ ...t.run, requestedBy: uuid(77) }, { token: 'gw', args: ['issue', 'list', '-R', CLEAN] });
-    await t.gw.handle({ ...t.run, buildId: uuid(9) }, { token: 'gw', args: ['issue', 'list', '-R', CLEAN] });
+    await t.gw.handle({ ...t.run, requestedBy: uuid(77) }, { token: 'gw', args: ['issue', 'list', '-R', CLEAN, '--json', 'number'] });
+    await t.gw.handle({ ...t.run, buildId: uuid(9) }, { token: 'gw', args: ['issue', 'list', '-R', CLEAN, '--json', 'number'] });
     markTainted(t.db, HIRE, 'chat:owner', 'web');
-    await t.gh(['issue', 'list', '-R', CLEAN]);
-    expect(t.asks).toHaveLength(5);
-    expect(t.ran.map((r) => r.token)).toEqual(['tok-1', 'tok-1', 'tok-2', 'tok-3', 'tok-4', 'tok-5']);
+    await t.gh(['issue', 'list', '-R', CLEAN, '--json', 'number']);
+    expect(t.asks).toHaveLength(4);
+    expect(t.ran.map((r) => r.token)).toEqual(['tok-1', 'tok-1', 'tok-2', 'tok-3', 'tok-4', 'tok-2']);
   });
 
   test("a token frame without scope 'owner' is dropped at once, and the run gets no token", async () => {
     const t = setup({ scope: null });
-    const r = await t.gh(['issue', 'list', '-R', CLEAN]);
+    const r = await t.gh(['issue', 'list', '-R', CLEAN, '--json', 'number']);
     expect(r).toMatchObject({ code: 1, stderr: `${NO_OWNER_TOKEN}\n` });
     expect(t.asks).toHaveLength(1);
     expect(t.ran).toEqual([]);
@@ -245,7 +245,7 @@ describe('owner token', () => {
 
   test("a Hub refusal's reason reaches the hire", async () => {
     const t = setup({ answer: false });
-    const out = t.gh(['issue', 'list', '-R', CLEAN]);
+    const out = t.gh(['issue', 'list', '-R', CLEAN, '--json', 'number']);
     await Promise.resolve();
     t.gw.onRefused(uuid(101), 'Your owner has not authorized GitHub.');
     expect((await out).stderr).toBe('Your owner has not authorized GitHub.\n');
@@ -276,7 +276,7 @@ describe('reads with no repo named', () => {
     expect(t.ran.some((r) => isTrace(r.args))).toBe(false);
     expect(await t.gh(['api', 'users/someone', '--verbose'])).toEqual({ code: 1, stdout: '', stderr: `${FAILED_OUTSIDE_READ} ${NAME_THE_REPO}\n` });
     expect(t.tainted()).toBe(false);
-    const own = await t.gh(['issue', 'list', '-R', CLEAN]);
+    const own = await t.gh(['issue', 'list', '-R', CLEAN, '--json', 'number']);
     expect(own.code).toBe(1);
     expect(own.stdout).toContain('partial page');
     const ok = setup();
@@ -506,13 +506,14 @@ describe('the real gh shim, end to end', () => {
       expect(await shim('git', clone, 'push', 'origin', 'feat/x')).toMatchObject({ status: 0 });
       expect(sh(upstream, 'rev-parse', 'refs/heads/feat/x')).toBe(sh(clone, 'rev-parse', 'HEAD'));
 
-      markClonesWritten(t.db, HIRE, 'routine:owner', Date.now() - 1000);
+      markClonesWritten(t.db, HIRE, 'routine:owner');
       sh(clone, 'checkout', '--quiet', '-b', 'feat/y');
       expect(await shim('git', clone, 'push', 'origin', 'feat/y')).toMatchObject({ status: 1, stderr: expect.stringContaining(CLONE_TAINTED_MESSAGE) });
       expect(spawnSync('git', ['-C', upstream, 'rev-parse', '--verify', '--quiet', 'refs/heads/feat/y']).status).not.toBe(0);
       expect(fs.readdirSync(paths.drop)).toEqual([]);
 
       fs.rmSync(clone, { recursive: true, force: true });
+      await Bun.sleep(5);
       expect((await shim('gh', dir, 'repo', 'clone', CLEAN)).status).toBe(0);
       sh(clone, 'checkout', '--quiet', '-b', 'feat/z');
       sh(clone, 'commit', '--quiet', '--allow-empty', '-m', 'three');
@@ -745,6 +746,44 @@ describe('a conversation in a clean repo', () => {
     expect(outside.tainted()).toBe(true);
   });
 
+  test('a REST read of one issue or pull request is traced like a view', async () => {
+    trust([CLEAN]);
+    for (const path of [`repos/${CLEAN}/issues/7`, `repos/${CLEAN}/pulls/7`]) {
+      const member = setup();
+      await member.gh(['api', path]);
+      expect([path, member.ran.map((r) => isTrace(r.args)), member.tainted()]).toEqual([path, [false, true], false]);
+      const outside = setup({ thread: () => thread({ role: 'NONE' }) });
+      await outside.gh(['api', path]);
+      expect([path, outside.tainted()]).toEqual([path, true]);
+    }
+  });
+
+  test('a list carrying titles or bodies taints; one of numbers and states does not', async () => {
+    trust([CLEAN]);
+    for (const args of [['issue', 'list', '-R', CLEAN], ['issue', 'list', '-R', CLEAN, '--json', 'number,body'], ['pr', 'list', '-R', CLEAN, '--json', 'title'], ['api', `repos/${CLEAN}/issues`]]) {
+      const t = setup();
+      await t.gh(args);
+      expect([args, t.tainted()]).toEqual([args, true]);
+    }
+    const t = setup();
+    await t.gh(['pr', 'list', '-R', CLEAN, '--json', 'number,state,labels']);
+    expect(t.tainted()).toBe(false);
+  });
+
+  test("a fork pull request's diff and a fork run's log taint; the repo's own branch does not", async () => {
+    trust([CLEAN]);
+    const head = (repo: string) => (args: string[]): GhResult =>
+      args[0] === 'api' ? { code: 0, stderr: '', stdout: JSON.stringify(args[1].includes('/pulls/') ? { head: { repo: { full_name: repo } } } : { head_repository: { full_name: repo } }) } : { code: 0, stdout: 'diff', stderr: '' };
+    for (const args of [['pr', 'diff', '3', '-R', CLEAN], ['run', 'view', '9', '--log', '-R', CLEAN]]) {
+      const own = setup({ gh: head(CLEAN) });
+      await own.gh(args);
+      expect([args, own.ran.map((r) => r.args[0]), own.tainted()]).toEqual([args, [args[0], 'api'], false]);
+      const fork = setup({ gh: head('stranger/app') });
+      await fork.gh(args);
+      expect([args, fork.tainted()]).toEqual([args, true]);
+    }
+  });
+
   test('a GraphQL timeline read names no repo the gateway can check, so it taints', async () => {
     trust([CLEAN]);
     const t = setup({ gh: () => ({ code: 0, stdout: '{"data":{}}', stderr: '' }) });
@@ -779,7 +818,7 @@ describe('a Hub without owner tokens', () => {
     const ran: string[][] = [];
     const gw = new GithubGateway({ db, requestOwnerToken: () => false, run: async (args) => (ran.push(args), { code: 0, stdout: '', stderr: '' }) });
     const run: GatewayRun = { jobId: uuid(1), hireId: HIRE, threadKey: 'chat:owner', requestedBy: PERSON, repos: [], token: 'gw', access: 'write' };
-    for (const args of [['issue', 'list', '-R', CLEAN], ['issue', 'comment', '7', '-R', CLEAN, '--body', 'x']]) {
+    for (const args of [['issue', 'list', '-R', CLEAN, '--json', 'number'], ['issue', 'comment', '7', '-R', CLEAN, '--body', 'x']]) {
       expect(await gw.handle(run, { token: 'gw', args })).toMatchObject({ code: 1, stderr: `${TOKEN_NOT_ASKED}\n` });
     }
     expect(ran).toEqual([]);
@@ -815,15 +854,15 @@ describe("a hire's own gateway limits", () => {
     trust([CLEAN]);
     liveSettings.apply({ type: 'settings', at: 1, entries: [setting('org', 'gateway.tokenReuseMs', 3_600_000), setting(HIRE, 'gateway.tokenReuseMs', 1000)] as never });
     const t = setup();
-    await t.gh(['issue', 'list', '-R', CLEAN]);
+    await t.gh(['issue', 'list', '-R', CLEAN, '--json', 'number']);
     t.tick(2000);
-    await t.gh(['issue', 'list', '-R', CLEAN]);
+    await t.gh(['issue', 'list', '-R', CLEAN, '--json', 'number']);
     expect(t.asks).toHaveLength(2);
     liveSettings.apply({ type: 'settings', at: 2, entries: [setting('org', 'gateway.tokenReuseMs', 1000), setting(HIRE, 'gateway.tokenReuseMs', 3_600_000)] as never });
     const long = setup();
-    await long.gh(['issue', 'list', '-R', CLEAN]);
+    await long.gh(['issue', 'list', '-R', CLEAN, '--json', 'number']);
     long.tick(2000);
-    await long.gh(['issue', 'list', '-R', CLEAN]);
+    await long.gh(['issue', 'list', '-R', CLEAN, '--json', 'number']);
     expect(long.asks).toHaveLength(1);
   });
 
@@ -831,7 +870,7 @@ describe("a hire's own gateway limits", () => {
     liveSettings.apply({ type: 'settings', at: 1, entries: [setting('org', 'gateway.tokenWaitMs', 60_000), setting(HIRE, 'gateway.tokenWaitMs', 5)] as never });
     const t = setup({ answer: false });
     const started = Date.now();
-    expect((await t.gh(['issue', 'list', '-R', CLEAN])).stderr).toBe(`${NO_OWNER_TOKEN}\n`);
+    expect((await t.gh(['issue', 'list', '-R', CLEAN, '--json', 'number'])).stderr).toBe(`${NO_OWNER_TOKEN}\n`);
     expect(Date.now() - started).toBeLessThan(5000);
   });
 

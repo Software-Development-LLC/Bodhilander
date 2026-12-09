@@ -107,7 +107,7 @@ describe('Crew in the main process', () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(raw.query(`SELECT state, attempts FROM crew_job`).get()).toEqual({ state: 'queued', attempts: 0 });
     expect(raw.query(`SELECT detail FROM crew_audit WHERE event = 'run-held'`).all()).toEqual([{ detail: JSON.stringify({ jobId: uuid(1), hold: 'held:missing' }) }]);
-    expect(hub.audits).toEqual([['hold', { state: 'held:missing' }, HIRE]]);
+    expect(hub.audits.filter((a) => a[0] !== 'crew-setup-failed')).toEqual([['hold', { state: 'held:missing' }, HIRE]]);
     expect(hub.listenerCount('token')).toBe(1);
     expect(hub.listenerCount('card-decision')).toBe(1);
     stopCrew();
@@ -219,14 +219,14 @@ describe("the scheduler's working hours", () => {
 });
 
 describe('the gateway token request', () => {
-  test('carries the thread taint to the Hub as given, and is false with no Hub', () => {
+  test('always asks for the owner token as untainted, and is false with no Hub', () => {
     const sent: unknown[][] = [];
     const live = { sendOwnerTokenRequest: (...a: unknown[]) => (sent.push(a), true) };
     const request = tokenRequester(() => live as never);
-    expect(request('j', 'i', 'p', true)).toBe(true);
-    expect(request('j', 'i2', 'p', false, 'b1')).toBe(true);
-    expect(sent).toEqual([['j', 'i', 'p', true, undefined], ['j', 'i2', 'p', false, 'b1']]);
-    expect(tokenRequester(() => null)('j', 'i', 'p', true)).toBe(false);
+    expect(request('j', 'i', 'p')).toBe(true);
+    expect(request('j', 'i2', 'p', 'b1')).toBe(true);
+    expect(sent).toEqual([['j', 'i', 'p', false, undefined], ['j', 'i2', 'p', false, 'b1']]);
+    expect(tokenRequester(() => null)('j', 'i', 'p')).toBe(false);
   });
 });
 

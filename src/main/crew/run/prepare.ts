@@ -79,8 +79,12 @@ export interface PrepareDeps {
   buildPlugin?(configDir: string, dest: string, run?: { job: CrewJob; threadKey: string }): void | Promise<void>;
   /** The same for the document skills; absent, runs go without them. */
   docsPlugin?(configDir: string, dest: string): void | Promise<void>;
-  /** The Python and Chromium runtime, built when it must be; throws RuntimeUnavailable when it cannot. Absent, runs go without it. */
-  runtime?(): Promise<{ root: string; bin: string }>;
+  /** The Python and Chromium runtime when it is ready, else null while it is built in the background. Absent, runs go without it. */
+  runtime?(): { root: string; bin: string } | null;
+  /** Why this machine's Crew setup is broken past what a run can go without, or null. */
+  setupBroken?(): string | null;
+  /** A tool a run goes without, for the audit trail. */
+  setupFailed?(hireId: string, what: string, reason: string): void;
   holds: Holds;
   usage(accountId: string): AccountUsage | null;
   accountCap(accountId: string): CrewAccountCap;
@@ -202,29 +206,38 @@ function steer(deps: PrepareDeps, hireId: string, paths: HirePaths, cwd: string,
   }
 }
 
-/** Every run gets fresh copies of the bodhi plugin and the document skills, the account repaired first when it lacks either. */
-async function copyPlugins(deps: PrepareDeps, paths: HirePaths, configDir: string, run: { job: CrewJob; threadKey: string }): Promise<Held | null> {
+/** What the run's CLAUDE.md says about a tool this machine cannot give it yet. */
+export const UNAVAILABLE = {
+  bodhi: '- The bodhi plugin is not installed on this machine, so its skills and commands are missing from this run.',
+  docs: "- The document skills are not installed on this machine, so you can't make Word, Excel, PowerPoint or PDF files here. Say so if asked for one.",
+  runtime: '- Documents and screenshots are not available on this machine yet: Crew is still setting up Python and Chromium. Say so if asked for one.',
+} as const;
+
+async function copyPlugin(work: () => void | Promise<void>): Promise<PluginUnavailable | null> {
   try {
-    if (!deps.buildPlugin) throw new PluginUnavailable('this machine cannot copy the bodhi plugin');
-    await deps.buildPlugin(configDir, pluginDir(paths), run);
-    await deps.docsPlugin?.(configDir, docsPluginDir(paths));
+    await work();
     return null;
   } catch (err) {
-    const held = setupHold(err);
-    if (held) return held;
+    if (err instanceof PluginUnavailable) return err;
     throw err;
   }
 }
 
-/** The runtime's folder and bin, or the setup hold when it cannot be built. */
-async function runRuntime(deps: PrepareDeps): Promise<{ runtime: { root: string; bin: string } | null } | Held> {
-  try {
-    return { runtime: (await deps.runtime?.()) ?? null };
-  } catch (err) {
-    const held = setupHold(err);
-    if (held) return held;
-    throw err;
-  }
+/** Fresh plugin copies, the account repaired first. A run goes without one it cannot get; a build is held without bodhi. */
+async function copyPlugins(deps: PrepareDeps, paths: HirePaths, configDir: string, run: { job: CrewJob; threadKey: string }): Promise<{ dirs: string[]; missing: PluginUnavailable[] } | Held> {
+  const { buildPlugin, docsPlugin } = deps;
+  const bodhi = buildPlugin ? await copyPlugin(() => buildPlugin(configDir, pluginDir(paths), run)) : new PluginUnavailable('this machine cannot copy the bodhi plugin');
+  if (bodhi && run.job.kind === 'build') return setupHold(bodhi) as Held;
+  const docs = docsPlugin ? await copyPlugin(() => docsPlugin(configDir, docsPluginDir(paths))) : null;
+  const dirs = [...(bodhi ? [] : [pluginDir(paths)]), ...(docsPlugin && !docs ? [docsPluginDir(paths)] : [])];
+  return { dirs, missing: [bodhi, docs].filter((e): e is PluginUnavailable => e !== null) };
+}
+
+/** Tells the run, and the audit trail, which tools it goes without. */
+function noteUnavailable(deps: PrepareDeps, hireId: string, cwd: string, missing: readonly PluginUnavailable[], runtimeMissing: boolean): void {
+  for (const err of missing) deps.setupFailed?.(hireId, err.plugin === 'docs' ? 'docs' : 'plugin', err.message);
+  const lines = [...missing.map((err) => UNAVAILABLE[err.plugin]), ...(runtimeMissing ? [UNAVAILABLE.runtime] : [])];
+  if (lines.length > 0) fs.appendFileSync(path.join(cwd, 'CLAUDE.md'), `\n${lines.join('\n')}\n`);
 }
 
 function buildHandbookOf(deps: PrepareDeps, hireId: string, buildId: string): string {
@@ -370,6 +383,8 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
   if ('hold' in admitted) return admitted;
   const { account, token } = admitted;
 
+  const broken = deps.setupBroken?.() ?? null;
+  if (broken) return { hold: HOLD_SETUP, reason: SETUP_REASONS.repair, detail: broken };
   const paths = hirePaths(deps.userData, job.hireId);
   const underTemp = deps.underTemp ?? ((dir: string) => underTempDir(dir, deps.env.TMPDIR));
   if (underTemp(deps.userData) || underTemp(paths.root)) return { hold: HOLD_SETUP, reason: SETUP_REASONS.temp, detail: paths.root };
@@ -381,13 +396,15 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
   const bodhiApi = !build && hireUsesBodhiApi(deps.db, job.hireId);
   const cwd = build?.cwd ?? cwdFor(paths, job.scope);
   const knowledge = build ? [] : await runKnowledge(deps, job);
-  const unsteered = steer(deps, job.hireId, paths, cwd, build, knowledge) ?? (await copyPlugins(deps, paths, account.configDir, { job, threadKey }));
+  const unsteered = steer(deps, job.hireId, paths, cwd, build, knowledge);
   if (unsteered) return unsteered;
-  const rt = await runRuntime(deps);
-  if ('hold' in rt) return rt;
-  const { settings, settingsPath, mcpConfigPath } = writeRunFiles(deps, { job, runId, paths, build, services, configDir: account.configDir, bodhiApi, runtime: rt.runtime?.root ?? null });
-  const pluginDirs = deps.docsPlugin ? [pluginDir(paths), docsPluginDir(paths)] : [pluginDir(paths)];
-  const pathFirst = [services.pathFirst, rt.runtime?.bin].filter(Boolean).join(':') || undefined;
+  const plugins = await copyPlugins(deps, paths, account.configDir, { job, threadKey });
+  if ('hold' in plugins) return plugins;
+  const runtime = deps.runtime?.() ?? null;
+  noteUnavailable(deps, job.hireId, cwd, plugins.missing, deps.runtime !== undefined && runtime === null);
+  const { settings, settingsPath, mcpConfigPath } = writeRunFiles(deps, { job, runId, paths, build, services, configDir: account.configDir, bodhiApi, runtime: runtime?.root ?? null });
+  const pluginDirs = plugins.dirs;
+  const pathFirst = [services.pathFirst, runtime?.bin].filter(Boolean).join(':') || undefined;
 
   const { sessionId, input } = chooseSession(deps.db, job, threadKey, now, deps.timeZone(job.hireId), account.id, deps.speaker?.(job) ?? null);
   return {
