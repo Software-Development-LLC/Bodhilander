@@ -30,7 +30,8 @@ export { TAINTED_WRITE_MESSAGE };
 export const WINDOWS_PUSH_MESSAGE = "Pushing from Windows isn't ready yet. Send your owner the change: the issue, the files, the diff, and what you tested.";
 export const GH_MISSING_MESSAGE = 'GitHub CLI not found on this machine; tell your owner.';
 export const GH_UNSTARTABLE_MESSAGE = 'GitHub CLI could not be started on this machine; tell your owner.';
-export const NO_OWNER_TOKEN = "Crew Hub gave no GitHub token for this hire's owner. If the owner has not authorized GitHub, they can do it from the hire's page in Bodhilander.";
+export const NO_OWNER_TOKEN = "Crew Hub gave no GitHub token for this hire's owner. If the owner has not authorized GitHub, they can do it from Crew settings in Bodhilander.";
+export const TOKEN_NOT_ASKED = 'Crew Hub could not be asked for a GitHub token: it is offline, or it needs an update before hires can use GitHub.';
 
 /** gh itself could not be started, as opposed to gh running and failing. */
 export class GhMissingError extends Error {
@@ -161,7 +162,7 @@ export class GithubGateway {
         resolve(null);
       }, liveSettings.get('gateway.tokenWaitMs', hireId));
       this.pending.set(id, { resolve, timer });
-      if (!send(id)) this.onRefused(id);
+      if (!send(id)) this.onRefused(id, TOKEN_NOT_ASKED);
     });
   }
 

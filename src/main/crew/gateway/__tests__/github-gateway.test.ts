@@ -5,7 +5,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {}, debug: () => {} } }));
-const { CLONE_TAINTED_MESSAGE, GithubGateway, ISSUES_ONLY_MESSAGE, NO_OWNER_TOKEN, TAINTED_WRITE_MESSAGE, WRITE_MESSAGE } = await import('../github-gateway');
+const { CLONE_TAINTED_MESSAGE, GithubGateway, ISSUES_ONLY_MESSAGE, NO_OWNER_TOKEN, TAINTED_WRITE_MESSAGE, TOKEN_NOT_ASKED, WRITE_MESSAGE } = await import('../github-gateway');
 const { githubTrust } = await import('../../github-trust');
 const { liveSettings } = await import('../../live-settings');
 const { clonePushTainted, isTainted, markClonesWritten, markTainted } = await import('../../taint');
@@ -609,13 +609,13 @@ describe('boards, org paths and dot segments', () => {
 });
 
 describe('a Hub without owner tokens', () => {
-  test('when the token request cannot be sent, the hire is told and nothing reaches gh', async () => {
+  test('when the token request cannot be sent, the hire is told the Hub is offline or old, and nothing reaches gh', async () => {
     const { db } = crewDb();
     const ran: string[][] = [];
     const gw = new GithubGateway({ db, requestOwnerToken: () => false, run: async (args) => (ran.push(args), { code: 0, stdout: '', stderr: '' }) });
     const run: GatewayRun = { jobId: uuid(1), hireId: HIRE, threadKey: 'chat:owner', requestedBy: PERSON, repos: [], token: 'gw', access: 'write' };
     for (const args of [['issue', 'list', '-R', CLEAN], ['issue', 'comment', '7', '-R', CLEAN, '--body', 'x']]) {
-      expect(await gw.handle(run, { token: 'gw', args })).toMatchObject({ code: 1, stderr: `${NO_OWNER_TOKEN}\n` });
+      expect(await gw.handle(run, { token: 'gw', args })).toMatchObject({ code: 1, stderr: `${TOKEN_NOT_ASKED}\n` });
     }
     expect(ran).toEqual([]);
   });
