@@ -5,7 +5,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {}, debug: () => {} } }));
-const { CLONE_TAINTED_MESSAGE, FAILED_OUTSIDE_READ, GithubGateway, ISSUES_ONLY_MESSAGE, runGh, NO_OWNER_TOKEN, TAINTED_WRITE_MESSAGE, TOKEN_NOT_ASKED, WRITE_MESSAGE } = await import('../github-gateway');
+const { CLONE_TAINTED_MESSAGE, FAILED_OUTSIDE_READ, WRITE_OUTPUT_WITHHELD, GithubGateway, ISSUES_ONLY_MESSAGE, runGh, NO_OWNER_TOKEN, TAINTED_WRITE_MESSAGE, TOKEN_NOT_ASKED, WRITE_MESSAGE } = await import('../github-gateway');
 const { githubTrust } = await import('../../github-trust');
 const { liveSettings } = await import('../../live-settings');
 const { clonePushTainted, isTainted, markClonesWritten, markTainted } = await import('../../taint');
@@ -587,11 +587,17 @@ describe('the real gh shim, end to end', () => {
 describe('what a write brings back', () => {
   test('a write never taints, wherever it went, so a board move leaves later writes open', async () => {
     trust([CLEAN]);
-    const t = setup();
-    await t.gh(['api', '-X', 'PATCH', `repos/${CLEAN}/issues/7`, '-f', 'state=closed']);
-    await t.gh(['api', '-X', 'PATCH', 'repos/someone/public/issues/7', '-f', 'state=closed']);
-    await t.gh(['api', 'graphql', '-f', 'query=mutation { addComment(input: {subjectId: "I_1", body: "x"}) { subject { ... on Issue { body } } } }']);
-    await t.gh(['project', 'item-edit', '--project-id', 'PVT_1', '--id', 'PVTI_1', '--field-id', 'F', '--single-select-option-id', 'done']);
+    trust([CLEAN]);
+    const t = setup({ gh: () => ({ code: 0, stdout: 'an outsider wrote this', stderr: '' }) });
+    expect((await t.gh(['api', '-X', 'PATCH', `repos/${CLEAN}/issues/7`, '-f', 'state=closed'])).stdout).toContain('an outsider wrote this');
+    expect((await t.gh(['project', 'item-edit', '--project-id', 'PVT_1', '--id', 'PVTI_1', '--field-id', 'F', '--single-select-option-id', 'done'])).stdout).toContain('an outsider wrote this');
+    for (const args of [
+      ['api', '-X', 'PATCH', 'repos/someone/public/issues/7', '-f', 'state=closed'],
+      ['api', 'graphql', '-f', 'query=mutation { addComment(input: {subjectId: "I_1", body: "x"}) { subject { ... on Issue { body } } } }'],
+    ]) {
+      const r = await t.gh(args);
+      expect([args, r.code, r.stdout.includes('an outsider wrote this'), r.stdout.includes(WRITE_OUTPUT_WITHHELD)]).toEqual([args, 0, false, true]);
+    }
     expect(t.tainted()).toBe(false);
     expect((await t.gh(['issue', 'comment', '7', '-R', CLEAN, '--body', 'moved'])).code).toBe(0);
   });

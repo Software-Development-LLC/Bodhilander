@@ -69,6 +69,14 @@ export interface GatewayRun {
   token: string;
 }
 
+export const WRITE_OUTPUT_WITHHELD = 'Done. What GitHub sent back is withheld: it could hold text from outside the org.';
+
+/** A write whose response can only hold the org's own content: a board, or repos all known clean. */
+function writesInsideOrg(call: ReturnType<typeof readCall>): boolean {
+  const source = readSource(call);
+  return source.kind === 'org' || (source.kind === 'repos' && source.repos.every((r) => githubTrust.isClean(r)));
+}
+
 export const FAILED_OUTSIDE_READ = 'gh failed, and its output could hold text from outside the org, so it is withheld. Your writes still work.';
 
 export interface GhResult {
@@ -290,7 +298,7 @@ export class GithubGateway {
     }
     const result = await this.runGh(run.hireId, args, grant.token, input);
     this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });
-    return wrapped(result);
+    return wrapped(writesInsideOrg(call) ? result : { ...result, stdout: result.stdout ? `${WRITE_OUTPUT_WITHHELD}\n` : '' });
   }
 
   /** Marks the thread when a read could hold text a person outside the org wrote. Bots and apps never taint. */
