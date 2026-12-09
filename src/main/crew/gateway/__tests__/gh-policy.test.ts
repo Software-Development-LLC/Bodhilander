@@ -544,17 +544,35 @@ describe('a conversation read is traced by who wrote it', () => {
       ['run', 'view', '--log', '-R', `${ORG}/app`],
       ['run', 'view', '9', '--log-failed', '--job', '4', '-R', `${ORG}/app`],
       ['pr', 'diff', 'feat/x', '-R', `${ORG}/app`],
+      ['api', `repos/${ORG}/app/contents/src/a.ts?ref=refs/pull/4/head`],
+      ['api', `repos/${ORG}/app/contents/src/a.ts?ref=0123abcd`],
+      ['api', '-X', 'GET', `repos/${ORG}/app/readme`, '-f', 'ref=pull/4/head'],
+      ['api', `repos/${ORG}/app/git/trees/0123abcd?recursive=1`],
+      ['api', `repos/${ORG}/app/git/blobs/0123abcd`],
+      ['api', `repos/${ORG}/app/commits/abc/check-runs`],
+      ['api', `repos/${ORG}/app/actions/runs`],
+      ['api', `repos/${ORG}/app/actions/runs/9/jobs`],
+      ['api', `repos/${ORG}/app/actions/jobs/4`],
+      ['api', `repos/${ORG}/app/actions/workflows/ci.yml/runs`],
+      ['run', 'list', '-R', `${ORG}/app`],
+      ['run', 'list', '-R', `${ORG}/app`, '--json', 'databaseId,displayTitle'],
+      ['run', 'view', '-R', `${ORG}/app`],
+      ['workflow', 'view', 'ci.yml', '-R', `${ORG}/app`],
+      ['pr', 'checks', 'feat/x', '-R', `${ORG}/app`],
     ]) expect([args, traceOf(args)]).toEqual([args, null]);
+    for (const args of [['run', 'view', '9', '-R', `${ORG}/app`], ['api', `repos/${ORG}/app/actions/runs/9`]]) {
+      expect([args, traceOf(args)]).toEqual([args, { args: ['api', `repos/${ORG}/app/actions/runs/9`], shape: 'head', repo: `${ORG}/app` }]);
+    }
+    expect(traceOf(['pr', 'checks', '3', '-R', `${ORG}/app`])).toEqual({ args: ['api', `repos/${ORG}/app/pulls/3`], shape: 'head', repo: `${ORG}/app` });
     for (const args of [
       ['api', `repos/${ORG}/app`],
       ['api', `repos/${ORG}/app/contents/src/a.ts`],
-      ['api', `repos/${ORG}/app/git/trees/main?recursive=1`],
+      ['api', `repos/${ORG}/app/contents/src/a.ts?ref=development`],
       ['api', `repos/${ORG}/app/git/refs/heads/main`],
-      ['api', `repos/${ORG}/app/commits/abc/check-runs`],
-      ['api', `repos/${ORG}/app/actions/runs/9`],
+      ['api', `repos/${ORG}/app/actions/workflows`],
       ['issue', 'list', '-R', `${ORG}/app`, '--json', 'number,state,labels'],
-      ['run', 'view', '9', '-R', `${ORG}/app`],
-      ['pr', 'checks', '3', '-R', `${ORG}/app`],
+      ['run', 'list', '-R', `${ORG}/app`, '--json', 'databaseId,status,conclusion,headSha'],
+      ['workflow', 'list', '-R', `${ORG}/app`],
       ['repo', 'view', `${ORG}/app`],
     ]) expect([args, traceOf(args)]).toEqual([args, undefined]);
   });

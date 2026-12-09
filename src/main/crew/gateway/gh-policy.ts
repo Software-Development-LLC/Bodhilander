@@ -662,7 +662,8 @@ const graphqlTrace = (repo: string, number: string): ThreadTrace => {
 
 /** A REST read of one issue or pull request, with no tail: traced as its whole conversation. */
 const ITEM_PATH = /^\/?repos\/([^/]+\/[^/?#]+)\/(?:issues|pulls)\/(\d+)\/?(?:[?#].*)?$/i;
-const LOG_FLAGS = new Set(['--log', '--log-failed']);
+/** One workflow run: its title, branch and commit message are the head's author's. */
+const RUN_PATH = /^\/?repos\/([^/]+\/[^/?#]+)\/actions\/runs\/(\d+)\/?(?:[?#].*)?$/i;
 
 function apiTrace(call: GhCall): ThreadTrace | undefined {
   if (call.endpoint === null) return undefined;
@@ -671,17 +672,19 @@ function apiTrace(call: GhCall): ThreadTrace | undefined {
     return { args: args.includes('--paginate') && !args.includes('--slurp') ? [...args, '--slurp'] : args, shape: 'rest' };
   }
   const item = ITEM_PATH.exec(call.endpoint);
-  return item ? graphqlTrace(item[1].toLowerCase(), item[2]) : undefined;
+  if (item) return graphqlTrace(item[1].toLowerCase(), item[2]);
+  const run = RUN_PATH.exec(call.endpoint);
+  return run ? { args: ['api', `repos/${run[1].toLowerCase()}/actions/runs/${run[2]}`], shape: 'head', repo: run[1].toLowerCase() } : undefined;
 }
 
 /** A pr diff or a run log is outside text when its head is a fork: the trace reads where the head came from. */
 function headTrace(call: GhCall, repo: string): ThreadTrace | null | undefined {
   const id = call.positional[0] ?? '';
-  if (call.group === 'pr' && call.sub === 'diff') {
+  if (call.group === 'pr' && (call.sub === 'diff' || call.sub === 'checks')) {
     const m = VIEW_NUMBER.exec(id);
     return m ? { args: ['api', `repos/${repo}/pulls/${m[1] ?? m[2]}`], shape: 'head', repo } : null;
   }
-  if (call.group !== 'run' || call.sub !== 'view' || !call.argv.some((a) => LOG_FLAGS.has(a))) return undefined;
+  if (call.group !== 'run' || call.sub !== 'view') return undefined;
   return /^\d+$/.test(id) && !call.argv.includes('--job') && !call.argv.includes('-j') ? { args: ['api', `repos/${repo}/actions/runs/${id}`], shape: 'head', repo } : null;
 }
 
@@ -695,20 +698,25 @@ function threadTrace(call: GhCall, repos: readonly string[]): ThreadTrace | null
   return graphqlTrace(repos[0], m[1] ?? m[2]);
 }
 
-/** REST paths under a repo whose answers carry no conversation text: code, refs, trees, branches, and run and check status. */
+/** REST paths under a repo whose answers carry no conversation text: code on its own branches, refs, branches, and workflows. */
 const CLEAN_API_TAIL = new RegExp(
-  '^(?:/(?:(?:contents|readme|git/(?:refs?|matching-refs|trees|blobs)|branches|tags|labels|milestones|releases)(?:/[^?#]*)?' +
-    '|languages|topics|commits/[^/?#]+/(?:status|statuses|check-runs|check-suites)|check-runs/\\d+' +
-    '|actions/(?:workflows(?:/[^/?#]+(?:/runs)?)?|runs(?:/\\d+(?:/jobs)?)?|jobs/\\d+)))?/?(?:[?#].*)?$',
+  '^(?:/(?:(?:contents|readme|git/(?:refs?|matching-refs)|branches|tags|labels|milestones|releases)(?:/[^?#]*)?' +
+    '|languages|topics|actions/workflows(?:/[^/?#]+)?))?/?(?:[?#].*)?$',
   'i',
 );
+/** A ref that can name a fork's commit: a pull request ref or a bare sha. */
+const FORK_REF = /^(?:refs\/)?pull\/|^[0-9a-f]{7,40}$/i;
+
+function refsAreOwn(call: GhCall): boolean {
+  const query = call.endpoint?.split('?')[1] ?? '';
+  const refs = [...new URLSearchParams(query.split('#')[0]).getAll('ref'), ...call.fields.flatMap((f) => (f.startsWith('ref=') ? [f.slice(4)] : []))];
+  return refs.every((r) => !FORK_REF.test(r));
+}
 /** gh commands whose answer is metadata, status or code, never an issue, pull request or comment. */
 const CLEAN_SUBS: Record<string, readonly string[]> = {
   repo: ['view'],
   release: ['list', 'view'],
-  run: ['list', 'view'],
-  workflow: ['list', 'view'],
-  pr: ['checks'],
+  workflow: ['list'],
   label: ['list'],
   cache: ['list'],
   ruleset: ['list', 'view', 'check'],
@@ -721,19 +729,23 @@ const CLEAN_LIST_FIELDS = new Set([
   'labels', 'milestone', 'assignees', 'reviewDecision', 'mergeable', 'baseRefName', 'additions', 'deletions', 'changedFiles',
 ]);
 
-function listIsClean(call: GhCall): boolean {
+/** The same for `gh run list`: no title, branch, workflow or commit text. */
+const CLEAN_RUN_FIELDS = new Set(['databaseId', 'number', 'attempt', 'status', 'conclusion', 'event', 'createdAt', 'updatedAt', 'startedAt', 'url', 'headSha', 'workflowDatabaseId']);
+
+function listIsClean(call: GhCall, fields: ReadonlySet<string> = CLEAN_LIST_FIELDS): boolean {
   const json = valuesOf(call.argv, new Set(['--json']));
   if (json.length === 0 || call.argv.some((a) => a === '-t' || a === '--template')) return false;
-  return json.every((v) => v.split(',').every((f) => CLEAN_LIST_FIELDS.has(f.trim())));
+  return json.every((v) => v.split(',').every((f) => fields.has(f.trim())));
 }
 
 /** Fail closed: a read counts as clean only in a shape known to return no conversation text. */
 function cleanShape(call: GhCall, repos: readonly string[]): boolean {
   if (call.group === 'api') {
     const m = call.endpoint === null ? null : API_REPO.exec(call.endpoint);
-    return m !== null && repos.length === 1 && CLEAN_API_TAIL.test(call.endpoint!.replace(/^\/?/, '').slice(`repos/${m[1]}`.length));
+    return m !== null && repos.length === 1 && CLEAN_API_TAIL.test(call.endpoint!.replace(/^\/?/, '').slice(`repos/${m[1]}`.length)) && refsAreOwn(call);
   }
   if ((call.group === 'issue' || call.group === 'pr') && call.sub === 'list') return listIsClean(call);
+  if (call.group === 'run' && call.sub === 'list') return listIsClean(call, CLEAN_RUN_FIELDS);
   return CLEAN_SUBS[call.group]?.includes(call.sub) ?? false;
 }
 
