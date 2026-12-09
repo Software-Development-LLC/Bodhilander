@@ -18,7 +18,7 @@ import { liveSettings } from '../live-settings';
 import { GH_WRITE_DETAIL_KEYS, GH_WRITE_DETAIL_MAX, type RoleGithubAccess, type TokenFrame } from '../protocol';
 import { tokenMatches } from '../run/sockets';
 import { clonePushTainted, isTainted, markCloneRemade, markClonesWritten, markTainted, wrapUntrusted, writeTainted } from '../taint';
-import { companionRepos, createdUrl, DEPLOY_BASE, type GhCall, isIssueWrite, MERGE_MOVED, mergeLookup, mergeTarget, NO_DEPLOY_BASE, pinnedMerge, isRead, judgeGh, namedRepos, readCall, readSource, TAINTED_WRITE_MESSAGE, threadOutsider } from './gh-policy';
+import { createdUrl, DEPLOY_BASE, type GhCall, isIssueWrite, MERGE_MOVED, mergeLookup, mergeTarget, NO_DEPLOY_BASE, pinnedMerge, isRead, judgeGh, namedRepos, readCall, readSource, searchOutsider, TAINTED_WRITE_MESSAGE, threadOutsider } from './gh-policy';
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
 import type { RepoScope } from './argv';
 
@@ -301,7 +301,7 @@ export class GithubGateway {
   private failedRead(args: string[], result: GhResult): GhResult {
     const call = readCall(args);
     const source = readSource(call);
-    if (source.kind === 'org' || (source.kind === 'repos' && source.trace === undefined && source.repos.every((r) => githubTrust.isClean(r)))) return wrapped(result);
+    if ((source.kind === 'org' || (source.kind === 'repos' && source.repos.every((r) => githubTrust.isClean(r)))) && source.trace === undefined) return wrapped(result);
     const hint = source.kind === 'unknown' ? ` ${NAME_THE_REPO}` : '';
     const errors = ghErrors(call, result.stderr);
     return { code: result.code, stdout: '', stderr: `${FAILED_OUTSIDE_READ}${hint}\n${errors && wrapUntrusted('github', errors)}` };
@@ -371,19 +371,17 @@ export class GithubGateway {
 
   private async outsideRead(hireId: string, args: string[], token: string): Promise<string | null> {
     const source = readSource(readCall(args));
-    if (source.kind === 'org') return null;
     if (source.kind === 'unknown') return 'unnamed';
-    if (source.kind === 'repos') {
-      const outside = source.repos.find((r) => !githubTrust.isClean(r));
+    if (source.kind === 'org' || source.kind === 'repos') {
+      const outside = source.kind === 'repos' ? source.repos.find((r) => !githubTrust.isClean(r)) : undefined;
       if (outside !== undefined || source.trace === undefined) return outside ?? null;
       if (source.trace === null) return 'check-failed';
       const answer = await this.runGh(hireId, source.trace.args, token);
       return answer.code === 0 ? threadOutsider(answer.stdout, source.trace, (r) => githubTrust.isClean(r)) : 'check-failed';
     }
+    if (source.check === 'untraceable') return searchOutsider('', source, (r) => githubTrust.isClean(r));
     const companion = await this.runGh(hireId, source.companion, token);
-    const repos = companion.code === 0 ? companionRepos(companion.stdout, source) : null;
-    if (repos === null) return 'check-failed';
-    return repos.find((r) => !githubTrust.isClean(r)) ?? null;
+    return companion.code === 0 ? searchOutsider(companion.stdout, source, (r) => githubTrust.isClean(r)) : 'check-failed';
   }
 
   /** A hire's mirror work runs one at a time, so two runs never fetch into the same bare repo at once. */

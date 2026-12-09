@@ -611,6 +611,8 @@ export function isIssueWrite(call: GhCall): boolean {
 const REPO_ARG = /^([\w.-]+\/[\w.-]+)(?:#\d+)?$/;
 const GITHUB_URL = /github\.com\/([\w.-]+\/[\w.-]+)/i;
 const API_REPO = /^\/?repos\/([^/]+\/[^/?#]+)/i;
+/** A board's items: their bodies are written by whoever opened each issue. */
+const ORG_ITEMS_PATH = new RegExp(`^/?orgs/${CREW_ORG}/projectsV2/[^/?#]+/items(?:/[^/?#]+)?/?(?:[?#].*)?$`, 'i');
 /** Org paths whose answers only org members write: the org itself, its teams, members, repo list and boards. */
 const CLEAN_ORG_PATH = new RegExp(`^/?orgs/${CREW_ORG}(?:/(?:members|repos|projectsV2(?:/[^?#]*)?|teams(?:/[^/?#]+(?:/(?:members|repos))?)?))?/?(?:[?#].*)?$`, 'i');
 /** The caller's own identity and rate limit. */
@@ -635,21 +637,26 @@ export function namedRepos(call: GhCall): string[] {
 /** A second read of the same conversation that says who wrote each part and where each cross-reference came from. */
 export interface ThreadTrace {
   args: string[];
-  /** `head` reads which repo a pull request's or run's head came from: a fork's diff or log is outside text. */
-  shape: 'rest' | 'graphql' | 'head';
+  /** `head` reads which repo a pull request's or run's head came from: a fork's diff or log is outside text. `board` reads a board's items. */
+  shape: 'rest' | 'graphql' | 'head' | 'board';
   repo?: string;
 }
 
 export type ReadSource =
   /** `trace` is set when the text is a conversation, and null when one is but cannot be traced. */
   | { kind: 'repos'; repos: string[]; trace?: ThreadTrace | null }
-  /** No repo named: the gateway runs `companion` and reads which repos the answer came from. */
-  | { kind: 'search'; companion: string[]; key: 'repository' | 'fullName' }
-  | { kind: 'org' }
+  /** No repo named: the gateway runs `companion` and reads which repos, and with `author` who, the answer came from. */
+  | { kind: 'search'; companion: string[]; key: 'repository' | 'fullName'; check: 'repo' | 'author' | 'untraceable' }
+  /** `trace` is set when the answer can hold item bodies, and null when they cannot be traced to their authors. */
+  | { kind: 'org'; trace?: ThreadTrace | null }
   | { kind: 'unknown' };
 
 const SEARCH_JSON: Record<string, string> = { issues: 'repository', prs: 'repository', commits: 'repository', code: 'repository', repos: 'fullName' };
 const SEARCH_FLAGS = new Set(['-S', '--search']);
+/** Search kinds whose answers are written by an author GitHub can name: issues and pull requests. Commits name only a git author. */
+const SEARCH_AUTHORS = new Set(['issues', 'prs']);
+/** Code is read off a repo's own branches, and a repo's description is its admins'. */
+const SEARCH_BY_REPO = new Set(['code', 'repos']);
 /** A search qualifier that widens a list beyond its -R repo: GitHub ORs it with the repo the list names. */
 const SCOPE_QUALIFIER = /(?:^|[\s"'(-])(?:repo|org|user|owner)\s*:/i;
 const COMPANION_DROP = new Set(['--json', '-q', '--jq', '-t', '--template']);
@@ -751,6 +758,9 @@ const CLEAN_LIST_FIELDS = new Set([
   'labels', 'milestone', 'assignees', 'reviewDecision', 'mergeable', 'baseRefName', 'additions', 'deletions', 'changedFiles',
 ]);
 
+/** The same for `gh search`. */
+const CLEAN_SEARCH_FIELDS = new Set([...CLEAN_LIST_FIELDS, 'repository', 'isPullRequest', 'isLocked', 'commentsCount', 'sha']);
+
 /** The same for `gh run list`: no title, branch, workflow or commit text. */
 const CLEAN_RUN_FIELDS = new Set(['databaseId', 'number', 'attempt', 'status', 'conclusion', 'event', 'createdAt', 'updatedAt', 'startedAt', 'url', 'headSha', 'workflowDatabaseId']);
 
@@ -776,7 +786,10 @@ export function readSource(call: GhCall): ReadSource {
   if (call.group !== 'search' && valuesOf(call.argv, SEARCH_FLAGS).some((q) => SCOPE_QUALIFIER.test(q))) return { kind: 'unknown' };
   if (call.group === 'search') {
     const key = SEARCH_JSON[call.sub] as 'repository' | 'fullName' | undefined;
-    return key ? { kind: 'search', companion: [...companionArgs(call.argv), '--json', key], key } : { kind: 'unknown' };
+    if (!key) return { kind: 'unknown' };
+    const check = SEARCH_BY_REPO.has(call.sub) || listIsClean(call, CLEAN_SEARCH_FIELDS) ? 'repo' : SEARCH_AUTHORS.has(call.sub) ? 'author' : 'untraceable';
+    const fields = check === 'author' ? `${key},authorAssociation,author` : key;
+    return { kind: 'search', companion: [...companionArgs(call.argv), '--json', fields], key, check };
   }
   const repos = namedRepos(call);
   if (repos.length > 0) {
@@ -786,11 +799,56 @@ export function readSource(call: GhCall): ReadSource {
   }
   if (call.group === 'project') {
     if (!READ_SUBS.project.includes(call.sub)) return { kind: 'org' };
-    return valuesOf(call.argv, new Set(['--owner'])).at(-1)?.toLowerCase() === CREW_ORG ? { kind: 'org' } : { kind: 'unknown' };
+    if (valuesOf(call.argv, new Set(['--owner'])).at(-1)?.toLowerCase() !== CREW_ORG) return { kind: 'unknown' };
+    return call.sub === 'item-list' && boardBodies(call) ? { kind: 'org', trace: null } : { kind: 'org' };
   }
   if (call.group === 'org' || (call.group === 'repo' && call.sub === 'list' && call.endpoint?.toLowerCase() === CREW_ORG)) return { kind: 'org' };
+  if (call.group === 'api' && call.endpoint && ORG_ITEMS_PATH.test(call.endpoint)) return { kind: 'org', trace: boardTrace(call) };
   if (call.group === 'api' && call.endpoint && (CLEAN_ORG_PATH.test(call.endpoint) || SELF_PATH.test(call.endpoint))) return { kind: 'org' };
   return { kind: 'unknown' };
+}
+
+/** `gh project item-list` prints titles, numbers and repos; its JSON adds each item's body, with no author. */
+function boardBodies(call: GhCall): boolean {
+  return valuesOf(call.argv, new Set(['--format'])).some((f) => f.toLowerCase() === 'json') || call.argv.some((a) => FILTER_FLAGS.has(a));
+}
+
+function boardTrace(call: GhCall): ThreadTrace {
+  const args = companionArgs(call.argv);
+  return { args: args.includes('--paginate') && !args.includes('--slurp') ? [...args, '--slurp'] : args, shape: 'board' };
+}
+
+/** Why a search answer could hold text from outside the org: a repo outside the clean set or, where traced, an author outside it. */
+export function searchOutsider(stdout: string, source: Extract<ReadSource, { kind: 'search' }>, isClean: (repo: string) => boolean): string | null {
+  if (source.check === 'untraceable') return 'untraced-author';
+  const repos = companionRepos(stdout, source);
+  if (repos === null) return 'check-failed';
+  const outside = repos.find((r) => !isClean(r));
+  if (outside !== undefined) return outside;
+  if (source.check !== 'author') return null;
+  const rows = JSON.parse(stdout) as Record<string, unknown>[];
+  return rows.every((row) => (typeof row.authorAssociation === 'string' && MEMBER_ROLES.has(row.authorAssociation)) || searchBot(row)) ? null : 'outside-author';
+}
+
+const searchBot = (row: Record<string, unknown>): boolean => {
+  const a = row.author as { is_bot?: unknown; type?: unknown } | null | undefined;
+  return a?.is_bot === true || a?.type === 'Bot';
+};
+
+/** A board item's body is outside text unless a member or a bot wrote it; a body with no author is outside text. */
+function boardOutsider(v: unknown): string | null {
+  if (Array.isArray(v)) {
+    for (const x of v) {
+      const why = boardOutsider(x);
+      if (why) return why;
+    }
+    return null;
+  }
+  if (typeof v !== 'object' || v === null) return null;
+  const o = v as Record<string, unknown>;
+  const role = o.author_association ?? o.authorAssociation;
+  if (typeof o.body === 'string' && o.body !== '' && !(typeof role === 'string' && MEMBER_ROLES.has(role)) && !isBot(o)) return 'outside-author';
+  return boardOutsider(Object.values(o));
 }
 
 /** The repos in a companion answer, or null when it could not be read. */
@@ -849,6 +907,7 @@ export function threadOutsider(stdout: string, trace: ThreadTrace, isClean: (rep
   } catch {
     return 'check-failed';
   }
+  if (trace.shape === 'board') return boardOutsider(data);
   if (trace.shape === 'head') {
     const d = data as { head?: { repo?: { full_name?: unknown } | null }; head_repository?: { full_name?: unknown } | null } | null;
     const head = d?.head?.repo?.full_name ?? d?.head_repository?.full_name;

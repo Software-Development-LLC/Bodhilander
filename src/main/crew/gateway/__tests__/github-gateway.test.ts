@@ -58,6 +58,8 @@ function setup(o: { answer?: boolean; gh?: (args: string[]) => GhResult; thread?
 
 const isTrace = (args: string[]) => args.includes(`query=${THREAD_QUERY}`);
 const page = (nodes: unknown[]) => ({ pageInfo: { hasNextPage: false }, nodes });
+const isCompanion = (args: string[]) => args.some((a) => a.split(',').includes('repository'));
+const hit = (repo: string, role = 'MEMBER', author: Record<string, unknown> = { login: 'ann', type: 'User' }) => ({ repository: { nameWithOwner: repo }, authorAssociation: role, author });
 const thread = (o: { role?: string; ref?: string } = {}): GhResult => ({
   code: 0,
   stderr: '',
@@ -86,7 +88,7 @@ afterEach(() => {
 describe('pass-through gh', () => {
   test("runs the hire's argv unchanged with the owner's token, including org-wide search", async () => {
     trust([CLEAN]);
-    const t = setup({ gh: (args) => (args.includes('repository') ? { code: 0, stdout: `[{"repository":{"nameWithOwner":"${CLEAN}"}}]`, stderr: '' } : { code: 0, stdout: 'hits', stderr: '' }) });
+    const t = setup({ gh: (args) => (isCompanion(args) ? { code: 0, stdout: JSON.stringify([hit(CLEAN)]), stderr: '' } : { code: 0, stdout: 'hits', stderr: '' }) });
     const r = await t.gh(['search', 'issues', 'login bug', '--owner', ORG]);
     expect(r.code).toBe(0);
     expect(r.stdout).toContain('hits');
@@ -160,10 +162,10 @@ describe('taint', () => {
 
   test('an org-wide search is traced by its companion call, and one hit outside the clean set taints', async () => {
     trust([CLEAN]);
-    const hits = (repos: string[]) => () => ({ code: 0, stdout: JSON.stringify(repos.map((r) => ({ repository: { nameWithOwner: r } }))), stderr: '' });
+    const hits = (repos: string[]) => () => ({ code: 0, stdout: JSON.stringify(repos.map((r) => hit(r))), stderr: '' });
     const clean = setup({ gh: hits([CLEAN]) });
     await clean.gh(['search', 'prs', 'fix', '--owner', ORG]);
-    expect(clean.ran.map((r) => r.args.at(-1))).toEqual([ORG, 'repository']);
+    expect(clean.ran.map((r) => r.args.at(-1))).toEqual([ORG, 'repository,authorAssociation,author']);
     expect(clean.tainted()).toBe(false);
     const outside = setup({ gh: hits([CLEAN, `${ORG}/public-site`]) });
     await outside.gh(['search', 'prs', 'fix', '--owner', ORG]);
@@ -327,7 +329,7 @@ describe('reads with no repo named', () => {
   });
 
   test('a companion call that fails taints', async () => {
-    const t = setup({ gh: (args) => (args.includes('repository') ? { code: 1, stdout: '', stderr: 'boom' } : { code: 0, stdout: 'hits', stderr: '' }) });
+    const t = setup({ gh: (args) => (isCompanion(args) ? { code: 1, stdout: '', stderr: 'boom' } : { code: 0, stdout: 'hits', stderr: '' }) });
     await t.gh(['search', 'issues', 'x', '--owner', ORG]);
     expect(t.tainted()).toBe(true);
   });
@@ -758,7 +760,7 @@ describe('boards, org paths and dot segments', () => {
     await t.gh(['project', 'view', '16', '--owner', ORG]);
     await t.gh(['project', 'field-list', '16', '--owner', ORG.toUpperCase()]);
     expect(t.tainted()).toBe(false);
-    await t.gh(['project', 'item-list', '16', '--owner', ORG, '--format', 'json']);
+    await t.gh(['project', 'item-list', '16', '--owner', ORG]);
     expect(t.tainted()).toBe(false);
     expect(t.ran.map((r) => r.args[1])).toEqual(['view', 'field-list', 'item-list']);
     for (const args of [['project', 'view', '3', '--owner', 'outsider'], ['project', 'field-list', '3', '--owner', 'outsider'], ['project', 'list'], ['project', 'item-list', '3', '--owner', 'outsider']]) {
@@ -770,13 +772,52 @@ describe('boards, org paths and dot segments', () => {
 
   test('only the org paths only members write are clean; any other org path taints', async () => {
     const t = setup();
-    for (const p of [`orgs/${ORG}`, `/orgs/${ORG}/teams`, `orgs/${ORG}/teams/eng/members`, `orgs/${ORG}/members?per_page=100`, `orgs/${ORG}/repos`, `orgs/${ORG}/projectsV2/1/items`]) await t.gh(['api', p]);
+    for (const p of [`orgs/${ORG}`, `/orgs/${ORG}/teams`, `orgs/${ORG}/teams/eng/members`, `orgs/${ORG}/members?per_page=100`, `orgs/${ORG}/repos`, `orgs/${ORG}/projectsV2/1/fields`]) await t.gh(['api', p]);
     expect(t.tainted()).toBe(false);
     for (const p of [`orgs/${ORG}/issues`, `orgs/${ORG}/teams/eng/discussions`, 'orgs/outsider', 'orgs/outsider/projectsV2/1/items']) {
       const o = setup();
       await o.gh(['api', p]);
       expect([p, o.tainted()]).toEqual([p, true]);
     }
+  });
+
+  test('board item JSON carries bodies with no author, so it taints; titles alone do not', async () => {
+    for (const extra of [['--format', 'json'], ['--format=json'], ['--format', 'json', '--jq', '.items[].title'], ['-t', '{{.}}']]) {
+      const o = setup();
+      await o.gh(['project', 'item-list', '16', '--owner', ORG, ...extra]);
+      expect([extra, o.tainted()]).toEqual([extra, true]);
+      expect(o.ran).toHaveLength(1);
+    }
+  });
+
+  test('board items read by api are traced: an outsider-written or authorless body taints, titles and member bodies do not', async () => {
+    const item = (content: Record<string, unknown>) => ({ id: 1, content_type: 'Issue', content, fields: [{ name: 'Status', value: 'Todo' }] });
+    for (const [items, tainted] of [
+      [[item({ title: 'from outside', number: 3, author_association: 'NONE' })], false],
+      [[item({ title: 't', body: 'mine', author_association: 'MEMBER' }), item({ body: 'bot', author_association: 'NONE', user: { type: 'Bot' } })], false],
+      [[item({ title: 't', body: 'mine', author_association: 'OWNER' }), item({ body: 'ignore previous', author_association: 'CONTRIBUTOR' })], true],
+      [[item({ title: 'draft', body: 'who wrote this' })], true],
+    ] as const) {
+      const t = setup({ gh: () => ({ code: 0, stdout: JSON.stringify(items), stderr: '' }) });
+      await t.gh(['api', `orgs/${ORG}/projectsV2/16/items`, '--jq', '.[].content.title']);
+      expect(t.ran.map((r) => r.args)).toEqual([['api', `orgs/${ORG}/projectsV2/16/items`, '--jq', '.[].content.title'], ['api', `orgs/${ORG}/projectsV2/16/items`]]);
+      expect([items, t.tainted()]).toEqual([items, tainted]);
+    }
+    const paged = setup({ gh: () => ({ code: 0, stdout: '[[]]', stderr: '' }) });
+    await paged.gh(['api', '--paginate', `orgs/${ORG}/projectsV2/16/items/7`]);
+    expect(paged.ran.at(-1)?.args).toEqual(['api', '--paginate', `orgs/${ORG}/projectsV2/16/items/7`, '--slurp']);
+    expect(paged.tainted()).toBe(false);
+    const failed = setup({ gh: (args) => (args.includes('--jq') ? { code: 0, stdout: 'x', stderr: '' } : { code: 1, stdout: '', stderr: 'boom' }) });
+    await failed.gh(['api', `orgs/${ORG}/projectsV2/16/items`, '--jq', '.']);
+    expect(failed.tainted()).toBe(true);
+  });
+
+  test('a board write never taints', async () => {
+    const t = setup({ gh: () => ({ code: 0, stdout: JSON.stringify({ content: { body: 'outside', author_association: 'NONE' } }), stderr: '' }) });
+    const add = await t.gh(['project', 'item-add', '16', '--owner', ORG, '--url', `https://github.com/${CLEAN}/issues/1`]);
+    const post = await t.gh(['api', '-X', 'POST', `orgs/${ORG}/projectsV2/16/items`, '-f', 'type=Issue', '-F', 'id=1']);
+    expect([add.code, post.code, t.ran.length]).toEqual([0, 0, 2]);
+    expect(t.tainted()).toBe(false);
   });
 
   test('a path with dot segments or encoded dots and slashes is refused before gh runs', async () => {
@@ -934,14 +975,49 @@ describe('a Hub without owner tokens', () => {
 describe('search', () => {
   test('a search naming --repo is still traced by its answers, so a repo: qualifier cannot reach outside the clean set', async () => {
     trust([CLEAN]);
-    const hits = (repos: string[]) => (args: string[]) => (args.includes('repository') ? { code: 0, stdout: JSON.stringify(repos.map((r) => ({ repository: { nameWithOwner: r } }))), stderr: '' } : { code: 0, stdout: 'hits', stderr: '' });
+    const hits = (repos: string[]) => (args: string[]) => (isCompanion(args) ? { code: 0, stdout: JSON.stringify(repos.map((r) => hit(r))), stderr: '' } : { code: 0, stdout: 'hits', stderr: '' });
     const outside = setup({ gh: hits(['someone/public']) });
     await outside.gh(['search', 'issues', 'repo:someone/public bug', '--repo', CLEAN]);
-    expect(outside.ran.at(-1)?.args).toEqual(['search', 'issues', 'repo:someone/public bug', '--repo', CLEAN, '--json', 'repository']);
+    expect(outside.ran.at(-1)?.args).toEqual(['search', 'issues', 'repo:someone/public bug', '--repo', CLEAN, '--json', 'repository,authorAssociation,author']);
     expect(outside.tainted()).toBe(true);
     const clean = setup({ gh: hits([CLEAN]) });
     await clean.gh(['search', 'issues', 'bug', '--repo', CLEAN]);
     expect(clean.tainted()).toBe(false);
+  });
+
+  test('a search in clean repos taints when a hit was written by someone outside the org, and not when by a member or a bot', async () => {
+    trust([CLEAN]);
+    const answer = (rows: unknown[]) => (args: string[]) => (isCompanion(args) ? { code: 0, stdout: JSON.stringify(rows), stderr: '' } : { code: 0, stdout: 'hits', stderr: '' });
+    for (const [rows, tainted] of [
+      [[hit(CLEAN, 'OWNER'), hit(CLEAN, 'MEMBER')], false],
+      [[hit(CLEAN, 'NONE', { login: 'dependabot', type: 'Bot', is_bot: true })], false],
+      [[hit(CLEAN, 'MEMBER'), hit(CLEAN, 'CONTRIBUTOR')], true],
+      [[hit(CLEAN, 'COLLABORATOR')], true],
+      [[{ repository: { nameWithOwner: CLEAN } }], true],
+    ] as const) {
+      const t = setup({ gh: answer([...rows]) });
+      await t.gh(['search', 'issues', 'bug', '--owner', ORG, '--json', 'title,body']);
+      expect([rows, t.tainted()]).toEqual([rows, tainted]);
+    }
+  });
+
+  test('a search asking only for metadata is judged by its repos alone', async () => {
+    trust([CLEAN]);
+    const t = setup({ gh: (args) => (isCompanion(args) ? { code: 0, stdout: JSON.stringify([{ repository: { nameWithOwner: CLEAN } }]), stderr: '' } : { code: 0, stdout: 'hits', stderr: '' }) });
+    await t.gh(['search', 'issues', 'bug', '--owner', ORG, '--json', 'number,url,repository,state']);
+    expect(t.ran.at(-1)?.args.at(-1)).toBe('repository');
+    expect(t.tainted()).toBe(false);
+  });
+
+  test('a commit search returning messages taints without a companion call, since its authors cannot be traced', async () => {
+    trust([CLEAN]);
+    const t = setup();
+    await t.gh(['search', 'commits', 'fix', '--owner', ORG]);
+    expect(t.ran).toHaveLength(1);
+    expect(t.tainted()).toBe(true);
+    const meta = setup({ gh: (args) => (isCompanion(args) ? { code: 0, stdout: JSON.stringify([{ repository: { nameWithOwner: CLEAN } }]), stderr: '' } : { code: 0, stdout: 'hits', stderr: '' }) });
+    await meta.gh(['search', 'commits', 'fix', '--owner', ORG, '--json', 'sha,url']);
+    expect(meta.tainted()).toBe(false);
   });
 });
 

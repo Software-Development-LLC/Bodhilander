@@ -419,7 +419,12 @@ describe('where a read came from', () => {
     expect(readSource(readCall(['api', `repos/${ORG}/app/pulls/3`]))).toMatchObject({ kind: 'repos', repos: [`${ORG}/app`], trace: { shape: 'graphql' } });
     expect(readSource(readCall(['pr', 'view', 'https://github.com/o/r/pull/3']))).toMatchObject({ kind: 'repos', repos: ['o/r'] });
     const search = readSource(readCall(['search', 'issues', 'bug', '--owner', ORG, '--json', 'title']));
-    expect(search).toEqual({ kind: 'search', companion: ['search', 'issues', 'bug', '--owner', ORG, '--json', 'repository'], key: 'repository' });
+    expect(search).toEqual({ kind: 'search', companion: ['search', 'issues', 'bug', '--owner', ORG, '--json', 'repository,authorAssociation,author'], key: 'repository', check: 'author' });
+    expect(readSource(readCall(['search', 'prs', 'x', '--json', 'number,repository']))).toMatchObject({ check: 'repo', companion: ['search', 'prs', 'x', '--json', 'repository'] });
+    expect(readSource(readCall(['search', 'code', 'TODO']))).toMatchObject({ check: 'repo' });
+    expect(readSource(readCall(['search', 'repos', 'x']))).toMatchObject({ check: 'repo', key: 'fullName' });
+    expect(readSource(readCall(['search', 'commits', 'x']))).toMatchObject({ check: 'untraceable' });
+    expect(readSource(readCall(['search', 'commits', 'x', '--json', 'sha,url']))).toMatchObject({ check: 'repo' });
     expect(readSource(readCall(['repo', 'list', ORG]))).toEqual({ kind: 'org' });
     expect(readSource(readCall(['api', 'users/someone']))).toEqual({ kind: 'unknown' });
   });
@@ -427,10 +432,10 @@ describe('where a read came from', () => {
   test("the org's boards, board writes and the caller's own identity are clean; another owner's board is not", () => {
     for (const args of [
       ['project', 'item-list', '16', '--owner', ORG],
-      ['project', 'view', '16', '--owner', ORG.toUpperCase()],
+      ['project', 'view', '16', '--owner', ORG.toUpperCase(), '--format', 'json'],
+      ['api', `orgs/${ORG}/projectsV2/16/fields`],
       ['project', 'item-edit', '--project-id', 'PVT_1', '--id', 'PVTI_1', '--field-id', 'F', '--single-select-option-id', 'o'],
       ['project', 'item-add', '16', '--owner', 'outsider', '--url', 'https://github.com/o/r/issues/1'],
-      ['api', `orgs/${ORG}/projectsV2/16/items`],
       ['api', 'user'],
       ['api', '/user'],
       ['api', 'rate_limit'],
@@ -438,11 +443,13 @@ describe('where a read came from', () => {
     for (const args of [['project', 'item-list', '3', '--owner', 'outsider'], ['project', 'view', '3'], ['api', 'user/repos'], ['api', 'orgs/outsider/projectsV2/1']]) {
       expect([args, readSource(readCall(args))]).toEqual([args, { kind: 'unknown' }]);
     }
+    expect(readSource(readCall(['project', 'item-list', '16', '--owner', ORG, '--format', 'json']))).toEqual({ kind: 'org', trace: null });
+    expect(readSource(readCall(['api', `orgs/${ORG}/projectsV2/16/items/9`]))).toEqual({ kind: 'org', trace: { args: ['api', `orgs/${ORG}/projectsV2/16/items/9`], shape: 'board' } });
   });
 
   test('companion answers name their repos, and an unreadable one is null', () => {
-    expect(companionRepos('[{"repository":{"nameWithOwner":"O/R"}},{"repository":{"nameWithOwner":"o/x"}}]', { kind: 'search', companion: [], key: 'repository' })).toEqual(['o/r', 'o/x']);
-    expect(companionRepos('not json', { kind: 'search', companion: [], key: 'repository' })).toBeNull();
+    expect(companionRepos('[{"repository":{"nameWithOwner":"O/R"}},{"repository":{"nameWithOwner":"o/x"}}]', { kind: 'search', companion: [], key: 'repository', check: 'repo' })).toEqual(['o/r', 'o/x']);
+    expect(companionRepos('not json', { kind: 'search', companion: [], key: 'repository', check: 'repo' })).toBeNull();
   });
 });
 
