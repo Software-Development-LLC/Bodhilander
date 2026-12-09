@@ -314,7 +314,7 @@ export class GithubGateway {
     this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });
     if (writesInsideOrg(call) || !result.stdout) return wrapped(result);
     const url = createdUrl(result.stdout, repo);
-    return wrapped({ ...result, stdout: `${WRITE_OUTPUT_WITHHELD}\n${url ? `${url}\n` : ''}` });
+    return wrapped({ ...result, stdout: [WRITE_OUTPUT_WITHHELD, url, ''].filter((line) => line !== null).join('\n') });
   }
 
   /** Marks the thread when a read could hold text a person outside the org wrote. Bots and apps never taint. */
