@@ -18,7 +18,7 @@ import { liveSettings } from '../live-settings';
 import { GH_WRITE_DETAIL_KEYS, GH_WRITE_DETAIL_MAX, type RoleGithubAccess, type TokenFrame } from '../protocol';
 import { tokenMatches } from '../run/sockets';
 import { clonePushTainted, isTainted, markCloneRemade, markClonesWritten, markTainted, wrapUntrusted, writeTainted } from '../taint';
-import { companionRepos, createdUrl, DEPLOY_BASE, type GhCall, isIssueWrite, mergeLookup, NO_DEPLOY_BASE, isRead, judgeGh, namedRepos, readCall, readSource, TAINTED_WRITE_MESSAGE, threadOutsider } from './gh-policy';
+import { companionRepos, createdUrl, DEPLOY_BASE, type GhCall, isIssueWrite, MERGE_MOVED, mergeLookup, mergeTarget, NO_DEPLOY_BASE, pinnedMerge, isRead, judgeGh, namedRepos, readCall, readSource, TAINTED_WRITE_MESSAGE, threadOutsider } from './gh-policy';
 import { branchOwners, cloneRepo, push, refreshMirror, type GitDeps } from './git-relay';
 import type { RepoScope } from './argv';
 
@@ -326,31 +326,37 @@ export class GithubGateway {
       this.audit(run, 'gh.write-refused', { ...detail, reason: 'tainted' });
       return refusedResult(TAINTED_WRITE_MESSAGE);
     }
-    const merge = await this.mergeBaseAllowed(run, call, grant);
-    if (!merge) {
-      this.audit(run, 'gh.write-refused', { ...detail, reason: 'deploy-base' });
-      return refusedResult(NO_DEPLOY_BASE);
+    const merge = await this.mergeAllowed(run, call, args, grant);
+    if ('refused' in merge) {
+      this.audit(run, 'gh.write-refused', { ...detail, reason: merge.reason });
+      return refusedResult(merge.refused);
     }
-    grant = merge;
-    const { result } = await this.ghAsOwner(run, grant, args, input);
+    grant = merge.grant;
+    const { result } = await this.ghAsOwner(run, grant, merge.args, input);
     this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });
     if (writesInsideOrg(call) || !result.stdout) return wrapped(result);
     const url = createdUrl(result.stdout, repo);
     return wrapped({ ...result, stdout: [WRITE_OUTPUT_WITHHELD, url, ''].filter((line) => line !== null).join('\n') });
   }
 
-  /** A merge goes ahead only once its pull request's base is read back and is not one whose merges deploy. Returns the grant to write with, or null. */
-  private async mergeBaseAllowed(run: GatewayRun, call: GhCall, grant: Grant): Promise<Grant | null> {
+  /**
+   * A merge goes ahead only when its base does not deploy and reads the same twice, the second time just before the merge,
+   * and it merges only the head that was read. GitHub cannot pin a merge's base, so the re-read narrows that window.
+   */
+  private async mergeAllowed(run: GatewayRun, call: GhCall, args: string[], grant: Grant): Promise<{ grant: Grant; args: string[] } | { refused: string; reason: string }> {
     const lookup = mergeLookup(call);
-    if (lookup === null) return grant;
-    const { result: answer, grant: used } = await this.ghAsOwner(run, grant, lookup);
-    if (answer.code !== 0) return null;
-    try {
-      const base = (JSON.parse(answer.stdout) as { baseRefName?: unknown }).baseRefName;
-      return typeof base === 'string' && base !== '' && !DEPLOY_BASE.test(base) ? used : null;
-    } catch {
-      return null;
-    }
+    if (lookup === null) return { grant, args };
+    const deploy = { refused: NO_DEPLOY_BASE, reason: 'deploy-base' };
+    const { result: first, grant: used } = await this.ghAsOwner(run, grant, lookup);
+    const read = first.code === 0 ? mergeTarget(first.stdout) : null;
+    if (read === null || DEPLOY_BASE.test(read.base)) return deploy;
+    const pinned = pinnedMerge(args, read.head);
+    if (pinned === null) return { refused: MERGE_MOVED, reason: 'head-pin' };
+    const { result: second, grant: last } = await this.ghAsOwner(run, used, lookup);
+    const again = second.code === 0 ? mergeTarget(second.stdout) : null;
+    if (again === null || DEPLOY_BASE.test(again.base)) return deploy;
+    if (again.base !== read.base || again.head !== read.head) return { refused: MERGE_MOVED, reason: 'base-moved' };
+    return { grant: last, args: pinned };
   }
 
   /** Marks the thread when a read could hold text a person outside the org wrote. Bots and apps never taint. */

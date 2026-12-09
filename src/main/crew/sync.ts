@@ -239,6 +239,9 @@ export class CrewSync {
          ON CONFLICT(${id}) DO UPDATE SET rev = excluded.rev, data = excluded.data${touched}`,
       )
       .run(objectId, rev, data);
+    if (kind === 'hire' && typeof body.roleText === 'string' && typeof body.roleVersion === 'string' && body.roleVersion) {
+      this.db.prepare(`INSERT OR IGNORE INTO crew_role_seen (hire_id, role_version) VALUES (?, ?)`).run(objectId, body.roleVersion);
+    }
   }
 
   /** An edit names the rev it was made against; an update or delete defaults to the cached one. */

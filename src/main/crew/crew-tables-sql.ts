@@ -305,6 +305,10 @@ export const CREW_TABLES_SQL = `
 
 export function initializeCrewTables(database: Database.Database): void {
   database.exec(CREW_TABLES_SQL);
+  // Hires cached before role versions were tracked are seeded from what they hold now.
+  database.exec(`INSERT OR IGNORE INTO crew_role_seen (hire_id, role_version)
+    SELECT hire_id, json_extract(data, '$.roleVersion') FROM crew_hire_cache
+    WHERE CASE WHEN json_valid(data) THEN json_type(data, '$.roleText') = 'text' AND json_type(data, '$.roleVersion') = 'text' AND json_extract(data, '$.roleVersion') <> '' ELSE 0 END`);
 
   const addColumn = (table: string, column: string, ddl: string): void => {
     const cols = database.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];

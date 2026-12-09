@@ -141,7 +141,7 @@ function copyFromDonor(configDir: string, spec: PluginSpec, donor: string): bool
 }
 
 async function fetchAt(git: GitRun, repo: string, ref: string, dir: string, token: string | null): Promise<string> {
-  const steps = [['init', '-q', dir], ['-C', dir, 'fetch', '-q', '--depth', '1', `https://github.com/${repo}.git`, ref], ['-C', dir, 'checkout', '-q', 'FETCH_HEAD']];
+  const steps = [['init', '-q', dir], ['-C', dir, 'fetch', '-q', '--depth', '1', '--end-of-options', `https://github.com/${repo}.git`, ref], ['-C', dir, 'checkout', '-q', 'FETCH_HEAD']];
   for (const args of steps) {
     const r = await git(args, token);
     if (r.code !== 0) throw new Error(`git ${args[args[0] === '-C' ? 2 : 0]} ${repo} failed: ${r.stderr.trim().split('\n')[0] ?? ''}`);

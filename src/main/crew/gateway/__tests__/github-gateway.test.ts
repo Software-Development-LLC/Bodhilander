@@ -5,7 +5,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 mock.module('electron-log', () => ({ default: { warn: () => {}, info: () => {}, error: () => {}, debug: () => {} } }));
-const { NO_DEPLOY_BASE } = await import('../gh-policy');
+const { MERGE_MOVED, NO_DEPLOY_BASE } = await import('../gh-policy');
 const { CLONE_TAINTED_MESSAGE, FAILED_OUTSIDE_READ, NAME_THE_REPO, WRITE_OUTPUT_WITHHELD, GithubGateway, ISSUES_ONLY_MESSAGE, runGh, NO_OWNER_TOKEN, TAINTED_WRITE_MESSAGE, TOKEN_NOT_ASKED, WRITE_MESSAGE } = await import('../github-gateway');
 const { githubTrust } = await import('../../github-trust');
 const { liveSettings } = await import('../../live-settings');
@@ -251,10 +251,10 @@ describe('owner token', () => {
 
   test('a write and its merge-base lookup retry a revoked token the same way', async () => {
     trust([CLEAN]);
-    const t = setup({ gh: (args) => (t.ran.at(-1)?.token === 'tok-1' ? BAD_CREDENTIALS : args.includes('baseRefName') ? { code: 0, stdout: '{"baseRefName":"feat/x"}', stderr: '' } : { code: 0, stdout: 'merged', stderr: '' }) });
+    const t = setup({ gh: (args) => (t.ran.at(-1)?.token === 'tok-1' ? BAD_CREDENTIALS : args.includes('baseRefName,headRefOid') ? { code: 0, stdout: JSON.stringify({ baseRefName: 'feat/x', headRefOid: 'a'.repeat(40) }), stderr: '' } : { code: 0, stdout: 'merged', stderr: '' }) });
     const r = await t.gh(['pr', 'merge', '5', '-R', CLEAN, '--squash']);
     expect(r.code).toBe(0);
-    expect(t.ran.map((x) => x.token)).toEqual(['tok-1', 'tok-2', 'tok-2']);
+    expect(t.ran.map((x) => x.token)).toEqual(['tok-1', 'tok-2', 'tok-2', 'tok-2']);
     expect(t.asks).toHaveLength(2);
   });
 
@@ -336,8 +336,15 @@ describe('reads with no repo named', () => {
 describe("the role's GitHub level", () => {
   const COMMENT = ['issue', 'comment', '7', '-R', CLEAN, '--body', 'done'];
   const MERGE = ['pr', 'merge', '5', '-R', CLEAN, '--squash'];
-  const BASE = ['pr', 'view', '5', '-R', CLEAN, '--json', 'baseRefName'];
-  const onBase = (base: string) => (args: string[]) => (args[1] === 'view' ? { code: 0, stdout: JSON.stringify({ baseRefName: base }), stderr: '' } : { code: 0, stdout: 'ok', stderr: '' });
+  const BASE = ['pr', 'view', '5', '-R', CLEAN, '--json', 'baseRefName,headRefOid'];
+  const HEAD = 'c'.repeat(40);
+  const PIN = ['--match-head-commit', HEAD];
+  const onBase = (base: string) => (args: string[]) => (args[1] === 'view' ? { code: 0, stdout: JSON.stringify({ baseRefName: base, headRefOid: HEAD }), stderr: '' } : { code: 0, stdout: 'ok', stderr: '' });
+  /** Answers each pull request read in turn, the last answer repeating; every other call succeeds. */
+  const reads = (...answers: object[]) => {
+    let n = 0;
+    return (args: string[]) => (args[1] === 'view' ? { code: 0, stdout: JSON.stringify(answers[Math.min(n++, answers.length - 1)]), stderr: '' } : { code: 0, stdout: 'ok', stderr: '' });
+  };
 
   test('a write role makes any write gh-policy allows', async () => {
     trust([CLEAN]);
@@ -389,7 +396,7 @@ describe("the role's GitHub level", () => {
     const t = setup({ access: 'write', gh: onBase('development') });
     const forms = [['--merge'], ['--squash'], ['--rebase'], ['--auto'], ['--squash', '--auto'], ['--auto', '--merge', '--delete-branch']];
     for (const f of forms) expect((await t.gh(['pr', 'merge', '5', '-R', CLEAN, ...f])).code).toBe(0);
-    expect(t.ran.map((r) => r.args)).toEqual(forms.flatMap((f) => [BASE, ['pr', 'merge', '5', '-R', CLEAN, ...f]]));
+    expect(t.ran.map((r) => r.args)).toEqual(forms.flatMap((f) => [BASE, BASE, ['pr', 'merge', ...PIN, '5', '-R', CLEAN, ...f]]));
     expect(t.audits).toEqual(forms.map(() => 'gh.write'));
     expect(t.tainted()).toBe(false);
     expect((await t.gh(['pr', 'merge', '5', '-R', CLEAN, '--squash', '--admin'])).code).toBe(1);
@@ -411,7 +418,36 @@ describe("the role's GitHub level", () => {
     expect((await garbled.gh(MERGE)).code).toBe(1);
     const dependabot = setup({ access: 'write', gh: onBase('development') });
     expect((await dependabot.gh(['pr', 'merge', 'https://github.com/' + CLEAN + '/pull/41', '--auto', '--squash'])).code).toBe(0);
-    expect(dependabot.ran[0].args).toEqual(['pr', 'view', 'https://github.com/' + CLEAN + '/pull/41', '--json', 'baseRefName']);
+    expect(dependabot.ran[0].args).toEqual(['pr', 'view', 'https://github.com/' + CLEAN + '/pull/41', '--json', 'baseRefName,headRefOid']);
+  });
+
+  test('a merge reads its pull request again just before merging, merges only the head it read, and is refused if either moved', async () => {
+    trust([CLEAN]);
+    const at = (base: string, head = HEAD) => ({ baseRefName: base, headRefOid: head });
+    const cases: [object[], string][] = [
+      [[at('development'), at('feat/y')], MERGE_MOVED],
+      [[at('development'), at('development', 'd'.repeat(40))], MERGE_MOVED],
+      [[at('development'), at('production')], NO_DEPLOY_BASE],
+      [[at('development'), {}], NO_DEPLOY_BASE],
+      [[{ baseRefName: 'development' }], NO_DEPLOY_BASE],
+      [[at('development', 'HEAD')], NO_DEPLOY_BASE],
+    ];
+    for (const [answers, why] of cases) {
+      const t = setup({ access: 'write', gh: reads(...answers) });
+      expect([answers, await t.gh(MERGE)]).toEqual([answers, { code: 1, stdout: '', stderr: `${why}\n` }]);
+      expect(t.ran.every((r) => r.args[1] === 'view')).toBe(true);
+      expect(t.audits).toEqual(['gh.write-refused']);
+    }
+  });
+
+  test("a hire's own head pin is kept when it is the head read, and refused when it is not", async () => {
+    trust([CLEAN]);
+    const same = setup({ access: 'write', gh: onBase('development') });
+    expect((await same.gh([...MERGE, '--match-head-commit', HEAD])).code).toBe(0);
+    expect(same.ran.map((r) => r.args)).toEqual([BASE, BASE, [...MERGE, '--match-head-commit', HEAD]]);
+    const other = setup({ access: 'write', gh: onBase('development') });
+    expect((await other.gh([...MERGE, '--match-head-commit=' + 'd'.repeat(40)])).stderr).toBe(`${MERGE_MOVED}\n`);
+    expect(other.ran.map((r) => r.args)).toEqual([BASE]);
   });
 
   test('releases, label deletes and comment deletes are refused before any token is asked for, and the hire is told to ask its owner', async () => {

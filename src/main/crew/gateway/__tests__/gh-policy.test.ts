@@ -323,8 +323,8 @@ describe('administration is refused as one category', () => {
     expect(kind(['pr', 'create', '--base', 'development', '--title', 't', '--body', 'b'])).toBe('write');
     expect(kind(['pr', 'merge', '5', '--auto', '--squash'])).toBe('write');
     expect(kind(['pr', 'edit', '5', '--base', 'releases-notes'])).toBe('write');
-    expect(mergeLookup(readCall(['pr', 'merge', '5', '-R', 'o/r', '--auto']))).toEqual(['pr', 'view', '5', '-R', 'o/r', '--json', 'baseRefName']);
-    expect(mergeLookup(readCall(['pr', 'merge', '--squash']))).toEqual(['pr', 'view', '--json', 'baseRefName']);
+    expect(mergeLookup(readCall(['pr', 'merge', '5', '-R', 'o/r', '--auto']))).toEqual(['pr', 'view', '5', '-R', 'o/r', '--json', 'baseRefName,headRefOid']);
+    expect(mergeLookup(readCall(['pr', 'merge', '--squash']))).toEqual(['pr', 'view', '--json', 'baseRefName,headRefOid']);
     expect(mergeLookup(readCall(['pr', 'edit', '5']))).toBeNull();
   });
 

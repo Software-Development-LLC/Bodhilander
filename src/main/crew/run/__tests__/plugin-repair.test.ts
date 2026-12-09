@@ -32,7 +32,7 @@ function fakeGit(repos: Record<string, { sha: string; files: Record<string, stri
     if (args[0] === 'init') return { code: 0, stdout: '', stderr: '' };
     const dir = args[1];
     if (args[2] === 'fetch') {
-      const repo = repos[args[6].replace('https://github.com/', '').replace(/\.git$/, '')];
+      const repo = repos[(args.at(-2) ?? '').replace('https://github.com/', '').replace(/\.git$/, '')];
       if (!repo) return { code: 128, stdout: '', stderr: 'fatal: repository not found' };
       fetched.set(dir, repo.sha);
       for (const [rel, body] of Object.entries(repo.files)) {
@@ -90,9 +90,9 @@ describe('repairing a hire account that lacks a plugin', () => {
     let asked = 0;
     expect(await ensurePlugin(hire, BODHI_PLUGIN, { donors: [tmp()], git, token: async () => (asked++, 'ghu_owner') })).toBe('cloned');
     expect(asked).toBe(1);
-    expect(calls.filter((c) => c.args[2] === 'fetch').map((c) => [c.args[6], c.args[7], c.token])).toEqual([
-      ['https://github.com/Software-Development-LLC/bodhi-claude-marketplace.git', 'HEAD', 'ghu_owner'],
-      ['https://github.com/Software-Development-LLC/claude-team-workflow.git', 'main', 'ghu_owner'],
+    expect(calls.filter((c) => c.args[2] === 'fetch').map((c) => [...c.args.slice(6), c.token])).toEqual([
+      ['--end-of-options', 'https://github.com/Software-Development-LLC/bodhi-claude-marketplace.git', 'HEAD', 'ghu_owner'],
+      ['--end-of-options', 'https://github.com/Software-Development-LLC/claude-team-workflow.git', 'main', 'ghu_owner'],
     ]);
     expect(calls.every((c) => !c.args.join(' ').includes('ghu_owner'))).toBe(true);
     const source = pluginSource(hire, BODHI_PLUGIN) as string;

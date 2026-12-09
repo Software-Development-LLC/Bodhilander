@@ -7,6 +7,7 @@ import type { ClaudeAccount, CrewGithubAuth, CrewSettingsView } from '../../../s
 import { MAX_JOB_DESCRIPTION, MAX_ROLE_TEXT, MAX_TITLE, type UsageFrame } from '../protocol';
 import { crewDb, HIRE, HIRE_B, MACHINE, uuid, type Db } from './crew-db';
 import { addAllowRule, allowRules } from '../approve/rules';
+import { initializeCrewTables } from '../crew-tables-sql';
 
 const OTHER_MACHINE = '55555555-5555-4555-8555-555555555555';
 const NOW = Date.parse('2026-11-27T12:00:00Z');
@@ -508,10 +509,15 @@ describe('the channels', () => {
 
   test("a hire's role text is behind once the Hub's role version moves past the one it was seeded with, until it is saved again", async () => {
     const behind = () => (call('crew:getHire', HIRE) as { roleBehind?: boolean }).roleBehind;
+    const seen = () => db.prepare('SELECT role_version FROM crew_role_seen').all();
     putHire(db, HIRE, hireBody({ roleText: 'Triage.' }));
     expect(behind()).toBe(false);
     putHire(db, HIRE, hireBody({ roleText: 'Triage.', roleVersion: 'a'.repeat(64) }));
     expect(behind()).toBe(false);
+    expect(seen()).toEqual([]);
+    db.prepare(`INSERT INTO crew_hire_cache (hire_id, data) VALUES ('garbled', 'not json')`).run();
+    initializeCrewTables(db);
+    expect(seen()).toEqual([{ role_version: 'a'.repeat(64) }]);
     putHire(db, HIRE, hireBody({ roleText: 'Triage.', roleVersion: 'b'.repeat(64) }));
     expect(behind()).toBe(true);
     expect(behind()).toBe(true);

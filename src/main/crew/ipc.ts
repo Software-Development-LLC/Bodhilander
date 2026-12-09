@@ -204,12 +204,11 @@ function pinnableBundles(db: Database.Database, roleId: string): { id: string; f
   });
 }
 
-/** Whether the hire's role has moved on from the version its role text was seeded from or last saved against; the first version seen seeds it. */
+/** Whether the hire's role has moved on from the version its role text was seeded from or last saved against. */
 function roleBehind(db: Database.Database, hireId: string, version: unknown): boolean {
   if (typeof version !== 'string' || !version) return false;
-  db.prepare(`INSERT OR IGNORE INTO crew_role_seen (hire_id, role_version) VALUES (?, ?)`).run(hireId, version);
-  const seen = db.prepare(`SELECT role_version FROM crew_role_seen WHERE hire_id = ?`).get(hireId) as { role_version: string };
-  return seen.role_version !== version;
+  const seen = db.prepare(`SELECT role_version FROM crew_role_seen WHERE hire_id = ?`).get(hireId) as { role_version: string } | undefined;
+  return typeof seen?.role_version === 'string' && seen.role_version !== version;
 }
 
 export function acceptRoleVersion(db: Database.Database, hireId: string): void {

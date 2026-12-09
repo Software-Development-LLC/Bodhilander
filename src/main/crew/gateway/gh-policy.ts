@@ -28,6 +28,7 @@ export const NO_WRITE_QUERY = 'A write takes its values as fields (-f, -F or --i
 export const NO_RELEASE = 'A hire never creates, edits or deletes a release: publishing one can start a deploy. Ask your owner to do it.';
 export const NO_DELETE = 'A hire never deletes a label or a comment. Ask your owner to do it.';
 export const NO_DEPLOY_BASE = 'A merge into production or a release/ branch can start a deploy, so a hire never merges into one or retargets a pull request at one. Ask your owner.';
+export const MERGE_MOVED = "The pull request's base or head changed while the merge was being checked, so it was not merged. Read it again and retry.";
 /** Branches whose merges can deploy. */
 export const DEPLOY_BASE = /^(?:refs\/heads\/)?(?:production|release\/.+)$/i;
 
@@ -541,11 +542,32 @@ function deployBase(call: GhCall, input: string | undefined): boolean {
   return [...fields, ...(typeof inBody === 'string' ? [inBody] : [])].some((b) => DEPLOY_BASE.test(b));
 }
 
-/** The pull request a `gh pr merge` names, read back for its base: its number, URL or branch, and its repo flag. */
+/** The pull request a `gh pr merge` names, read back for its base and head: its number, URL or branch, and its repo flag. */
 export function mergeLookup(call: GhCall): string[] | null {
   if (call.group !== 'pr' || call.sub !== 'merge') return null;
   const repo = valuesOf(call.argv, new Set(['-R', '--repo'])).at(-1);
-  return ['pr', 'view', ...call.positional.slice(0, 1), ...(repo ? ['-R', repo] : []), '--json', 'baseRefName'];
+  return ['pr', 'view', ...call.positional.slice(0, 1), ...(repo ? ['-R', repo] : []), '--json', 'baseRefName,headRefOid'];
+}
+
+export type MergeTarget = { base: string; head: string };
+
+/** A merge lookup's answer, or null when it names no base or no full head sha. */
+export function mergeTarget(stdout: string): MergeTarget | null {
+  try {
+    const { baseRefName, headRefOid } = JSON.parse(stdout) as { baseRefName?: unknown; headRefOid?: unknown };
+    if (typeof baseRefName !== 'string' || baseRefName === '' || typeof headRefOid !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(headRefOid)) return null;
+    return { base: baseRefName, head: headRefOid };
+  } catch {
+    return null;
+  }
+}
+
+/** The merge argv pinned to the head that was checked; null when it cannot be pinned or the hire pinned a different head. */
+export function pinnedMerge(args: readonly string[], head: string): string[] | null {
+  if (args[0] !== 'pr' || args[1] !== 'merge') return null;
+  const given = valuesOf(readCall(args).argv, new Set(['--match-head-commit']));
+  if (given.length === 0) return ['pr', 'merge', '--match-head-commit', head, ...args.slice(2)];
+  return given.every((g) => g.toLowerCase() === head) ? [...args] : null;
 }
 
 export type GhVerdict = { kind: 'refused'; why: string } | { kind: 'read' } | { kind: 'write' };

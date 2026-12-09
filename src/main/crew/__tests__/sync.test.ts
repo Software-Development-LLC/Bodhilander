@@ -110,6 +110,15 @@ describe('CrewSync applying objects', () => {
     expect(t.rows('SELECT epoch, rev FROM crew_hire_cache')).toEqual([{ epoch: 7, rev: 3 }]);
   });
 
+  test("a synced hire with role text seeds the role version it was first seen at, and a later version leaves the seed alone", () => {
+    const t = setup();
+    t.sync.apply(obj({ kind: 'hire', objectId: HIRE, rev: 1, body: { roleVersion: 'a' } }));
+    expect(t.rows('SELECT * FROM crew_role_seen')).toEqual([]);
+    t.sync.apply(obj({ kind: 'hire', objectId: HIRE, rev: 2, body: { roleText: 'Triage.', roleVersion: 'b' } }));
+    t.sync.apply(obj({ kind: 'hire', objectId: HIRE, rev: 3, body: { roleText: 'Triage.', roleVersion: 'c' } }));
+    expect(t.rows('SELECT hire_id, role_version FROM crew_role_seen')).toEqual([{ hire_id: HIRE, role_version: 'b' }]);
+  });
+
   test('an object no newer than the cache is left alone', () => {
     const t = setup();
     t.sync.apply(obj({ rev: 3, body: { v: 'new' } }));
