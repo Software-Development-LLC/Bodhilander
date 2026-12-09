@@ -721,6 +721,16 @@ describe('a conversation in a clean repo', () => {
     }
   });
 
+  test('taints a view by branch name or with no number, whose conversation cannot be traced', async () => {
+    trust([CLEAN]);
+    for (const args of [['pr', 'view', 'my-branch', '-R', CLEAN, '--comments'], ['pr', 'view', '-R', CLEAN, '--comments']]) {
+      const t = setup();
+      expect((await t.gh(args)).code).toBe(0);
+      expect(t.ran.some((r) => isTrace(r.args))).toBe(false);
+      expect([args[2], t.tainted()]).toEqual([args[2], true]);
+    }
+  });
+
   test('a REST timeline or comments read is traced by re-reading it unfiltered', async () => {
     trust([CLEAN]);
     const member = { author_association: 'MEMBER', user: { type: 'User' }, body: 'ok' };
