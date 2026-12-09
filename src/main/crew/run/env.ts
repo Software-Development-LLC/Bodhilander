@@ -55,14 +55,16 @@ export function runEnv(parent: Record<string, string | undefined>, input: RunEnv
 }
 
 export const PERMISSION_PROMPT_TOOL = 'mcp__crew_approve__approve';
-export const DISALLOWED_TOOLS = 'WebFetch,WebSearch,AskUserQuestion,EnterPlanMode,ExitPlanMode';
+export const DISALLOWED_TOOLS = 'AskUserQuestion,EnterPlanMode,ExitPlanMode';
+/** Tools a run uses without asking: the crew tools, and the web, which taints the thread on use. */
+export const ALLOWED_TOOLS = 'mcp__crew_tools,WebSearch,WebFetch';
 
 export interface RunArgsInput {
   sessionId: string | null;
   settingsPath: string;
   mcpConfigPath: string;
   model?: string;
-  /** A build's copy of the bodhi plugin, for team-up. */
+  /** The run's stripped copy of the bodhi plugin. */
   pluginDir?: string;
 }
 
@@ -76,6 +78,7 @@ export function runArgs(input: RunArgsInput): string[] {
     '--strict-mcp-config',
     '--mcp-config', input.mcpConfigPath,
     '--permission-prompt-tool', PERMISSION_PROMPT_TOOL,
+    '--allowedTools', ALLOWED_TOOLS,
     '--disallowedTools', DISALLOWED_TOOLS,
     ...(input.pluginDir ? ['--plugin-dir', input.pluginDir] : []),
     ...(input.model ? ['--model', input.model] : []),

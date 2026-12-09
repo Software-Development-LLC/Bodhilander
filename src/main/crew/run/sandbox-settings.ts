@@ -186,7 +186,7 @@ export function macAllowRead(input: SandboxInput): string[] {
   const { paths } = input;
   const reopen = (input.reopen ?? []).filter((p) => MAC_DEFAULT_DENY.some((d) => isUnder(p, d)));
   const mirrors = input.scope === 'circle' ? [] : [paths.mirrors];
-  const plugin = input.build ? [pluginDir(paths)] : [];
+  const plugin = [pluginDir(paths)];
   return [...new Set([...scopeRoots(input), paths.skills, paths.shell, paths.ghConfig, paths.git, ...mirrors, ...plugin, ...reopen])];
 }
 

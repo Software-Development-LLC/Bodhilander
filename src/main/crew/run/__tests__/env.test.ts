@@ -51,7 +51,9 @@ describe('runArgs', () => {
     expect(args.slice(args.indexOf('--settings'), args.indexOf('--settings') + 2)).toEqual(['--settings', '/hire/run/settings-owner.json']);
     expect(args.slice(args.indexOf('--setting-sources'), args.indexOf('--setting-sources') + 2)).toEqual(['--setting-sources', 'project']);
     expect(args.slice(args.indexOf('--mcp-config'), args.indexOf('--mcp-config') + 2)).toEqual(['--mcp-config', '/hire/run/crew.json']);
-    expect(args[args.indexOf('--disallowedTools') + 1].split(',')).toEqual(expect.arrayContaining(['WebFetch', 'WebSearch']));
+    expect(args[args.indexOf('--disallowedTools') + 1].split(',')).toEqual(['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode']);
+    expect(args[args.indexOf('--allowedTools') + 1].split(',')).toEqual(['mcp__crew_tools', 'WebSearch', 'WebFetch']);
+    expect(args.slice(args.indexOf('--permission-prompt-tool'), args.indexOf('--permission-prompt-tool') + 2)).toEqual(['--permission-prompt-tool', 'mcp__crew_approve__approve']);
     expect(args.slice(args.indexOf('--output-format'), args.indexOf('--output-format') + 2)).toEqual(['--output-format', 'stream-json']);
     expect(args).not.toContain('--resume');
     const resumed = runArgs({ sessionId: 's1', settingsPath: 'x', mcpConfigPath: 'y' });

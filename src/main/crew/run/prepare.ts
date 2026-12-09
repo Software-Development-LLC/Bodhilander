@@ -39,7 +39,7 @@ export const SETUP_REASONS = {
   services: "the Crew tools host on this machine isn't running",
   repair: 'Crew setup on this machine needs repair',
   temp: 'my folder on this machine is inside a temporary folder',
-  plugin: "the bodhi plugin isn't installed for my Claude account on this machine, so a build can't run team-up",
+  plugin: "the bodhi plugin isn't installed for my Claude account on this machine",
 } as const;
 
 /** A setup hold for a known failure, or null when the error is not one setup can clear. */
@@ -193,7 +193,7 @@ function steer(deps: PrepareDeps, hireId: string, paths: HirePaths, cwd: string,
   }
 }
 
-/** A build runs team-up from a fresh copy of the plugin its account has installed. */
+/** Every run gets a fresh copy of the bodhi plugin its account has installed. */
 function copyPlugin(deps: PrepareDeps, paths: HirePaths, configDir: string): Held | null {
   try {
     if (!deps.buildPlugin) throw new PluginUnavailable('this machine cannot copy the bodhi plugin');
@@ -331,7 +331,7 @@ function writeRunFiles(deps: PrepareDeps, { job, runId, paths, build, services, 
     ...(build ? { build: { dir: build.dir, cwd: build.cwd } } : {}),
   };
   const settings = settingsForRun({ hireId: job.hireId, runId }, () => buildRunSettings(sandbox));
-  if (build) settings.enabledPlugins = installedPluginsOff(configDir);
+  settings.enabledPlugins = installedPluginsOff(configDir);
   fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2), { mode: 0o600 });
   services.setWritable?.({ allow: settings.sandbox.filesystem.allowWrite, deny: settings.sandbox.filesystem.denyWrite });
   const mcpConfigPath = path.join(paths.run, `mcp-${fileTag}.json`);
@@ -359,14 +359,14 @@ export async function prepareRun(deps: PrepareDeps, job: CrewJob, threadKey: str
   const bodhiApi = !build && hireUsesBodhiApi(deps.db, job.hireId);
   const cwd = build?.cwd ?? cwdFor(paths, job.scope);
   const knowledge = build ? [] : await runKnowledge(deps, job);
-  const unsteered = steer(deps, job.hireId, paths, cwd, build, knowledge) ?? (build ? copyPlugin(deps, paths, account.configDir) : null);
+  const unsteered = steer(deps, job.hireId, paths, cwd, build, knowledge) ?? copyPlugin(deps, paths, account.configDir);
   if (unsteered) return unsteered;
   const { settings, settingsPath, mcpConfigPath } = writeRunFiles(deps, { job, runId, paths, build, services, configDir: account.configDir, bodhiApi });
 
   const { sessionId, input } = chooseSession(deps.db, job, threadKey, now, deps.timeZone(job.hireId), account.id, deps.speaker?.(job) ?? null);
   return {
     command: deps.claudePath,
-    args: runArgs({ sessionId, settingsPath, mcpConfigPath, model: deps.model?.(job.hireId), ...(build ? { pluginDir: pluginDir(paths) } : {}) }),
+    args: runArgs({ sessionId, settingsPath, mcpConfigPath, model: deps.model?.(job.hireId), pluginDir: pluginDir(paths) }),
     cwd,
     env: runEnv(deps.env, { configDir: account.configDir, ghConfigDir: paths.ghConfig, shellDir: paths.shell, tokenOnFd: token !== null, pathFirst: services.pathFirst, extra: build ? { ...services.env, BODHI_ROOT: build.bodhiRoot } : services.env, home: deps.home, reopened: settings.sandbox.filesystem.allowRead, gitConfig: gitConfigPath(paths) }),
     input,

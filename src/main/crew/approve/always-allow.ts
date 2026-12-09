@@ -12,7 +12,7 @@ export const RUNNERS: readonly string[] = [
   'env', 'xargs', 'sudo', 'doas', 'su', 'nohup', 'nice', 'timeout', 'watch', 'time', 'exec', 'eval', 'command', 'builtin', 'source', '.',
 ];
 
-/** The tools a hire's run may be granted a rule for; WebFetch and WebSearch are disallowed in every run. */
+/** The tools a hire's run may be granted a rule for; WebFetch and WebSearch are allowed in every run and never asked about. */
 export const RULE_TOOLS: readonly string[] = ['Bash', 'Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
 export const MAX_ALLOW_RULES = 50;
 /** Read verbs of these once had Always rules; their config can name a program, so a stored one covers nothing. */
@@ -165,13 +165,6 @@ export function alwaysAllowRule(call: ToolCall, grantedTools: readonly string[] 
     if (isProtectedPath(path) || isProtectedPath(real)) return refuse('protected-path');
     return { ok: true, rule: `${call.tool}(${absoluteRulePath(real)})` };
   }
-  if (call.tool === 'WebFetch') {
-    try {
-      return { ok: true, rule: `WebFetch(domain:${new URL(String(call.input.url)).hostname})` };
-    } catch {
-      return refuse('unparsed');
-    }
-  }
   return { ok: true, rule: call.tool };
 }
 
@@ -189,7 +182,6 @@ export function isAllowableRule(rule: string, grantedTools: readonly string[] = 
     return written.ok && written.rule === rule;
   }
   if (FILE_TOOLS.includes(tool)) return spec !== undefined && spec.startsWith('//') && !GLOB.test(spec) && !isProtectedPath(spec);
-  if (tool === 'WebFetch') return spec !== undefined && /^domain:[a-z0-9.-]+$/i.test(spec);
   return spec === undefined;
 }
 

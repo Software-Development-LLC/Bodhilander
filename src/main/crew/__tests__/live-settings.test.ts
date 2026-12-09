@@ -1,0 +1,54 @@
+import { describe, expect, test } from 'bun:test';
+import { GithubTrust } from '../github-trust';
+import { LiveSettings, MACHINE_SETTING_DEFAULTS } from '../live-settings';
+import { parseHubFrame, assertSendable } from '../protocol-parse';
+
+const entry = (scope: string, key: string, value: unknown) => ({ scope, key, value, defaultValue: 0, updatedBy: 'p', updatedAt: 1 });
+
+describe('live settings', () => {
+  test('a hire value beats the org value, which beats the default; a wrong type is ignored', () => {
+    const s = new LiveSettings();
+    expect(s.get('gateway.timeoutMs')).toBe(MACHINE_SETTING_DEFAULTS['gateway.timeoutMs']);
+    s.apply({ at: 2, entries: [entry('org', 'gateway.timeoutMs', 1000), entry('h1', 'gateway.timeoutMs', 2000), entry('org', 'webFetch.maxBytes', 'big')] as never });
+    expect(s.get('gateway.timeoutMs')).toBe(1000);
+    expect(s.get('gateway.timeoutMs', 'h1')).toBe(2000);
+    expect(s.get('webFetch.maxBytes')).toBe(MACHINE_SETTING_DEFAULTS['webFetch.maxBytes']);
+  });
+
+  test('an older frame never replaces a newer one', () => {
+    const s = new LiveSettings();
+    s.apply({ at: 5, entries: [entry('org', 'gateway.timeoutMs', 1000)] as never });
+    s.apply({ at: 4, entries: [entry('org', 'gateway.timeoutMs', 9)] as never });
+    expect(s.get('gateway.timeoutMs')).toBe(1000);
+  });
+
+  test('settings frames parse, and a setting edit is sendable with a value or null to reset it', () => {
+    expect(parseHubFrame(JSON.stringify({ type: 'settings', at: 1, entries: [entry('org', 'gateway.timeoutMs', 5)] })).ok).toBe(true);
+    expect(parseHubFrame(JSON.stringify({ type: 'settings', at: 1, entries: [{ scope: 'org' }] })).ok).toBe(false);
+    for (const value of [5, 'x', true, ['a'], null]) {
+      expect(() => assertSendable({ type: 'setting_edit', id: '11111111-1111-4111-8111-111111111111', scope: 'org', key: 'gateway.timeoutMs', value })).not.toThrow();
+    }
+    expect(() => assertSendable({ type: 'setting_edit', id: '11111111-1111-4111-8111-111111111111', scope: 'org', key: 'k', value: { a: 1 } as never })).toThrow();
+  });
+});
+
+describe('the clean repo set', () => {
+  test('no repo is clean before the Hub says so; then only org repos it names are', () => {
+    const t = new GithubTrust();
+    expect(t.isClean('software-development-llc/app')).toBe(false);
+    t.applyTrust({ cleanRepos: ['software-development-llc/app', 'other/repo'], at: 1 });
+    expect(t.isClean('Software-Development-LLC/App')).toBe(true);
+    expect(t.isClean('software-development-llc/site')).toBe(false);
+    expect(t.isClean('other/repo')).toBe(false);
+  });
+
+  test('github_trust, github_auth and an owner token frame parse; an owner token request carries no repos', () => {
+    expect(parseHubFrame(JSON.stringify({ type: 'github_trust', cleanRepos: ['o/r'], at: 1 })).ok).toBe(true);
+    expect(parseHubFrame(JSON.stringify({ type: 'github_auth', authorizedAt: null, lostAt: null, login: null, authorizeUrl: 'https://crew.example/auth' })).ok).toBe(true);
+    expect(parseHubFrame(JSON.stringify({ type: 'github_auth', authorizedAt: null, lostAt: null, login: null, authorizeUrl: 'javascript:alert(1)' })).ok).toBe(false);
+    expect(parseHubFrame(JSON.stringify({ type: 'token', id: '11111111-1111-4111-8111-111111111111', token: 't', expiresAt: 1, repos: [], scope: 'owner', login: 'ann' })).ok).toBe(true);
+    const base = { type: 'token_request', id: '11111111-1111-4111-8111-111111111111', hireId: '22222222-2222-4222-8222-222222222222', epoch: 1, requestedBy: '33333333-3333-4333-8333-333333333333', tainted: false } as const;
+    expect(() => assertSendable({ ...base, scope: 'owner' })).not.toThrow();
+    expect(() => assertSendable({ ...base, scope: 'owner', repos: ['o/r'] })).toThrow();
+  });
+});
