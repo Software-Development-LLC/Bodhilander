@@ -27,8 +27,8 @@ import type {
   CrewProduct,
   CrewPeople,
   CrewGithubAuth,
-  CrewSetting,
   CrewSettingValue,
+  CrewSettingsView,
   CrewSkillFile,
 } from '../../shared/types';
 import type { ClaudeAccountRef } from './account-ref';
@@ -354,7 +354,7 @@ export interface CrewIpcDeps extends UsageReadPort {
   /** Makes a new skill bundle of these files, pins it to the hire, and waits for both answers. */
   saveSkillFiles(hireId: string, files: CrewSkillFile[]): Promise<CrewEditResult>;
   /** The Hub's live settings; null when it does not serve them or has not sent them yet. */
-  settings(): CrewSetting[] | null;
+  settings(): CrewSettingsView | null;
   /** Edits one live setting (value null resets it) and waits for the Hub's answer. */
   editSetting(scope: string, key: string, value: CrewSettingValue | null): Promise<CrewEditResult>;
   /** The owner's GitHub authorization; null when the Hub does not serve it or has not said yet. */
@@ -544,7 +544,7 @@ export function registerCrewIpc(deps: CrewIpcDeps): void {
   deps.handle('crew:editSetting', (scope, key, value) => {
     if (typeof scope !== 'string' || !scope || typeof key !== 'string' || !key) return refuse('That setting is not on this machine.');
     if (value !== null && !isSettingValue(value)) return refuse("That value doesn't fit the setting.");
-    if (!deps.settings()?.some((e) => e.scope === scope && e.key === key)) return refuse('That setting is not on this machine.');
+    if (!deps.settings()?.entries.some((e) => e.scope === scope && e.key === key)) return refuse('That setting is not on this machine.');
     return deps.editSetting(scope, key, value);
   });
   deps.handle('crew:getGithubAuth', () => deps.githubAuth());

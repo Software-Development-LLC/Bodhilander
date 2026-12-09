@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import type { CrewEditResult, CrewSetting, CrewSettingValue } from '../../../../shared/types';
+import type { CrewEditResult, CrewSetting, CrewSettingValue, CrewSettingsView } from '../../../../shared/types';
 
 export interface LiveSettingsApi {
-  getSettings(): Promise<CrewSetting[] | null>;
+  getSettings(): Promise<CrewSettingsView | null>;
   editSetting(scope: string, key: string, value: CrewSettingValue | null): Promise<CrewEditResult>;
   onChanged(fn: () => void): () => void;
 }
@@ -15,12 +15,12 @@ export const windowSettingsApi = (): LiveSettingsApi => ({
 
 /** undefined while reading; null when the Hub does not serve live settings. */
 export function useLiveSettings(api: LiveSettingsApi | undefined) {
-  const [entries, setEntries] = useState<CrewSetting[] | null | undefined>(undefined);
+  const [view, setView] = useState<CrewSettingsView | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const read = useCallback(async () => {
-    if (!api) return setEntries(null);
+    if (!api) return setView(null);
     try {
-      setEntries(await api.getSettings());
+      setView(await api.getSettings());
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -30,7 +30,7 @@ export function useLiveSettings(api: LiveSettingsApi | undefined) {
     void read();
     return api?.onChanged(() => void read());
   }, [api, read]);
-  return { entries, error };
+  return { entries: view === undefined ? undefined : (view?.entries ?? null), admin: view?.admin === true, error };
 }
 
 const shown = (v: CrewSettingValue): string => (Array.isArray(v) ? v.join('\n') : String(v));
@@ -54,7 +54,7 @@ function changedLine(s: CrewSetting): string {
   return s.updatedBy ? `Changed by ${s.updatedBy}, ${when}` : `Changed ${when}`;
 }
 
-const SettingRow: React.FC<{ setting: CrewSetting; api: LiveSettingsApi }> = ({ setting, api }) => {
+const SettingRow: React.FC<{ setting: CrewSetting; api: LiveSettingsApi; editable: boolean }> = ({ setting, api, editable }) => {
   const [draft, setDraft] = useState(shown(setting.value));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -80,6 +80,19 @@ const SettingRow: React.FC<{ setting: CrewSetting; api: LiveSettingsApi }> = ({ 
   const list = Array.isArray(setting.defaultValue);
   const typed = parseSetting(draft, setting.defaultValue);
   const unchanged = 'value' in typed && same(typed.value, setting.value);
+  if (!editable) {
+    return (
+      <li className="crew-settings__row">
+        <div className="crew-detail__row">
+          <code>{setting.key}</code>
+          <span>{list ? shown(setting.value).split('\n').join(', ') || 'none' : shown(setting.value)}</span>
+        </div>
+        <span className="crew-detail__hint">
+          Default {list ? shown(setting.defaultValue).split('\n').join(', ') || 'none' : shown(setting.defaultValue)} · {changedLine(setting)}
+        </span>
+      </li>
+    );
+  }
   return (
     <li className="crew-settings__row">
       <div className="crew-detail__row">
@@ -110,9 +123,16 @@ const SettingRow: React.FC<{ setting: CrewSetting; api: LiveSettingsApi }> = ({ 
   );
 };
 
-/** The Hub's live settings for one scope, each editable inline; nothing at all when the Hub serves none. */
-export const SettingsList: React.FC<{ scope: string; title: string; hint?: string; empty: string; api: LiveSettingsApi }> = ({ scope, title, hint, empty, api }) => {
-  const { entries, error } = useLiveSettings(api);
+/** The Hub's live settings for one scope, editable inline unless adminOnly and the Hub did not say admin; nothing when it serves none. */
+export const SettingsList: React.FC<{ scope: string; title: string; hint?: string; empty: string; api: LiveSettingsApi; adminOnly?: boolean }> = ({
+  scope,
+  title,
+  hint,
+  empty,
+  api,
+  adminOnly = false,
+}) => {
+  const { entries, admin, error } = useLiveSettings(api);
   if (error) {
     return (
       <section aria-label={title}>
@@ -134,7 +154,7 @@ export const SettingsList: React.FC<{ scope: string; title: string; hint?: strin
       ) : (
         <ul className="crew-settings__list">
           {mine.map((s) => (
-            <SettingRow key={`${s.key}:${s.updatedAt ?? 'default'}:${shown(s.value)}`} setting={s} api={api} />
+            <SettingRow key={`${s.key}:${s.updatedAt ?? 'default'}:${shown(s.value)}`} setting={s} api={api} editable={!adminOnly || admin} />
           ))}
         </ul>
       )}

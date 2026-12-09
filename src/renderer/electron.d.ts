@@ -1,6 +1,6 @@
 import { Group, Session, SessionEvent, SessionStats, GlobalStats, ClaudeAccount, AccountSwitchResult, AccountFailoverEvent, AccountUsageMap, LiveAccountBinding, LiveAccountBindings, ProviderStatus, ProviderInstallHint, ArenaRun, ArenaUpdate, KeyVaultStatus, RelayStatus, RelayShare, RelayResizeRequest, PortableExportResult, PortableImportResult, HandoffOfferState, HandoffPrepareResult, ArrivalReport, AccountRemovalCost, RunInboxRow, RunActiveRow, BoardResult, ConfigResult, RunPermissionRequest, RunArmResult, RunPrepareResult, RunCrossRepoPrepareResult, SeamManifest, ClaudeDesktopStatus, ClaudeDesktopActionResult, CrewStatus, CrewHireSummary, CrewHireDetail, CrewHireUsage, CrewCardList, CrewLinkView, CrewEditResult, CrewRoutineInput, CrewSignInStarted, CrewRole, CrewHireInput, CrewHireResult, CrewProduct, CrewHireAccount, CrewOfficeEmployees, CrewOfficeImportResult, CrewChatPage, CrewChatResult, CrewCardAnswerInput, CrewChatEvent, CrewPeople, CrewPersonInput, CrewInterruptedRun } from '../shared/types';
 import type { CrewSavedCopy, CrewWindowsProgress, CrewWindowsRepairResult, CrewWindowsSetupResult, CrewWindowsSignInResult, CrewWindowsState } from '../shared/types';
-import type { CrewGithubAuth, CrewSetting, CrewSettingValue, CrewSkillFile } from '../shared/types';
+import type { CrewGithubAuth, CrewSettingsView, CrewSettingValue, CrewSkillFile } from '../shared/types';
 
 interface ElectronAPI {
   platform: string;
@@ -231,7 +231,7 @@ interface ElectronAPI {
   crewSetRoleText: (hireId: string, text: string) => Promise<CrewEditResult>;
   crewGetSkillFiles: (hireId: string) => Promise<CrewSkillFile[] | null>;
   crewSaveSkillFiles: (hireId: string, files: CrewSkillFile[]) => Promise<CrewEditResult>;
-  crewGetSettings: () => Promise<CrewSetting[] | null>;
+  crewGetSettings: () => Promise<CrewSettingsView | null>;
   crewEditSetting: (scope: string, key: string, value: CrewSettingValue | null) => Promise<CrewEditResult>;
   crewGetGithubAuth: () => Promise<CrewGithubAuth | null>;
   crewAuthorizeGithub: () => Promise<boolean>;

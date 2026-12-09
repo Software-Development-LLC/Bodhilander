@@ -199,7 +199,9 @@ describe('the Crew IPC wiring', () => {
     expect(call('crew:getSettings')).toBeNull();
     features.add('live-settings');
     try {
-      expect(call('crew:getSettings')).toEqual([entry]);
+      expect(call('crew:getSettings')).toEqual({ entries: [entry], admin: false });
+      liveSettings.apply({ entries: [entry], at: 11, admin: true });
+      expect(call('crew:getSettings')).toEqual({ entries: [entry], admin: true });
       expect(await call('crew:editSetting', 'org', 'gateway.timeoutMs', 2000)).toEqual({ ok: true });
       editAnswer = { result: 'refused', code: 'setting-admin-only' };
       expect(await call('crew:editSetting', 'org', 'gateway.timeoutMs', null)).toEqual({ ok: false, error: 'Only a Crew admin can change an org-wide setting.' });

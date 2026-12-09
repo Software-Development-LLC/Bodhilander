@@ -22,12 +22,14 @@ const sameType = (a: SettingValue, b: SettingValue): boolean => (Array.isArray(a
 export class LiveSettings {
   private entries: SettingEntry[] = [];
   private at = 0;
+  private admin = false;
   private readonly listeners = new Set<() => void>();
 
-  apply(frame: Pick<SettingsFrame, 'entries' | 'at'>): void {
+  apply(frame: Pick<SettingsFrame, 'entries' | 'at' | 'admin'>): void {
     if (frame.at < this.at) return;
     this.at = frame.at;
     this.entries = frame.entries;
+    this.admin = frame.admin === true;
     for (const l of this.listeners) l();
   }
 
@@ -43,6 +45,11 @@ export class LiveSettings {
     return [...this.entries];
   }
 
+  /** Whether the last frame said this machine's owner may edit org scope. */
+  isAdmin(): boolean {
+    return this.admin;
+  }
+
   received(): boolean {
     return this.at > 0;
   }
@@ -55,6 +62,7 @@ export class LiveSettings {
   clear(): void {
     this.entries = [];
     this.at = 0;
+    this.admin = false;
   }
 }
 

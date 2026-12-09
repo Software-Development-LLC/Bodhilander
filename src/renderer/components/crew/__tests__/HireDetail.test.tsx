@@ -886,13 +886,16 @@ describe('role text, skills and hire settings', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('The skills were not saved (offline).');
   });
 
-  test("the hire's own settings show under Caps, only its scope, with an empty state", async () => {
+  test("the hire's own settings show under Caps, only its scope, editable by a non-admin owner, with an empty state", async () => {
     const edits: unknown[][] = [];
     const settings = {
-      getSettings: async () => [
-        { scope: 'h1', key: 'fetchHosts', value: ['docs.github.com'], defaultValue: [], updatedBy: null, updatedAt: null },
-        { scope: 'org', key: 'gateway.timeoutMs', value: 1, defaultValue: 1, updatedBy: null, updatedAt: null },
-      ],
+      getSettings: async () => ({
+        admin: false,
+        entries: [
+          { scope: 'h1', key: 'fetchHosts', value: ['docs.github.com'], defaultValue: [], updatedBy: null, updatedAt: null },
+          { scope: 'org', key: 'gateway.timeoutMs', value: 1, defaultValue: 1, updatedBy: null, updatedAt: null },
+        ],
+      }),
       editSetting: async (...args: unknown[]) => (edits.push(args), { ok: true }) as CrewEditResult,
       onChanged: () => () => {},
     };
@@ -904,7 +907,7 @@ describe('role text, skills and hire settings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save fetchHosts' }));
     await waitFor(() => expect(edits).toEqual([['h1', 'fetchHosts', ['docs.github.com', 'npmjs.com']]]));
     cleanup();
-    render(<HireDetail hireId="h1" api={api({ settings: { ...settings, getSettings: async () => [] } })} now={() => NOW} />);
+    render(<HireDetail hireId="h1" api={api({ settings: { ...settings, getSettings: async () => ({ admin: false, entries: [] }) } })} now={() => NOW} />);
     await screen.findByText('No settings for this hire yet.');
   });
 });

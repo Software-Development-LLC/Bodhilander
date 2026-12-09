@@ -655,7 +655,8 @@ export type GithubTrustFrame = { type: 'github_trust'; cleanRepos: string[]; at:
 // scope is 'org' or a hire id. updatedBy and updatedAt are null while the key holds its default.
 export type SettingEntry = { scope: string; key: string; value: SettingValue; defaultValue: SettingValue; updatedBy: string | null; updatedAt: number | null };
 // With `live-settings`: every key for org scope and this owner's hires, pushed after welcome and on every change.
-export type SettingsFrame = { type: 'settings'; entries: SettingEntry[]; at: number };
+// admin: the machine's owner is a Crew admin and may edit org scope. Absent means not.
+export type SettingsFrame = { type: 'settings'; entries: SettingEntry[]; at: number; admin?: boolean };
 export type ArtifactFrame = { type: 'artifact'; id: string; name: string; url: string; expiresAt: number };
 // id: the inbound id for an owner message (a chat_send's own id), the outbox row id for a hire's.
 // via is on owner messages only.

@@ -1177,6 +1177,12 @@ export interface CrewSetting {
   updatedAt: number | null;
 }
 
+/** The live settings and whether this machine's owner may edit org scope. */
+export interface CrewSettingsView {
+  entries: CrewSetting[];
+  admin: boolean;
+}
+
 /** The owner's GitHub authorization, as the Hub last said. */
 export interface CrewGithubAuth {
   authorizedAt: number | null;

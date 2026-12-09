@@ -56,7 +56,10 @@ export function runEnv(parent: Record<string, string | undefined>, input: RunEnv
 
 export const PERMISSION_PROMPT_TOOL = 'mcp__crew_approve__approve';
 export const DISALLOWED_TOOLS = 'AskUserQuestion,EnterPlanMode,ExitPlanMode';
-/** Tools a run uses without asking: the crew tools, and the web, which taints the thread on use. */
+/**
+ * Tools a run uses without asking: the crew tools, and the web, which taints the thread on use.
+ * The web stays on in a tainted thread too: a fetch URL can carry data out, an accepted risk, and the gateway never prints a token.
+ */
 export const ALLOWED_TOOLS = 'mcp__crew_tools,WebSearch,WebFetch';
 
 export interface RunArgsInput {

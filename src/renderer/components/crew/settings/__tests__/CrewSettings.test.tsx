@@ -20,13 +20,13 @@ const entry = (over: Partial<CrewSetting>): CrewSetting => ({
   ...over,
 });
 
-function settingsApi(entries: CrewSetting[] | null, answer: () => Promise<CrewEditResult> = async () => ({ ok: true })) {
+function settingsApi(entries: CrewSetting[] | null, answer: () => Promise<CrewEditResult> = async () => ({ ok: true }), admin = true) {
   const edits: [string, string, CrewSettingValue | null][] = [];
   let changed = () => {};
   const api: LiveSettingsApi & { edits: typeof edits; current: CrewSetting[] | null; change(): void } = {
     edits,
     current: entries,
-    getSettings: async () => api.current,
+    getSettings: async () => (api.current ? { entries: api.current, admin } : null),
     editSetting: (scope, key, value) => (edits.push([scope, key, value]), answer()),
     onChanged: (fn) => ((changed = fn), () => {}),
     change: () => changed(),
@@ -120,6 +120,17 @@ describe('Org settings', () => {
     fireEvent.click(screen.getByLabelText('web.allowed'));
     fireEvent.click(screen.getByRole('button', { name: 'Save web.allowed' }));
     await waitFor(() => expect(api.edits).toEqual([['org', 'fetchHosts', ['a.com', 'b.com']], ['org', 'web.allowed', true]]));
+  });
+
+  test('a viewer the Hub did not mark admin sees each org value and its default, with nothing to edit', async () => {
+    const api = settingsApi([entry({ key: 'fetchHosts', value: ['a.com', 'b.com'], defaultValue: [] }), entry({ value: 1000, updatedBy: 'b@x.com', updatedAt: WHEN })], undefined, false);
+    render(<CrewSettings githubApi={NONE} settingsApi={api} />);
+    await screen.findByText('a.com, b.com');
+    expect(screen.getByText('1000')).toBeTruthy();
+    expect(screen.getByText('Default 600000 · ' + `Changed by b@x.com, ${new Date(WHEN).toLocaleString()}`)).toBeTruthy();
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.queryByLabelText('gateway.timeoutMs')).toBeNull();
   });
 
   test('an empty set says so, and a failed read is an error, not an empty list', async () => {

@@ -46,7 +46,7 @@ export function markCloneRemade(db: Database.Database, hireId: string, repo: str
   stamp(db, hireId, remadeKey(repo), 'remade', at);
 }
 
-/** A push from the shared clone of `repo` is refused while a tainted write there is newer than the clone. */
+/** A push from the shared clone of `repo` is refused while a tainted write there is newer than the clone. Only pushes: gh writes are not. */
 export function clonePushTainted(db: Database.Database, hireId: string, repo: string): boolean {
   const written = stampOf(db, hireId, CLONES_KEY);
   if (written === null) return false;

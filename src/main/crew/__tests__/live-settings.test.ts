@@ -22,6 +22,21 @@ describe('live settings', () => {
     expect(s.get('gateway.timeoutMs')).toBe(1000);
   });
 
+  test('admin is true only when the frame says true; missing or anything else is not admin', () => {
+    const s = new LiveSettings();
+    expect(s.isAdmin()).toBe(false);
+    s.apply({ at: 1, entries: [], admin: true });
+    expect(s.isAdmin()).toBe(true);
+    s.apply({ at: 2, entries: [] });
+    expect(s.isAdmin()).toBe(false);
+    s.apply({ at: 3, entries: [], admin: 'yes' as never });
+    expect(s.isAdmin()).toBe(false);
+    s.apply({ at: 4, entries: [], admin: true });
+    s.clear();
+    expect(s.isAdmin()).toBe(false);
+    expect(parseHubFrame(JSON.stringify({ type: 'settings', at: 1, entries: [], admin: true })).ok).toBe(true);
+  });
+
   test('settings frames parse, and a setting edit is sendable with a value or null to reset it', () => {
     expect(parseHubFrame(JSON.stringify({ type: 'settings', at: 1, entries: [entry('org', 'gateway.timeoutMs', 5)] })).ok).toBe(true);
     expect(parseHubFrame(JSON.stringify({ type: 'settings', at: 1, entries: [{ scope: 'org' }] })).ok).toBe(false);

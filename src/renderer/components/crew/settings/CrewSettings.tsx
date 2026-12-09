@@ -15,6 +15,7 @@ export const CrewSettings: React.FC<{ githubApi?: GithubAuthApi; settingsApi?: L
         hint="Apply to every hire in the org, from the next call. Only a Crew admin can change them."
         empty="Crew Hub has no org settings yet."
         api={settings}
+        adminOnly
       />
     </div>
   );

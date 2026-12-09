@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, mock, test } from 'bun:test';
 mock.module('electron-log', () => ({ default: { info() {}, warn() {}, error() {}, debug() {} } }));
 
 const { activityFor, crewStatusFrom, readHire, readHires, readHireUsage, registerCrewIpc, skillFilesProblem, USAGE_WINDOW_MS } = await import('../ipc');
-import type { ClaudeAccount, CrewGithubAuth, CrewSetting } from '../../../shared/types';
+import type { ClaudeAccount, CrewGithubAuth, CrewSettingsView } from '../../../shared/types';
 import { MAX_JOB_DESCRIPTION, MAX_ROLE_TEXT, MAX_TITLE, type UsageFrame } from '../protocol';
 import { crewDb, HIRE, HIRE_B, MACHINE, uuid, type Db } from './crew-db';
 import { addAllowRule, allowRules } from '../approve/rules';
@@ -238,7 +238,7 @@ describe('the channels', () => {
   let renameAnswer: { ok: true } | { ok: false; error: string };
   let directory: { people: Record<string, unknown>[]; ownerId: string | null } | null;
   let personWrites: [string | null, Record<string, unknown>][];
-  let settings: CrewSetting[] | null;
+  let settings: CrewSettingsView | null;
   let settingEdits: unknown[][];
   let skillSaves: unknown[][];
   let githubAuth: CrewGithubAuth | null;
@@ -527,7 +527,7 @@ describe('the channels', () => {
   test('settings pass through as the Hub sent them, and an edit names a setting it sent with a value of a setting type', async () => {
     expect(call('crew:getSettings')).toBeNull();
     expect(call('crew:editSetting', 'org', 'gateway.timeoutMs', 5)).toEqual({ ok: false, error: 'That setting is not on this machine.' });
-    settings = [{ scope: 'org', key: 'gateway.timeoutMs', value: 600000, defaultValue: 600000, updatedBy: null, updatedAt: null }];
+    settings = { admin: false, entries: [{ scope: 'org', key: 'gateway.timeoutMs', value: 600000, defaultValue: 600000, updatedBy: null, updatedAt: null }] };
     expect(call('crew:getSettings')).toEqual(settings);
     expect(await call('crew:editSetting', 'org', 'gateway.timeoutMs', 5)).toEqual({ ok: true });
     expect(await call('crew:editSetting', 'org', 'gateway.timeoutMs', null)).toEqual({ ok: true });

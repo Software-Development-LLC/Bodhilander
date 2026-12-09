@@ -2,7 +2,7 @@
 import { randomUUID } from 'crypto';
 import { app, safeStorage, shell } from 'electron';
 import log from 'electron-log';
-import type { CrewCardList, CrewChatEvent, CrewEditResult, CrewGithubAuth, CrewHireAccount, CrewHireInput, CrewHireResult, CrewLinkView, CrewOfficeImportResult, CrewPeople, CrewInterruptedRun, CrewSetting, CrewSettingValue, CrewSkillFile } from '../../shared/types';
+import type { CrewCardList, CrewChatEvent, CrewEditResult, CrewGithubAuth, CrewHireAccount, CrewHireInput, CrewHireResult, CrewLinkView, CrewOfficeImportResult, CrewPeople, CrewInterruptedRun, CrewSettingValue, CrewSettingsView, CrewSkillFile } from '../../shared/types';
 import { getDatabase } from '../database';
 import { getAllAccounts } from '../repositories/accounts';
 import { getPreference } from '../repositories/preferences';
@@ -258,8 +258,8 @@ export async function saveSkillFiles(hireId: string, files: CrewSkillFile[]): Pr
   return pinned.ok ? { ok: true } : { ok: false, error: `The skills were saved but not pinned (${pinned.why}).` };
 }
 
-export function settingsHere(hub: HubClient | null): CrewSetting[] | null {
-  return hub?.has('live-settings') && liveSettings.received() ? liveSettings.list() : null;
+export function settingsHere(hub: HubClient | null): CrewSettingsView | null {
+  return hub?.has('live-settings') && liveSettings.received() ? { entries: liveSettings.list(), admin: liveSettings.isAdmin() } : null;
 }
 
 export async function editSettingHere(scope: string, key: string, value: CrewSettingValue | null): Promise<CrewEditResult> {
