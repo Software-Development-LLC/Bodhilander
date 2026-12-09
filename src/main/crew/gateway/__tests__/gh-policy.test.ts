@@ -104,6 +104,16 @@ describe('Approved for Development', () => {
     expect(why(['project', 'item-edit', '--id', 'PVTI_1', '--field-id', 'F1', '--project-id', 'P1', '--single-select-option-id', '81923198'])).toBe(NO_APPROVED);
   });
 
+  test('escaped field ids, values and option ids are decoded before matching, and an escape that never settles is refused', () => {
+    expect(why(graphql('value: "\\u0061pproved"'))).toBe(NO_APPROVED);
+    expect(why(graphql('value: "\\u{41}pproved"'))).toBe(NO_APPROVED);
+    expect(why(['api', 'graphql', '-f', 'query=mutation { setIssueFieldValue(input: {issueFieldId: "\\u0049FSS_kgDOAsogWQ", value: "Approved"}) { x } }'])).toBe(NO_APPROVED);
+    expect(why(['api', 'graphql', '--input', '-'], JSON.stringify({ query: 'mutation($v: String!) { setIssueFieldValue(input: {issueFieldId: "IFSS_kgDOAsogWQ", value: $v}) { x } }', variables: { v: '\\u0041pproved' } }))).toBe(NO_APPROVED);
+    expect(why(['api', '-X', 'POST', 'repos/o/r/issues/7/issue-field-values', '--input', '-'], '{"issue_field_values":[{"field_id":4680\\u0030985,"value":"\\u0038\\u0031923198"}]}')).toBe(NO_APPROVED);
+    expect(why(['api', 'graphql', '-f', `query=mutation { setIssueFieldValue(input: {issueFieldId: "IFSS_kgDOAsogWQ", value: "${'\\'.repeat(512)}u0041"}) { x } }`])).toBe(NO_APPROVED);
+    expect(kind(graphql('value: "\\u004eot Approved"'))).toBe('write');
+  });
+
   test('Needs Review, Not Approved and Build By are fine', () => {
     expect(kind(graphql('singleSelectOptionId: 81923200'))).toBe('write');
     expect(kind(graphql('value: "Not Approved"'))).toBe('write');

@@ -2,7 +2,9 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { MacRuntime, RuntimeUnavailable, chromiumPlatform, findPython, importCheck, pipArgs, type RuntimeExec } from '../runtime';
+import { spawnSync } from 'child_process';
+import { createHash } from 'crypto';
+import { INSTALL_CHROMIUM_PY, MacRuntime, RuntimeUnavailable, chromiumPlatform, findPython, importCheck, pipArgs, type RuntimeExec } from '../runtime';
 
 const posixOnly = test.skipIf(process.platform === 'win32');
 const roots: string[] = [];
@@ -99,5 +101,49 @@ describe('the Mac runtime', () => {
     expect(t.rt.current()).toBe(false);
     await t.rt.ensure();
     expect(t.rt.current()).toBe(true);
+  });
+});
+
+describe('unpacking the pinned Chromium zip', () => {
+  const MAKE_ZIP = `
+import sys, zipfile
+out, kind = sys.argv[1:3]
+with zipfile.ZipFile(out, 'w') as z:
+    z.writestr('chrome-headless-shell/shell', 'bin')
+    if kind != 'ok':
+        info = zipfile.ZipInfo({'up': '../escaped', 'abs': '/tmp/escaped', 'link': 'chrome-headless-shell/out', 'ok': ''}[kind])
+        if kind == 'link':
+            info.external_attr = 0o120777 << 16
+            z.writestr(info, '../../escaped')
+        else:
+            z.writestr(info, 'x')
+`;
+  const unpack = (kind: string) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-chromium-'));
+    roots.push(root);
+    const zip = path.join(root, 'in.zip');
+    expect(spawnSync('python3', ['-c', MAKE_ZIP, zip, kind]).status).toBe(0);
+    const sha = createHash('sha256').update(fs.readFileSync(zip)).digest('hex');
+    const dest = path.join(root, 'browsers', 'shell');
+    fs.mkdirSync(path.dirname(dest));
+    const r = spawnSync('python3', ['-c', INSTALL_CHROMIUM_PY, `file://${zip}`, sha, dest], { encoding: 'utf8' });
+    return { status: r.status, stderr: r.stderr, dest, root };
+  };
+
+  posixOnly('a clean zip lands whole with its markers', () => {
+    const r = unpack('ok');
+    expect(r.status).toBe(0);
+    expect(fs.readFileSync(path.join(r.dest, 'chrome-headless-shell', 'shell'), 'utf8')).toBe('bin');
+    expect(fs.existsSync(path.join(r.dest, 'INSTALLATION_COMPLETE'))).toBe(true);
+  });
+
+  posixOnly('an entry or a link that leaves the folder is refused before anything is made outside it', () => {
+    for (const kind of ['up', 'abs', 'link']) {
+      const r = unpack(kind);
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toContain('leaves the folder');
+      expect(fs.existsSync(r.dest)).toBe(false);
+      expect(fs.existsSync(path.join(r.root, 'browsers', 'escaped'))).toBe(false);
+    }
   });
 });

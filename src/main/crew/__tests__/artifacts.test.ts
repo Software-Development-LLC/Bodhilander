@@ -85,6 +85,9 @@ describe('versions.json', () => {
     const loose = JSON.parse(raw);
     loose.python.openpyxl = '>=3';
     expect(() => parseVersions(JSON.stringify(loose))).toThrow();
+    const noUrl = JSON.parse(raw);
+    delete noUrl.chromium.files.linux64.url;
+    expect(() => parseVersions(JSON.stringify(noUrl))).toThrow('versions.json has no pinned Chromium');
   });
 
   test('names with a dot-dot segment or a leading separator are refused', () => {

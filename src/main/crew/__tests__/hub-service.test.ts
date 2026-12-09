@@ -37,7 +37,9 @@ mock.module('../../api/relay/relay-identity', () => ({
   signWithIdentity: () => Buffer.from('s'),
 }));
 
-const { crewHubUrl, newLinkFlow, startCrewHub, stopCrewHub } = await import('../hub-service');
+const { crewHubUrl, newLinkFlow, restartCrewHub, startCrewHub, stopCrewHub } = await import('../hub-service');
+const { githubTrust } = await import('../github-trust');
+const { liveSettings } = await import('../live-settings');
 import * as os from 'os';
 
 describe('the app Crew connection', () => {
@@ -100,5 +102,19 @@ describe('the app Crew connection', () => {
     expect(nameOf()).toBe('Studio');
     prefs.set('relay.machineName', '   ');
     expect(nameOf()).toBe(os.hostname());
+  });
+
+  test("a new Hub or a new link starts with none of the last Hub's trust, settings or admin flag", () => {
+    for (const next of [restartCrewHub, () => (prefs.set('crew.hubUrl', 'https://other.example'), (app.isPackaged = false), startCrewHub())]) {
+      githubTrust.applyTrust({ cleanRepos: ['software-development-llc/app'], at: Date.now() });
+      liveSettings.apply({ entries: [], at: Date.now(), admin: true });
+      next();
+      expect(githubTrust.isClean('software-development-llc/app')).toBe(false);
+      expect(liveSettings.isAdmin()).toBe(false);
+      expect(liveSettings.received()).toBe(false);
+    }
+    app.isPackaged = true;
+    prefs.delete('crew.hubUrl');
+    stopCrewHub();
   });
 });

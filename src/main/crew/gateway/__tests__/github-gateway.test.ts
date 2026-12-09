@@ -1,5 +1,6 @@
 import { afterAll, afterEach, describe, expect, mock, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import net from 'node:net';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -8,7 +9,7 @@ const { CLONE_TAINTED_MESSAGE, GithubGateway, ISSUES_ONLY_MESSAGE, NO_OWNER_TOKE
 const { githubTrust } = await import('../../github-trust');
 const { liveSettings } = await import('../../live-settings');
 const { clonePushTainted, isTainted, markClonesWritten, markTainted } = await import('../../taint');
-const { NO_DOT_PATH, NO_WORKFLOWS } = await import('../gh-policy');
+const { NO_ADMIN, NO_DOT_PATH, NO_WORKFLOWS } = await import('../gh-policy');
 import type { GatewayRun, GhResult } from '../github-gateway';
 import type { GitDeps } from '../git-relay';
 import { hostGit } from '../git-exec';
@@ -24,6 +25,7 @@ function setup(o: { answer?: boolean; gh?: (args: string[]) => GhResult; git?: G
   const { db } = crewDb();
   const asks: { jobId: string; requestedBy: string; tainted: boolean; buildId?: string }[] = [];
   const ran: { args: string[]; token: string }[] = [];
+  const envs: Record<string, string>[] = [];
   const audits: string[] = [];
   let now = 1_000_000;
   let id = 0;
@@ -38,6 +40,7 @@ function setup(o: { answer?: boolean; gh?: (args: string[]) => GhResult; git?: G
     },
     run: async (args, env) => {
       ran.push({ args, token: env.GH_TOKEN });
+      envs.push({ ...env });
       return o.gh?.(args) ?? { code: 0, stdout: 'ok', stderr: '' };
     },
     sendAudit: (event) => void audits.push(event),
@@ -48,7 +51,7 @@ function setup(o: { answer?: boolean; gh?: (args: string[]) => GhResult; git?: G
   const access = o.access === null ? {} : { access: o.access ?? 'write' };
   const run: GatewayRun = { jobId: uuid(1), hireId: HIRE, threadKey: 'chat:owner', requestedBy: PERSON, repos: [], token: 'gw', ...access };
   const gh = (args: string[], input?: string) => gw.handle(run, { token: 'gw', args, ...(input === undefined ? {} : { input }) });
-  return { db, gw, run, gh, asks, ran, audits, tick: (ms: number) => (now += ms), tainted: () => isTainted(db, HIRE, 'chat:owner') };
+  return { db, gw, run, gh, asks, ran, envs, audits, tick: (ms: number) => (now += ms), tainted: () => isTainted(db, HIRE, 'chat:owner') };
 }
 
 const trust = (clean: string[]) => githubTrust.applyTrust({ cleanRepos: clean, at: (trustAt += 1) });
@@ -68,6 +71,16 @@ describe('pass-through gh', () => {
     expect(t.ran[0]).toEqual({ args: ['search', 'issues', 'login bug', '--owner', ORG], token: 'tok-1' });
     expect(t.asks).toEqual([{ jobId: uuid(1), requestedBy: PERSON, tainted: false }]);
     expect(t.tainted()).toBe(false);
+  });
+
+  test("gh gets the token, a throwaway config dir that is gone afterwards, no prompts, and nothing of the app's env", async () => {
+    trust([CLEAN]);
+    const t = setup();
+    await t.gh(['issue', 'list', '-R', CLEAN]);
+    const [env] = t.envs;
+    expect(Object.keys(env).sort()).toEqual(['GH_CONFIG_DIR', 'GH_PROMPT_DISABLED', 'GH_TOKEN', 'NO_COLOR']);
+    expect(env.GH_PROMPT_DISABLED).toBe('1');
+    expect(fs.existsSync(env.GH_CONFIG_DIR)).toBe(false);
   });
 
   test('the owner token is reused inside the live reuse window and asked again after it', async () => {
@@ -145,6 +158,28 @@ describe('taint', () => {
     const no = await t.gh(['issue', 'comment', '7', '-R', CLEAN, '--body', 'done']);
     expect(no.stderr).toBe(`${TAINTED_WRITE_MESSAGE}\n`);
     expect(t.audits).toEqual(['gh.write', 'gh.write-refused']);
+  });
+
+  test('a thread tainted while its write waits for the grant is refused, and gh never runs', async () => {
+    trust([CLEAN]);
+    const t = setup({ answer: false });
+    const pending = t.gh(['issue', 'comment', '7', '-R', CLEAN, '--body', 'done']);
+    while (t.asks.length === 0) await new Promise((r) => setTimeout(r, 0));
+    markTainted(t.db, HIRE, 'chat:owner', 'web');
+    t.gw.onToken({ type: 'token', id: uuid(101), token: 'late', expiresAt: 1_000_000 + 3_600_000, repos: [], scope: 'owner', login: 'ann' });
+    expect((await pending).stderr).toBe(`${TAINTED_WRITE_MESSAGE}\n`);
+    expect(t.ran).toEqual([]);
+    expect(t.audits).toEqual(['gh.write-refused']);
+  });
+
+  test('a token that arrives inside its expiry margin is refused, never used once', async () => {
+    trust([CLEAN]);
+    for (const expiresIn of [-1, 30_000]) {
+      const t = setup({ expiresIn });
+      const r = await t.gh(['issue', 'list', '-R', CLEAN]);
+      expect(r.stderr).toBe(`${NO_OWNER_TOKEN}\n`);
+      expect(t.ran).toEqual([]);
+    }
   });
 
   test("a tainted thread's token request says so, and a build's carries its build id", async () => {
@@ -409,6 +444,102 @@ describe('the real gh shim, end to end', () => {
       t.gw.close(t.run.jobId);
     }
   }, 60_000);
+
+  const shimEnv = (sock: string, extra: Record<string, string> = {}) => ({
+    PATH: process.env.PATH ?? '',
+    CREW_NODE: 'node',
+    CREW_GH_SHIM_JS: path.join(SHIM_DIR, 'gh-shim.js'),
+    CREW_GH_SOCKET: sock,
+    CREW_GH_TOKEN: 'gw',
+    ...extra,
+  });
+  const runToEnd = async (cmd: string[], cwd: string, env: Record<string, string>) => {
+    const proc = Bun.spawn(cmd, { cwd, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+    const [status, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    return { status, stdout, stderr };
+  };
+  const tmp = () => {
+    const dir = fs.mkdtempSync('/tmp/crg-');
+    dirs.push(dir);
+    return dir;
+  };
+
+  posixOnly('a refusal comes back through the shim from the run\'s 0600 socket', async () => {
+    const t = setup();
+    const sock = path.join(tmp(), 'gh.sock');
+    await t.gw.listen(sock, t.run);
+    try {
+      expect(fs.statSync(sock).mode & 0o777).toBe(0o600);
+      expect(await runToEnd(['sh', path.join(SHIM_DIR, 'gh'), 'pr', 'merge', '1', '--admin'], path.dirname(sock), shimEnv(sock))).toEqual({ status: 1, stdout: '', stderr: `${NO_ADMIN}\n` });
+    } finally {
+      t.gw.close(t.run.jobId);
+    }
+  }, 30_000);
+
+  posixOnly('the shim sends a piped --input - body that arrives after it starts, whole, even on a non-blocking stdin', async () => {
+    const dir = tmp();
+    const sock = path.join(dir, 'gh.sock');
+    const sent: string[] = [];
+    const server = net.createServer((c) => {
+      let line = '';
+      c.on('data', (d) => {
+        line += String(d);
+        if (!line.includes('\n')) return;
+        sent.push(line);
+        c.end(JSON.stringify({ code: 0, stdout: 'ok\n', stderr: '' }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(sock, resolve));
+    const body = JSON.stringify({ issue_field_values: [{ field_id: 1, value: 'x'.repeat(65_000) }] });
+    fs.writeFileSync(path.join(dir, 'body.json'), body);
+    fs.writeFileSync(path.join(dir, 'nonblocking.js'), 'void process.stdin;');
+    const piped = `{ sleep 0.3; head -c 100 body.json; sleep 0.3; tail -c +101 body.json; } | sh "${path.join(SHIM_DIR, 'gh')}" api -X POST repos/o/r/issues/7/issue-field-values --input -`;
+    try {
+      for (const extra of [{}, { NODE_OPTIONS: `--require ${path.join(dir, 'nonblocking.js')}` }]) {
+        expect(await runToEnd(['sh', '-c', piped], dir, shimEnv(sock, extra))).toEqual({ status: 0, stdout: 'ok\n', stderr: '' });
+      }
+    } finally {
+      server.close();
+    }
+    expect(sent.map((l) => (JSON.parse(l) as { input?: string }).input)).toEqual([body, body]);
+  }, 30_000);
+
+  posixOnly('the shim refuses a --input - body over 64 KiB, or a stdin that never ends, and sends nothing', async () => {
+    const dir = tmp();
+    const sock = path.join(dir, 'gh.sock');
+    const sent: string[] = [];
+    const server = net.createServer((c) => c.on('data', (d) => sent.push(String(d))));
+    await new Promise<void>((resolve) => server.listen(sock, resolve));
+    fs.writeFileSync(path.join(dir, 'big.json'), 'x'.repeat(65_537));
+    const gh = `sh "${path.join(SHIM_DIR, 'gh')}" api -X POST repos/o/r/issues/7/issue-field-values --input -`;
+    const env = shimEnv(sock, { CREW_GH_INPUT_MS: '400' });
+    try {
+      expect(await runToEnd(['sh', '-c', `cat big.json | ${gh}`], dir, env)).toEqual({ status: 1, stdout: '', stderr: 'gh: --input - is over 64 KiB\n' });
+      expect(await runToEnd(['sh', '-c', `sleep 2 | ${gh}`], dir, env)).toEqual({ status: 1, stdout: '', stderr: 'gh: --input - did not end in time\n' });
+    } finally {
+      server.close();
+    }
+    expect(sent).toEqual([]);
+  }, 30_000);
+
+  posixOnly('a connection gets one answer, however many lines it sends', async () => {
+    const t = setup();
+    const sock = path.join(tmp(), 'gh.sock');
+    await t.gw.listen(sock, t.run);
+    const line = `${JSON.stringify({ token: 'gw', args: ['pr', 'merge', '1', '--admin'] })}\n`;
+    try {
+      const got = await new Promise<string>((resolve) => {
+        const c = net.createConnection(sock, () => c.write(line + line));
+        let out = '';
+        c.setEncoding('utf8');
+        c.on('data', (d: string) => (out += d));
+        c.on('close', () => resolve(out));
+      });
+      expect(got.trim().split('\n')).toHaveLength(1);
+    } finally {
+      t.gw.close(t.run.jobId);
+    }
+  }, 30_000);
 });
 
 describe('what a write brings back', () => {

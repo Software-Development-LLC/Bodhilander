@@ -171,13 +171,35 @@ function workflowRefusal(call: GhCall, input: string | undefined): string | null
 const NAMES_FIELD = new RegExp(`(^|[^\\d])${APPROVED_FIELD_ID}([^\\d]|$)|${APPROVED_FIELD_NODE_ID}`);
 const APPROVED_VALUE = new RegExp(`(?<!not[\\s_-]*)\\bapproved\\b|(^|[^\\d])${APPROVED_OPTION_ID}([^\\d]|$)`, 'i');
 
+const UNICODE_ESCAPE = /\\u(?:\{([0-9a-f]{1,6})\}|([0-9a-f]{4}))/gi;
+const MAX_DECODE_ROUNDS = 8;
+
+/** The text as GitHub reads it, with JSON and GraphQL \u escapes undone at any depth; null when it never settles. */
+export function unescaped(text: string): string | null {
+  let cur = text;
+  for (let round = 0; round < MAX_DECODE_ROUNDS; round += 1) {
+    const next = cur
+      .replace(UNICODE_ESCAPE, (m, braced: string | undefined, plain: string | undefined) => {
+        const cp = Number.parseInt(braced ?? plain ?? '', 16);
+        return cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+      })
+      .replaceAll('\\\\', '\\');
+    if (next === cur) return cur;
+    cur = next;
+  }
+  return null;
+}
+
 /**
  * Fail closed: any write whose endpoint, fields or body names the Approved for Development field, and anywhere
- * holds the value Approved or its option id, is refused. Needs Review and Not Approved never match.
+ * holds the value Approved or its option id, is refused. Matching runs on decoded text. Needs Review and Not Approved never match.
  */
 export function setsApproved(call: GhCall, input: string | undefined): boolean {
-  const texts = [call.endpoint ?? '', ...call.fields, input ?? ''];
-  if (call.group === 'project' && call.sub === 'item-edit') texts.push(...call.argv);
+  const raw = [call.endpoint ?? '', ...call.fields, input ?? ''];
+  if (call.group === 'project' && call.sub === 'item-edit') raw.push(...call.argv);
+  const decoded = raw.map(unescaped);
+  if (decoded.includes(null)) return true;
+  const texts = decoded as string[];
   const named = texts.some((t) => NAMES_FIELD.test(t)) || (call.group === 'project' && call.sub === 'item-edit');
   if (!named) return false;
   return texts.some((t) => APPROVED_VALUE.test(t.replace(new RegExp(APPROVED_FIELD_NODE_ID, 'g'), '')));

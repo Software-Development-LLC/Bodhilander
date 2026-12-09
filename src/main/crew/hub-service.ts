@@ -12,6 +12,8 @@ import { deletePreference, getPreference, setPreference } from '../repositories/
 import { ensureIdentity, signWithIdentity } from '../api/relay/relay-identity';
 import { HUB_URL_PREF, HubClient, MACHINE_ID_PREF, resolveHubUrl, type HubSocket } from './hub-client';
 import { LinkFlow } from './hub-link';
+import { githubTrust } from './github-trust';
+import { liveSettings } from './live-settings';
 
 const RELAY_NAME_PREF = 'relay.machineName';
 
@@ -46,6 +48,7 @@ export function startCrewHub(): HubClient {
     return client;
   }
   client?.stop();
+  forgetHubState();
   const hub = new HubClient({
     db: getDatabase(),
     hubUrl,
@@ -64,6 +67,12 @@ export function startCrewHub(): HubClient {
   hub.start();
   replacedHook?.(hub);
   return hub;
+}
+
+/** What one Hub pushed about its org: none of it may carry over to another Hub or link. */
+function forgetHubState(): void {
+  githubTrust.clear();
+  liveSettings.clear();
 }
 
 /** A new link stored a new machine id, so the connection starts over. */

@@ -12,7 +12,7 @@ const { WslRuns, wslAccountDir, wslIdentity, WSL_MCP_RELAY, listLevelsScript, pa
 const { CrewSignIn } = await import('../crew-token');
 const { HOLD_SETUP, HOLD_SIGNED_OUT, SETUP_REASONS } = await import('../run/prepare');
 const { SteeringUnavailable } = await import('../handbook');
-const { markTainted, clonesTainted } = await import('../taint');
+const { markTainted } = await import('../taint');
 import { WSL_KNOWLEDGE_UNPACK, type KnowledgeSnapshot } from '../knowledge';
 import type { SkillFile } from '../protocol';
 import type { ClaudeAccount } from '../../../shared/types';

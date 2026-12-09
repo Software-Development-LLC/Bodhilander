@@ -141,6 +141,7 @@ export class GithubGateway {
     this.pending.delete(frame.id);
     clearTimeout(pending.timer);
     const until = Math.min(frame.expiresAt - EXPIRY_MARGIN_MS, this.now() + liveSettings.get('gateway.tokenReuseMs'));
+    if (until <= this.now()) return pending.resolve(null);
     pending.resolve({ token: frame.token, login: frame.login ?? null, until } as Grant & { until: number });
   }
 
@@ -273,6 +274,10 @@ export class GithubGateway {
     }
     const grant = await this.ownerGrant(run);
     if (!grant || 'refused' in grant) return refusedResult(grant?.refused ?? NO_OWNER_TOKEN);
+    if (writeTainted(this.deps.db, run.hireId, run.threadKey)) {
+      this.audit(run, 'gh.write-refused', { ...detail, reason: 'tainted' });
+      return refusedResult(TAINTED_WRITE_MESSAGE);
+    }
     const result = await this.runGh(args, grant.token, input);
     this.audit(run, result.code === 0 ? 'gh.write' : 'gh.write-refused', result.code === 0 ? detail : { ...detail, reason: `gh exit ${result.code}` });
     await this.taintRead(run, args, grant.token);

@@ -443,7 +443,7 @@ function attach(hub: HubClient): CrewRuntime {
   const db = getDatabase();
   const signIn = new CrewSignIn(db, safeStorage);
   const prepareDeps = crewPrepareDeps(signIn);
-  void prepareDeps.runtime?.().catch((err: unknown) => log.warn(`[Crew] runtime setup: ${(err as Error).message}`));
+  prepareDeps.runtime?.().catch((err: unknown) => log.warn(`[Crew] runtime setup: ${(err as Error).message}`));
   runtimeHub = hub;
   runtime = startCrewRuntime({
     db,

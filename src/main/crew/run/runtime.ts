@@ -70,15 +70,22 @@ with urllib.request.urlopen(url, timeout=120) as r, open(zp, 'wb') as f:
 if h.hexdigest() != want:
     sys.exit('chromium sha256 mismatch: ' + h.hexdigest())
 root = os.path.realpath(tmp)
+def inside(p):
+    return (os.path.normpath(p) + os.sep).startswith(root + os.sep)
 with zipfile.ZipFile(zp) as z:
     for i in z.infolist():
         mode = (i.external_attr >> 16) & 0xFFFF
-        out = os.path.join(tmp, i.filename)
+        out = os.path.join(root, i.filename)
+        if os.path.isabs(i.filename) or not inside(out):
+            sys.exit('zip entry leaves the folder: ' + i.filename)
         os.makedirs(os.path.dirname(out), exist_ok=True)
-        if not (os.path.realpath(os.path.dirname(out)) + os.sep).startswith(root + os.sep):
+        if not inside(os.path.realpath(os.path.dirname(out))):
             sys.exit('zip entry leaves the folder: ' + i.filename)
         if stat.S_ISLNK(mode):
-            os.symlink(z.read(i).decode(), out)
+            target = z.read(i).decode()
+            if os.path.isabs(target) or not inside(os.path.join(os.path.dirname(out), target)):
+                sys.exit('zip link leaves the folder: ' + i.filename)
+            os.symlink(target, out)
         elif i.is_dir():
             os.makedirs(out, exist_ok=True)
         else:

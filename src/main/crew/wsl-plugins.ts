@@ -11,11 +11,13 @@ import { asCrew, type WslExec } from './wsl';
 
 export const TREE_MARKER = '.crew-tree';
 
+const byCodeUnit = (a: string, b: string): number => Number(a > b) - Number(a < b);
+
 /** Every file under `dir` as [posix path, base64 bytes, mode], in a stable order. */
 export function treeEntries(dir: string): Array<[string, string, number]> {
   const out: Array<[string, string, number]> = [];
   const walk = (rel: string) => {
-    for (const name of fs.readdirSync(path.join(dir, rel)).sort()) {
+    for (const name of fs.readdirSync(path.join(dir, rel)).sort(byCodeUnit)) {
       const r = rel ? `${rel}/${name}` : name;
       const st = fs.lstatSync(path.join(dir, r));
       if (st.isDirectory()) walk(r);

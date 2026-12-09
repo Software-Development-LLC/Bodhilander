@@ -9,6 +9,14 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { copyPluginTree, copyTree, listed, newestVersion, PluginUnavailable, readJson } from './plugin-copy';
 
+
+const basicAuth = (token: string): string => Buffer.from('x-access-token:' + token).toString('base64');
+
+const exitCode = (err: unknown): number => {
+  if (!err) return 0;
+  const code = (err as { code?: unknown }).code;
+  return typeof code === 'number' ? code : 1;
+};
 export interface PluginSpec {
   which: 'bodhi' | 'docs';
   marketplace: string;
@@ -167,7 +175,8 @@ async function cloneInto(configDir: string, spec: PluginSpec, git: GitRun, token
       sha = await fetchAt(git, src.repo, typeof src.ref === 'string' ? src.ref : 'HEAD', plugin, token);
     }
     const manifestVersion = readJson(path.join(plugin, '.claude-plugin', 'plugin.json'))?.version;
-    const version = spec.pin ? spec.pin.slice(0, 12) : String(manifestVersion ?? entry.version ?? sha.slice(0, 12));
+    const named = [manifestVersion, entry.version].find((v): v is string => typeof v === 'string');
+    const version = spec.pin ? spec.pin.slice(0, 12) : (named ?? sha.slice(0, 12));
     if (!/^[\w.-]+$/.test(version)) throw new Error(`${spec.plugin} has a version this repair cannot name: ${version}`);
     replaceDir(mk, marketplaceDir(configDir, spec));
     const installPath = path.join(cacheDir(configDir, spec), version);
@@ -241,12 +250,11 @@ export function systemGit(gitPath = 'git'): GitRun {
         Object.assign(env, {
           GIT_CONFIG_COUNT: '1',
           GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader',
-          GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}`,
+          GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${basicAuth(token)}`,
         });
       }
       execFile(gitPath, args, { env, timeout: 300_000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
-        const code = err ? (typeof (err as { code?: unknown }).code === 'number' ? ((err as { code: number }).code) : 1) : 0;
-        resolve({ code, stdout: String(stdout), stderr: String(stderr || (err && !stderr ? err.message : '')) });
+        resolve({ code: exitCode(err), stdout: String(stdout), stderr: String(stderr || (err && !stderr ? err.message : '')) });
       });
     });
 }

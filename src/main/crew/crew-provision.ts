@@ -34,12 +34,17 @@ export function crewVersions(resourcesDir: string): CrewVersions {
   return versions;
 }
 
+const exitCode = (err: unknown): number => {
+  if (!err) return 0;
+  const code = (err as { code?: unknown }).code;
+  return typeof code === 'number' ? code : 1;
+};
+
 /** A command run outside any sandbox, with the app's PATH and nothing else of its environment changed. */
 export const execRuntime: RuntimeExec = (cmd, args, env) =>
   new Promise((resolve) => {
     execFile(cmd, args, { env: { ...process.env, ...env }, timeout: 20 * 60_000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
-      const code = err ? (typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : 1) : 0;
-      resolve({ code, stdout: String(stdout), stderr: String(stderr) || (err?.message ?? '') });
+      resolve({ code: exitCode(err), stdout: String(stdout), stderr: String(stderr) || (err?.message ?? '') });
     });
   });
 

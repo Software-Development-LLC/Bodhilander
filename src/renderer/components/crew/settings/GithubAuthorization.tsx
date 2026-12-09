@@ -66,6 +66,7 @@ export const GithubAuthorization: React.FC<{ api: GithubAuthApi }> = ({ api }) =
   if (!auth) return null;
   const state = githubAuthState(auth);
   const status = { linked: `Linked as ${auth.login}`, 'not-linked': 'Not linked', lost: 'Lost — re-authorize' }[state];
+  const action = state === 'lost' ? 'Re-authorize' : 'Authorize';
   return (
     <section aria-label="GitHub">
       <h3>GitHub</h3>
@@ -73,7 +74,7 @@ export const GithubAuthorization: React.FC<{ api: GithubAuthApi }> = ({ api }) =
         <span className={state === 'linked' ? undefined : 'crew-detail__na'}>{status}</span>
         {state !== 'linked' && (
           <button type="button" disabled={opening} onClick={() => void authorize()}>
-            {opening ? 'Opening…' : state === 'lost' ? 'Re-authorize' : 'Authorize'}
+            {opening ? 'Opening…' : action}
           </button>
         )}
       </div>
