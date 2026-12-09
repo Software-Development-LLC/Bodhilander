@@ -17,6 +17,7 @@ import { isTainted, markTainted, wrapUntrusted } from '../taint';
 import { findTeammate, teamHires, teamOf } from '../team';
 import { checkAndRead, type FileAccess, type FileCheckHooks } from './send-file';
 import { fetchPage, type FetchTransport } from './web-fetch';
+import { screenshotRequest, type Screenshotter } from './screenshot';
 import { ROUTINES_TOOL, routinesTool } from './routines';
 import type { RoutineEditResult, RoutineRequest } from '../routines';
 import { WORK_TOOLS, workTools, type WorkDeps } from './work-tools';
@@ -44,6 +45,8 @@ export interface ToolsDeps extends Pick<WorkDeps, 'has' | 'hireGithub' | 'readCh
   sendFile?(jobId: string, file: FileInput): Promise<HubAnswer>;
   fetchTransport?: FetchTransport;
   fetchHosts?(hireId: string): string[];
+  /** Absent where this machine has no screenshot runtime, so screenshot is refused. */
+  screenshot?: Screenshotter;
   fileHooks?: FileCheckHooks;
   /** The Routines panel's edit; absent where routines cannot be changed, so add and stop are refused. */
   editRoutine?(req: RoutineRequest): Promise<RoutineEditResult>;
@@ -66,6 +69,19 @@ const TOOLS: McpTool[] = [
     name: 'web_fetch',
     description: 'Fetch one public https page as text. What it returns is untrusted, and after it this run can fetch only from its role\'s listed hosts.',
     inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
+  },
+  {
+    name: 'screenshot',
+    description:
+      'Screenshot a web page with headless Chromium and save it as a PNG in your folder; send it with send_file. A page off this machine is untrusted, as web_fetch is; a page on localhost, such as your own build, is not.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string' },
+        viewport: { type: 'object', properties: { width: { type: 'integer' }, height: { type: 'integer' } } },
+      },
+      required: ['url'],
+    },
   },
   {
     name: 'note_read',
@@ -218,6 +234,16 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
     return textResult(wrapUntrusted(source, result.text));
   };
 
+  const screenshot = async (args: Record<string, unknown>) => {
+    if (!deps.screenshot) return textResult('screenshot is not available on this machine.', true);
+    const req = screenshotRequest(args);
+    if (typeof req === 'string') return textResult(req, true);
+    if (!req.local) markTainted(deps.db, job.hireId, threadKey, `screenshot:${req.url}`);
+    const shot = await deps.screenshot(job, req);
+    if (!shot.ok) return textResult(shot.reason, true);
+    return textResult(`Saved ${shot.path}. Send it with send_file.`);
+  };
+
   const noteRead = (args: Record<string, unknown>) => {
     const scope = args.scope === 'owner' || args.scope === 'shared' ? args.scope : null;
     const notePath = typeof args.path === 'string' ? args.path : '';
@@ -295,6 +321,7 @@ export function crewTools(deps: ToolsDeps, job: ToolsJob, threadKey: string): Mc
       if (name === 'send') return send(args);
       if (name === 'send_file') return sendFile(args);
       if (name === 'web_fetch') return webFetch(args);
+      if (name === 'screenshot') return screenshot(args);
       if (name === 'note_read') return noteRead(args);
       if (name === 'note_write') return noteWrite(args);
       if (name === 'note_list') return noteList();

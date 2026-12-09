@@ -90,7 +90,7 @@ describe('the copied protocol', () => {
     expect(CREW_TOOL_NAMES).toContain('raise_needs_you');
     expect(CREW_TOOL_NAMES.at(-2)).toBe('request_deploy');
     expect(CREW_TOOL_NAMES.at(-1)).toBe('note_list');
-    expect(CREW_TOOL_NAMES).toHaveLength(15);
+    expect(CREW_TOOL_NAMES).toHaveLength(16);
   });
 
   test('the deploy and role-level additions match amendment 1', () => {

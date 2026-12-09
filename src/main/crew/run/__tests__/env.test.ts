@@ -61,11 +61,20 @@ describe('runArgs', () => {
   });
 });
 
-describe('runArgs for a build', () => {
-  test('loads the plugin copy only when one is named', () => {
-    const args = runArgs({ sessionId: null, settingsPath: 'x', mcpConfigPath: 'y', pluginDir: '/hire/plugin' });
-    expect(args.slice(args.indexOf('--plugin-dir'), args.indexOf('--plugin-dir') + 2)).toEqual(['--plugin-dir', '/hire/plugin']);
+describe('runArgs plugin copies', () => {
+  test('passes each copy as its own --plugin-dir, bodhi then the document skills, and none when none is named', () => {
+    const args = runArgs({ sessionId: null, settingsPath: 'x', mcpConfigPath: 'y', pluginDirs: ['/hire/plugin', '/hire/plugin-docs'] });
+    expect(args.filter((a, i) => a === '--plugin-dir' || args[i - 1] === '--plugin-dir')).toEqual(['--plugin-dir', '/hire/plugin', '--plugin-dir', '/hire/plugin-docs']);
     expect(runArgs({ sessionId: null, settingsPath: 'x', mcpConfigPath: 'y' })).not.toContain('--plugin-dir');
+  });
+
+  test('the whole argument list, pinned', () => {
+    expect(runArgs({ sessionId: 's1', settingsPath: '/s.json', mcpConfigPath: '/m.json', model: 'opus', pluginDirs: ['/p', '/d'] })).toEqual([
+      '-p', '--resume', 's1', '--settings', '/s.json', '--setting-sources', 'project', '--strict-mcp-config', '--mcp-config', '/m.json',
+      '--permission-prompt-tool', 'mcp__crew_approve__approve', '--allowedTools', 'mcp__crew_tools,WebSearch,WebFetch',
+      '--disallowedTools', 'AskUserQuestion,EnterPlanMode,ExitPlanMode', '--plugin-dir', '/p', '--plugin-dir', '/d', '--model', 'opus',
+      '--output-format', 'stream-json', '--verbose',
+    ]);
   });
 });
 

@@ -28,6 +28,7 @@ import { KNOWLEDGE_DIR, knowledgeEntries, WSL_KNOWLEDGE_UNPACK, type KnowledgeSn
 import { RUN_GIT } from './gateway/git-relay';
 import { AgentVersionError, startAgent, wslLaunch, type AgentChild, type AgentSession } from './wsl-agent';
 import { CLAUDE_BIN, writeIntoDistro } from './wsl-setup';
+import { pushTree, WSL_TREE_UNPACK } from './wsl-plugins';
 
 export const WSL_ACCOUNTS_DIR = `${WSL_CREW_DIR}/accounts`;
 export const WSL_MCP_RELAY = `${WSL_BIN_DIR}/crew-mcp.js`;
@@ -88,6 +89,8 @@ export interface WslRunDeps {
   speaker?(job: CrewJob): string | null;
   model?(hireId: string): string | undefined;
   allowedDomains?(): string[];
+  /** Repairs the hire's Windows-side account when it must and stages the run's plugin copies there; throws PluginUnavailable. */
+  stagePlugins?(job: CrewJob, threadKey: string, accountId: string): Promise<{ bodhi: string; docs: string }>;
   now?(): number;
 }
 
@@ -243,6 +246,7 @@ export class WslRuns {
     await this.writeKnowledge(paths.run, posix.join(cwd, KNOWLEDGE_DIR), knowledge);
     await this.write(gitConfig, hireGitconfig(d.db, job.hireId), '0644');
     for (const s of skills) await this.write(s.target, s.content, '0644');
+    const pluginDirs = await this.pushPlugins(job, threadKey, accountId, paths);
 
     const levels = await listLevels(d.sh);
     const settings = settingsForRun({ hireId: job.hireId, runId }, () => buildWslRunSettings({
@@ -269,7 +273,7 @@ export class WslRuns {
     const gh = started.served.sockets.gh;
     return wslLaunch({
       command: CLAUDE_BIN,
-      args: runArgs({ sessionId, settingsPath, mcpConfigPath, model: d.model?.(job.hireId) }),
+      args: runArgs({ sessionId, settingsPath, mcpConfigPath, model: d.model?.(job.hireId), pluginDirs }),
       cwd,
       env: wslRunEnv({
         configDir,
@@ -288,6 +292,17 @@ export class WslRuns {
       sessionId,
       token,
     });
+  }
+
+  /** The same stripped plugin copies a Mac run gets, unpacked into the hire's folder in BodhiCrew. */
+  private async pushPlugins(job: CrewJob, threadKey: string, accountId: string, paths: HirePaths): Promise<string[]> {
+    if (!this.deps.stagePlugins) return [];
+    const staged = await this.deps.stagePlugins(job, threadKey, accountId);
+    const script = posix.join(paths.run, 'tree-unpack.js');
+    await this.write(script, WSL_TREE_UNPACK, '0600');
+    const dirs: Array<[string, string]> = [[staged.bodhi, posix.join(paths.root, 'plugin')], [staged.docs, posix.join(paths.root, 'plugin-docs')]];
+    for (const [from, to] of dirs) await pushTree(this.deps.exec, WSL_NODE, script, from, to);
+    return dirs.map(([, to]) => to);
   }
 
   /** The login fallback's credentials live in the account's dir inside BodhiCrew. */

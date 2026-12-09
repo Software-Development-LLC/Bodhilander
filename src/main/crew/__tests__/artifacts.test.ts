@@ -68,6 +68,25 @@ describe('versions.json', () => {
     expect(v.node.version.startsWith('24.')).toBe(true);
   });
 
+  test('pins the document skills to a commit, every Python package, and Chromium per platform by hash', () => {
+    const raw = fs.readFileSync(path.join(__dirname, '../../../../resources/crew-agent/versions.json'), 'utf8');
+    const v = parseVersions(raw);
+    expect(v.documentSkills).toMatchObject({ marketplace: 'anthropic-agent-skills', plugin: 'document-skills', skills: ['xlsx', 'docx', 'pptx', 'pdf'] });
+    expect(v.documentSkills.sha).toMatch(/^[0-9a-f]{40}$/);
+    expect(Object.keys(v.python).sort()).toEqual(['openpyxl', 'pdfplumber', 'playwright', 'pypdf', 'python-docx', 'python-pptx', 'reportlab']);
+    for (const p of ['mac-arm64', 'mac-x64', 'linux64']) expect(isPinnedSha(v.chromium.files[p].sha256)).toBe(true);
+    expect(v.apt).toHaveProperty('python3-venv');
+    const broken = JSON.parse(raw);
+    broken.documentSkills.sha = 'main';
+    expect(() => parseVersions(JSON.stringify(broken))).toThrow();
+    const unpinned = JSON.parse(raw);
+    unpinned.chromium.files.linux64.sha256 = 'NOT-VERIFIED';
+    expect(() => parseVersions(JSON.stringify(unpinned))).toThrow();
+    const loose = JSON.parse(raw);
+    loose.python.openpyxl = '>=3';
+    expect(() => parseVersions(JSON.stringify(loose))).toThrow();
+  });
+
   test('names with a dot-dot segment or a leading separator are refused', () => {
     expect(validArtifactName('a/../b')).toBe(false);
     expect(validArtifactName('/abs')).toBe(false);

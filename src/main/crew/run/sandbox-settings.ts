@@ -7,7 +7,7 @@ import { KNOWLEDGE_DIR } from '../knowledge';
 import { CREW_TOOL_NAMES, type RunScope } from '../protocol';
 import { trimTrailingSlashes } from '../protocol-parse';
 import { APPROVE_SERVER, TOOLS_SERVER } from './mcp-config';
-import { cwdFor, pluginDir, type HirePaths } from './scope';
+import { cwdFor, docsPluginDir, pluginDir, type HirePaths } from './scope';
 
 export interface SandboxInput {
   paths: HirePaths;
@@ -38,6 +38,8 @@ export interface SandboxInput {
    * listed under the path's own spelling, finds nothing, and the run is refused.
    */
   foldCase?: boolean;
+  /** The Crew runtime folder (the Python venv): readable by every run, writable by none. */
+  runtime?: string;
   /** A build run: it reads and writes its own folder only, and reaches the package registries. `cwd` is under `dir`. */
   build?: { dir: string; cwd?: string };
 }
@@ -130,7 +132,7 @@ export function projectsEntry(configDir: string, cwd: string): string {
 /** The paths no run may write, because they configure the next run. */
 export function steeringPaths(paths: HirePaths): string[] {
   return [paths.root, paths.owner, paths.circle].flatMap((dir) => [path.join(dir, '.claude'), path.join(dir, 'CLAUDE.md')])
-    .concat(knowledgeDirs(paths, path.join), paths.skills, paths.run, paths.shell, paths.ghConfig, paths.git, paths.mirrors, pluginDir(paths));
+    .concat(knowledgeDirs(paths, path.join), paths.skills, paths.run, paths.shell, paths.ghConfig, paths.git, paths.mirrors, pluginDir(paths), docsPluginDir(paths));
 }
 
 /** The run's product knowledge, one per cwd: read with the cwd, never written. */
@@ -157,7 +159,7 @@ export function namedDenyRead(input: SandboxInput): string[] {
   const crewDir = path.join(input.userData, 'crew');
   const keychains = path.join(input.home, 'Library', 'Keychains');
   const otherHires = input.crewEntries.map((n) => path.join(crewDir, n)).filter((p) => p !== paths.root);
-  const otherUserData = input.userDataEntries.filter((n) => n !== 'crew').map((n) => path.join(input.userData, n));
+  const otherUserData = input.userDataEntries.filter((n) => n !== 'crew').map((n) => path.join(input.userData, n)).filter((p) => p !== input.runtime);
   const accounts = [...new Set([input.configDir, ...input.accountDirs])];
   const scoped = input.scope === 'circle' ? [paths.owner, projectsEntry(input.configDir, paths.owner)] : [];
   const secrets = HOME_SECRETS.map((p) => path.join(input.home, p));
@@ -186,8 +188,9 @@ export function macAllowRead(input: SandboxInput): string[] {
   const { paths } = input;
   const reopen = (input.reopen ?? []).filter((p) => MAC_DEFAULT_DENY.some((d) => isUnder(p, d)));
   const mirrors = input.scope === 'circle' ? [] : [paths.mirrors];
-  const plugin = [pluginDir(paths)];
-  return [...new Set([...scopeRoots(input), paths.skills, paths.shell, paths.ghConfig, paths.git, ...mirrors, ...plugin, ...reopen])];
+  const plugin = [pluginDir(paths), docsPluginDir(paths)];
+  const runtime = input.runtime ? [input.runtime] : [];
+  return [...new Set([...scopeRoots(input), paths.skills, paths.shell, paths.ghConfig, paths.git, ...mirrors, ...plugin, ...runtime, ...reopen])];
 }
 
 /** From /Users down to `<userData>/crew`, every entry but the next step toward the hire is denied to the file tools. */
@@ -232,7 +235,7 @@ export function buildRunSettings(input: SandboxInput): RunSettings {
   const build = input.build;
   if (build && !isUnder(build.dir, path.join(paths.root, 'builds'))) throw new Error(`the build folder must be under the hire's builds folder: ${build.dir}`);
   const buildSteering = build ? buildSteeringPaths(build) : [];
-  const denyWrite = [...new Set([...accounts, ...otherHires, input.socketRoot, ...steeringPaths(paths), ...buildSteering, ...scoped])];
+  const denyWrite = [...new Set([...accounts, ...otherHires, input.socketRoot, ...steeringPaths(paths), ...buildSteering, ...scoped, ...(input.runtime ? [input.runtime] : [])])];
   const levels = levelDenies(input);
   const fileReadDenies = withSpellings([...named, ...levels.denies, ...MAC_DEFAULT_DENY.filter((d) => !MAC_USERS_SPELLINGS.includes(d)), paths.run, paths.drop, ...ownerOnly], levels.folds);
   return {
@@ -283,6 +286,8 @@ export const WSL_CREW_DIR = '/home/crew/.bodhilander/crew';
 export const WSL_HIRES_DIR = `${WSL_CREW_DIR}/hires`;
 export const WSL_NODE_DIR = `${WSL_CREW_DIR}/node`;
 export const WSL_BIN_DIR = `${WSL_CREW_DIR}/bin`;
+/** The image's Python venv and Chromium, read by every run. */
+export const WSL_RUNTIME_DIR = `${WSL_CREW_DIR}/runtime`;
 /** WSL's interop sockets and init, and WSLg's X11, Wayland and PulseAudio sockets. */
 export const WSL_HIDDEN = ['/run/WSL', '/init', '/mnt/wslg', '/tmp/.X11-unix'];
 /** Every process's environment; the rest of /proc stays readable, as ps, nproc and `<(...)` need it. */
@@ -370,10 +375,11 @@ export function buildWslRunSettings(input: WslSandboxInput): WslRunSettings {
   for (const d of denyRead) if (isUnder(input.tmpDir, d)) throw new Error(`the run's TMPDIR sits under a denyRead: ${d}`);
   const drop = input.scope === 'circle' ? [] : [paths.drop];
   const mirrors = input.scope === 'circle' ? [] : [paths.mirrors];
-  const allowRead = [...scoped, ...drop, paths.skills, paths.shell, paths.ghConfig, paths.git, ...mirrors, WSL_NODE_DIR, WSL_BIN_DIR, input.runDir];
+  const plugins = [posix.join(paths.root, 'plugin'), posix.join(paths.root, 'plugin-docs')];
+  const allowRead = [...scoped, ...drop, paths.skills, paths.shell, paths.ghConfig, paths.git, ...mirrors, ...plugins, WSL_NODE_DIR, WSL_BIN_DIR, WSL_RUNTIME_DIR, input.runDir];
   const steering = [paths.root, paths.owner, paths.circle].flatMap((d) => [posix.join(d, '.claude'), posix.join(d, 'CLAUDE.md')])
-    .concat(knowledgeDirs(paths, posix.join), paths.skills, paths.run, paths.shell, paths.ghConfig, paths.git, paths.mirrors);
-  const denyWrite = [...new Set(['/mnt', '/run/WSL', '/init', WSL_NODE_DIR, WSL_BIN_DIR, sockRoot, ...accounts, ...steering])];
+    .concat(knowledgeDirs(paths, posix.join), paths.skills, paths.run, paths.shell, paths.ghConfig, paths.git, paths.mirrors, ...plugins);
+  const denyWrite = [...new Set(['/mnt', '/run/WSL', '/init', WSL_NODE_DIR, WSL_BIN_DIR, WSL_RUNTIME_DIR, sockRoot, ...accounts, ...steering])];
   const fileDenies = [...new Set([...wslLevelDenies(paths.root, input.levels), '/mnt', ...WSL_HIDDEN, sockRoot, ...accounts, ...(input.scope === 'circle' ? [paths.owner, paths.mirrors, paths.repos] : []), paths.run, paths.drop])];
   return {
     autoMemoryEnabled: false,
