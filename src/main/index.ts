@@ -16,6 +16,7 @@ import { startRunLoopService, stopRunLoopService, startBoardWatcherService, stop
 import { loadOrchestrationConfig } from './github/orchestration-config';
 import * as sessionsRepo from './repositories/sessions';
 import * as prefsRepo from './repositories/preferences';
+import { crewLeftoverDirs, removeLegacyCrewFiles, unregisterBodhiCrew } from './legacy-crew-files';
 import * as sessionEventsRepo from './repositories/session-events';
 import * as arenaRepo from './repositories/arena';
 import { arenaEngine } from './arena/engine';
@@ -1722,6 +1723,12 @@ function getLocalAddresses(): string[] {
 
 app.whenReady().then(() => {
   createWindow();
+  void removeLegacyCrewFiles({
+    dirs: crewLeftoverDirs(app.getPath('userData'), process.env.LOCALAPPDATA),
+    getPref: (key) => prefsRepo.getPreference(key),
+    setPref: (key, value) => prefsRepo.setPreference(key, value),
+    unregisterDistro: process.platform === 'win32' ? unregisterBodhiCrew : undefined,
+  }).catch((error) => log.warn('[Main] Crew cleanup failed:', error));
   // The run engine drives itself from here: a timer that advances every
   // active run on its cadence, so no one has to type step/watch/answer. It
   // spawns nothing on its own -- only runs that were armed -- and never

@@ -10,10 +10,7 @@
  *
  * Run with: bun test src/main/__tests__/database-cleanup.test.ts
  */
-import { describe, expect, mock, spyOn, test } from 'bun:test';
-import * as fs from 'fs';
-import * as os from 'os';
-import * as path from 'path';
+import { describe, expect, mock, test } from 'bun:test';
 // better-sqlite3 is a native module bun:test can't load. bun:sqlite exposes the
 // same prepare()/exec()/close() surface this function uses, so we drive it with
 // that and cast — the behavior under test is pure SQL.
@@ -487,31 +484,14 @@ describe('dropLegacyCrewTables', () => {
     db.close();
   });
 
-  test("removes Crew's leftover folders", () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-leftovers-'));
-    const hire = path.join(root, 'crew', 'h1', 'repos');
-    fs.mkdirSync(hire, { recursive: true });
-    fs.writeFileSync(path.join(hire, 'notes.md'), 'x');
-    const db = makeCrewDb();
-    dropLegacyCrewTables(asDb(db), [path.join(root, 'crew'), path.join(root, 'never-made')]);
-    expect(fs.readdirSync(root)).toEqual([]);
-    db.close();
-    fs.rmSync(root, { recursive: true, force: true });
-  });
-
   test('a failed step leaves the marker unwritten, and the next launch retries', () => {
     const db = makeCrewDb();
-    const rm = spyOn(fs, 'rmSync').mockImplementationOnce(() => {
-      throw new Error('EBUSY');
-    });
-    try {
-      dropLegacyCrewTables(asDb(db), ['/locked/crew']);
-      expect(prefKeys(db)).not.toContain('legacyCrewCleanupDone');
-      dropLegacyCrewTables(asDb(db), ['/locked/crew']);
-      expect(prefKeys(db)).toContain('legacyCrewCleanupDone');
-    } finally {
-      rm.mockRestore();
-    }
+    db.exec('ALTER TABLE preferences RENAME TO prefs_aside');
+    dropLegacyCrewTables(asDb(db));
+    db.exec('ALTER TABLE prefs_aside RENAME TO preferences');
+    expect(prefKeys(db)).not.toContain('legacyCrewCleanupDone');
+    dropLegacyCrewTables(asDb(db));
+    expect(prefKeys(db)).toEqual(['legacyCrewCleanupDone', 'relay.id']);
     db.close();
   });
 });

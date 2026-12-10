@@ -228,6 +228,8 @@ const LOCAL_PREFERENCE_KEYS = new Set([
   'legacyMemoryCleanupDone',
   'legacyMemoryMcpCleanupDone',
   'legacyCrewCleanupDone',
+  'legacyCrewFilesRemoved',
+  'legacyCrewFilesTries',
   'quotaCooldownsCleared',
   // Records a restart-to-install in progress on THIS machine's app bundle
   // (#294). Meaningless anywhere else, and a stale value on the destination
