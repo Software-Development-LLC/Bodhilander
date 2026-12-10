@@ -45,12 +45,17 @@ export type RunTool = (exe: string, args: string[]) => Promise<{ code: number | 
 
 const system32 = (exe: string) => path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', exe);
 
+function exitCode(err: Error | null): number | null {
+  if (!err) return 0;
+  const code = (err as NodeJS.ErrnoException).code;
+  if (code === 'ENOENT') return null;
+  return typeof code === 'number' ? code : -1;
+}
+
 const runTool: RunTool = (exe, args) =>
   new Promise((resolve) => {
     execFile(system32(exe), args, { timeout: 60_000, windowsHide: true }, (err, stdout) => {
-      const code = (err as NodeJS.ErrnoException | null)?.code;
-      if (!err) resolve({ code: 0, out: stdout });
-      else resolve({ code: code === 'ENOENT' ? null : typeof code === 'number' ? code : -1, out: stdout });
+      resolve({ code: exitCode(err), out: stdout });
     });
   });
 
