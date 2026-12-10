@@ -1723,11 +1723,14 @@ function getLocalAddresses(): string[] {
 
 app.whenReady().then(() => {
   createWindow();
+  const crewDirs = crewLeftoverDirs(app.getPath('userData'), process.env.LOCALAPPDATA);
+  const distroDir = process.platform === 'win32' && process.env.LOCALAPPDATA ? crewDirs[2] : undefined;
   void removeLegacyCrewFiles({
-    dirs: crewLeftoverDirs(app.getPath('userData'), process.env.LOCALAPPDATA),
+    dirs: crewDirs,
     getPref: (key) => prefsRepo.getPreference(key),
     setPref: (key, value) => prefsRepo.setPreference(key, value),
-    unregisterDistro: process.platform === 'win32' ? unregisterBodhiCrew : undefined,
+    unregisterDistro: distroDir ? () => unregisterBodhiCrew(distroDir) : undefined,
+    distroDir,
   }).catch((error) => log.warn('[Main] Crew cleanup failed:', error));
   // The run engine drives itself from here: a timer that advances every
   // active run on its cadence, so no one has to type step/watch/answer. It

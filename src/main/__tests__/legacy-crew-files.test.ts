@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 mock.module('electron-log', () => ({ default: { info() {}, warn() {}, error() {} } }));
-const { crewLeftoverDirs, removeLegacyCrewFiles } = await import('../legacy-crew-files');
+const { crewLeftoverDirs, removeLegacyCrewFiles, unregisterBodhiCrew } = await import('../legacy-crew-files');
 
 function prefs(initial: Record<string, string> = {}) {
   const store: Record<string, string> = { ...initial };
@@ -38,10 +38,30 @@ describe('removeLegacyCrewFiles', () => {
     await removeLegacyCrewFiles({
       dirs: ['/la/crew'],
       ...prefs(),
-      unregisterDistro: async () => void order.push('unregister'),
+      unregisterDistro: async () => (order.push('unregister'), 'done'),
       rm: async (d) => void order.push(`rm ${d}`),
     });
     expect(order).toEqual(['unregister', 'rm /la/crew']);
+  });
+
+  test('a failed unregister keeps the distro folder and retries next launch', async () => {
+    const p = prefs();
+    const removed: string[] = [];
+    const deps = { dirs: ['/ud/crew', '/la/crew'], distroDir: '/la/crew', ...p, rm: async (d: string) => void removed.push(d) };
+    await removeLegacyCrewFiles({ ...deps, unregisterDistro: async () => 'failed' as const });
+    expect(removed).toEqual(['/ud/crew']);
+    expect(p.store.legacyCrewFilesRemoved).toBeUndefined();
+    await removeLegacyCrewFiles({ ...deps, unregisterDistro: async () => 'done' as const });
+    expect(removed).toEqual(['/ud/crew', '/ud/crew', '/la/crew']);
+    expect(p.store.legacyCrewFilesRemoved).toBe('true');
+  });
+
+  test('unregisterBodhiCrew runs nothing when no distro disk is left', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-distro-'));
+    fs.mkdirSync(path.join(root, 'backup'));
+    expect(await unregisterBodhiCrew(root)).toBe('absent');
+    expect(await unregisterBodhiCrew(path.join(root, 'missing'))).toBe('absent');
+    fs.rmSync(root, { recursive: true, force: true });
   });
 
   test('a locked folder is retried on later launches, then given up after three', async () => {
