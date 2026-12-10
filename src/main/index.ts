@@ -16,7 +16,7 @@ import { startRunLoopService, stopRunLoopService, startBoardWatcherService, stop
 import { loadOrchestrationConfig } from './github/orchestration-config';
 import * as sessionsRepo from './repositories/sessions';
 import * as prefsRepo from './repositories/preferences';
-import { crewDistroDir, crewLeftoverDirs, removeLegacyCrewFiles, unregisterBodhiCrew } from './legacy-crew-files';
+import { crewDistroDirFor, crewLeftoverDirs, removeLegacyCrewFiles, unregisterBodhiCrew } from './legacy-crew-files';
 import * as sessionEventsRepo from './repositories/session-events';
 import * as arenaRepo from './repositories/arena';
 import { arenaEngine } from './arena/engine';
@@ -1723,13 +1723,18 @@ function getLocalAddresses(): string[] {
 
 app.whenReady().then(() => {
   createWindow();
-  const distroDir = process.platform === 'win32' && process.env.LOCALAPPDATA ? crewDistroDir(process.env.LOCALAPPDATA) : undefined;
+  const distroDir = crewDistroDirFor(process.platform, process.env.LOCALAPPDATA);
   void removeLegacyCrewFiles({
     dirs: crewLeftoverDirs(app.getPath('userData')),
     distroDir,
     getPref: (key) => prefsRepo.getPreference(key),
     setPref: (key, value) => prefsRepo.setPreference(key, value),
     unregisterDistro: distroDir ? () => unregisterBodhiCrew(distroDir) : undefined,
+    notifyRemoved: (removed) =>
+      new Notification({
+        title: "Crew's old files were removed",
+        body: `Crew is no longer part of Bodhilander, so its local files were deleted: ${removed.join(', ')}`,
+      }).show(),
     notifyGaveUp: (left) =>
       new Notification({
         title: "Some of Crew's old files are still here",

@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 mock.module('electron-log', () => ({ default: { info() {}, warn() {}, error() {} } }));
-const { crewDistroDir, crewLeftoverDirs, removeLegacyCrewFiles, unregisterBodhiCrew } = await import('../legacy-crew-files');
+const { crewDistroDir, crewDistroDirFor, crewLeftoverDirs, removeLegacyCrewFiles, unregisterBodhiCrew } = await import('../legacy-crew-files');
 
 function prefs(initial: Record<string, string> = {}) {
   const store: Record<string, string> = { ...initial };
@@ -15,6 +15,12 @@ describe('crew folders', () => {
   test('app data holds crew and crew-knowledge; the distro folder is named on its own', () => {
     expect(crewLeftoverDirs('/ud')).toEqual([path.join('/ud', 'crew'), path.join('/ud', 'crew-knowledge')]);
     expect(crewDistroDir('C:/la')).toBe(path.join('C:/la', 'Bodhilander', 'crew'));
+  });
+
+  test('only Windows with LOCALAPPDATA set has a distro folder', () => {
+    expect(crewDistroDirFor('win32', 'C:/la')).toBe(crewDistroDir('C:/la'));
+    expect(crewDistroDirFor('win32', undefined)).toBeUndefined();
+    expect(crewDistroDirFor('darwin', '/la')).toBeUndefined();
   });
 });
 
@@ -40,6 +46,7 @@ describe('removeLegacyCrewFiles', () => {
       distroDir: '/la/crew',
       ...prefs(),
       unregisterDistro: async () => (order.push('unregister'), 'done'),
+      exists: async () => true,
       rm: async (d) => void order.push(`rm ${d}`),
     });
     expect(order).toEqual(['unregister', 'rm /ud/crew', 'rm /la/crew']);
@@ -48,7 +55,7 @@ describe('removeLegacyCrewFiles', () => {
   test('a failed unregister keeps the distro folder and retries next launch', async () => {
     const p = prefs();
     const removed: string[] = [];
-    const deps = { dirs: ['/ud/crew'], distroDir: '/la/crew', ...p, rm: async (d: string) => void removed.push(d) };
+    const deps = { dirs: ['/ud/crew'], distroDir: '/la/crew', ...p, exists: async () => true, rm: async (d: string) => void removed.push(d) };
     await removeLegacyCrewFiles({ ...deps, unregisterDistro: async () => 'failed' as const });
     expect(removed).toEqual(['/ud/crew']);
     expect(p.store.legacyCrewFilesRemoved).toBeUndefined();
@@ -57,13 +64,27 @@ describe('removeLegacyCrewFiles', () => {
     expect(p.store.legacyCrewFilesRemoved).toBe('true');
   });
 
+  test('tells the user once what it removed, and skips folders that were never made', async () => {
+    const told: string[][] = [];
+    const rm = mock(async () => {});
+    await removeLegacyCrewFiles({
+      dirs: ['/ud/crew', '/ud/crew-knowledge'],
+      ...prefs(),
+      exists: async (d) => d === '/ud/crew',
+      rm,
+      notifyRemoved: (removed) => void told.push(removed),
+    });
+    expect(rm).toHaveBeenCalledTimes(1);
+    expect(told).toEqual([['/ud/crew']]);
+  });
+
   test('gives up after three launches and tells the user once what is left', async () => {
     const p = prefs();
     const told: string[][] = [];
     const rm = mock(async () => {
       throw new Error('EBUSY');
     });
-    const deps = { dirs: ['/locked'], ...p, rm, notifyGaveUp: (left: string[]) => void told.push(left) };
+    const deps = { dirs: ['/locked'], ...p, exists: async () => true, rm, notifyGaveUp: (left: string[]) => void told.push(left) };
     for (let launch = 1; launch <= 4; launch++) await removeLegacyCrewFiles(deps);
     expect(rm).toHaveBeenCalledTimes(3);
     expect(p.store.legacyCrewFilesRemoved).toBe('true');
@@ -77,11 +98,18 @@ describe('unregisterBodhiCrew', () => {
     fs.writeFileSync(path.join(root, 'ext4.vhdx'), '');
     return root;
   };
-  const runner = (codes: Record<string, number | null>) => {
+  type Answer = { code: number | null; out?: string };
+  const runner = (answers: Record<string, Answer>) => {
     const calls: string[] = [];
-    const run = async (exe: string) => (calls.push(exe), exe in codes ? codes[exe] : 1);
+    const run = async (exe: string) => {
+      calls.push(exe);
+      const a = answers[exe] ?? { code: 1 };
+      return { code: a.code, out: a.out ?? '' };
+    };
     return { calls, run };
   };
+  const lxss = (...names: string[]) =>
+    names.map((n, i) => `HKEY_CURRENT_USER\\...\\Lxss\\{${i}}\r\n    DistributionName    REG_SZ    ${n}\r\n`).join('\r\n');
 
   test('runs nothing when no distro disk is left', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-distro-'));
@@ -93,10 +121,13 @@ describe('unregisterBodhiCrew', () => {
   });
 
   test.each([
-    ['unregister succeeds', { 'wsl.exe': 0 }, 'done', ['wsl.exe']],
-    ['WSL is not installed', { 'wsl.exe': null }, 'absent', ['wsl.exe']],
-    ['unregister fails and BodhiCrew is still registered', { 'wsl.exe': 1, 'reg.exe': 0 }, 'failed', ['wsl.exe', 'reg.exe']],
-    ['unregister fails and no distro names BodhiCrew', { 'wsl.exe': 1, 'reg.exe': 1 }, 'absent', ['wsl.exe', 'reg.exe']],
+    ['unregister succeeds', { 'wsl.exe': { code: 0 } }, 'done', ['wsl.exe']],
+    ['WSL is not installed', { 'wsl.exe': { code: null } }, 'absent', ['wsl.exe']],
+    ['unregister fails and BodhiCrew is still listed', { 'wsl.exe': { code: 1 }, 'reg.exe': { code: 0, out: lxss('Ubuntu', 'BodhiCrew') } }, 'failed', ['wsl.exe', 'reg.exe']],
+    ['unregister fails and only other distros are listed', { 'wsl.exe': { code: 1 }, 'reg.exe': { code: 0, out: lxss('Ubuntu', 'BodhiCrew-old') } }, 'absent', ['wsl.exe', 'reg.exe']],
+    ['unregister fails and reg.exe errors', { 'wsl.exe': { code: 1 }, 'reg.exe': { code: 1 } }, 'failed', ['wsl.exe', 'reg.exe']],
+    ['unregister fails and reg.exe times out', { 'wsl.exe': { code: -1 }, 'reg.exe': { code: -1 } }, 'failed', ['wsl.exe', 'reg.exe']],
+    ['unregister fails and reg.exe is missing', { 'wsl.exe': { code: 1 }, 'reg.exe': { code: null } }, 'failed', ['wsl.exe', 'reg.exe']],
   ] as const)('%s', async (_name, codes, want, calls) => {
     const root = withDisk();
     const r = runner(codes);

@@ -61,12 +61,6 @@ class MemoryDb extends BunDatabase {
 }
 mock.module('better-sqlite3', () => ({ default: MemoryDb }));
 mock.module('sodium-native', () => ({ default: stub }));
-mock.module('../legacy-crew-files', () => ({
-  crewLeftoverDirs: () => [],
-  removeLegacyCrewFiles: async () => {},
-  unregisterBodhiCrew: async () => 'absent',
-}));
-
 describe('the main process', () => {
   // The first import loads the whole main process, which a cold Windows runner can take seconds over.
   test('window.open in the main window never creates an Electron window', async () => {
