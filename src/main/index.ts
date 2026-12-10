@@ -16,7 +16,7 @@ import { startRunLoopService, stopRunLoopService, startBoardWatcherService, stop
 import { loadOrchestrationConfig } from './github/orchestration-config';
 import * as sessionsRepo from './repositories/sessions';
 import * as prefsRepo from './repositories/preferences';
-import { crewDistroDirFor, crewLeftoverDirs, removeLegacyCrewFiles, unregisterBodhiCrew } from './legacy-crew-files';
+import { crewDistroDirFor, crewLeftoverDirs, describeCrewLeftovers, removeLegacyCrewFiles, unregisterBodhiCrew } from './legacy-crew-files';
 import * as sessionEventsRepo from './repositories/session-events';
 import * as arenaRepo from './repositories/arena';
 import { arenaEngine } from './arena/engine';
@@ -1730,11 +1730,17 @@ app.whenReady().then(() => {
     getPref: (key) => prefsRepo.getPreference(key),
     setPref: (key, value) => prefsRepo.setPreference(key, value),
     unregisterDistro: distroDir ? () => unregisterBodhiCrew(distroDir) : undefined,
-    notifyRemoved: (removed) =>
-      new Notification({
-        title: "Crew's old files were removed",
-        body: `Crew is no longer part of Bodhilander, so its hire clones, work folders, builds and WSL distro were deleted: ${removed.join(', ')}`,
-      }).show(),
+    confirm: async (present) => {
+      const { response } = await dialog.showMessageBox({
+        type: 'question',
+        message: "Delete Crew's old files?",
+        detail: `Crew is no longer part of Bodhilander. Its ${describeCrewLeftovers(present, distroDir)} are still on this computer:\n\n${present.join('\n')}\n\nCopy anything you need before deleting.`,
+        buttons: ['Delete', 'Ask me later', 'Keep them'],
+        defaultId: 1,
+        cancelId: 1,
+      });
+      return (['delete', 'later', 'keep'] as const)[response] ?? 'later';
+    },
     notifyGaveUp: (left) =>
       new Notification({
         title: "Some of Crew's old files are still here",

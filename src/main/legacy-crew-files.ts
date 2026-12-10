@@ -9,6 +9,7 @@ const MAX_TRIES = 3;
 const DISTRO = 'BodhiCrew';
 
 export type UnregisterResult = 'done' | 'absent' | 'failed';
+export type CleanupAnswer = 'delete' | 'keep' | 'later';
 
 export interface LegacyCrewFilesDeps {
   dirs: string[];
@@ -19,8 +20,8 @@ export interface LegacyCrewFilesDeps {
   distroDir?: string;
   rm?: (dir: string) => Promise<void>;
   exists?: (dir: string) => Promise<boolean>;
-  /** Tells the user once what was removed. */
-  notifyRemoved?: (removed: string[]) => void;
+  /** Asks before anything is deleted, naming what is there; 'later' asks again next launch. */
+  confirm: (present: string[]) => Promise<CleanupAnswer>;
   /** Tells the user once that the cleanup gave up, naming what is left. */
   notifyGaveUp?: (left: string[]) => void;
 }
@@ -81,34 +82,44 @@ export async function unregisterBodhiCrew(distroDir: string, run: RunTool = runT
   return new RegExp(`DistributionName\\s+REG_SZ\\s+${DISTRO}\\s*$`, 'mi').test(names.out) ? 'failed' : 'absent';
 }
 
-/** Deletes Crew's leftover folders off the startup path; gives up after a few failed launches. */
+/** Deletes Crew's leftover folders once the user agrees, off the startup path; gives up after a few failed launches. */
 export async function removeLegacyCrewFiles(deps: LegacyCrewFilesDeps): Promise<void> {
   if (deps.getPref(DONE_PREF) === 'true') return;
+  const exists = deps.exists ?? ((dir: string) => fs.promises.access(dir).then(() => true, () => false));
+  const all = [...deps.dirs, ...(deps.distroDir ? [deps.distroDir] : [])];
+  const present: string[] = [];
+  for (const dir of all) if (await exists(dir)) present.push(dir);
+  if (present.length === 0) {
+    deps.setPref(DONE_PREF, 'true');
+    return;
+  }
+
+  const answer = await deps.confirm(present);
+  if (answer === 'later') return;
+  if (answer === 'keep') {
+    deps.setPref(DONE_PREF, 'true');
+    return;
+  }
+
   const tries = Number(deps.getPref(TRIES_PREF) ?? '0') + 1;
   deps.setPref(TRIES_PREF, String(tries));
-
   const rm = deps.rm ?? ((dir: string) => fs.promises.rm(dir, { recursive: true, force: true }));
-  const exists = deps.exists ?? ((dir: string) => fs.promises.access(dir).then(() => true, () => false));
-  const removed: string[] = [];
   const unregistered = deps.unregisterDistro ? await deps.unregisterDistro() : 'absent';
   const left: string[] = [];
-  for (const dir of [...deps.dirs, ...(deps.distroDir ? [deps.distroDir] : [])]) {
+  for (const dir of present) {
     if (dir === deps.distroDir && unregistered === 'failed') {
       left.push(dir);
       log.warn(`[Crew cleanup] could not unregister ${DISTRO}; keeping ${dir} so its disk survives`);
       continue;
     }
     try {
-      if (!(await exists(dir))) continue;
       await rm(dir);
-      removed.push(dir);
     } catch (e) {
       left.push(dir);
       log.warn(`[Crew cleanup] could not remove ${dir}:`, (e as Error).message);
     }
   }
 
-  if (removed.length > 0) deps.notifyRemoved?.(removed);
   if (left.length === 0 || tries >= MAX_TRIES) {
     deps.setPref(DONE_PREF, 'true');
     if (left.length > 0) {
@@ -116,4 +127,11 @@ export async function removeLegacyCrewFiles(deps: LegacyCrewFilesDeps): Promise<
       deps.notifyGaveUp?.(left);
     }
   }
+}
+
+/** What the confirmation says is in the folders, naming WSL only where a distro folder is present. */
+export function describeCrewLeftovers(present: string[], distroDir: string | undefined): string {
+  const parts = ['hire clones (including any commits that were never pushed)', 'work folders', 'builds'];
+  if (distroDir && present.includes(distroDir)) parts.push('the BodhiCrew WSL distro and its saved backups');
+  return `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
 }

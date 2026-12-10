@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 mock.module('electron-log', () => ({ default: { info() {}, warn() {}, error() {} } }));
-const { crewDistroDir, crewDistroDirFor, crewLeftoverDirs, removeLegacyCrewFiles, unregisterBodhiCrew } = await import('../legacy-crew-files');
+const { crewDistroDir, crewDistroDirFor, crewLeftoverDirs, describeCrewLeftovers, removeLegacyCrewFiles, unregisterBodhiCrew } = await import('../legacy-crew-files');
 
 function prefs(initial: Record<string, string> = {}) {
   const store: Record<string, string> = { ...initial };
@@ -24,19 +24,46 @@ describe('crew folders', () => {
   });
 });
 
+const yes = async () => 'delete' as const;
+
 describe('removeLegacyCrewFiles', () => {
-  test('removes the folders, marks done, and never runs again', async () => {
+  test('asks, removes what is there, marks done, and never runs again', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-leftovers-'));
     fs.mkdirSync(path.join(root, 'crew', 'h1', 'repos'), { recursive: true });
     fs.writeFileSync(path.join(root, 'crew', 'h1', 'repos', 'notes.md'), 'x');
     const p = prefs();
-    await removeLegacyCrewFiles({ dirs: [path.join(root, 'crew'), path.join(root, 'never-made')], ...p });
+    const asked: string[][] = [];
+    const confirm = async (present: string[]) => (asked.push(present), 'delete' as const);
+    await removeLegacyCrewFiles({ dirs: [path.join(root, 'crew'), path.join(root, 'never-made')], ...p, confirm });
+    expect(asked).toEqual([[path.join(root, 'crew')]]);
     expect(fs.readdirSync(root)).toEqual([]);
     expect(p.store.legacyCrewFilesRemoved).toBe('true');
     const rm = mock(async () => {});
-    await removeLegacyCrewFiles({ dirs: ['/x'], ...p, rm });
+    await removeLegacyCrewFiles({ dirs: ['/x'], ...p, exists: async () => true, rm, confirm });
     expect(rm).not.toHaveBeenCalled();
     fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test('with nothing on disk it never asks and marks done', async () => {
+    const p = prefs();
+    const confirm = mock(yes);
+    await removeLegacyCrewFiles({ dirs: ['/ud/crew'], ...p, exists: async () => false, confirm });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(p.store.legacyCrewFilesRemoved).toBe('true');
+  });
+
+  test('"Ask me later" deletes nothing and asks again next launch; "Keep them" stops asking', async () => {
+    const p = prefs();
+    const rm = mock(async () => {});
+    const unregisterDistro = mock(async () => 'done' as const);
+    const deps = { dirs: ['/ud/crew'], distroDir: '/la/crew', ...p, exists: async () => true, rm, unregisterDistro };
+    await removeLegacyCrewFiles({ ...deps, confirm: async () => 'later' as const });
+    expect(p.store.legacyCrewFilesRemoved).toBeUndefined();
+    expect(p.store.legacyCrewFilesTries).toBeUndefined();
+    await removeLegacyCrewFiles({ ...deps, confirm: async () => 'keep' as const });
+    expect(p.store.legacyCrewFilesRemoved).toBe('true');
+    expect(rm).not.toHaveBeenCalled();
+    expect(unregisterDistro).not.toHaveBeenCalled();
   });
 
   test('unregisters the distro before deleting the folder holding its disk', async () => {
@@ -45,8 +72,9 @@ describe('removeLegacyCrewFiles', () => {
       dirs: ['/ud/crew'],
       distroDir: '/la/crew',
       ...prefs(),
-      unregisterDistro: async () => (order.push('unregister'), 'done'),
+      confirm: yes,
       exists: async () => true,
+      unregisterDistro: async () => (order.push('unregister'), 'done'),
       rm: async (d) => void order.push(`rm ${d}`),
     });
     expect(order).toEqual(['unregister', 'rm /ud/crew', 'rm /la/crew']);
@@ -55,7 +83,7 @@ describe('removeLegacyCrewFiles', () => {
   test('a failed unregister keeps the distro folder and retries next launch', async () => {
     const p = prefs();
     const removed: string[] = [];
-    const deps = { dirs: ['/ud/crew'], distroDir: '/la/crew', ...p, exists: async () => true, rm: async (d: string) => void removed.push(d) };
+    const deps = { dirs: ['/ud/crew'], distroDir: '/la/crew', ...p, confirm: yes, exists: async () => true, rm: async (d: string) => void removed.push(d) };
     await removeLegacyCrewFiles({ ...deps, unregisterDistro: async () => 'failed' as const });
     expect(removed).toEqual(['/ud/crew']);
     expect(p.store.legacyCrewFilesRemoved).toBeUndefined();
@@ -64,31 +92,25 @@ describe('removeLegacyCrewFiles', () => {
     expect(p.store.legacyCrewFilesRemoved).toBe('true');
   });
 
-  test('tells the user once what it removed, and skips folders that were never made', async () => {
-    const told: string[][] = [];
-    const rm = mock(async () => {});
-    await removeLegacyCrewFiles({
-      dirs: ['/ud/crew', '/ud/crew-knowledge'],
-      ...prefs(),
-      exists: async (d) => d === '/ud/crew',
-      rm,
-      notifyRemoved: (removed) => void told.push(removed),
-    });
-    expect(rm).toHaveBeenCalledTimes(1);
-    expect(told).toEqual([['/ud/crew']]);
-  });
-
   test('gives up after three launches and tells the user once what is left', async () => {
     const p = prefs();
     const told: string[][] = [];
     const rm = mock(async () => {
       throw new Error('EBUSY');
     });
-    const deps = { dirs: ['/locked'], ...p, exists: async () => true, rm, notifyGaveUp: (left: string[]) => void told.push(left) };
+    const deps = { dirs: ['/locked'], ...p, confirm: yes, exists: async () => true, rm, notifyGaveUp: (left: string[]) => void told.push(left) };
     for (let launch = 1; launch <= 4; launch++) await removeLegacyCrewFiles(deps);
     expect(rm).toHaveBeenCalledTimes(3);
     expect(p.store.legacyCrewFilesRemoved).toBe('true');
     expect(told).toEqual([['/locked']]);
+  });
+});
+
+describe('describeCrewLeftovers', () => {
+  test('names the WSL distro only when its folder is there', () => {
+    expect(describeCrewLeftovers(['/ud/crew'], undefined)).not.toContain('WSL');
+    expect(describeCrewLeftovers(['/ud/crew'], '/la/crew')).not.toContain('WSL');
+    expect(describeCrewLeftovers(['/ud/crew', '/la/crew'], '/la/crew')).toContain('BodhiCrew WSL distro');
   });
 });
 
