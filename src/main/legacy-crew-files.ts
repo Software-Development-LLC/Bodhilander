@@ -37,7 +37,7 @@ export function crewDistroDir(localAppData: string): string {
 
 /** The distro folder only on Windows, where Crew kept one; Crew fell back to userData without LOCALAPPDATA. */
 export function crewDistroDirFor(platform: string, localAppData: string | undefined, userData: string): string | undefined {
-  return platform === 'win32' ? crewDistroDir(localAppData || userData) : undefined;
+  return platform === 'win32' ? crewDistroDir(localAppData ?? userData) : undefined;
 }
 
 /** A Windows system tool's exit code (null when it is missing, -1 when it timed out) and its stdout. */
