@@ -1,13 +1,4 @@
 import { app, BrowserWindow, ipcMain, dialog, shell, crashReporter, Notification, screen } from 'electron';
-import { crewRecordSignIn, crewWindowsSetup, crewWindowsSignIn, startCrew, stopCrew } from './crew/crew-main';
-import { registerCrewSignIn } from './crew/crew-sign-in';
-import { registerSavedCopies } from './crew/wsl-backup';
-import { windowsBackupDir } from './crew/wsl-main';
-import { registerWindowsSignIn } from './crew/wsl-sign-in';
-import { registerWindowsSetup } from './crew/wsl-ipc';
-import { announceSignInStart } from './crew/sign-in-started';
-import { wireCrewIpc } from './crew/ipc-wiring';
-import { rendererMayWritePreference } from './crew/prefs';
 import * as fs from 'fs';
 import * as path from 'path';
 import { ptyManager } from './pty-manager';
@@ -25,6 +16,7 @@ import { startRunLoopService, stopRunLoopService, startBoardWatcherService, stop
 import { loadOrchestrationConfig } from './github/orchestration-config';
 import * as sessionsRepo from './repositories/sessions';
 import * as prefsRepo from './repositories/preferences';
+import { crewDistroDirFor, crewLeftoverDirs, describeCrewLeftovers, removeLegacyCrewFiles, unregisterBodhiCrew } from './legacy-crew-files';
 import * as sessionEventsRepo from './repositories/session-events';
 import * as arenaRepo from './repositories/arena';
 import { arenaEngine } from './arena/engine';
@@ -1087,25 +1079,6 @@ safeHandle('accounts:resumeLogin', (accountId: string) => {
   return accountAuth.resumeLoginFlow(ptyManager, mainWindow, id);
 });
 
-registerCrewSignIn({
-  handle: safeHandle,
-  resumeLogin: announceSignInStart(
-    (accountId) => accountAuth.resumeLoginFlow(ptyManager, mainWindow, accountId),
-    (channel, data) => mainWindow?.webContents.send(channel, data),
-  ),
-  loginSettled: accountAuth.loginSettled,
-  cancelLogin: (ptyId) => accountAuth.cancelLoginFlow(ptyManager, ptyId, false),
-  recordSignIn: (accountId) => crewRecordSignIn(accountId),
-  setLoginCompletedHook: accountAuth.setLoginCompletedHook,
-});
-
-registerSavedCopies({
-  handle: safeHandle,
-  backupDir: process.platform === 'win32' ? windowsBackupDir() : null,
-});
-registerWindowsSignIn(safeHandle, crewWindowsSignIn);
-registerWindowsSetup(safeHandle, (channel, payload) => mainWindow?.webContents.send(channel, payload), crewWindowsSetup);
-
 safeHandle('accounts:cancelLogin', (ptyId: string, deleteAccount: boolean) => {
   accountAuth.cancelLoginFlow(ptyManager, ptyId, deleteAccount);
 });
@@ -1244,7 +1217,6 @@ safeHandle('prefs:get', (key: string) => {
 });
 
 safeHandle('prefs:set', (key: string, value: string) => {
-  if (!rendererMayWritePreference(key)) throw new Error(`${key} is set by Bodhilander only`);
   prefsRepo.setPreference(key, value);
   usageService?.preferenceChanged(key);
 });
@@ -1554,12 +1526,6 @@ registerClaudeDesktopIpc({
   },
 });
 
-wireCrewIpc(
-  (channel, handler) => safeHandle(channel, handler),
-  () => mainWindow?.webContents.send('crew:changed'),
-  (event) => mainWindow?.webContents.send('crew:chatEvent', event),
-);
-
 // ============================================================================
 // Remote Hosting (Relay) IPC Handlers
 // ============================================================================
@@ -1757,6 +1723,30 @@ function getLocalAddresses(): string[] {
 
 app.whenReady().then(() => {
   createWindow();
+  const distroDir = crewDistroDirFor(process.platform, process.env.LOCALAPPDATA, app.getPath('userData'));
+  void removeLegacyCrewFiles({
+    dirs: crewLeftoverDirs(app.getPath('userData')),
+    distroDir,
+    getPref: (key) => prefsRepo.getPreference(key),
+    setPref: (key, value) => prefsRepo.setPreference(key, value),
+    unregisterDistro: distroDir ? () => unregisterBodhiCrew(distroDir) : undefined,
+    confirm: async (present) => {
+      const { response } = await dialog.showMessageBox({
+        type: 'question',
+        message: "Delete Crew's old files?",
+        detail: `Crew is no longer part of Bodhilander. Its ${describeCrewLeftovers(present, distroDir)} are still on this computer:\n\n${present.join('\n')}\n\nCopy anything you need before deleting.`,
+        buttons: ['Delete', 'Ask me later', 'Keep them'],
+        defaultId: 1,
+        cancelId: 1,
+      });
+      return (['delete', 'later', 'keep'] as const)[response] ?? 'later';
+    },
+    notifyGaveUp: (left) =>
+      new Notification({
+        title: "Some of Crew's old files are still here",
+        body: `Bodhilander couldn't remove them. Delete them yourself: ${left.join(', ')}`,
+      }).show(),
+  }).catch((error) => log.warn('[Main] Crew cleanup failed:', error));
   // The run engine drives itself from here: a timer that advances every
   // active run on its cadence, so no one has to type step/watch/answer. It
   // spawns nothing on its own -- only runs that were armed -- and never
@@ -1771,11 +1761,6 @@ app.whenReady().then(() => {
     // A loop that fails to start must not take the app down with it: the app
     // is a session manager first, and the engine ships behind it.
     log.error('[Main] Failed to start the run loop:', error);
-  }
-  try {
-    startCrew();
-  } catch (error) {
-    log.error('[Main] Failed to start Crew:', error);
   }
 }).catch((error) => {
   log.error('[Main] Failed to initialize app:', error);
@@ -1938,11 +1923,6 @@ app.on('before-quit', (event) => {
           getRelayClient().stop();
         } catch (e) {
           log.error('Error stopping relay client on quit:', e);
-        }
-        try {
-          stopCrew();
-        } catch (e) {
-          log.error('Error stopping Crew on quit:', e);
         }
         stopBoardWatcherService();
         stopRunLoopService();

@@ -10,14 +10,14 @@
  * Run with: bun test src/main/github/__tests__/board-service.test.ts
  */
 import { afterAll, describe, expect, mock, test } from 'bun:test';
-import { ghBehindShim } from '../../run-engine/__tests__/gh-behind-shim';
+import { ghOnPath } from '../../run-engine/__tests__/gh-on-path';
 import { readProjectBoard, pickEligibleApprovalValues, type BoardDeps } from '../board-service';
 import type { OrchestrationConfig } from '../../../shared/types';
 import type { CommandResult } from '../../run-engine/reconcile';
 
-const shimmed = ghBehindShim();
+const ghFixture = ghOnPath();
 const ghLaunched: string[] = [];
-mock.module('electron', () => ({ app: { isPackaged: false, getAppPath: () => shimmed.appRoot } }));
+mock.module('electron', () => ({ app: { isPackaged: false, getAppPath: () => ghFixture.appRoot } }));
 mock.module('../../repositories/preferences', () => ({ getPreference: () => null, setPreference: () => {} }));
 mock.module('../../run-engine/command-runner', () => ({
   processDeps: (config: { ghPath: string }) => ({ gh: async () => (ghLaunched.push(config.ghPath), { code: 1, stdout: '', stderr: 'offline' }) }),
@@ -142,15 +142,15 @@ describe('pickEligibleApprovalValues', () => {
 });
 
 describe('the gh fetchProjectBoard runs', () => {
-  test.skipIf(process.platform === 'win32')('is the absolute gh off PATH, never the Crew shim that comes first', async () => {
+  test.skipIf(process.platform === 'win32')('is the absolute gh off PATH', async () => {
     const { fetchProjectBoard } = await import('../board-service');
     const realPath = process.env.PATH;
-    process.env.PATH = shimmed.pathEnv;
+    process.env.PATH = ghFixture.pathEnv;
     process.env.BODHI_GITHUB_ORG = 'Software-Development-LLC';
     try {
       await fetchProjectBoard(17);
       expect(ghLaunched.length).toBeGreaterThan(0);
-      expect(new Set(ghLaunched)).toEqual(new Set([shimmed.gh]));
+      expect(new Set(ghLaunched)).toEqual(new Set([ghFixture.gh]));
     } finally {
       process.env.PATH = realPath;
       delete process.env.BODHI_GITHUB_ORG;
@@ -158,4 +158,4 @@ describe('the gh fetchProjectBoard runs', () => {
   });
 });
 
-afterAll(() => shimmed.cleanup());
+afterAll(() => ghFixture.cleanup());

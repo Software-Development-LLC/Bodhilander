@@ -29,7 +29,7 @@ mock.module('electron-log', () => ({
   default: { info() {}, warn() {}, error() {} },
 }));
 
-const { dropLegacyCodeSearchTables, dropLegacyMemoryTables } = await import('../database');
+const { dropLegacyCodeSearchTables, dropLegacyCrewTables, dropLegacyMemoryTables } = await import('../database');
 
 /** A db with the legacy code-search tables plus a couple of "real" user tables. */
 function makeLegacyDb(): Database {
@@ -401,6 +401,97 @@ describe('the two legacy cleanups are independent', () => {
     // Separate markers: the memory cleanup still has its work to do.
     expect(dropLegacyMemoryTables(asDb(db))).toBe(true);
     expect(tableNames(db)).not.toContain('memories');
+    db.close();
+  });
+});
+
+function makeCrewDb(): Database {
+  const db = new Database(':memory:');
+  db.exec(`
+    CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE claude_accounts (id TEXT PRIMARY KEY, email TEXT, crew_token_enc TEXT);
+    CREATE TABLE crew_job (id TEXT PRIMARY KEY, hire_id TEXT);
+    CREATE INDEX idx_crew_job_hire ON crew_job(hire_id);
+    CREATE TABLE crew_outbox_local (id TEXT PRIMARY KEY);
+    CREATE TABLE crew_outbox_file (id TEXT PRIMARY KEY, data BLOB);
+    CREATE TRIGGER crew_outbox_file_gone AFTER DELETE ON crew_outbox_local
+    BEGIN DELETE FROM crew_outbox_file WHERE id = old.id; END;
+    CREATE TABLE crewmates (id TEXT PRIMARY KEY);
+  `);
+  db.prepare("INSERT INTO claude_accounts VALUES ('a1', 'will@example.com', 'sealed')").run();
+  db.prepare("INSERT INTO preferences VALUES ('crew.machineId', 'm1'), ('crewRemovedHires', '[]'), ('relay.id', 'r1')").run();
+  return db;
+}
+
+const prefKeys = (db: Database): string[] =>
+  (db.prepare('SELECT key FROM preferences ORDER BY key').all() as { key: string }[]).map((r) => r.key);
+
+describe('dropLegacyCrewTables', () => {
+  test('drops every crew_ table and trigger, and nothing that only starts with crew', () => {
+    const db = makeCrewDb();
+    expect(dropLegacyCrewTables(asDb(db))).toBe(true);
+    expect(tableNames(db).sort()).toEqual(['claude_accounts', 'crewmates', 'preferences']);
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE type IN ('index', 'trigger') AND tbl_name GLOB 'crew_*'").all()).toEqual([]);
+    db.close();
+  });
+
+  test("removes Crew's preferences and sealed token, and keeps the account", () => {
+    const db = makeCrewDb();
+    dropLegacyCrewTables(asDb(db));
+    expect(prefKeys(db)).toEqual(['legacyCrewCleanupDone', 'relay.id']);
+    expect(db.prepare('SELECT id, email, crew_token_enc FROM claude_accounts').all()).toEqual([
+      { id: 'a1', email: 'will@example.com', crew_token_enc: null },
+    ]);
+    db.close();
+  });
+
+  test('runs once: the marker stops a second pass', () => {
+    const db = makeCrewDb();
+    expect(dropLegacyCrewTables(asDb(db))).toBe(true);
+    db.exec('CREATE TABLE crew_job (id TEXT PRIMARY KEY)');
+    expect(dropLegacyCrewTables(asDb(db))).toBe(false);
+    expect(tableNames(db)).toContain('crew_job');
+    db.close();
+  });
+
+  test('marks a fresh install done without reporting work', () => {
+    const db = new Database(':memory:');
+    db.exec('CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT); CREATE TABLE claude_accounts (id TEXT PRIMARY KEY);');
+    expect(dropLegacyCrewTables(asDb(db))).toBe(false);
+    expect(prefKeys(db)).toEqual(['legacyCrewCleanupDone']);
+    db.close();
+  });
+
+  test('never throws, even on a closed/unusable database', () => {
+    const db = new Database(':memory:');
+    db.close();
+    expect(() => dropLegacyCrewTables(asDb(db))).not.toThrow();
+  });
+
+  test('drops a parent another crew_ table still references, with foreign keys on', () => {
+    const db = makeCrewDb();
+    db.exec(`
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE crew_hire (id TEXT PRIMARY KEY);
+      CREATE TABLE crew_run (id TEXT PRIMARY KEY, hire_id TEXT REFERENCES crew_hire(id));
+      INSERT INTO crew_hire VALUES ('h1');
+      INSERT INTO crew_run VALUES ('r1', 'h1');
+    `);
+    expect(dropLegacyCrewTables(asDb(db))).toBe(true);
+    expect(tableNames(db).filter((t) => t.startsWith('crew_'))).toEqual([]);
+    expect(prefKeys(db)).toContain('legacyCrewCleanupDone');
+    expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 });
+    db.close();
+  });
+
+  test('a failed step leaves the marker unwritten, and the next launch retries', () => {
+    const db = makeCrewDb();
+    db.exec('ALTER TABLE preferences RENAME TO prefs_aside');
+    dropLegacyCrewTables(asDb(db));
+    db.exec('ALTER TABLE prefs_aside RENAME TO preferences');
+    expect(prefKeys(db)).not.toContain('legacyCrewCleanupDone');
+    dropLegacyCrewTables(asDb(db));
+    expect(prefKeys(db)).toEqual(['legacyCrewCleanupDone', 'relay.id']);
     db.close();
   });
 });
