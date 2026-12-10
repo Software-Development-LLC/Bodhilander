@@ -16,7 +16,7 @@ import { startRunLoopService, stopRunLoopService, startBoardWatcherService, stop
 import { loadOrchestrationConfig } from './github/orchestration-config';
 import * as sessionsRepo from './repositories/sessions';
 import * as prefsRepo from './repositories/preferences';
-import { crewLeftoverDirs, removeLegacyCrewFiles, unregisterBodhiCrew } from './legacy-crew-files';
+import { crewDistroDir, crewLeftoverDirs, removeLegacyCrewFiles, unregisterBodhiCrew } from './legacy-crew-files';
 import * as sessionEventsRepo from './repositories/session-events';
 import * as arenaRepo from './repositories/arena';
 import { arenaEngine } from './arena/engine';
@@ -1723,14 +1723,18 @@ function getLocalAddresses(): string[] {
 
 app.whenReady().then(() => {
   createWindow();
-  const crewDirs = crewLeftoverDirs(app.getPath('userData'), process.env.LOCALAPPDATA);
-  const distroDir = process.platform === 'win32' && process.env.LOCALAPPDATA ? crewDirs[2] : undefined;
+  const distroDir = process.platform === 'win32' && process.env.LOCALAPPDATA ? crewDistroDir(process.env.LOCALAPPDATA) : undefined;
   void removeLegacyCrewFiles({
-    dirs: crewDirs,
+    dirs: crewLeftoverDirs(app.getPath('userData')),
+    distroDir,
     getPref: (key) => prefsRepo.getPreference(key),
     setPref: (key, value) => prefsRepo.setPreference(key, value),
     unregisterDistro: distroDir ? () => unregisterBodhiCrew(distroDir) : undefined,
-    distroDir,
+    notifyGaveUp: (left) =>
+      new Notification({
+        title: "Some of Crew's old files are still here",
+        body: `Bodhilander couldn't remove them. Delete them yourself: ${left.join(', ')}`,
+      }).show(),
   }).catch((error) => log.warn('[Main] Crew cleanup failed:', error));
   // The run engine drives itself from here: a timer that advances every
   // active run on its cadence, so no one has to type step/watch/answer. It
