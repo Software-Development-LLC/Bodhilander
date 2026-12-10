@@ -17,10 +17,10 @@ describe('crew folders', () => {
     expect(crewDistroDir('C:/la')).toBe(path.join('C:/la', 'Bodhilander', 'crew'));
   });
 
-  test('only Windows with LOCALAPPDATA set has a distro folder', () => {
-    expect(crewDistroDirFor('win32', 'C:/la')).toBe(crewDistroDir('C:/la'));
-    expect(crewDistroDirFor('win32', undefined)).toBeUndefined();
-    expect(crewDistroDirFor('darwin', '/la')).toBeUndefined();
+  test('only Windows has a distro folder, under userData when LOCALAPPDATA is unset', () => {
+    expect(crewDistroDirFor('win32', 'C:/la', 'C:/ud')).toBe(crewDistroDir('C:/la'));
+    expect(crewDistroDirFor('win32', undefined, 'C:/ud')).toBe(crewDistroDir('C:/ud'));
+    expect(crewDistroDirFor('darwin', '/la', '/ud')).toBeUndefined();
   });
 });
 

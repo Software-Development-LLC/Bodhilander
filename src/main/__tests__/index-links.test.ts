@@ -5,12 +5,17 @@ import * as os from 'os';
 import * as path from 'path';
 
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'index-spec-'));
+// Startup removes Crew's old folders, so point every place it looks at this temp dir.
+const realLocalAppData = process.env.LOCALAPPDATA;
+process.env.LOCALAPPDATA = userData;
 const realOs = { ...os };
 // Startup edits ~/.claude, so it gets a home of its own until every test here is done.
 const fakeOs = { ...realOs, homedir: () => userData };
 mock.module('os', () => ({ ...fakeOs, default: fakeOs }));
 afterAll(() => {
   mock.module('os', () => ({ ...realOs, default: realOs }));
+  if (realLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+  else process.env.LOCALAPPDATA = realLocalAppData;
   fs.rmSync(userData, { recursive: true, force: true });
 });
 const handlers: Record<string, ((...args: unknown[]) => void)[]> = {};

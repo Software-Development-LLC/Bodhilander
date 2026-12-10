@@ -1723,7 +1723,7 @@ function getLocalAddresses(): string[] {
 
 app.whenReady().then(() => {
   createWindow();
-  const distroDir = crewDistroDirFor(process.platform, process.env.LOCALAPPDATA);
+  const distroDir = crewDistroDirFor(process.platform, process.env.LOCALAPPDATA, app.getPath('userData'));
   void removeLegacyCrewFiles({
     dirs: crewLeftoverDirs(app.getPath('userData')),
     distroDir,
@@ -1733,7 +1733,7 @@ app.whenReady().then(() => {
     notifyRemoved: (removed) =>
       new Notification({
         title: "Crew's old files were removed",
-        body: `Crew is no longer part of Bodhilander, so its local files were deleted: ${removed.join(', ')}`,
+        body: `Crew is no longer part of Bodhilander, so its hire clones, work folders, builds and WSL distro were deleted: ${removed.join(', ')}`,
       }).show(),
     notifyGaveUp: (left) =>
       new Notification({
