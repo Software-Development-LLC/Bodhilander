@@ -108,14 +108,14 @@ jobs:
           # Intel Mac users to hang at the splash screen when better-sqlite3
           # failed to load.
           #
-          # mac-x64 runs on the org's self-hosted Intel Macs (macOS 15), whose
-          # workspace and home persist between runs. It builds with the box's
+          # mac-x64 runs on the org's self-hosted Intel release Macs (macOS 15),
+          # whose workspace and home persist between runs. It builds with the box's
           # Command Line Tools python3, not setup-python. Labels never fall
           # back: if those Macs are offline, edit this entry back to
           # `macos-15-intel`.
           - runs-on: macos-15
             platform: mac-arm64
-          - runs-on: [self-hosted, macOS, X64, intel]
+          - runs-on: [self-hosted, macOS, X64, intel, release-signing]
             platform: mac-x64
             self-hosted: true
     runs-on: ${{ matrix.runs-on }}
