@@ -109,7 +109,9 @@ jobs:
           # failed to load.
           #
           # mac-x64 runs on the org's self-hosted Intel release Macs (macOS 15),
-          # whose workspace and home persist between runs. It builds with the box's
+          # whose workspace and home persist between runs. Their runner group
+          # takes this workflow only on development and production, so a dry
+          # run dispatched from another branch waits for one forever. It builds with the box's
           # Command Line Tools python3, not setup-python. Labels never fall
           # back: if those Macs are offline, edit this entry back to
           # `macos-15-intel`.
