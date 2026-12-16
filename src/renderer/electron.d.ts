@@ -229,6 +229,9 @@ interface ElectronAPI {
   onAccountUsageUpdated: (callback: (usage: AccountUsageMap) => void) => () => void;
 
   // Update channel (BDHLNDR-32)
+  /** Bridge release (#514): whether the download is the installer itself or Dojo's download page. */
+  getDojoLink: () => Promise<{ installer: boolean }>;
+  openDojoDownload: () => Promise<void>;
   getUpdateChannel: () => Promise<'stable' | 'beta'>;
   setUpdateChannel: (channel: 'stable' | 'beta') => Promise<'stable' | 'beta'>;
   isPrereleaseBuild: () => Promise<boolean>;

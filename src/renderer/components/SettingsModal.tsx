@@ -1,3 +1,4 @@
+import { DojoBridgeSettings } from './DojoBridgeNotice';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { ApiServerStatus, ArrivalReport, HANDOFF_MAX_BYTES, PairedDevice, PairingCode, PortableExportResult, PortableImportResult } from '../../shared/types';
 import { ProviderSettings } from './ProviderSettings';
@@ -758,6 +759,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, i
             {activeTab === 'updates' && (
               <div className="settings-section">
                 <h3>Updates</h3>
+                <DojoBridgeSettings />
                 <p className="settings-description">
                   Choose which release channel Bodhilander auto-updates from. Changing
                   the channel triggers an immediate background check.

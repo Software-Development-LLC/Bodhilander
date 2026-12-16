@@ -26,6 +26,7 @@ import { RunPrepare } from './components/RunPrepare';
 import { isSwitchPending, type SessionAccountIndicatorProps } from './components/SessionAccountIndicator';
 import { FailoverNotice } from './components/FailoverNotice';
 import { AccountSwitchNotice } from './components/AccountSwitchNotice';
+import { DojoBridgeNotice } from './components/DojoBridgeNotice';
 import { AccountSwitchReport, reportGroupSwitch, reportSessionSwitch } from './accountSwitchReport';
 import { AccountFailoverEvent, ClaudeAccount, Group, Session } from '../shared/types';
 import type { ArrivalReport, LiveAccountBinding, LiveAccountBindings, RelayAttachedGuest, RelayPendingShare, RelayStatus } from '../shared/types';
@@ -1790,6 +1791,7 @@ const App: React.FC = () => {
 
       <main className="main">
         <ViewSwitcher value={contentView} onChange={setContentView} shortcutPrefix={appMod} />
+        <DojoBridgeNotice />
         {failoverNotice && (
           <FailoverNotice
             event={failoverNotice}

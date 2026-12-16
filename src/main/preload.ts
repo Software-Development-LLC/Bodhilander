@@ -285,6 +285,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('prefs:getAll'),
 
   // Shell
+  getDojoLink: () => ipcRenderer.invoke('app:get-dojo-link'),
+  openDojoDownload: () => ipcRenderer.invoke('app:open-dojo-download'),
   openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', url),
   detectProviders: (): Promise<ProviderStatus[]> => ipcRenderer.invoke('providers:detect'),
   runProviderInstall: (providerId: string, confirmedCommand: string): Promise<{ ptyId: string; command: string }> =>

@@ -38,6 +38,7 @@ import {
 import { dismissArrival, readArrival, resolveRelink } from './arrival';
 import { StateMonitor } from './state-monitor';
 import { createApplicationMenu } from './menu';
+import { dojoLink, DojoLink } from './dojo-bridge';
 import { initAutoUpdater, checkForUpdatesManual, downloadUpdate, getUpdateChannel, setUpdateChannel, UpdateChannel, hasPendingMacUpdate, armPendingMacUpdateInstall } from './auto-updater';
 import { notificationManager } from './notification-manager';
 import { trayManager } from './tray-manager';
@@ -1326,6 +1327,15 @@ safeHandle('app:set-update-channel', (channel: UpdateChannel) => {
 // renderer to show a BETA pill in the title bar.
 safeHandle('app:is-prerelease-build', () => {
   return app.getVersion().includes('-beta.');
+});
+
+// Bridge release (#514): where "Download Bodhi Dojo" goes is chosen and checked here, so the
+// window never gives an address to open. Read once, when first asked.
+let dojoLinkPending: Promise<DojoLink> | null = null;
+safeHandle('app:get-dojo-link', () => (dojoLinkPending ??= dojoLink(process.platform)).then((l) => ({ installer: l.installer })));
+safeHandle('app:open-dojo-download', async () => {
+  const link = await (dojoLinkPending ??= dojoLink(process.platform));
+  openWebLink(link.url, (u) => shell.openExternal(u), log);
 });
 
 // Open external URL
