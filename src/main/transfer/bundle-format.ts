@@ -222,6 +222,10 @@ const LOCAL_PREFERENCE_KEYS = new Set([
   'soundErrorCustomPath',
   'soundStartCustomPath',
   'soundCompleteCustomPath',
+  // Storage cleanup (#483): how much disk this machine keeps for runs.
+  'cleanup.transcriptDays',
+  'cleanup.tempDays',
+  'cleanup.buildOutput',
   // One-time migration markers. Carrying one would tell the destination a
   // cleanup had already run on a database where it had not.
   'legacyCodeSearchCleanupDone',
