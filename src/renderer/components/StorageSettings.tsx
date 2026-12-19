@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CLEANUP_BUILD_OUTPUT_PREF,
   CLEANUP_PERIOD_PREF,
@@ -16,6 +16,12 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   if (bytes < 1024 ** 3) return `${Math.round(bytes / 1024 ** 2)} MB`;
   return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+}
+
+function defaultFor(key: string): string {
+  if (key === CLEANUP_PERIOD_PREF) return String(DEFAULT_CLEANUP_PERIOD_DAYS);
+  if (key === CLEANUP_TEMP_DAYS_PREF) return String(DEFAULT_TEMP_DAYS);
+  return DEFAULT_BUILD_OUTPUT.join(', ');
 }
 
 /**
@@ -48,13 +54,25 @@ export const StorageSettings: React.FC = () => {
         if (t) setTranscriptDays(t);
         if (d) setTempDays(d);
         if (b) setBuildOutput(b);
+        // What is stored (nothing, if never set): a blur with the same text is not a change.
+        saved.current = { [CLEANUP_PERIOD_PREF]: t ?? '', [CLEANUP_TEMP_DAYS_PREF]: d ?? '', [CLEANUP_BUILD_OUTPUT_PREF]: b ?? '' };
       })
       .catch(() => undefined);
   }, [refresh]);
 
+  const saved = useRef<Record<string, string> | null>(null);
+
   const save = async (key: string, value: string): Promise<void> => {
+    const next = value.trim();
+    // Nothing stored yet and the field still shows its default, or the text is as stored: leave it.
+    // Saving would rewrite every account's cleanupPeriodDays for no reason.
+    if (saved.current === null) return;
+    const before = saved.current[key] ?? '';
+    if (next === before) return;
+    if (before === '' && next === defaultFor(key)) return;
     try {
-      await window.electronAPI.setPreference(key, value.trim());
+      await window.electronAPI.setPreference(key, next);
+      saved.current = { ...saved.current, [key]: next };
       if (key === CLEANUP_PERIOD_PREF) await window.electronAPI.cleanupApplyRetention();
     } catch {
       setError('That setting did not save');
