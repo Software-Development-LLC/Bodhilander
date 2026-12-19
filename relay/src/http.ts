@@ -146,7 +146,7 @@ export function createRouter(ctx: RelayContext) {
    * into a global outage.
    */
   function limited(req: Request, peerIp: string | null, bucket: string, limit: number): Response | null {
-    const ip = clientIp(req, peerIp, config.trustProxy);
+    const ip = clientIp(req, peerIp, config.trustProxy, config.trustedProxies);
     if (!ip) return null;
     const result = limiter.check(`${bucket}:${ip}`, limit, RATE_WINDOW_MS);
     if (result.allowed) return null;

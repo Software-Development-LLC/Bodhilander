@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { clientIp, createRateLimiter, MAX_WINDOWS } from './rate-limit';
+import { clientIp, createRateLimiter, ipInList, MAX_WINDOWS } from './rate-limit';
 
 /** A limiter driven by a clock the test controls. */
 function fixedClock(start = 1_000_000) {
@@ -219,5 +219,25 @@ describe('clientIp', () => {
   test('returns null when nothing is available, so callers can fail open', () => {
     expect(clientIp(req(), null, true)).toBeNull();
     expect(clientIp(req({ 'x-forwarded-for': '' }), null, true)).toBeNull();
+  });
+});
+
+describe('clientIp with trusted proxies', () => {
+  const req = (h: Record<string, string>) => new Request('http://x/', { headers: h });
+  const list = ['127.0.0.1', '172.16.0.0/12'];
+  test('honours X-Forwarded-For from a listed peer', () => {
+    expect(clientIp(req({ 'x-forwarded-for': '1.1.1.1, 203.0.113.7' }), '172.17.0.1', true, list)).toBe('203.0.113.7');
+    expect(clientIp(req({ 'x-forwarded-for': '203.0.113.7' }), '::ffff:127.0.0.1', true, list)).toBe('203.0.113.7');
+  });
+  test('ignores X-Forwarded-For from an unlisted peer', () => {
+    expect(clientIp(req({ 'x-forwarded-for': '9.9.9.9' }), '198.51.100.4', true, list)).toBe('198.51.100.4');
+  });
+  test('ignores it when the peer is unknown', () => {
+    expect(clientIp(req({ 'x-forwarded-for': '9.9.9.9' }), null, true, list)).toBeNull();
+  });
+  test('matches CIDR edges and rejects junk', () => {
+    expect(ipInList('172.31.255.255', ['172.16.0.0/12'])).toBe(true);
+    expect(ipInList('172.32.0.1', ['172.16.0.0/12'])).toBe(false);
+    expect(ipInList('1.2.3.4', ['bad/33', 'x/y'])).toBe(false);
   });
 });

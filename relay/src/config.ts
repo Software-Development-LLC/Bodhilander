@@ -17,6 +17,11 @@ export interface RelayConfig {
   sessionSecret: string;
   logLevel: LogLevel;
   trustProxy: boolean;
+  /**
+   * Socket peers (IPs or IPv4 CIDRs) allowed to set X-Forwarded-For. Empty =
+   * any peer, the old behaviour.
+   */
+  trustedProxies: string[];
   /** Extra allowed web origins; empty = same-origin only. */
   allowedOrigins: string[];
   linkCodeTtlSeconds: number;
@@ -118,6 +123,17 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 
   const trustProxy = env.TRUST_PROXY ? parseBool('TRUST_PROXY', env.TRUST_PROXY) : false;
 
+  const trustedProxies = (env.TRUSTED_PROXY_CIDRS ?? '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  if (trustProxy && trustedProxies.length === 0) {
+    warnings.push(
+      'TRUST_PROXY is on but TRUSTED_PROXY_CIDRS is not set — X-Forwarded-For is honoured from any peer, ' +
+        'so the published port must be reachable only through the proxy.',
+    );
+  }
+
   const allowedOrigins = (env.ALLOWED_ORIGINS ?? '')
     .split(',')
     .map((origin) => origin.trim())
@@ -172,6 +188,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       sessionSecret,
       logLevel,
       trustProxy,
+      trustedProxies,
       allowedOrigins,
       linkCodeTtlSeconds,
       handoffTtlSeconds,

@@ -176,8 +176,16 @@ export function createRateLimiter(now: () => number = Date.now): RateLimiter {
  * Returns null when nothing usable is available, and callers should fail open
  * rather than lump every anonymous request into a single bucket.
  */
-export function clientIp(req: Request, peerIp: string | null, trustProxy: boolean): string | null {
-  if (trustProxy) {
+export function clientIp(
+  req: Request,
+  peerIp: string | null,
+  trustProxy: boolean,
+  trustedProxies: readonly string[] = [],
+): string | null {
+  // With an allowlist, only a socket peer on it may speak for the caller: a
+  // direct hit on a wide-published port is bucketed by its own address.
+  const peerTrusted = trustedProxies.length === 0 || ipInList(peerIp, trustedProxies);
+  if (trustProxy && peerTrusted) {
     const forwarded = req.headers.get('x-forwarded-for');
     if (forwarded) {
       const hops = forwarded
@@ -189,4 +197,35 @@ export function clientIp(req: Request, peerIp: string | null, trustProxy: boolea
     }
   }
   return peerIp;
+}
+
+function ipv4ToInt(ip: string): number | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  let n = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part) || Number(part) > 255) return null;
+    n = n * 256 + Number(part);
+  }
+  return n;
+}
+
+/** True when `ip` equals an entry or falls in an IPv4 CIDR entry (`a.b.c.d/n`). */
+export function ipInList(ip: string | null, entries: readonly string[]): boolean {
+  if (!ip) return false;
+  const bare = ip.replace(/^::ffff:/i, '');
+  const value = ipv4ToInt(bare);
+  for (const entry of entries) {
+    const [base, bitsRaw] = entry.split('/');
+    if (bitsRaw === undefined) {
+      if (entry === ip || entry === bare) return true;
+      continue;
+    }
+    const baseInt = ipv4ToInt(base ?? '');
+    const bits = Number(bitsRaw);
+    if (value === null || baseInt === null || !Number.isInteger(bits) || bits < 0 || bits > 32) continue;
+    const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+    if (((value & mask) >>> 0) === ((baseInt & mask) >>> 0)) return true;
+  }
+  return false;
 }

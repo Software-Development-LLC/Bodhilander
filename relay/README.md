@@ -111,6 +111,8 @@ somewhere callers can reach directly and they write that entry themselves,
 minting a fresh bucket per request and evading every limit, including the ones
 guarding link codes.
 
+Set `TRUSTED_PROXY_CIDRS` (comma-separated IPs or IPv4 CIDRs of the proxy as the relay sees it, e.g. `127.0.0.1,172.16.0.0/12` for Docker's bridge) as a second line of defence: `X-Forwarded-For` is then honoured only from those socket peers, and a direct hit on a wide binding is bucketed by its own address. Check the peer address in a request log before setting it; a wrong list buckets every caller together.
+
 **The live hosts do not currently honour that.** `docker inspect` during the
 last deploy reported the publish as `0.0.0.0:47393`. Whether anything off-host
 can actually reach it is unconfirmed — a direct probe timed out rather than
