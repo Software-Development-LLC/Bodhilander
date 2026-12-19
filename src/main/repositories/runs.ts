@@ -1038,3 +1038,35 @@ export function listActive(): ActiveRow[] {
     owners: ownersByRun.get(row.id) ?? [],
   }));
 }
+
+/** Every owner that has a worktree on disk to account for, for the storage reaper (#483). */
+export function listCleanupOwners(): {
+  runId: string;
+  repo: string;
+  worktree: string;
+  scratch: string | null;
+  branch: string;
+  prNumber: number | null;
+  prUrl: string | null;
+}[] {
+  const rows = getDatabase()
+    .prepare("SELECT run_id, repo, worktree, scratch, branch, pr_number, pr_url FROM run_owners WHERE worktree != ''")
+    .all() as {
+    run_id: string;
+    repo: string;
+    worktree: string;
+    scratch: string | null;
+    branch: string;
+    pr_number: number | null;
+    pr_url: string | null;
+  }[];
+  return rows.map((r) => ({
+    runId: r.run_id,
+    repo: r.repo,
+    worktree: r.worktree,
+    scratch: r.scratch,
+    branch: r.branch,
+    prNumber: r.pr_number,
+    prUrl: r.pr_url,
+  }));
+}

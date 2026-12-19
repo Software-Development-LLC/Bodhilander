@@ -1,4 +1,5 @@
 import { Group, Session, SessionEvent, SessionStats, GlobalStats, ClaudeAccount, AccountSwitchResult, AccountFailoverEvent, AccountUsageMap, LiveAccountBinding, LiveAccountBindings, ProviderStatus, ProviderInstallHint, ArenaRun, ArenaUpdate, KeyVaultStatus, RelayStatus, RelayShare, RelayResizeRequest, PortableExportResult, PortableImportResult, HandoffOfferState, HandoffPrepareResult, ArrivalReport, AccountRemovalCost, RunInboxRow, RunActiveRow, BoardResult, ConfigResult, RunPermissionRequest, RunArmResult, RunPrepareResult, RunCrossRepoPrepareResult, SeamManifest, ClaudeDesktopStatus, ClaudeDesktopActionResult } from '../shared/types';
+import type { StorageUsage, CleanupReport, CleanupVerdict } from '../shared/cleanup-types';
 
 interface ElectronAPI {
   platform: string;
@@ -108,6 +109,13 @@ interface ElectronAPI {
   arrivalResolveRelink: (sessionId: string, workingDir: string, kind?: 'session' | 'group') => Promise<ArrivalReport | null>;
   resumeAccountLogin: (accountId: string) => Promise<{ account: ClaudeAccount; ptyId: string }>;
   handoffDecline: (handoffId: string) => Promise<void>;
+
+  // Storage cleanup (#483)
+  cleanupUsage: () => Promise<StorageUsage>;
+  cleanupLast: () => Promise<CleanupReport | null>;
+  cleanupRun: () => Promise<CleanupReport>;
+  cleanupRemoveOrphans: (paths: string[]) => Promise<{ removed: string[]; kept: CleanupVerdict[]; freedBytes: number }>;
+  cleanupApplyRetention: () => Promise<void>;
 
   // Preferences
   getPreference: (key: string) => Promise<string | null>;

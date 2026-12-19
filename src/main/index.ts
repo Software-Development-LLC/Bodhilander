@@ -12,6 +12,7 @@ import * as keyVault from './key-vault';
 import { getDatabase, closeDatabase } from './database';
 import * as groupsRepo from './repositories/groups';
 import * as runsRepo from './repositories/runs';
+import { startCleanupService, stopCleanupService, runCleanup, removeConfirmedOrphans, lastCleanupReport, storageUsage, applyRetentionNow } from './run-cleanup/cleanup-service';
 import { startRunLoopService, stopRunLoopService, startBoardWatcherService, stopBoardWatcherService, listRunPermissions, answerRunPermission, armInitiativeDir, listHarnessRepos, prepareInitiativeFromApp, prepareCrossRepoRun, initiateFromBoard, getBoardWithRunState, readRunManifest, approveRunManifest, rejectRunManifest } from './run-engine/run-loop-service';
 import { loadOrchestrationConfig } from './github/orchestration-config';
 import * as sessionsRepo from './repositories/sessions';
@@ -1212,6 +1213,11 @@ safeHandle('arrival:resolveRelink', (sessionId: string, workingDir: string, kind
 });
 
 // Preferences IPC Handlers
+safeHandle('cleanup:usage', () => storageUsage());
+safeHandle('cleanup:last', () => lastCleanupReport());
+safeHandle('cleanup:run', () => runCleanup());
+safeHandle('cleanup:removeOrphans', (paths: string[]) => removeConfirmedOrphans(Array.isArray(paths) ? paths.filter((p) => typeof p === 'string') : []));
+safeHandle('cleanup:applyRetention', () => applyRetentionNow());
 safeHandle('prefs:get', (key: string) => {
   return prefsRepo.getPreference(key);
 });
@@ -1757,6 +1763,7 @@ app.whenReady().then(() => {
     // turns auto-drive on in Settings (CO-722 Workstream B). Its own try/catch
     // above the loop's would swallow the loop's failure, so keep them separate.
     startBoardWatcherService();
+    startCleanupService();
   } catch (error) {
     // A loop that fails to start must not take the app down with it: the app
     // is a session manager first, and the engine ships behind it.
@@ -1926,6 +1933,7 @@ app.on('before-quit', (event) => {
         }
         stopBoardWatcherService();
         stopRunLoopService();
+        stopCleanupService();
         try {
           claudeDesktopAccessInstance?.onApiStopped();
         } catch (e) {
