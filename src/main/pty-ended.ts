@@ -38,7 +38,11 @@ export function recordPtyEnded(ending: PtyEnding, deps: PtyEndedDeps): void {
     }
   };
   let known = false;
-  step('look up the ended session', () => { known = deps.hasSession(ending.id); });
+  try {
+    known = deps.hasSession(ending.id);
+  } catch (error) {
+    deps.logError(`[PTY] Failed to look up the ended session ${ending.id}:`, error);
+  }
   if (!known) return; // install / helper ptys have no row
   if (!ending.unexpected) {
     step('record the stop', () => deps.recordStop(ending.id, data));

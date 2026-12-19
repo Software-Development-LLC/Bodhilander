@@ -607,7 +607,7 @@ export class PtyManager extends EventEmitter {
       id,
       pid: ptyProcess.pid,
       exitCode: exitCode ?? null,
-      signal: signal ? signal : null,
+      signal: signal || null,
       uptimeMs: session ? Date.now() - session.spawnedAt : null,
       lastState: session?.lastState ?? null,
       provider: session?.provider?.name ?? null,
@@ -649,7 +649,9 @@ export class PtyManager extends EventEmitter {
       // fds open (#435). destroy() exists at runtime but not in the typings.
       try {
         (ptyProcess as unknown as { destroy?: () => void }).destroy?.();
-      } catch { /* already gone */ }
+      } catch (err) {
+        log.debug(`[PTY] destroy of vanished pty ${id} failed (already gone):`, err);
+      }
       const ending = this.describeExit(id, ptyProcess, session, null, null, 'vanished');
       this.disposeSessionTimers(session);
       this.sessions.delete(id);
