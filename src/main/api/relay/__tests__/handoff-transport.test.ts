@@ -136,6 +136,13 @@ describe('the transport against the real router', () => {
     db.close();
   });
 
+  test('reports the ceiling the relay enforces, and which relay it is', async () => {
+    const { db, link } = relay({ HANDOFF_MAX_BYTES: '4096' });
+    const machine = link('Old Laptop');
+    await expect(machine.ceiling!()).resolves.toEqual({ maxBytes: 4096, relay: 'relay.test' });
+    db.close();
+  });
+
   test('treats a bundle already gone as the state the caller wanted', async () => {
     const { db, link } = relay();
     const newMachine = link('New Laptop');

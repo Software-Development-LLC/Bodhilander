@@ -747,11 +747,13 @@ export function createRouter(ctx: RelayContext) {
     if ('response' in auth) return auth.response;
 
     const stored = repos.getHandoffBundle(auth.machine.user_id);
-    if (!stored) return wantsBundle ? json({ error: 'not_found' }, 404) : json({ handoff: null });
+    if (!stored) {
+      return wantsBundle ? json({ error: 'not_found' }, 404) : json({ handoff: null, maxBytes: config.handoffMaxBytes });
+    }
 
     if (!wantsBundle) {
       const source = repos.getMachine(stored.source_machine_id);
-      return json({ handoff: publicHandoff(stored, source?.name ?? null) });
+      return json({ handoff: publicHandoff(stored, source?.name ?? null), maxBytes: config.handoffMaxBytes });
     }
 
     // Sent from the file rather than read into a buffer, so serving a bundle

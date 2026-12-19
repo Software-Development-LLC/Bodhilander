@@ -173,7 +173,7 @@ describe('preparing a handoff', () => {
   test('another account sees nothing at all', async () => {
     const f = await fixture();
     await put(f, f.oldMachine, sealHandoff(Buffer.from('mine')).bytes);
-    expect(await (await meta(f, f.stranger)).json()).toEqual({ handoff: null });
+    expect(await (await meta(f, f.stranger)).json()).toMatchObject({ handoff: null });
     expect((await fetchBundle(f, f.stranger)).status).toBe(404);
   });
 
@@ -204,7 +204,7 @@ describe('preparing a handoff', () => {
       OLD_IP,
     );
     expect(impostor.status).toBe(401);
-    expect(await (await meta(f, f.newMachine)).json()).toEqual({ handoff: null });
+    expect(await (await meta(f, f.newMachine)).json()).toMatchObject({ handoff: null });
   });
 
   test('a body that is not what was signed for is refused', async () => {
@@ -220,7 +220,7 @@ describe('preparing a handoff', () => {
     const oversized = Buffer.alloc(5000, 7);
     const refused = await put(f, f.oldMachine, oversized);
     expect(refused.status).toBe(413);
-    expect(await (await meta(f, f.newMachine)).json()).toEqual({ handoff: null });
+    expect(await (await meta(f, f.newMachine)).json()).toMatchObject({ handoff: null });
   });
 
   test('replaces the account slot rather than accumulating in it', async () => {
@@ -248,7 +248,7 @@ describe('restoring and acknowledging', () => {
 
     const id = res.headers.get('x-bodhi-handoff-id')!;
     expect((await acknowledge(f, f.newMachine, id)).status).toBe(204);
-    expect(await (await meta(f, f.newMachine)).json()).toEqual({ handoff: null });
+    expect(await (await meta(f, f.newMachine)).json()).toMatchObject({ handoff: null });
   });
 
   test('an acknowledgement cannot drop a bundle it did not name', async () => {
@@ -284,7 +284,7 @@ describe('restoring and acknowledging', () => {
     expect(((await (await meta(f, f.newMachine)).json()) as { handoff: unknown }).handoff).not.toBeNull();
 
     f.advance(61_000);
-    expect(await (await meta(f, f.newMachine)).json()).toEqual({ handoff: null });
+    expect(await (await meta(f, f.newMachine)).json()).toMatchObject({ handoff: null });
     expect((await fetchBundle(f, f.newMachine)).status).toBe(404);
     expect(f.repos.purgeExpiredHandoffBundles()).toHaveLength(1);
     expect(f.db.query('SELECT COUNT(*) AS n FROM handoff_bundles').get()).toEqual({ n: 0 });

@@ -45,7 +45,7 @@ let prefsPath: string;
  * A relay that holds one sealed blob per account. It is given bytes and an id
  * and knows nothing else — which is the whole point of it being this small.
  */
-function standInRelay(options: { failAcknowledge?: boolean } = {}) {
+function standInRelay(options: { failAcknowledge?: boolean; ceiling?: number } = {}) {
   let slot: { id: string; sealed: Buffer } | null = null;
   let nextId = 1;
   const counts = { uploads: 0, downloads: 0, acks: 0 };
@@ -70,6 +70,9 @@ function standInRelay(options: { failAcknowledge?: boolean } = {}) {
       },
       async peek() {
         return slot ? offer() : null;
+      },
+      async ceiling() {
+        return options.ceiling === undefined ? null : { maxBytes: options.ceiling, relay: 'relay.test' };
       },
       async download() {
         counts.downloads++;
@@ -238,6 +241,34 @@ describe('preparing a handoff', () => {
       prepareHandoff(source as never, { transport: relay.transport, maxBytes: 16, export: exportOptions() }),
     ).rejects.toThrow(/state is \d+.*relay carries up to .*Export it to a file instead/);
     expect(relay.counts.uploads).toBe(0);
+  });
+});
+
+describe('the ceiling the relay in use reports', () => {
+  test('a relay stricter than this build refuses before uploading, naming that relay', async () => {
+    const relay = standInRelay({ ceiling: 16 });
+    await expect(
+      prepareHandoff(source as never, { transport: relay.transport, maxBytes: 64 * 1024 * 1024, export: exportOptions() }),
+    ).rejects.toThrow(/the relay at relay\.test carries up to 16 B/);
+    expect(relay.counts.uploads).toBe(0);
+  });
+
+  test('a relay more generous than this build is not turned away on the build default', async () => {
+    const relay = standInRelay({ ceiling: 64 * 1024 * 1024 });
+    const prepared = await prepareHandoff(source as never, {
+      transport: relay.transport,
+      maxBytes: 16,
+      export: exportOptions(),
+    });
+    expect(prepared).not.toBeNull();
+    expect(relay.counts.uploads).toBe(1);
+  });
+
+  test('a relay that reports nothing leaves the build default in force', async () => {
+    const relay = standInRelay();
+    await expect(
+      prepareHandoff(source as never, { transport: relay.transport, maxBytes: 16, export: exportOptions() }),
+    ).rejects.toThrow(/the relay carries up to/);
   });
 });
 

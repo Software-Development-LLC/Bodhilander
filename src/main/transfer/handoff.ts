@@ -20,6 +20,11 @@ export interface HandoffTransport {
   upload(sealed: Buffer): Promise<HandoffOffer>;
   /** What is waiting, without pulling the bytes. */
   peek(): Promise<HandoffOffer | null>;
+  /**
+   * The ceiling the relay in use enforces, and which relay that is. Null when
+   * it cannot be learned (unreachable, or an older relay that does not say).
+   */
+  ceiling?(): Promise<{ maxBytes: number; relay: string } | null>;
   download(): Promise<{ id: string; sealed: Buffer }>;
   /** Drop the bundle, now that this machine has restored from it. */
   acknowledge(handoffId: string): Promise<void>;
@@ -48,7 +53,10 @@ export interface PreparedHandoff {
 export interface PrepareOptions {
   transport: HandoffTransport;
   export: ExportOptions;
-  /** Checked before the upload, so the refusal names a size rather than a 413. */
+  /**
+   * Checked before the upload, so the refusal names a size rather than a 413.
+   * Only the default: a ceiling the relay reports takes its place.
+   */
   maxBytes: number;
   /**
    * Asked once the bundle exists and its size is known, before anything
@@ -66,20 +74,23 @@ const PLAUSIBLE_COMPRESSION_CEILING = 20;
 
 /** Null when the confirmation was declined; nothing reached the relay. */
 export async function prepareHandoff(db: Db, options: PrepareOptions): Promise<PreparedHandoff | null> {
+  const reported = await options.transport.ceiling?.().catch(() => null);
+  const maxBytes = reported?.maxBytes ?? options.maxBytes;
+  const relayWords = reported ? `the relay at ${reported.relay}` : 'the relay';
   const raw = measureTranscriptBytes(db, options.export.legacyConfigDir);
-  if (raw > options.maxBytes * PLAUSIBLE_COMPRESSION_CEILING) {
+  if (raw > maxBytes * PLAUSIBLE_COMPRESSION_CEILING) {
     throw new Error(
       `This machine's conversation transcripts alone are ${formatBytes(raw)}, far past the ` +
-        `${formatBytes(options.maxBytes)} the relay carries. Export it to a file instead.`,
+        `${formatBytes(maxBytes)} ${relayWords} carries. Export it to a file instead.`,
     );
   }
 
   const { bytes, manifest } = buildTransferBundle(db, options.export);
   const sealedLength = bytes.length + HANDOFF_SEAL_OVERHEAD_BYTES;
-  if (sealedLength > options.maxBytes) {
+  if (sealedLength > maxBytes) {
     throw new Error(
-      `This machine's state is ${formatBytes(sealedLength)}, and the relay carries up to ` +
-        `${formatBytes(options.maxBytes)}. Export it to a file instead.`,
+      `This machine's state is ${formatBytes(sealedLength)}, and ${relayWords} carries up to ` +
+        `${formatBytes(maxBytes)}. Export it to a file instead.`,
     );
   }
   if (options.confirm && !(await options.confirm(bytes.length, manifest))) return null;

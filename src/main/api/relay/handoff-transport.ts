@@ -67,6 +67,10 @@ export function createHandoffTransport(endpoint: HandoffEndpoint): HandoffTransp
     };
   }
 
+  /** What the relay last said it carries; the meta read reports it. */
+  let reportedMax: number | null = null;
+  const relayName = new URL(origin).host;
+
   return {
     async upload(sealed) {
       const digest = crypto.createHash('sha256').update(sealed).digest('hex');
@@ -85,9 +89,21 @@ export function createHandoffTransport(endpoint: HandoffEndpoint): HandoffTransp
     async peek() {
       const res = await call(slot, { headers: auth([META, machineId]) });
       if (!res.ok) throw await refusal(res, 'read the handoff');
-      const { handoff } = (await res.json()) as { handoff: HandoffOffer | null };
+      const { handoff, maxBytes } = (await res.json()) as { handoff: HandoffOffer | null; maxBytes?: number };
+      if (typeof maxBytes === 'number' && maxBytes > 0) reportedMax = maxBytes;
       // A machine is never offered the bundle it prepared itself.
       return handoff?.sourceMachineId === machineId ? null : handoff;
+    },
+
+    async ceiling() {
+      if (reportedMax === null) {
+        try {
+          await this.peek();
+        } catch {
+          return null;
+        }
+      }
+      return reportedMax === null ? null : { maxBytes: reportedMax, relay: relayName };
     },
 
     async download() {
