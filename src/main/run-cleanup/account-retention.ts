@@ -3,7 +3,7 @@
  *
  * Claude Code prunes its own `projects` transcripts when `cleanupPeriodDays`
  * is set in the config dir's `settings.json`. This writes that one key into
- * every `<accountsRoot>/<id>/.claude/settings.json`, leaving the rest of the
+ * every `<accountsRoot>/<id>/.claude/settings.json` (only where unset unless told to overwrite), leaving the rest of the
  * file alone. A file that is not valid JSON is skipped, never overwritten.
  */
 import * as fs from 'fs';
@@ -15,7 +15,12 @@ export interface RetentionResult {
   skipped: { file: string; reason: string }[];
 }
 
-export async function applyCleanupPeriod(accountsRoot: string, days: number): Promise<RetentionResult> {
+/**
+ * `overwrite` false (the background pass) only fills an account that has no
+ * `cleanupPeriodDays`; a value already there was chosen by someone and stays.
+ * True is for the person changing the setting in Settings → Storage.
+ */
+export async function applyCleanupPeriod(accountsRoot: string, days: number, overwrite = false): Promise<RetentionResult> {
   const result: RetentionResult = { updated: [], skipped: [] };
   if (!Number.isInteger(days) || days < 1) return result;
   let ids: string[];
@@ -47,6 +52,7 @@ export async function applyCleanupPeriod(accountsRoot: string, days: number): Pr
       }
     }
     if (settings.cleanupPeriodDays === days) continue;
+    if (!overwrite && settings.cleanupPeriodDays !== undefined) continue;
     settings.cleanupPeriodDays = days;
     const tmp = `${file}.tmp-${process.pid}`;
     await fs.promises.writeFile(tmp, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');

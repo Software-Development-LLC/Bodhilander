@@ -197,7 +197,7 @@ export async function storageUsage(): Promise<StorageUsage> {
 
 /** Re-apply transcript retention now (after the setting changes). */
 export function applyRetentionNow(): Promise<unknown> {
-  return applyCleanupPeriod(accountsRoot(), intPref(CLEANUP_PERIOD_PREF, DEFAULT_CLEANUP_PERIOD_DAYS));
+  return applyCleanupPeriod(accountsRoot(), intPref(CLEANUP_PERIOD_PREF, DEFAULT_CLEANUP_PERIOD_DAYS), true);
 }
 
 export function startCleanupService(): void {

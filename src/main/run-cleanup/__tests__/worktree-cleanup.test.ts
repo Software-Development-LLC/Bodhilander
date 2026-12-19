@@ -86,6 +86,17 @@ describe('judgeWorktree', () => {
     const j = await judgeWorktree(make({ pr: { state: 'none', headSha: null }, touched: 9.5 * 86_400_000 }).deps, owner);
     expect(j.verdict).toBe('keep');
   });
+  it('judges the checked-out branch, not the old owner PR, when a worktree was reused', async () => {
+    const seen: (number | null)[] = [];
+    const { deps } = make({});
+    deps.lookupPr = async (_s, _b, n) => {
+      seen.push(n);
+      return n === 5 ? { state: 'merged', headSha: 'abc' } : { state: 'open', headSha: null };
+    };
+    const j = await judgeWorktree(deps, { ...owner, branch: 'feat/old' }); // checked out: feat/x
+    expect(seen).toEqual([null]);
+    expect(j.verdict).toBe('keep');
+  });
   it('refuses a path outside the workspace root', async () => {
     const j = await judgeWorktree(make({}).deps, { ...owner, worktree: '/elsewhere/_wt-x' });
     expect(j.verdict).toBe('keep');

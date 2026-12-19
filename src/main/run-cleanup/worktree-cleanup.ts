@@ -113,10 +113,16 @@ export async function judgeWorktree(deps: CleanupDeps, t: OwnerTarget): Promise<
   const wt = t.worktree;
   if (!isManagedWorktreePath(deps.bodhiRoot, wt)) return keep('outside the workspace root or not a _wt- folder');
 
-  const branch = (await currentBranch(deps, wt)) ?? t.branch;
+  const current = await currentBranch(deps, wt);
+  const branch = current ?? t.branch;
+  // A `_wt-*` folder can be reused by a later run on another branch: the owner's PR number and URL then
+  // describe the old branch, so judge the branch that is checked out now.
+  const reused = !!current && !!t.branch && current !== t.branch;
+  const prNumber = reused ? null : t.prNumber;
+  const prUrl = reused ? null : t.prUrl;
   const origin = await deps.git(wt, ['remote', 'get-url', 'origin']);
-  const slug = (t.prUrl ? slugFrom(t.prUrl) : null) ?? (origin.code === 0 ? slugFrom(origin.stdout) : null);
-  const pr = await deps.lookupPr(slug, branch, t.prNumber);
+  const slug = (prUrl ? slugFrom(prUrl) : null) ?? (origin.code === 0 ? slugFrom(origin.stdout) : null);
+  const pr = await deps.lookupPr(slug, branch, prNumber);
 
   if (pr.state === 'open') return keep('its PR is still open', pr);
   if (pr.state === 'unknown') return keep("could not read the PR's state", pr);

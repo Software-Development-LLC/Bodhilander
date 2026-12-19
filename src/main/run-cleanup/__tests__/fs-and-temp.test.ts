@@ -90,4 +90,16 @@ describe('applyCleanupPeriod', () => {
     expect(res.skipped).toHaveLength(1);
     expect(res.updated).toHaveLength(2);
   });
+  it('leaves an existing cleanupPeriodDays alone unless told to overwrite', async () => {
+    const a = path.join(tmp, 'a', '.claude');
+    fs.mkdirSync(a, { recursive: true });
+    fs.writeFileSync(path.join(a, 'settings.json'), JSON.stringify({ cleanupPeriodDays: 90 }));
+
+    const kept = await applyCleanupPeriod(tmp, 14);
+    expect(kept.updated).toHaveLength(0);
+    expect(JSON.parse(fs.readFileSync(path.join(a, 'settings.json'), 'utf8')).cleanupPeriodDays).toBe(90);
+
+    await applyCleanupPeriod(tmp, 14, true);
+    expect(JSON.parse(fs.readFileSync(path.join(a, 'settings.json'), 'utf8')).cleanupPeriodDays).toBe(14);
+  });
 });
