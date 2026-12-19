@@ -1,7 +1,8 @@
 import { app, BrowserWindow, ipcMain, dialog, shell, crashReporter, Notification, screen } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
-import { ptyManager, type PtyEnding } from './pty-manager';
+import { ptyManager } from './pty-manager';
+import { recordPtyEnded } from './pty-ended';
 import { runGuardedShutdown } from './shutdown';
 import { withSpawnRetry, isTransientSpawnError } from './spawn-retry';
 import { isAppQuitting, markAppQuitting, shouldHideToTrayOnClose } from './quit-state';
@@ -232,7 +233,8 @@ function logSessionStateEvent(
   // Dedup guard: skip if same session+state was logged within 2 seconds
   const recent = recentlyLoggedStates.get(sessionId);
   const now = Date.now();
-  if (recent && recent.state === newState && (now - recent.timestamp) < 2000) {
+  // A stop that carries how the process ended is never deduped away (#435).
+  if (!stopData && recent && recent.state === newState && (now - recent.timestamp) < 2000) {
     return;
   }
   recentlyLoggedStates.set(sessionId, { state: newState, timestamp: now });
@@ -771,35 +773,24 @@ function createWindow(): void {
 
   // #435: a session's pty ended. Record it, and when nobody asked for it mark
   // the session stopped so the tab stops claiming to be live.
-  ptyManager.on('ended', (ending: PtyEnding) => {
-    const data = {
-      pid: ending.pid,
-      exitCode: ending.exitCode,
-      signal: ending.signal,
-      uptimeMs: ending.uptimeMs,
-      lastState: ending.lastState,
-      reason: ending.reason,
-      unexpected: ending.unexpected,
-    };
-    try {
-      if (!sessionsRepo.getSession(ending.id)) return; // install / helper ptys have no row
-      if (!ending.unexpected) {
-        sessionEventsRepo.createEvent(ending.id, 'session_stop', data);
-        return;
-      }
-      const stoppedAt = new Date();
-      sessionsRepo.updateSession(ending.id, { state: 'stopped', lastActivityAt: stoppedAt });
-      mainWindow?.webContents.send('state:change', {
-        sessionId: ending.id,
-        state: 'stopped',
-        event: 'pty_exit',
-        timestamp: stoppedAt.getTime(),
-      });
-      logSessionStateEvent(ending.id, 'stopped', data);
-      handleStateChange(ending.id, 'stopped');
-    } catch (error) {
-      log.error(`[PTY] Failed to record the end of session ${ending.id}:`, error);
-    }
+  ptyManager.on('ended', ending => {
+    recordPtyEnded(ending, {
+      hasSession: id => !!sessionsRepo.getSession(id),
+      recordStop: (id, data) => { sessionEventsRepo.createEvent(id, 'session_stop', data); },
+      markStopped: (id, at) => { sessionsRepo.updateSession(id, { state: 'stopped', lastActivityAt: at }); },
+      notifyWindow: (id, at) => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        mainWindow.webContents.send('state:change', {
+          sessionId: id,
+          state: 'stopped',
+          event: 'pty_exit',
+          timestamp: at.getTime(),
+        });
+      },
+      logStopped: (id, data) => logSessionStateEvent(id, 'stopped', data),
+      handleStateChange: id => handleStateChange(id, 'stopped'),
+      logError: (message, error) => log.error(message, error),
+    });
   });
 
   // Live account changes (#165): which account a pty ACTUALLY spawned under.

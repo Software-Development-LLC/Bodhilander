@@ -645,6 +645,8 @@ export class PtyManager extends EventEmitter {
       if (session.killing || !session.pty.pid || this.pidAlive(session.pty.pid)) continue;
       const ptyProcess = session.pty;
       this.vanished.add(ptyProcess);
+      // Make sure nothing is left holding the pty or its fds (#435).
+      try { ptyProcess.kill(); } catch { /* already gone */ }
       const ending = this.describeExit(id, ptyProcess, session, null, null, 'vanished');
       this.disposeSessionTimers(session);
       this.sessions.delete(id);

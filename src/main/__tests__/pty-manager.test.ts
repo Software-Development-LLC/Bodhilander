@@ -1002,6 +1002,8 @@ describe('how a session ended (#435)', () => {
     alive = false;
     manager.checkLiveness();
     manager.checkLiveness();
+    // The pty found dead is also killed, so nothing keeps holding its handle.
+    expect(spawned[0].killSignals).toEqual([undefined]);
     expect(ended).toHaveLength(1);
     expect(ended[0]).toMatchObject({ id: 'session-1', exitCode: null, signal: null, unexpected: true, reason: 'vanished' });
     expect(exits).toHaveLength(1);
