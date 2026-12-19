@@ -82,7 +82,7 @@ export function dirtyLines(porcelain: string, buildOutput: readonly string[]): s
     .filter((l) => l.trim().length > 0)
     .filter((l) => {
       if (!l.startsWith('?? ')) return true;
-      const name = l.slice(3).replace(/^"|"$/g, '').replace(/[\\/]+$/, '');
+      const name = l.slice(3).replace(/(?:^")|(?:"$)/g, '').replace(/[\\/]+$/, '');
       return !ignored.has(name);
     });
 }
@@ -105,6 +105,21 @@ export interface Judged {
   verdict: 'remove' | 'keep';
   reason: string | null;
   pr: PrLookup;
+}
+
+/** Why local commits are not safe to drop, or null when every one is on a remote or inside the PR's head. */
+async function unpushedReason(deps: CleanupDeps, wt: string, pr: PrLookup): Promise<string | null> {
+  const ahead = await deps.git(wt, ['rev-list', '--count', 'HEAD', '--not', '--remotes']);
+  if (ahead.code !== 0) return 'could not count unpushed commits';
+  const count = ahead.stdout.trim();
+  if (Number(count) === 0) return null;
+  // A squash-merged branch's remote ref is gone; its commits are safe when they sit inside the PR's head.
+  if (pr.headSha) {
+    const has = await deps.git(wt, ['cat-file', '-e', `${pr.headSha}^{commit}`]);
+    const anc = has.code === 0 ? await deps.git(wt, ['merge-base', '--is-ancestor', 'HEAD', pr.headSha]) : null;
+    if (anc !== null && anc.code === 0) return null;
+  }
+  return `${count} unpushed commit(s)`;
 }
 
 /** Decide one worktree: clean, fully pushed, and (PR resolved or none) → remove. */
@@ -132,18 +147,8 @@ export async function judgeWorktree(deps: CleanupDeps, t: OwnerTarget): Promise<
   const dirty = dirtyLines(status.stdout, deps.buildOutput);
   if (dirty.length > 0) return keep(`${dirty.length} uncommitted change${dirty.length === 1 ? '' : 's'}`, pr);
 
-  const ahead = await deps.git(wt, ['rev-list', '--count', 'HEAD', '--not', '--remotes']);
-  if (ahead.code !== 0) return keep('could not count unpushed commits', pr);
-  if (Number(ahead.stdout.trim()) > 0) {
-    // A squash-merged branch's remote ref is gone; its commits are safe when they sit inside the PR's head.
-    let inPr = false;
-    if (pr.headSha) {
-      const has = await deps.git(wt, ['cat-file', '-e', `${pr.headSha}^{commit}`]);
-      const anc = has.code === 0 ? await deps.git(wt, ['merge-base', '--is-ancestor', 'HEAD', pr.headSha]) : null;
-      inPr = anc !== null && anc.code === 0;
-    }
-    if (!inPr) return keep(`${ahead.stdout.trim()} unpushed commit(s)`, pr);
-  }
+  const unpushed = await unpushedReason(deps, wt, pr);
+  if (unpushed) return keep(unpushed, pr);
 
   if (pr.state === 'none' && deps.now() - (await deps.lastTouched(wt)) < deps.recentMs) {
     return keep('touched recently and no PR yet', pr);

@@ -57,7 +57,9 @@ function buildOutput(): string[] {
 async function lookupPr(slug: string | null, branch: string, prNumber: number | null): Promise<PrLookup> {
   const unknown: PrLookup = { state: 'unknown', headSha: null };
   if (!slug) return unknown;
-  const endpoint = prNumber ? `repos/${slug}/pulls/${prNumber}` : branch ? `repos/${slug}/pulls?state=all&head=${slug.split('/')[0]}:${encodeURIComponent(branch)}&per_page=5` : null;
+  let endpoint: string | null = null;
+  if (prNumber) endpoint = `repos/${slug}/pulls/${prNumber}`;
+  else if (branch) endpoint = `repos/${slug}/pulls?state=all&head=${slug.split('/')[0]}:${encodeURIComponent(branch)}&per_page=5`;
   if (!endpoint) return unknown;
   const res = await runCommand(ghBin(), ['api', endpoint], { timeoutMs: 30_000 });
   if (res.code !== 0) return unknown;

@@ -134,15 +134,15 @@ export const StorageSettings: React.FC = () => {
       {usage && !usage.bodhiRoot && <p>Set the workspace root under Run Engine to clean up worktrees.</p>}
 
       <label>
-        Keep transcripts for (days)
+        <span>Keep transcripts for (days)</span>
         <input type="number" min={1} value={transcriptDays} onChange={(e) => setTranscriptDays(e.target.value)} onBlur={() => void save(CLEANUP_PERIOD_PREF, transcriptDays)} />
       </label>
       <label>
-        Expire Claude temp folders after (days)
+        <span>Expire Claude temp folders after (days)</span>
         <input type="number" min={1} value={tempDays} onChange={(e) => setTempDays(e.target.value)} onBlur={() => void save(CLEANUP_TEMP_DAYS_PREF, tempDays)} />
       </label>
       <label>
-        Untracked build output that never blocks removal
+        <span>Untracked build output that never blocks removal</span>
         <input value={buildOutput} onChange={(e) => setBuildOutput(e.target.value)} onBlur={() => void save(CLEANUP_BUILD_OUTPUT_PREF, buildOutput)} />
       </label>
 
