@@ -1,7 +1,7 @@
 import { app, BrowserWindow, ipcMain, dialog, shell, crashReporter, Notification, screen } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
-import { ptyManager } from './pty-manager';
+import { ptyManager, type PtyEnding } from './pty-manager';
 import { runGuardedShutdown } from './shutdown';
 import { withSpawnRetry, isTransientSpawnError } from './spawn-retry';
 import { isAppQuitting, markAppQuitting, shouldHideToTrayOnClose } from './quit-state';
@@ -224,7 +224,11 @@ const chatParsers: Map<string, ChatParser> = new Map();
  * Called from both stateMonitor and ptyManager handlers.
  * Deduplicates: if the same session+state was logged within the last 2 seconds, skips.
  */
-function logSessionStateEvent(sessionId: string, newState: SessionState): void {
+function logSessionStateEvent(
+  sessionId: string,
+  newState: SessionState,
+  stopData: Record<string, unknown> | null = null,
+): void {
   // Dedup guard: skip if same session+state was logged within 2 seconds
   const recent = recentlyLoggedStates.get(sessionId);
   const now = Date.now();
@@ -240,7 +244,7 @@ function logSessionStateEvent(sessionId: string, newState: SessionState): void {
       to: newState,
     });
     if (newState === 'stopped') {
-      sessionEventsRepo.createEvent(sessionId, 'session_stop', null);
+      sessionEventsRepo.createEvent(sessionId, 'session_stop', stopData);
       const breakdown = sessionEventsRepo.getStateBreakdown(sessionId);
       const activeSeconds = (breakdown['working'] || 0) + (breakdown['waiting'] || 0);
       sessionsRepo.updateSession(sessionId, {
@@ -743,8 +747,8 @@ function createWindow(): void {
     mainWindow?.webContents.send('pty:resized', id, cols, rows);
   });
 
-  ptyManager.on('exit', ({ id, exitCode }) => {
-    mainWindow?.webContents.send('pty:exit', id, exitCode);
+  ptyManager.on('exit', ({ id, exitCode, signal, unexpected }) => {
+    mainWindow?.webContents.send('pty:exit', id, exitCode, signal ?? null, !!unexpected);
 
     // BDHLNDR-72: force-harvest the cursor row (which the settle loop skips),
     // dispose the underlying Terminal, and free the parser so we don't leak
@@ -765,6 +769,39 @@ function createWindow(): void {
     }
   });
 
+  // #435: a session's pty ended. Record it, and when nobody asked for it mark
+  // the session stopped so the tab stops claiming to be live.
+  ptyManager.on('ended', (ending: PtyEnding) => {
+    const data = {
+      pid: ending.pid,
+      exitCode: ending.exitCode,
+      signal: ending.signal,
+      uptimeMs: ending.uptimeMs,
+      lastState: ending.lastState,
+      reason: ending.reason,
+      unexpected: ending.unexpected,
+    };
+    try {
+      if (!sessionsRepo.getSession(ending.id)) return; // install / helper ptys have no row
+      if (!ending.unexpected) {
+        sessionEventsRepo.createEvent(ending.id, 'session_stop', data);
+        return;
+      }
+      const stoppedAt = new Date();
+      sessionsRepo.updateSession(ending.id, { state: 'stopped', lastActivityAt: stoppedAt });
+      mainWindow?.webContents.send('state:change', {
+        sessionId: ending.id,
+        state: 'stopped',
+        event: 'pty_exit',
+        timestamp: stoppedAt.getTime(),
+      });
+      logSessionStateEvent(ending.id, 'stopped', data);
+      handleStateChange(ending.id, 'stopped');
+    } catch (error) {
+      log.error(`[PTY] Failed to record the end of session ${ending.id}:`, error);
+    }
+  });
+
   // Live account changes (#165): which account a pty ACTUALLY spawned under.
   // The DB assignment can't answer that — CLAUDE_CONFIG_DIR is fixed at spawn —
   // so the header would otherwise report a switch that has not happened yet.
@@ -772,6 +809,7 @@ function createWindow(): void {
     mainWindow?.webContents.send('pty:live-account', id, binding);
   });
 
+  ptyManager.startLivenessCheck();
   registerFailoverWiring();
   startUsagePolling();
 

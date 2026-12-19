@@ -17,7 +17,7 @@ interface ElectronAPI {
 
   // PTY events
   onPtyData: (callback: (id: string, data: string) => void) => () => void;
-  onPtyExit: (callback: (id: string, exitCode: number) => void) => () => void;
+  onPtyExit: (callback: (id: string, exitCode: number, signal?: number | null, unexpected?: boolean) => void) => () => void;
   onPtyResize: (callback: (id: string, cols: number, rows: number) => void) => () => void;
   /** A guest asked to be fitted to their screen — a request the owner answers. */
   onRelayResizeRequest: (callback: (request: RelayResizeRequest) => void) => () => void;
