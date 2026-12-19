@@ -68,6 +68,13 @@ export const StorageSettings: React.FC = () => {
     // Saving would rewrite every account's cleanupPeriodDays for no reason.
     if (saved.current === null) return;
     const before = saved.current[key] ?? '';
+    if (key !== CLEANUP_BUILD_OUTPUT_PREF && !/^[1-9]\d*$/.test(next)) {
+      // Empty, 0 or not a whole number: keep what was stored and show it again.
+      const back = before || defaultFor(key);
+      if (key === CLEANUP_PERIOD_PREF) setTranscriptDays(back);
+      else setTempDays(back);
+      return;
+    }
     if (next === before) return;
     if (before === '' && next === defaultFor(key)) return;
     try {

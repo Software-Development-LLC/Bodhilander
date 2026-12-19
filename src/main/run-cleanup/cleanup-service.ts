@@ -196,8 +196,11 @@ export async function storageUsage(): Promise<StorageUsage> {
 }
 
 /** Re-apply transcript retention now (after the setting changes). */
-export function applyRetentionNow(): Promise<unknown> {
-  return applyCleanupPeriod(accountsRoot(), intPref(CLEANUP_PERIOD_PREF, DEFAULT_CLEANUP_PERIOD_DAYS), true);
+export async function applyRetentionNow(): Promise<unknown> {
+  // Only a valid stored number overwrites accounts; a blank or bad value must never fall back to the default here.
+  const n = Number(getPreference(CLEANUP_PERIOD_PREF));
+  if (!Number.isInteger(n) || n < 1) return null;
+  return applyCleanupPeriod(accountsRoot(), n, true);
 }
 
 export function startCleanupService(): void {
