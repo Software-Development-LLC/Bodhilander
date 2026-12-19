@@ -587,9 +587,10 @@ export interface PortableImportResult {
 }
 
 /**
- * Largest sealed handoff this build will attempt, mirroring the relay's own
- * `handoffMaxBytes` default so an oversized state is refused before it is
- * uploaded. A cross-tree test fails when the two drift apart.
+ * Largest sealed handoff this build assumes a relay carries: the relay's own
+ * `handoffMaxBytes` default. It is only the fallback; a relay that reports its
+ * ceiling on the handoff read replaces it. A cross-tree test fails when this
+ * and the relay's default drift apart.
  */
 export const HANDOFF_MAX_BYTES = 256 * 1024 * 1024;
 

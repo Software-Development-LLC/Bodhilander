@@ -610,7 +610,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, i
                       Sends that same bundle to your relay account instead of a file. It is encrypted
                       here first, so the relay carries bytes it cannot read; sign in on the new
                       machine and it is offered there. Needs this machine linked under Remote Hosting,
-                      and holds up to {Math.round(HANDOFF_MAX_BYTES / (1024 * 1024))} MB — larger
+                      and holds up to {Math.round(HANDOFF_MAX_BYTES / (1024 * 1024))} MB on a standard relay — larger
                       machines move by file.
                     </span>
                   </div>
