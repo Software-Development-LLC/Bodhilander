@@ -37,11 +37,13 @@ interface FakePty {
   exitCb: ((event: { exitCode: number; signal?: number }) => void) | null;
   /** Signals delivered through the handle; undefined is the default kill(). */
   killSignals: (string | undefined)[];
+  destroyed: number;
   onData(cb: (data: string) => void): void;
   onExit(cb: (event: { exitCode: number; signal?: number }) => void): void;
   write(data: string): void;
   resize(cols: number, rows: number): void;
   kill(signal?: string): void;
+  destroy(): void;
 }
 
 const spawned: FakePty[] = [];
@@ -55,6 +57,8 @@ function fakeSpawn(file: string, args: string[], opts: FakePty['spawnOpts']): Fa
     dataCb: null,
     exitCb: null,
     killSignals: [],
+    destroyed: 0,
+    destroy() { p.destroyed++; },
     onData(cb) { p.dataCb = cb; },
     onExit(cb) { p.exitCb = cb; },
     write() {},
@@ -1002,8 +1006,8 @@ describe('how a session ended (#435)', () => {
     alive = false;
     manager.checkLiveness();
     manager.checkLiveness();
-    // The pty found dead is also killed, so nothing keeps holding its handle.
-    expect(spawned[0].killSignals).toEqual([undefined]);
+    // The pty found dead is destroyed (once), so nothing keeps holding its fds.
+    expect(spawned[0].destroyed).toBe(1);
     expect(ended).toHaveLength(1);
     expect(ended[0]).toMatchObject({ id: 'session-1', exitCode: null, signal: null, unexpected: true, reason: 'vanished' });
     expect(exits).toHaveLength(1);
