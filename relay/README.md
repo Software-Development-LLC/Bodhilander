@@ -61,8 +61,11 @@ TLS is **not** handled by this stack. Terminate TLS at whatever already fronts
 the host — a cloud load balancer, an existing nginx, Caddy, Cloudflare, etc. —
 and proxy to the container's published port. When behind such a proxy set
 `TRUST_PROXY=true` so `X-Forwarded-*` headers are honored — but only once the
-published port is unreachable except through that proxy, since `TRUST_PROXY`
-makes the rate limiter believe a header any direct caller can set.
+published port is unreachable except through that proxy (bind it to
+`127.0.0.1`). As defence in depth the limiter honours `X-Forwarded-For` only
+when the socket peer is loopback or a private address; a public peer is
+bucketed by its own address, so a wide binding is an exposed port rather than a
+limiter bypass.
 
 ## Production deployment (reference: Caddy + Docker)
 

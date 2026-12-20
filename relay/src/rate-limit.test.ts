@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { clientIp, createRateLimiter, MAX_WINDOWS } from './rate-limit';
+import { clientIp, isProxyPeer, createRateLimiter, MAX_WINDOWS } from './rate-limit';
 
 /** A limiter driven by a clock the test controls. */
 function fixedClock(start = 1_000_000) {
@@ -214,6 +214,18 @@ describe('clientIp', () => {
 
   test('falls back to the peer when the trusted proxy sent no header', () => {
     expect(clientIp(req(), '127.0.0.1', true)).toBe('127.0.0.1');
+  });
+
+  test('ignores X-Forwarded-For from a public peer, so a direct caller cannot forge buckets', () => {
+    expect(clientIp(req({ 'x-forwarded-for': '1.2.3.4' }), '198.51.100.9', true)).toBe('198.51.100.9');
+    expect(clientIp(req({ 'x-forwarded-for': '1.2.3.4' }), null, true)).toBeNull();
+  });
+
+  test('trusts loopback, Docker bridge and private peers only', () => {
+    for (const ip of ['127.0.0.1', '::1', '::ffff:127.0.0.1', '172.17.0.1', '10.1.2.3', '192.168.0.5', 'fd00::1'])
+      expect(isProxyPeer(ip)).toBe(true);
+    for (const ip of ['198.51.100.9', '172.32.0.1', '8.8.8.8', '2001:db8::1', 'garbage', null])
+      expect(isProxyPeer(ip)).toBe(false);
   });
 
   test('returns null when nothing is available, so callers can fail open', () => {

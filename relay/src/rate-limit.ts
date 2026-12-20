@@ -162,6 +162,23 @@ export function createRateLimiter(now: () => number = Date.now): RateLimiter {
 }
 
 /**
+ * True when `ip` is a peer a co-located reverse proxy can have: loopback, or a
+ * private/link-local range (the Docker bridge gateway shows up as 172.x when
+ * Caddy reaches a published port). Public addresses are never trusted.
+ */
+export function isProxyPeer(ip: string | null): boolean {
+  if (!ip) return false;
+  const v = ip.toLowerCase().replace(/^::ffff:/, '');
+  if (v === '::1') return true;
+  if (/^(fc|fd)[0-9a-f]{2}:/.test(v) || /^fe[89ab][0-9a-f]:/.test(v)) return true;
+  const m = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(v);
+  if (!m) return false;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
+}
+
+/**
  * The client address to bucket a request under.
  *
  * When `trustProxy` is off, the socket peer is the only trustworthy source.
@@ -171,13 +188,18 @@ export function createRateLimiter(now: () => number = Date.now): RateLimiter {
  * that sends its own `X-Forwarded-For` gets it preserved ahead of the real
  * address, which would let one caller mint unlimited buckets and evade every
  * limit. This assumes exactly one trusted hop in front of the relay, which is
- * the documented deployment (Caddy → 127.0.0.1:47393).
+ * the documented deployment (Caddy → 127.0.0.1:47393). The header is honoured
+ * only when the socket peer is loopback/private (`isProxyPeer`), so a wide port
+ * binding degrades to an exposed port, not a limiter bypass.
  *
  * Returns null when nothing usable is available, and callers should fail open
  * rather than lump every anonymous request into a single bucket.
  */
 export function clientIp(req: Request, peerIp: string | null, trustProxy: boolean): string | null {
-  if (trustProxy) {
+  // Only believe the header when the socket peer is itself a local proxy. If the
+  // port is ever published on a routable address, a direct caller is a public
+  // peer and falls through to bucketing by its real socket address.
+  if (trustProxy && isProxyPeer(peerIp)) {
     const forwarded = req.headers.get('x-forwarded-for');
     if (forwarded) {
       const hops = forwarded
