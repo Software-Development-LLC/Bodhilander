@@ -64,8 +64,9 @@ and proxy to the container's published port. When behind such a proxy set
 published port is unreachable except through that proxy (bind it to
 `127.0.0.1`). As defence in depth the limiter honours `X-Forwarded-For` only
 when the socket peer is loopback or a private address; a public peer is
-bucketed by its own address, so a wide binding is an exposed port rather than a
-limiter bypass.
+bucketed by its own address. This is not a substitute for the loopback binding:
+if Docker's userland proxy relays public callers from a 172.x bridge address,
+they look private and the header is still trusted.
 
 ## Production deployment (reference: Caddy + Docker)
 
