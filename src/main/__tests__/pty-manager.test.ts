@@ -548,6 +548,26 @@ describe('pty identity (#164)', () => {
     expect(exits).toEqual([]);
   });
 
+  test('a resume failure that starts fresh tells the user in the terminal (#364)', () => {
+    const manager = new PtyManager();
+    const out: string[] = [];
+    manager.on('data', (e: { id: string; data: string }) => out.push(e.data));
+    createAgentSession(manager);
+
+    const live = manager.getSession('session-1')! as unknown as {
+      resumeAttempted: boolean;
+      transcriptStaged: string;
+    };
+    live.resumeAttempted = true;
+    live.transcriptStaged = 'missing';
+
+    spawned[0].exitCb!({ exitCode: 1 });
+
+    expect(spawned.length).toBe(2);
+    expect(out.join('')).toMatch(/could not resume the previous conversation.*exit code 1.*new conversation/);
+    expect(manager.getSession('session-1')!.scrollbackBuffer).toMatch(/new conversation/);
+  });
+
   test('createSession honours an explicit initial size', () => {
     const manager = new PtyManager();
     manager.createSession('s2', cwd, true, 'codex', { cols: 100, rows: 30 });
