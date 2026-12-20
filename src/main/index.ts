@@ -16,6 +16,11 @@ import { startRunLoopService, stopRunLoopService, startBoardWatcherService, stop
 import { loadOrchestrationConfig } from './github/orchestration-config';
 import * as sessionsRepo from './repositories/sessions';
 import * as prefsRepo from './repositories/preferences';
+import {
+  OutputWatchdog, outputRoot, listOutputFiles, readHead as readOutputHead, readConfig as readWatchdogConfig,
+  describe as describeStopped,
+} from './output-watchdog';
+import { findWriters as findOutputWriters, killWriter } from './output-writers';
 import { crewDistroDirFor, crewLeftoverDirs, describeCrewLeftovers, removeLegacyCrewFiles, unregisterBodhiCrew } from './legacy-crew-files';
 import * as sessionEventsRepo from './repositories/session-events';
 import * as arenaRepo from './repositories/arena';
@@ -486,6 +491,33 @@ function startUsagePolling(): void {
 }
 
 setSessionRoutedListener(() => mainWindow?.webContents.send('sessions:refresh'));
+
+/** #482: stop a background task whose output file would fill the disk. */
+function startOutputWatchdog(): void {
+  const root = outputRoot();
+  const watchdog = new OutputWatchdog({
+    config: () => readWatchdogConfig(key => prefsRepo.getPreference(key)),
+    sessions: () =>
+      sessionsRepo.getAllSessions().flatMap(s =>
+        s.claudeSessionId
+          ? [{ id: s.id, claudeSessionId: s.claudeSessionId, name: s.name || 'Session', ptyPid: ptyManager.getSession(s.id)?.pty.pid ?? null }]
+          : [],
+      ),
+    list: known => listOutputFiles(root, known),
+    now: () => Date.now(),
+    findWriters: findOutputWriters,
+    kill: killWriter,
+    readHead: file => readOutputHead(file),
+    truncate: (file, bytes) => fs.truncateSync(file, bytes),
+    notify: stopped => {
+      const { title, body } = describeStopped(stopped);
+      notificationManager.showAccountNotification({ title, body, sessionId: stopped.session.id });
+    },
+    log: message => log.warn(message),
+  });
+  watchdog.start();
+  app.on('will-quit', () => watchdog.stop());
+}
 
 function createWindow(): void {
   // BDHLNDR-44: never construct a BrowserWindow before app 'ready' — defends
@@ -1723,6 +1755,7 @@ function getLocalAddresses(): string[] {
 
 app.whenReady().then(() => {
   createWindow();
+  startOutputWatchdog();
   const distroDir = crewDistroDirFor(process.platform, process.env.LOCALAPPDATA, app.getPath('userData'));
   void removeLegacyCrewFiles({
     dirs: crewLeftoverDirs(app.getPath('userData')),
