@@ -34,14 +34,16 @@ interface FakePty {
   /** Options node-pty was spawned with — the initial cols/rows live here (#164). */
   spawnOpts: { cols: number; rows: number; env?: Record<string, string> };
   dataCb: ((data: string) => void) | null;
-  exitCb: ((event: { exitCode: number }) => void) | null;
+  exitCb: ((event: { exitCode: number; signal?: number }) => void) | null;
   /** Signals delivered through the handle; undefined is the default kill(). */
   killSignals: (string | undefined)[];
+  destroyed: number;
   onData(cb: (data: string) => void): void;
-  onExit(cb: (event: { exitCode: number }) => void): void;
+  onExit(cb: (event: { exitCode: number; signal?: number }) => void): void;
   write(data: string): void;
   resize(cols: number, rows: number): void;
   kill(signal?: string): void;
+  destroy(): void;
 }
 
 const spawned: FakePty[] = [];
@@ -55,6 +57,8 @@ function fakeSpawn(file: string, args: string[], opts: FakePty['spawnOpts']): Fa
     dataCb: null,
     exitCb: null,
     killSignals: [],
+    destroyed: 0,
+    destroy() { p.destroyed++; },
     onData(cb) { p.dataCb = cb; },
     onExit(cb) { p.exitCb = cb; },
     write() {},
@@ -524,7 +528,7 @@ describe('pty identity (#164)', () => {
     // non-zero exit is evidence of something else — a bad key, a broken MCP
     // entry, a shell rc — and must not cost the user their conversation id.
     expect(spawned.length).toBe(1);
-    expect(exits).toEqual([{ id: 'session-1', exitCode: 1 }]);
+    expect(exits).toEqual([{ id: 'session-1', exitCode: 1, signal: null, unexpected: true }]);
   });
 
   test('a resume failure whose transcript is nowhere still respawns fresh', () => {
@@ -546,6 +550,26 @@ describe('pty identity (#164)', () => {
     // is unusable, and BDHLNDR-9's silent restart is the recovery.
     expect(spawned.length).toBe(2);
     expect(exits).toEqual([]);
+  });
+
+  test('a resume failure that starts fresh tells the user in the terminal (#364)', () => {
+    const manager = new PtyManager();
+    const out: string[] = [];
+    manager.on('data', (e: { id: string; data: string }) => out.push(e.data));
+    createAgentSession(manager);
+
+    const live = manager.getSession('session-1')! as unknown as {
+      resumeAttempted: boolean;
+      transcriptStaged: string;
+    };
+    live.resumeAttempted = true;
+    live.transcriptStaged = 'missing';
+
+    spawned[0].exitCb!({ exitCode: 1 });
+
+    expect(spawned.length).toBe(2);
+    expect(out.join('')).toMatch(/could not resume the previous conversation.*exit code 1.*new conversation/);
+    expect(manager.getSession('session-1')!.scrollbackBuffer).toMatch(/new conversation/);
   });
 
   test('createSession honours an explicit initial size', () => {
@@ -952,5 +976,76 @@ describe('launch-time transcript carry', () => {
       }
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+});
+
+// #435: a session's end is recorded, and one nobody asked for is told apart.
+describe('how a session ended (#435)', () => {
+  type Ending = { id: string; pid: number; exitCode: number | null; signal: number | null; unexpected: boolean; reason: string; lastState: string | null };
+
+  function watch(manager: InstanceType<typeof PtyManager>) {
+    const ended: Ending[] = [];
+    const exits: Array<Record<string, unknown>> = [];
+    manager.on('ended', (e: Ending) => ended.push(e));
+    manager.on('exit', (e: Record<string, unknown>) => exits.push(e));
+    return { ended, exits };
+  }
+
+  test('a process that dies on its own is reported with its exit code and signal', () => {
+    const manager = new PtyManager();
+    const { ended, exits } = watch(manager);
+    createAgentSession(manager);
+
+    spawned[0].exitCb!({ exitCode: 0, signal: 9 });
+
+    expect(ended).toHaveLength(1);
+    expect(ended[0]).toMatchObject({ id: 'session-1', pid: 1000, exitCode: 0, signal: 9, unexpected: true, reason: 'exit', lastState: 'idle' });
+    expect(exits[0]).toMatchObject({ id: 'session-1', exitCode: 0, signal: 9, unexpected: true });
+  });
+
+  test('an exit the app asked for is not unexpected', async () => {
+    const manager = new PtyManager();
+    const { ended } = watch(manager);
+    createAgentSession(manager);
+
+    await manager.kill('session-1');
+
+    expect(ended).toHaveLength(1);
+    expect(ended[0].unexpected).toBe(false);
+  });
+
+  test('a process gone with no onExit is found by the liveness check, once', () => {
+    let alive = true;
+    const manager = new PtyManager({ pidAlive: () => alive });
+    const { ended, exits } = watch(manager);
+    createAgentSession(manager);
+
+    manager.checkLiveness();
+    expect(ended).toHaveLength(0);
+
+    alive = false;
+    manager.checkLiveness();
+    manager.checkLiveness();
+    // The pty found dead is destroyed (once), so nothing keeps holding its fds.
+    expect(spawned[0].destroyed).toBe(1);
+    expect(ended).toHaveLength(1);
+    expect(ended[0]).toMatchObject({ id: 'session-1', exitCode: null, signal: null, unexpected: true, reason: 'vanished' });
+    expect(exits).toHaveLength(1);
+    expect(manager.getSession('session-1')).toBeUndefined();
+
+    // onExit arriving late must not report the same end again.
+    spawned[0].exitCb!({ exitCode: 1 });
+    expect(ended).toHaveLength(1);
+  });
+
+  test('the liveness check leaves a session being killed alone', () => {
+    const manager = new PtyManager({ pidAlive: () => false });
+    const { ended } = watch(manager);
+    createAgentSession(manager);
+    manager.getSession('session-1')!.killing = true;
+
+    manager.checkLiveness();
+
+    expect(ended).toHaveLength(0);
   });
 });

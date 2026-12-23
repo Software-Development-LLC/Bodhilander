@@ -105,6 +105,7 @@ beforeEach(() => {
       });
     },
     onPtyData: noopSub,
+    onPtyExit: noopSub,
     onPtyResize: noopSub,
     onRelayResizeRequest: noopSub,
     onProviderInstallHint: noopSub,
