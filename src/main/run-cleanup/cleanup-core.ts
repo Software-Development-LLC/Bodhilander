@@ -46,29 +46,35 @@ export function createCleanup(ports: CleanupPorts): Cleanup {
     return result;
   };
 
+  /** Reap each finished owner whose PR resolved; returns every path a run row names. */
+  const reapFinished = async (deps: CleanupDeps, report: CleanupReport): Promise<Set<string>> => {
+    const known = new Set<string>();
+    for (const owner of ports.owners()) {
+      known.add(path.resolve(owner.worktree));
+      if (owner.scratch) known.add(path.resolve(owner.scratch));
+      if (cancelled) break;
+      if (owner.prNumber === null && !owner.prUrl) continue; // no PR yet: nothing resolved
+      // A live run (not terminal, or a gate open) may be using this folder, whatever its PR says. Rows of
+      // different runs can share one path, so `reapOwner` also asks who else holds it.
+      if (owner.live) continue;
+      try {
+        const one = await reapOwner(deps, owner);
+        report.removed.push(...one.removed);
+        report.kept.push(...one.kept);
+        report.freedBytes += one.freedBytes;
+      } catch (err) {
+        ports.warn(`[Cleanup] ${owner.worktree}:`, err);
+      }
+    }
+    return known;
+  };
+
   const pass = async (): Promise<CleanupReport> => {
     const report: CleanupReport = { removed: [], kept: [], freedBytes: 0, orphans: [], tempRemoved: 0, finishedAt: '' };
     const deps = ports.deps();
     if (deps) {
       report.freedBytes += await sweepTrash(deps, ports.listDir(deps.bodhiRoot));
-      const known = new Set<string>();
-      for (const owner of ports.owners()) {
-        known.add(path.resolve(owner.worktree));
-        if (owner.scratch) known.add(path.resolve(owner.scratch));
-        if (cancelled) break;
-        if (owner.prNumber === null && !owner.prUrl) continue; // no PR yet: nothing resolved
-        // A live run (not terminal, or a gate open) may be using this folder, whatever its PR says. Rows of
-        // different runs can share one path, so `reapOwner` also asks who else holds it.
-        if (owner.live) continue;
-        try {
-          const one = await reapOwner(deps, owner);
-          report.removed.push(...one.removed);
-          report.kept.push(...one.kept);
-          report.freedBytes += one.freedBytes;
-        } catch (err) {
-          ports.warn(`[Cleanup] ${owner.worktree}:`, err);
-        }
-      }
+      const known = await reapFinished(deps, report);
       if (!cancelled) report.orphans = await planOrphans(deps, ports.listDir, known);
     }
     if (!cancelled) {

@@ -249,6 +249,28 @@ function trashPathFor(deps: CleanupDeps, p: string): string {
   return path.join(deps.bodhiRoot, `${TRASH_PREFIX}${path.basename(p)}-${deps.now()}`);
 }
 
+/** Move each folder that is ours, present and not held by a live run to a `.trash-` name; says what moved. */
+async function moveAside(deps: CleanupDeps, folders: readonly (string | null)[]): Promise<{ from: string; trash: string; bytes: number }[]> {
+  const moved: { from: string; trash: string; bytes: number }[] = [];
+  for (const p of folders) {
+    if (!p || !deps.exists(p) || !isManagedWorktreePath(deps.bodhiRoot, p)) continue;
+    const bytes = await deps.sizeOf(p);
+    // The size of a worktree takes a while to read; ask once more, right before the move.
+    if (deps.runOwnership(p) === 'live') {
+      deps.log(`kept ${p}: a live run holds it`);
+      continue;
+    }
+    const trash = trashPathFor(deps, p);
+    try {
+      await deps.rename(p, trash);
+      moved.push({ from: p, trash, bytes });
+    } catch (err) {
+      deps.log(`kept ${p}: could not move it aside (${(err as Error).message})`);
+    }
+  }
+  return moved;
+}
+
 /**
  * Remove a verified worktree, its scratch folder and its local branch.
  *
@@ -259,41 +281,19 @@ function trashPathFor(deps: CleanupDeps, p: string): string {
  * (in use, permissions) is left whole.
  */
 export async function removeWorktree(deps: CleanupDeps, t: OwnerTarget): Promise<{ removed: string[]; bytes: number }> {
-  const removed: string[] = [];
-  const trashed: string[] = [];
-  let bytes = 0;
   const hadWorktree = deps.exists(t.worktree);
   const mainRepo = hadWorktree ? await mainRepoOf(deps, t.worktree) : null;
   // The checked-out branch only: a worktree with none (detached, mid-rebase) is judged 'keep' and never gets here.
   const branch = hadWorktree ? await currentBranch(deps, t.worktree) : null;
-  let worktreeMoved = false;
-  for (const p of [t.worktree, t.scratch]) {
-    if (!p || !deps.exists(p)) continue;
-    if (!isManagedWorktreePath(deps.bodhiRoot, p)) continue;
-    const size = await deps.sizeOf(p);
-    // The size of a worktree takes a while to read; ask once more, right before the move.
-    if (deps.runOwnership(p) === 'live') {
-      deps.log(`kept ${p}: a live run holds it`);
-      continue;
-    }
-    const trash = trashPathFor(deps, p);
-    try {
-      await deps.rename(p, trash);
-    } catch (err) {
-      deps.log(`kept ${p}: could not move it aside (${(err as Error).message})`);
-      continue;
-    }
-    bytes += size;
-    trashed.push(trash);
-    removed.push(p);
-    if (p === t.worktree) worktreeMoved = true;
-  }
-  if (mainRepo && worktreeMoved) {
+  const moved = await moveAside(deps, [t.worktree, t.scratch]);
+  const removed = moved.map((m) => m.from);
+  const bytes = moved.reduce((sum, m) => sum + m.bytes, 0);
+  if (mainRepo && removed.includes(t.worktree)) {
     await deps.git(mainRepo, ['worktree', 'prune']);
     // -D: a squash-merged branch is never "fully merged" to git; the verdict already proved it pushed.
     if (branch && !(await isProtectedBranch(deps, mainRepo, branch, t.base))) await deps.git(mainRepo, ['branch', '-D', branch]);
   }
-  for (const trash of trashed) {
+  for (const { trash } of moved) {
     try {
       await deps.removeTree(trash);
     } catch (err) {
