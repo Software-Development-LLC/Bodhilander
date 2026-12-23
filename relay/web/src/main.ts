@@ -4,6 +4,7 @@ import { Terminal } from '@xterm/xterm';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { FitAddon } from '@xterm/addon-fit';
 import { RelayConnection, type ConnState, type Inner } from './connection';
+import { cleanGroups } from './incoming-groups';
 import { createReconnectScheduler, readyCommands } from './reconnect';
 import { clearAccountState, INVITE_STASH } from './account';
 import { endedCopy } from './ended';
@@ -645,7 +646,7 @@ function onConnState(s: ConnState, detail?: string) {
 }
 
 function onAgentMessage(m: Inner) {
-  if (m.type === 'groups') { app.groups = (m.groups as RGroup[]) || []; renderSessions(); if ($('#gtree')) { buildCreateTree(); } return; }
+  if (m.type === 'groups') { app.groups = cleanGroups(m.groups as RGroup[]); renderSessions(); if ($('#gtree')) { buildCreateTree(); } return; }
   if (m.type === 'dirs') { onDirs?.({ path: String(m.path), entries: (m.entries as string[]) || [] }); return; }
   if (m.type === 'sessions') {
     const list = (m.sessions as RSession[]) || [];
@@ -1052,7 +1053,7 @@ function openNewGroup() {
     <div class="sheet-head"><h3 id="ngh">New group</h3><button class="iconbtn" id="ngx" aria-label="Close">✕</button></div>
     <div class="fld-label">Add to</div>
     <div class="provider-row" id="ngPlace">
-      ${tops.map((g) => `<button class="pchip" data-parent="${g.id}" aria-pressed="${g.id === ngParent}"><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${g.color};margin-right:6px;vertical-align:middle"></span>${esc(g.name)}</button>`).join('')}
+      ${tops.map((g) => `<button class="pchip" data-parent="${escAttr(g.id)}" aria-pressed="${g.id === ngParent}"><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${g.color};margin-right:6px;vertical-align:middle"></span>${esc(g.name)}</button>`).join('')}
       <button class="pchip" data-parent="__top" aria-pressed="${ngParent === '__top'}">＋ New top-level</button>
     </div>
     <div class="fld-label">Name</div>
