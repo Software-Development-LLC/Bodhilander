@@ -276,7 +276,7 @@ export function outputRoot(
   uid: number = process.getuid?.() ?? 0,
 ): string {
   const set = env.CLAUDE_CODE_TMPDIR;
-  const own = set && set.trim() ? set : undefined;
+  const own = set?.trim() ? set : undefined;
   if (platform === 'win32') return path.join(own ?? os.tmpdir(), 'claude');
   return path.join(own ?? '/tmp', `claude-${uid}`);
 }
