@@ -63,6 +63,7 @@ and proxy to the container's published port. When behind such a proxy set
 `TRUST_PROXY=true` so `X-Forwarded-*` headers are honored — but only once the
 published port is unreachable except through that proxy, since `TRUST_PROXY`
 makes the rate limiter believe a header any direct caller can set.
+If you set `TRUSTED_PROXY_CIDRS`, a proxy that reaches the port from public addresses (Cloudflare, some cloud load balancers) must have those ranges in it, or every caller behind it shares the proxy's rate-limit bucket. IPv6 ranges cannot be listed, so such a proxy has to connect over IPv4.
 
 ## Production deployment (reference: Caddy + Docker)
 
@@ -78,6 +79,9 @@ is baked into the image):
 ```ini
 PUBLIC_URL=https://relay.example.com
 TRUST_PROXY=true
+# Caddy as the container sees it: Docker's bridge gateway. Keep comments off this
+# line, `docker run --env-file` would read them as part of the value.
+TRUSTED_PROXY_CIDRS=127.0.0.1,172.16.0.0/12
 SESSION_SECRET=<openssl rand -hex 32>
 GITHUB_CLIENT_ID=<oauth app client id>
 GITHUB_CLIENT_SECRET=<oauth app client secret>
@@ -110,6 +114,8 @@ entry, trusting that exactly one proxy — Caddy — sits in front. Publish the 
 somewhere callers can reach directly and they write that entry themselves,
 minting a fresh bucket per request and evading every limit, including the ones
 guarding link codes.
+
+Set `TRUSTED_PROXY_CIDRS` (comma-separated IPs or IPv4 CIDRs of the proxy as the relay sees it, e.g. `127.0.0.1,172.16.0.0/12` for Docker's bridge) as a second line of defence: `X-Forwarded-For` is then honoured only from those socket peers, and a direct caller whose own address reaches the relay is bucketed by that address. It narrows the bypass rather than closing it: other containers and hosts inside the listed ranges, and callers docker-proxy relays (IPv6 ones, for example), still arrive from a listed address and can still write the header. Binding to `127.0.0.1` is the real fix. A wrong list buckets every caller together; the relay then logs `ignoring X-Forwarded-For from a peer not in TRUSTED_PROXY_CIDRS` with the peer's address, once per peer (the first 100), so make one rate-limited request through the proxy after setting it, such as a `POST /link/claim`, and check that no such line appears. Each entry must be an IP address or an IPv4 CIDR (`a.b.c.d/n`); anything else, including a trailing `/`, stops startup. IPv6 peers are matched by exact address only, so list a bridge's IPv6 gateway as itself. The list has no effect while `TRUST_PROXY` is off, and the relay warns at startup if you set it that way.
 
 **The live hosts do not currently honour that.** `docker inspect` during the
 last deploy reported the publish as `0.0.0.0:47393`. Whether anything off-host

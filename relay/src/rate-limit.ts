@@ -6,6 +6,7 @@
  * mints link codes for anyone holding a keypair, and `/link/claim` is where a
  * code is guessed at. Both were previously unbounded.
  */
+import { isIP } from 'node:net';
 
 export interface RateLimiter {
   /**
@@ -173,11 +174,21 @@ export function createRateLimiter(now: () => number = Date.now): RateLimiter {
  * limit. This assumes exactly one trusted hop in front of the relay, which is
  * the documented deployment (Caddy → 127.0.0.1:47393).
  *
+ * `trustedProxies` (`TRUSTED_PROXY_CIDRS`) narrows that further: when it is
+ * non-empty the header is honoured only if the socket peer is on the list, and
+ * a request from any other peer (or an unknown one) falls back to its own
+ * socket address. Empty keeps the old behaviour of trusting every peer.
+ *
  * Returns null when nothing usable is available, and callers should fail open
  * rather than lump every anonymous request into a single bucket.
  */
-export function clientIp(req: Request, peerIp: string | null, trustProxy: boolean): string | null {
-  if (trustProxy) {
+export function clientIp(
+  req: Request,
+  peerIp: string | null,
+  trustProxy: boolean,
+  trustedProxies: readonly string[] = [],
+): string | null {
+  if (trustProxy && isTrustedPeer(peerIp, trustedProxies)) {
     const forwarded = req.headers.get('x-forwarded-for');
     if (forwarded) {
       const hops = forwarded
@@ -189,4 +200,78 @@ export function clientIp(req: Request, peerIp: string | null, trustProxy: boolea
     }
   }
   return peerIp;
+}
+
+/** True when there is no allowlist (every peer is trusted) or the peer is on it. */
+export function isTrustedPeer(peerIp: string | null, trustedProxies: readonly string[]): boolean {
+  return trustedProxies.length === 0 || ipInList(peerIp, trustedProxies);
+}
+
+function ipv4ToInt(ip: string): number | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  let n = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part) || Number(part) > 255) return null;
+    n = n * 256 + Number(part);
+  }
+  return n;
+}
+
+/**
+ * The prefix length of an `a.b.c.d/n` entry, or null when `bitsRaw` is not one
+ * or two plain decimal digits no greater than 32. `Number('')` is 0 and
+ * `Number('1e1')` is 10, so the digits are checked before the number is read.
+ */
+function parsePrefix(bitsRaw: string): number | null {
+  if (!/^\d{1,2}$/.test(bitsRaw)) return null;
+  const bits = Number(bitsRaw);
+  return bits <= 32 ? bits : null;
+}
+
+/**
+ * Whether one `TRUSTED_PROXY_CIDRS` entry is well formed: an IP address
+ * (IPv4 or IPv6, matched exactly) or an IPv4 CIDR `a.b.c.d/n`. IPv6 CIDRs are
+ * not supported and are rejected rather than skipped.
+ */
+export function isValidProxyEntry(entry: string): boolean {
+  const slash = entry.indexOf('/');
+  if (slash === -1) return isIP(entry) !== 0;
+  return isIP(entry.slice(0, slash)) === 4 && parsePrefix(entry.slice(slash + 1)) !== null;
+}
+
+/**
+ * One spelling per address, so an entry matches however it was written: IPv6 is
+ * lower-cased and compressed, and an IPv4-mapped address becomes its IPv4 form.
+ * Bun reports an IPv4 peer as `::ffff:a.b.c.d` on a dual-stack listener.
+ */
+function canonicalIp(ip: string): string {
+  const lower = ip.toLowerCase();
+  if (isIP(lower) !== 6 || lower.includes('%')) return lower;
+  const v6 = new URL(`http://[${lower}]/`).hostname.slice(1, -1);
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(v6);
+  if (!mapped) return v6;
+  const high = Number.parseInt(mapped[1]!, 16);
+  const low = Number.parseInt(mapped[2]!, 16);
+  return [high >> 8, high & 255, low >> 8, low & 255].join('.');
+}
+
+/** True when `ip` equals an entry or falls in an IPv4 CIDR entry (`a.b.c.d/n`). */
+export function ipInList(ip: string | null, entries: readonly string[]): boolean {
+  if (!ip) return false;
+  const peer = canonicalIp(ip);
+  const value = ipv4ToInt(peer);
+  for (const entry of entries) {
+    const slash = entry.indexOf('/');
+    if (slash === -1) {
+      if (canonicalIp(entry) === peer) return true;
+      continue;
+    }
+    const baseInt = ipv4ToInt(entry.slice(0, slash));
+    const bits = parsePrefix(entry.slice(slash + 1));
+    if (value === null || baseInt === null || bits === null) continue;
+    const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+    if (((value & mask) >>> 0) === ((baseInt & mask) >>> 0)) return true;
+  }
+  return false;
 }

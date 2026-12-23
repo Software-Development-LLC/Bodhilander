@@ -33,7 +33,7 @@ import {
 } from './auth/cookies';
 import { createDevRoutes } from './dev';
 import { createWebClient } from './web';
-import { clientIp, createRateLimiter, type RateLimiter } from './rate-limit';
+import { clientIp, createRateLimiter, isTrustedPeer, type RateLimiter } from './rate-limit';
 import { MAX_JSON_BODY_BYTES } from './server';
 import {
   bundlePath,
@@ -139,6 +139,24 @@ export function createRouter(ctx: RelayContext) {
     return token ? repos.getUserBySessionToken(token) : null;
   }
 
+  /** Peers already reported for an ignored X-Forwarded-For; bounded so a scan cannot grow it. */
+  const warnedUntrustedPeers = new Set<string>();
+  const MAX_WARNED_PEERS = 100;
+
+  /**
+   * With an allowlist, an X-Forwarded-For from a peer that is not on it is
+   * dropped and the caller is bucketed by the peer's address. When the list is
+   * wrong that puts every caller in one bucket, so say so once per peer: it is
+   * the only trace on-call has of why limits suddenly trip for everyone.
+   */
+  function warnIfForwardedHeaderIgnored(req: Request, peerIp: string | null): void {
+    if (!config.trustProxy || config.trustedProxies.length === 0 || !peerIp) return;
+    if (warnedUntrustedPeers.has(peerIp) || warnedUntrustedPeers.size >= MAX_WARNED_PEERS) return;
+    if (!req.headers.has('x-forwarded-for') || isTrustedPeer(peerIp, config.trustedProxies)) return;
+    warnedUntrustedPeers.add(peerIp);
+    logger.warn('ignoring X-Forwarded-For from a peer not in TRUSTED_PROXY_CIDRS', { peer: peerIp });
+  }
+
   /**
    * Charge one hit against `bucket` for this caller. Returns a 429 when the
    * window is exhausted, otherwise null. Fails OPEN when no address can be
@@ -146,7 +164,8 @@ export function createRouter(ctx: RelayContext) {
    * into a global outage.
    */
   function limited(req: Request, peerIp: string | null, bucket: string, limit: number): Response | null {
-    const ip = clientIp(req, peerIp, config.trustProxy);
+    warnIfForwardedHeaderIgnored(req, peerIp);
+    const ip = clientIp(req, peerIp, config.trustProxy, config.trustedProxies);
     if (!ip) return null;
     const result = limiter.check(`${bucket}:${ip}`, limit, RATE_WINDOW_MS);
     if (result.allowed) return null;

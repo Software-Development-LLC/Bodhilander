@@ -92,3 +92,53 @@ describe('build stamp', () => {
     expect(stamp).toContain('RELAY_COMMIT=');
   });
 });
+
+describe('TRUSTED_PROXY_CIDRS', () => {
+  test('is empty by default', () => {
+    expect(loadConfig(BASE).config.trustedProxies).toEqual([]);
+  });
+
+  test('trims entries and drops empty ones', () => {
+    const { config } = loadConfig({
+      ...BASE,
+      TRUST_PROXY: 'true',
+      TRUSTED_PROXY_CIDRS: ' 127.0.0.1 , ,172.16.0.0/12,,::1 ',
+    });
+    expect(config.trustedProxies).toEqual(['127.0.0.1', '172.16.0.0/12', '::1']);
+  });
+
+  test('refuses entries that would widen trust or be silently skipped', () => {
+    for (const bad of [
+      '172.16.0.0/',
+      '172.16.0.0/1e1',
+      '172.16.0.0/0x10',
+      '172.16.0.0/8/9',
+      '172.16.0.0/33',
+      '172.16.0.0/-1',
+      '/8',
+      'a.b.c.d/12',
+      'fd00::/8',
+      'localhost',
+      '127.0.0.1,10.0.0.0/',
+    ]) {
+      expect(() => loadConfig({ ...BASE, TRUST_PROXY: 'true', TRUSTED_PROXY_CIDRS: bad })).toThrow(ConfigError);
+    }
+  });
+
+  test('accepts the shapes it documents', () => {
+    const list = '10.0.0.0/8,192.168.1.5,0.0.0.0/0,1.2.3.4/32,fe80::1';
+    expect(loadConfig({ ...BASE, TRUST_PROXY: 'true', TRUSTED_PROXY_CIDRS: list }).config.trustedProxies).toHaveLength(5);
+  });
+
+  test('warns when TRUST_PROXY is on without a list', () => {
+    const { warnings } = loadConfig({ ...BASE, TRUST_PROXY: 'true' });
+    expect(warnings.some((w) => w.includes('TRUSTED_PROXY_CIDRS is not set'))).toBe(true);
+  });
+
+  test('warns when the list is set but TRUST_PROXY is off, and not when both are set', () => {
+    const half = loadConfig({ ...BASE, TRUSTED_PROXY_CIDRS: '127.0.0.1' }).warnings;
+    expect(half.some((w) => w.includes('has no effect'))).toBe(true);
+    const both = loadConfig({ ...BASE, TRUST_PROXY: 'true', TRUSTED_PROXY_CIDRS: '127.0.0.1' }).warnings;
+    expect(both.some((w) => w.includes('TRUSTED_PROXY_CIDRS'))).toBe(false);
+  });
+});
