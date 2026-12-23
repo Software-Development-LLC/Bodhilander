@@ -1,7 +1,7 @@
 import React, { useState, useCallback } from 'react';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
-  PieChart, Pie, Cell, ResponsiveContainer, Legend,
+  PieChart, Pie, ResponsiveContainer, Legend,
 } from 'recharts';
 import { useAnalytics, TimeRange } from '../../store/analytics';
 import { useSessionStats, formatDuration as formatStatsDuration } from '../../store/session-stats';
@@ -45,6 +45,9 @@ const STATE_COLORS: Record<string, string> = {
   error: COLORS.error,
   stopped: COLORS.stopped,
 };
+
+// Bar colours for the tool-usage chart, cycled by rank.
+const TOOL_BAR_COLORS = [COLORS.primary, COLORS.purple, COLORS.idle, COLORS.working, COLORS.waiting, COLORS.error, COLORS.stopped, COLORS.text];
 
 const TOOLTIP_STYLE = {
   backgroundColor: COLORS.tooltipBg,
@@ -177,7 +180,7 @@ function StateDistributionChart({ sessions }: { sessions: Session[] }) {
   }
 
   const data = Object.entries(counts)
-    .map(([name, value]) => ({ name, value }))
+    .map(([name, value]) => ({ name, value, fill: STATE_COLORS[name] || COLORS.text }))
     .sort((a, b) => b.value - a.value);
 
   if (data.length === 0) {
@@ -196,11 +199,7 @@ function StateDistributionChart({ sessions }: { sessions: Session[] }) {
           paddingAngle={2}
           dataKey="value"
           label={({ name, value }) => `${name} (${value})`}
-        >
-          {data.map((entry) => (
-            <Cell key={entry.name} fill={STATE_COLORS[entry.name] || COLORS.text} />
-          ))}
-        </Pie>
+        />
         <Tooltip contentStyle={TOOLTIP_STYLE} />
       </PieChart>
     </ResponsiveContainer>
@@ -211,13 +210,11 @@ function ToolUsageChart({ data }: { data: Record<string, number> }) {
   const entries = Object.entries(data)
     .sort((a, b) => b[1] - a[1])
     .slice(0, 8)
-    .map(([name, count]) => ({ name, count }));
+    .map(([name, count], i) => ({ name, count, fill: TOOL_BAR_COLORS[i % TOOL_BAR_COLORS.length] }));
 
   if (entries.length === 0) {
     return <div className="chart-empty">No tool usage data yet</div>;
   }
-
-  const barColors = [COLORS.primary, COLORS.purple, COLORS.idle, COLORS.working, COLORS.waiting, COLORS.error, COLORS.stopped, COLORS.text];
 
   return (
     <ResponsiveContainer width="100%" height={Math.max(150, entries.length * 32)}>
@@ -226,11 +223,7 @@ function ToolUsageChart({ data }: { data: Record<string, number> }) {
         <XAxis type="number" tick={{ fill: COLORS.text, fontSize: 11 }} axisLine={false} tickLine={false} allowDecimals={false} />
         <YAxis type="category" dataKey="name" tick={{ fill: COLORS.text, fontSize: 11 }} axisLine={false} tickLine={false} width={60} />
         <Tooltip contentStyle={TOOLTIP_STYLE} cursor={{ fill: 'rgba(90, 122, 255, 0.1)' }} />
-        <Bar dataKey="count" radius={[0, 3, 3, 0]} maxBarSize={24}>
-          {entries.map((_, i) => (
-            <Cell key={i} fill={barColors[i % barColors.length]} />
-          ))}
-        </Bar>
+        <Bar dataKey="count" radius={[0, 3, 3, 0]} maxBarSize={24} />
       </BarChart>
     </ResponsiveContainer>
   );
@@ -315,6 +308,7 @@ function SessionTimeBreakdown({ stateBreakdown }: { stateBreakdown: Record<strin
     name,
     seconds: Math.round(seconds),
     label: formatDuration(seconds),
+    fill: STATE_COLORS[name] || COLORS.primary,
   }));
 
   return (
@@ -328,11 +322,7 @@ function SessionTimeBreakdown({ stateBreakdown }: { stateBreakdown: Record<strin
           formatter={(value) => [formatDuration(Number(value)), 'Time']}
           cursor={{ fill: 'rgba(90, 122, 255, 0.1)' }}
         />
-        <Bar dataKey="seconds" radius={[0, 3, 3, 0]} maxBarSize={24}>
-          {data.map((entry) => (
-            <Cell key={entry.name} fill={STATE_COLORS[entry.name] || COLORS.primary} />
-          ))}
-        </Bar>
+        <Bar dataKey="seconds" radius={[0, 3, 3, 0]} maxBarSize={24} />
       </BarChart>
     </ResponsiveContainer>
   );
