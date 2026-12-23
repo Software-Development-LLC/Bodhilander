@@ -239,7 +239,8 @@ const TRASH_NAME = /^\.trash-.+-\d+$/;
 async function forgetMovedWorktree(deps: CleanupDeps, trash: string): Promise<void> {
   const dotGit = deps.readText(path.join(trash, '.git'));
   if (!dotGit?.startsWith('gitdir:')) return;
-  const common = path.dirname(path.dirname(dotGit.slice('gitdir:'.length).trim())); // <main>/.git
+  // Relative when git was told to use relative paths: it is relative to the folder holding the `.git` file.
+  const common = path.dirname(path.dirname(path.resolve(trash, dotGit.slice('gitdir:'.length).trim()))); // <main>/.git
   if (path.basename(common) !== '.git') return;
   await deps.git(path.dirname(common), ['worktree', 'prune']);
 }

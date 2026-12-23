@@ -230,6 +230,17 @@ describe('deleting a worktree safely', () => {
     expect(removed).toEqual([trash]);
   });
 
+  it('sweepTrash resolves a relative gitdir against the moved folder', async () => {
+    const trash = path.join(ROOT, `${TRASH_PREFIX}_wt-x-api-9`);
+    const { deps, gitCalls } = make({ files: { [path.join(trash, '.git')]: 'gitdir: ../api/.git/worktrees/_wt-x-api\n' } });
+    const seen: string[] = [];
+    const git = deps.git;
+    deps.git = async (cwd, argv) => { seen.push(cwd); return git(cwd, argv); };
+    await sweepTrash(deps, [`${TRASH_PREFIX}_wt-x-api-9`]);
+    expect(seen).toEqual([path.join(ROOT, 'api')]);
+    expect(gitCalls).toEqual([['worktree', 'prune']]);
+  });
+
   it('a .trash- folder is neither a worktree to judge nor an orphan to list', async () => {
     const trash = path.join(ROOT, `${TRASH_PREFIX}_wt-x-api-1`);
     const { deps } = make({ existing: [trash] });

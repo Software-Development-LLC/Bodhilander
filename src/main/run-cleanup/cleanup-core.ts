@@ -38,7 +38,8 @@ export function createCleanup(ports: CleanupPorts): Cleanup {
   let running: Promise<CleanupReport> | null = null;
   let lastReport: CleanupReport | null = null;
   // A pass and a person's confirmed removal never overlap: both move and delete folders.
-  let queue: Promise<unknown> = Promise.resolve();
+  const settled: Promise<unknown> = Promise.resolve();
+  let queue: Promise<unknown> = settled;
   const exclusive = <T>(job: () => Promise<T>): Promise<T> => {
     const result = queue.then(job, job);
     queue = result.catch(() => undefined);
@@ -109,8 +110,9 @@ export function createCleanup(ports: CleanupPorts): Cleanup {
     },
     async stop(timeoutMs) {
       cancelled = true;
-      const inFlight = running;
-      if (!inFlight) return;
+      // The pass in flight, and any confirmed removal queued or running behind it.
+      const inFlight = queue;
+      if (!running && inFlight === settled) return;
       let timer: NodeJS.Timeout | undefined;
       const limit = new Promise<void>((resolve) => {
         timer = setTimeout(resolve, timeoutMs);

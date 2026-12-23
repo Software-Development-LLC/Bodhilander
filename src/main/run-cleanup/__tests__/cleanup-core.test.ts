@@ -225,6 +225,24 @@ describe('stop', () => {
     await pass;
   });
 
+  it('also waits for a confirmed removal still running', async () => {
+    const r = rig({ dirs: ['_wt-x-api'], world: { existing: [WT, path.join(WT, '.git')] } });
+    let release: () => void = () => undefined;
+    const origSize = r.deps.sizeOf;
+    r.deps.sizeOf = (p) => new Promise((resolve) => (release = () => resolve(origSize(p))));
+    const c = createCleanup(r.ports);
+    const removal = c.removeOrphans([WT]);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    let stopped = false;
+    const stop = c.stop(2000).then(() => { stopped = true; });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(stopped).toBe(false);
+    release();
+    await removal;
+    await stop;
+    expect(stopped).toBe(true);
+  });
+
   it('returns at once when idle', async () => {
     await createCleanup(rig({}).ports).stop(10_000);
   });
