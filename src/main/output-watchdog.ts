@@ -42,7 +42,10 @@ export const HEAD_BYTES = 2048;
 /** What is left of a stopped file: enough to read the cause, not enough to matter. */
 export const KEEP_BYTES = 64 * 1024;
 
-/** Preference keys (see `readConfig`). Values: MB, MB/s, seconds, seconds; enabled is 'false' to turn off. */
+/**
+ * Preference keys (see `readConfig`), set in the preferences table (no settings screen yet).
+ * Values: MB, MB/s, seconds, seconds; enabled is 'false' to turn off.
+ */
 export const PREF_KEYS = {
   enabled: 'outputWatchdogEnabled',
   capMb: 'outputWatchdogCapMb',
@@ -56,6 +59,10 @@ function positive(raw: string | null, fallback: number, unit: number): number {
   return Number.isFinite(n) && n > 0 ? n * unit : fallback;
 }
 
+/** A timer longer than 2^31 ms fires at once, and a very short one would scan without a pause. */
+const MIN_INTERVAL_MS = 5_000;
+const MAX_INTERVAL_MS = 3_600_000;
+
 /** Thresholds from preferences; anything missing or not a positive number keeps its default. */
 export function readConfig(get: (key: string) => string | null): WatchdogConfig {
   return {
@@ -63,7 +70,7 @@ export function readConfig(get: (key: string) => string | null): WatchdogConfig 
     capBytes: positive(get(PREF_KEYS.capMb), DEFAULT_CONFIG.capBytes, MB),
     rateBytesPerSec: positive(get(PREF_KEYS.rateMbPerSec), DEFAULT_CONFIG.rateBytesPerSec, MB),
     windowMs: positive(get(PREF_KEYS.windowSec), DEFAULT_CONFIG.windowMs, 1000),
-    intervalMs: positive(get(PREF_KEYS.intervalSec), DEFAULT_CONFIG.intervalMs, 1000),
+    intervalMs: Math.min(MAX_INTERVAL_MS, Math.max(MIN_INTERVAL_MS, positive(get(PREF_KEYS.intervalSec), DEFAULT_CONFIG.intervalMs, 1000))),
   };
 }
 
@@ -101,7 +108,8 @@ export interface WatchdogDeps {
   now: () => number;
   /** Pids writing `file`, among the descendants of `ptyPid`. */
   findWriters: (file: string, ptyPid: number | null, birthMs: number) => Promise<number[]>;
-  kill: (pid: number) => void;
+  /** Resolves once the process is gone; rejects when it could not be killed. */
+  kill: (pid: number) => void | Promise<void>;
   readHead: (file: string) => string;
   truncate: (file: string, bytes: number) => void;
   notify: (stopped: Stopped) => void;
@@ -113,20 +121,25 @@ interface Seen {
   at: number;
   /** When growth first went over the rate, or null. */
   fastSince: number | null;
-  /** Size when it was last acted on, so one runaway gives one notice. */
+  /** Size it was left at when last acted on, so one runaway gives one notice. */
   stoppedAt: number | null;
+  /** Size in the last notice that named no writer; the next one waits until it has doubled. */
+  unknownAt: number | null;
 }
 
 export class OutputWatchdog {
   private readonly seen = new Map<string, Seen>();
   private timer: NodeJS.Timeout | null = null;
   private running = false;
+  private stopped = false;
 
   constructor(private readonly deps: WatchdogDeps) {}
 
   start(): void {
     if (this.timer) return;
+    this.stopped = false;
     const loop = (): void => {
+      if (this.stopped) return;
       const delay = this.deps.config().intervalMs;
       this.timer = setTimeout(() => {
         void this.tick().finally(loop);
@@ -137,6 +150,7 @@ export class OutputWatchdog {
   }
 
   stop(): void {
+    this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
   }
@@ -172,7 +186,7 @@ export class OutputWatchdog {
 
   private judge(f: OutputFile, now: number, c: WatchdogConfig): 'cap' | 'rate' | null {
     const prev = this.seen.get(f.file);
-    const entry: Seen = { size: f.size, at: now, fastSince: null, stoppedAt: prev?.stoppedAt ?? null };
+    const entry: Seen = { size: f.size, at: now, fastSince: null, stoppedAt: prev?.stoppedAt ?? null, unknownAt: prev?.unknownAt ?? null };
     this.seen.set(f.file, entry);
 
     // Already dealt with: only act again if it grew well past where we left it.
@@ -196,7 +210,7 @@ export class OutputWatchdog {
       const writers = await this.deps.findWriters(f.file, session.ptyPid, f.birthMs);
       for (const pid of writers) {
         try {
-          this.deps.kill(pid);
+          await this.deps.kill(pid);
           killed.push(pid);
         } catch (err) {
           this.deps.log(`output watchdog could not kill ${pid}: ${(err as Error).message}`);
@@ -206,16 +220,26 @@ export class OutputWatchdog {
       killed = [];
       this.deps.log(`output watchdog could not find the writer of ${f.file}: ${(err as Error).message}`);
     }
+    let left = f.size;
     if (killed.length > 0) {
       try {
         this.deps.truncate(f.file, KEEP_BYTES);
+        left = Math.min(f.size, KEEP_BYTES);
       } catch {
         // Held open on Windows or already gone: the writer is dead, the size is only a size.
       }
     }
     if (entry) {
-      entry.stoppedAt = f.size;
+      // What is left, not what it was: a second writer must not get the old size to grow into again.
+      entry.stoppedAt = left;
+      entry.size = left;
       entry.fastSince = null;
+      if (killed.length > 0) {
+        entry.unknownAt = null;
+      } else {
+        if (entry.unknownAt !== null && f.size < entry.unknownAt * 2) return;
+        entry.unknownAt = f.size;
+      }
     }
     const stopped: Stopped = {
       session,
@@ -241,9 +265,19 @@ export class OutputWatchdog {
   }
 }
 
-/** `<tmp>/claude`, where Claude Code keeps task output. */
-export function outputRoot(tmp: string = os.tmpdir()): string {
-  return path.join(tmp, 'claude');
+/**
+ * Where Claude Code keeps task output: `<tmp>\\claude` on Windows, and
+ * `/tmp/claude-<uid>` elsewhere (not `os.tmpdir()`, which on a Mac is a folder
+ * under /var/folders). CLAUDE_CODE_TMPDIR, when set, takes the place of the temp folder.
+ */
+export function outputRoot(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  uid: number = process.getuid?.() ?? 0,
+): string {
+  const own = env.CLAUDE_CODE_TMPDIR;
+  if (platform === 'win32') return path.join(own || os.tmpdir(), 'claude');
+  return path.join(own || '/tmp', `claude-${uid}`);
 }
 
 /**
@@ -261,6 +295,8 @@ export function listOutputFiles(root: string, known: Set<string>): OutputFile[] 
       const tasks = path.join(hashDir, sid, 'tasks');
       let names: string[];
       try {
+        // readdir would go through a link here, and `tasks` was not in a listing that rules one out.
+        if (!fs.lstatSync(tasks).isDirectory()) continue;
         names = fs.readdirSync(tasks);
       } catch {
         continue;
@@ -314,7 +350,10 @@ export function describe(s: Stopped): { title: string; body: string } {
         ? 'stopped: over the size cap'
         : 'stopped: growing too fast';
   return {
-    title: `Background task output stopped: ${s.session.name}`,
+    title:
+      s.reason === 'writer-unknown'
+        ? `Background task output too large: ${s.session.name}`
+        : `Background task output stopped: ${s.session.name}`,
     body: `Task ${s.taskId} is ${mb} MB, ${what}. Starts: ${lines || '(empty)'}`,
   };
 }
