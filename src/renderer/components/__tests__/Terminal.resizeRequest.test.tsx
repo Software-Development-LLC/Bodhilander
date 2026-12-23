@@ -104,6 +104,7 @@ beforeEach(() => {
     primePty: () => {},
     killSession: async () => {},
     onPtyData: noopSub,
+    onPtyExit: noopSub,
     onPtyResize: (cb: (id: string, cols: number, rows: number) => void) => {
       deliverPtyResize = cb;
       return () => { deliverPtyResize = null; };

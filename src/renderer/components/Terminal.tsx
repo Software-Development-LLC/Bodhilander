@@ -71,6 +71,13 @@ export const INITIAL_FIT_DELAY_MS = 50;
 const COPY_SHORTCUT_LABEL = IS_MAC ? 'Cmd+C' : 'Ctrl+Shift+C';
 const PASTE_SHORTCUT_LABEL = IS_MAC ? 'Cmd+V' : 'Ctrl+Shift+V';
 
+/** One line saying how a process that nobody stopped came to end (#435). */
+export function describeEnd(code: number | null | undefined, signal: number | null | undefined): string {
+  if (signal) return `The session's process was killed by signal ${signal}.`;
+  if (code === null || code === undefined) return "The session's process disappeared without reporting an exit.";
+  return `The session's process exited on its own with code ${code}.`;
+}
+
 const Terminal: React.FC<TerminalProps> = ({ sessionId, cwd, launchClaude = true, provider, isStopped = false, restartKey = 0, isActive = false, sessionState, blockedReason, onBlockedAction, onStart, onError, externalPty = false }) => {
   const terminalRef = useRef<HTMLDivElement>(null);
   const xtermRef = useRef<XTerm | null>(null);
@@ -92,6 +99,8 @@ const Terminal: React.FC<TerminalProps> = ({ sessionId, cwd, launchClaude = true
    * to press.
    */
   const [restarting, setRestarting] = useState(false);
+  // How this session's process ended, when it died on its own (#435).
+  const [endNote, setEndNote] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState>({ visible: false, x: 0, y: 0, hasSelection: false });
   const [error, setError] = useState<string | null>(null);
   // Launch-failure hint from main (provider CLI missing or broken): shown as
@@ -285,7 +294,15 @@ const Terminal: React.FC<TerminalProps> = ({ sessionId, cwd, launchClaude = true
   // Sync isStopped prop changes to isRunning state (fixes stop button)
   useEffect(() => {
     setIsRunning(!isStopped);
+    if (!isStopped) setEndNote(null);
   }, [isStopped]);
+
+  // #435: a process that died on its own used to leave the tab looking live.
+  useEffect(() => {
+    return window.electronAPI.onPtyExit((id, code, signal, unexpected) => {
+      if (id === sessionId && unexpected) setEndNote(describeEnd(code, signal));
+    });
+  }, [sessionId]);
 
   /**
    * Restart: kill the pty, wait for it to actually be dead, then spawn again.
@@ -957,7 +974,8 @@ const Terminal: React.FC<TerminalProps> = ({ sessionId, cwd, launchClaude = true
       <div className="terminal-stopped">
         {installHintUi}
         <p>Session stopped</p>
-        <button onClick={handleStart}>Start Session</button>
+        {endNote && <p className="terminal-end-note">{endNote}</p>}
+        <button onClick={handleStart}>{endNote ? 'Resume Session' : 'Start Session'}</button>
       </div>
     );
   }
