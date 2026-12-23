@@ -8,7 +8,8 @@
 # TLS is intentionally NOT handled here. Terminate TLS at whatever already
 # fronts the host (cloud load balancer, existing nginx/Cloudflare, etc.) and
 # proxy to this container's published port. When behind such a proxy, set
-# TRUST_PROXY=true in .env.
+# TRUST_PROXY=true in .env, and list the proxy's addresses in TRUSTED_PROXY_CIDRS
+# (a public-facing proxy's ranges too, or its callers share one rate-limit bucket).
 #
 # Configuration comes from an optional .env next to this file (see .env.example).
 # The image runs with NODE_ENV=production, so SESSION_SECRET must be set.

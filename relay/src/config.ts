@@ -7,6 +7,7 @@
  */
 
 import path from 'node:path';
+import { isValidProxyEntry } from './rate-limit';
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
@@ -127,11 +128,23 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     .split(',')
     .map((entry) => entry.trim())
     .filter((entry) => entry.length > 0);
+  // A bad entry can widen trust (an empty prefix reads as /0 and trusts every
+  // peer), so refuse it outright like every other malformed setting.
+  for (const entry of trustedProxies) {
+    if (!isValidProxyEntry(entry)) {
+      fail(
+        `TRUSTED_PROXY_CIDRS entries must be an IP address or an IPv4 CIDR like 10.0.0.0/8, got ${JSON.stringify(entry)}`,
+      );
+    }
+  }
   if (trustProxy && trustedProxies.length === 0) {
     warnings.push(
       'TRUST_PROXY is on but TRUSTED_PROXY_CIDRS is not set — X-Forwarded-For is honoured from any peer, ' +
         'so the published port must be reachable only through the proxy.',
     );
+  }
+  if (!trustProxy && trustedProxies.length > 0) {
+    warnings.push('TRUSTED_PROXY_CIDRS is set but TRUST_PROXY is off — the list has no effect.');
   }
 
   const allowedOrigins = (env.ALLOWED_ORIGINS ?? '')

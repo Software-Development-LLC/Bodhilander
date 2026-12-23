@@ -292,6 +292,57 @@ describe('router: rate limiting', () => {
     expect((await linkOnce('198.51.100.99')).status).toBe(429);
   });
 
+  describe('behind a trusted proxy allowlist', () => {
+    const { config: proxied } = loadConfig({ TRUST_PROXY: 'true', TRUSTED_PROXY_CIDRS: '127.0.0.1,172.16.0.0/12' });
+    const claimFrom = (route: ReturnType<typeof createRouter>, peerIp: string, forwarded: string) =>
+      route(
+        new Request('http://relay.test/link/claim', {
+          method: 'POST',
+          headers: { 'x-forwarded-for': forwarded },
+          body: JSON.stringify({ code: 'K7Q2-9F3D' }),
+        }),
+        peerIp,
+      );
+
+    test('a listed peer is bucketed by the forwarded caller', async () => {
+      const route = createRouter({ config: proxied, logger, repos: freshRepos() });
+      for (let i = 0; i < 21; i++) await claimFrom(route, '172.17.0.1', '203.0.113.1');
+      expect((await claimFrom(route, '172.17.0.1', '203.0.113.1')).status).toBe(429);
+      // A different forwarded caller through the same proxy has its own budget.
+      expect((await claimFrom(route, '172.17.0.1', '203.0.113.2')).status).toBe(401);
+    });
+
+    test('an unlisted peer cannot mint buckets with its own header', async () => {
+      const route = createRouter({ config: proxied, logger, repos: freshRepos() });
+      for (let i = 0; i < 20; i++) {
+        expect((await claimFrom(route, '198.51.100.4', `203.0.113.${i}`)).status).toBe(401);
+      }
+      expect((await claimFrom(route, '198.51.100.4', '203.0.113.200')).status).toBe(429);
+    });
+
+    test('warns once per unlisted peer that sends X-Forwarded-For', async () => {
+      const warns: Array<{ msg: string; fields?: Record<string, unknown> }> = [];
+      const spy = { ...logger, warn: (msg: string, fields?: Record<string, unknown>) => warns.push({ msg, fields }) };
+      const route = createRouter({ config: proxied, logger: spy, repos: freshRepos() });
+
+      await claimFrom(route, '198.51.100.4', '1.1.1.1');
+      await claimFrom(route, '198.51.100.4', '1.1.1.2');
+      await claimFrom(route, '198.51.100.5', '1.1.1.3');
+      await claimFrom(route, '172.17.0.1', '1.1.1.4');
+
+      const ignored = warns.filter((w) => w.msg.includes('ignoring X-Forwarded-For'));
+      expect(ignored.map((w) => w.fields?.peer)).toEqual(['198.51.100.4', '198.51.100.5']);
+    });
+
+    test('does not warn for an unlisted peer that sent no header', async () => {
+      const warns: string[] = [];
+      const spy = { ...logger, warn: (msg: string) => warns.push(msg) };
+      const route = createRouter({ config: proxied, logger: spy, repos: freshRepos() });
+      await claim(route, '198.51.100.4');
+      expect(warns.filter((m) => m.includes('ignoring X-Forwarded-For'))).toEqual([]);
+    });
+  });
+
   test('fails open when no address can be resolved', async () => {
     const route = createRouter({ config, logger, repos: freshRepos() });
 

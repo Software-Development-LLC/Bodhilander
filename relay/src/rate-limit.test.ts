@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { clientIp, createRateLimiter, ipInList, MAX_WINDOWS } from './rate-limit';
+import { clientIp, createRateLimiter, ipInList, isTrustedPeer, isValidProxyEntry, MAX_WINDOWS } from './rate-limit';
 
 /** A limiter driven by a clock the test controls. */
 function fixedClock(start = 1_000_000) {
@@ -239,5 +239,62 @@ describe('clientIp with trusted proxies', () => {
     expect(ipInList('172.31.255.255', ['172.16.0.0/12'])).toBe(true);
     expect(ipInList('172.32.0.1', ['172.16.0.0/12'])).toBe(false);
     expect(ipInList('1.2.3.4', ['bad/33', 'x/y'])).toBe(false);
+  });
+});
+
+describe('ipInList', () => {
+  test('rejects a malformed prefix instead of reading it as /0', () => {
+    for (const entry of ['10.0.0.0/', '10.0.0.0/1e1', '10.0.0.0/0x8', '10.0.0.0/8/9', '10.0.0.0/ 8', '10.0.0.0/-8']) {
+      expect(ipInList('203.0.113.7', [entry])).toBe(false);
+      expect(ipInList('10.1.2.3', [entry])).toBe(false);
+    }
+  });
+
+  test('handles the /0 and /32 extremes', () => {
+    expect(ipInList('203.0.113.7', ['0.0.0.0/0'])).toBe(true);
+    expect(ipInList('203.0.113.7', ['203.0.113.7/32'])).toBe(true);
+    expect(ipInList('203.0.113.8', ['203.0.113.7/32'])).toBe(false);
+  });
+
+  test('an IPv6 peer never matches an IPv4-only list, but an IPv4-mapped one does', () => {
+    expect(ipInList('2001:db8::1', ['10.0.0.0/8', '203.0.113.7'])).toBe(false);
+    expect(ipInList('::ffff:10.1.2.3', ['10.0.0.0/8'])).toBe(true);
+  });
+
+  test('matches exact IPv6 entries regardless of case', () => {
+    expect(ipInList('::FFFF:7F00:1', ['::ffff:7f00:1'])).toBe(true);
+    expect(ipInList('fd00::1', ['FD00::1'])).toBe(true);
+    expect(ipInList('fd00::2', ['FD00::1'])).toBe(false);
+  });
+
+  test('nothing is listed for an unknown peer', () => {
+    expect(ipInList(null, ['0.0.0.0/0'])).toBe(false);
+  });
+});
+
+describe('isValidProxyEntry', () => {
+  test('accepts IP addresses and IPv4 CIDRs', () => {
+    for (const ok of ['127.0.0.1', '::1', 'fd00::1', '10.0.0.0/8', '0.0.0.0/0', '1.2.3.4/32']) {
+      expect(isValidProxyEntry(ok)).toBe(true);
+    }
+  });
+
+  test('rejects everything else, IPv6 CIDRs included', () => {
+    for (const bad of ['', '10.0.0.0/', '10.0.0.0/33', '10.0.0.0/1e1', '10.0.0.0/8/9', 'fd00::/8', '999.0.0.1', 'proxy.local']) {
+      expect(isValidProxyEntry(bad)).toBe(false);
+    }
+  });
+});
+
+describe('isTrustedPeer', () => {
+  test('an empty list trusts every peer, even an unknown one', () => {
+    expect(isTrustedPeer(null, [])).toBe(true);
+    expect(isTrustedPeer('203.0.113.7', [])).toBe(true);
+  });
+
+  test('a list trusts only its members', () => {
+    expect(isTrustedPeer('172.17.0.1', ['172.16.0.0/12'])).toBe(true);
+    expect(isTrustedPeer('203.0.113.7', ['172.16.0.0/12'])).toBe(false);
+    expect(isTrustedPeer(null, ['172.16.0.0/12'])).toBe(false);
   });
 });

@@ -63,6 +63,7 @@ and proxy to the container's published port. When behind such a proxy set
 `TRUST_PROXY=true` so `X-Forwarded-*` headers are honored — but only once the
 published port is unreachable except through that proxy, since `TRUST_PROXY`
 makes the rate limiter believe a header any direct caller can set.
+A proxy that reaches the port from public addresses (Cloudflare, some cloud load balancers) must have those ranges in `TRUSTED_PROXY_CIDRS`, or every caller behind it shares the proxy's rate-limit bucket.
 
 ## Production deployment (reference: Caddy + Docker)
 
@@ -111,7 +112,7 @@ somewhere callers can reach directly and they write that entry themselves,
 minting a fresh bucket per request and evading every limit, including the ones
 guarding link codes.
 
-Set `TRUSTED_PROXY_CIDRS` (comma-separated IPs or IPv4 CIDRs of the proxy as the relay sees it, e.g. `127.0.0.1,172.16.0.0/12` for Docker's bridge) as a second line of defence: `X-Forwarded-For` is then honoured only from those socket peers, and a direct hit on a wide binding is bucketed by its own address. Check the peer address in a request log before setting it; a wrong list buckets every caller together.
+Set `TRUSTED_PROXY_CIDRS` (comma-separated IPs or IPv4 CIDRs of the proxy as the relay sees it, e.g. `127.0.0.1,172.16.0.0/12` for Docker's bridge) as a second line of defence: `X-Forwarded-For` is then honoured only from those socket peers, and a direct hit on a wide binding is bucketed by its own address. Check the peer address in a request log before setting it; a wrong list buckets every caller together, and the relay logs a warning once per peer whose `X-Forwarded-For` it ignores. Each entry must be an IP address or an IPv4 CIDR (`a.b.c.d/n`); anything else, including a trailing `/`, stops startup. IPv6 peers are matched by exact address only, so list a bridge's IPv6 gateway as itself. The list has no effect while `TRUST_PROXY` is off, and the relay warns at startup if you set it that way.
 
 **The live hosts do not currently honour that.** `docker inspect` during the
 last deploy reported the publish as `0.0.0.0:47393`. Whether anything off-host

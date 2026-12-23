@@ -6,6 +6,7 @@
  * mints link codes for anyone holding a keypair, and `/link/claim` is where a
  * code is guessed at. Both were previously unbounded.
  */
+import { isIP } from 'node:net';
 
 export interface RateLimiter {
   /**
@@ -173,6 +174,11 @@ export function createRateLimiter(now: () => number = Date.now): RateLimiter {
  * limit. This assumes exactly one trusted hop in front of the relay, which is
  * the documented deployment (Caddy → 127.0.0.1:47393).
  *
+ * `trustedProxies` (`TRUSTED_PROXY_CIDRS`) narrows that further: when it is
+ * non-empty the header is honoured only if the socket peer is on the list, and
+ * a request from any other peer (or an unknown one) falls back to its own
+ * socket address. Empty keeps the old behaviour of trusting every peer.
+ *
  * Returns null when nothing usable is available, and callers should fail open
  * rather than lump every anonymous request into a single bucket.
  */
@@ -182,10 +188,7 @@ export function clientIp(
   trustProxy: boolean,
   trustedProxies: readonly string[] = [],
 ): string | null {
-  // With an allowlist, only a socket peer on it may speak for the caller: a
-  // direct hit on a wide-published port is bucketed by its own address.
-  const peerTrusted = trustedProxies.length === 0 || ipInList(peerIp, trustedProxies);
-  if (trustProxy && peerTrusted) {
+  if (trustProxy && isTrustedPeer(peerIp, trustedProxies)) {
     const forwarded = req.headers.get('x-forwarded-for');
     if (forwarded) {
       const hops = forwarded
@@ -199,6 +202,11 @@ export function clientIp(
   return peerIp;
 }
 
+/** True when there is no allowlist (every peer is trusted) or the peer is on it. */
+export function isTrustedPeer(peerIp: string | null, trustedProxies: readonly string[]): boolean {
+  return trustedProxies.length === 0 || ipInList(peerIp, trustedProxies);
+}
+
 function ipv4ToInt(ip: string): number | null {
   const parts = ip.split('.');
   if (parts.length !== 4) return null;
@@ -210,20 +218,44 @@ function ipv4ToInt(ip: string): number | null {
   return n;
 }
 
+/**
+ * The prefix length of an `a.b.c.d/n` entry, or null when `bitsRaw` is not one
+ * or two plain decimal digits no greater than 32. `Number('')` is 0 and
+ * `Number('1e1')` is 10, so the digits are checked before the number is read.
+ */
+function parsePrefix(bitsRaw: string): number | null {
+  if (!/^\d{1,2}$/.test(bitsRaw)) return null;
+  const bits = Number(bitsRaw);
+  return bits <= 32 ? bits : null;
+}
+
+/**
+ * Whether one `TRUSTED_PROXY_CIDRS` entry is well formed: an IP address
+ * (IPv4 or IPv6, matched exactly) or an IPv4 CIDR `a.b.c.d/n`. IPv6 CIDRs are
+ * not supported and are rejected rather than skipped.
+ */
+export function isValidProxyEntry(entry: string): boolean {
+  const slash = entry.indexOf('/');
+  if (slash === -1) return isIP(entry) !== 0;
+  return ipv4ToInt(entry.slice(0, slash)) !== null && parsePrefix(entry.slice(slash + 1)) !== null;
+}
+
 /** True when `ip` equals an entry or falls in an IPv4 CIDR entry (`a.b.c.d/n`). */
 export function ipInList(ip: string | null, entries: readonly string[]): boolean {
   if (!ip) return false;
-  const bare = ip.replace(/^::ffff:/i, '');
+  const lower = ip.toLowerCase();
+  const bare = lower.replace(/^::ffff:/, '');
   const value = ipv4ToInt(bare);
-  for (const entry of entries) {
-    const [base, bitsRaw] = entry.split('/');
-    if (bitsRaw === undefined) {
-      if (entry === ip || entry === bare) return true;
+  for (const raw of entries) {
+    const entry = raw.toLowerCase();
+    const slash = entry.indexOf('/');
+    if (slash === -1) {
+      if (entry === lower || entry === bare) return true;
       continue;
     }
-    const baseInt = ipv4ToInt(base ?? '');
-    const bits = Number(bitsRaw);
-    if (value === null || baseInt === null || !Number.isInteger(bits) || bits < 0 || bits > 32) continue;
+    const baseInt = ipv4ToInt(entry.slice(0, slash));
+    const bits = parsePrefix(entry.slice(slash + 1));
+    if (value === null || baseInt === null || bits === null) continue;
     const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
     if (((value & mask) >>> 0) === ((baseInt & mask) >>> 0)) return true;
   }
