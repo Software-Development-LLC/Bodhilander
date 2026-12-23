@@ -607,7 +607,8 @@ export class PtyManager extends EventEmitter {
       id,
       pid: ptyProcess.pid,
       exitCode: exitCode ?? null,
-      signal: signal || null,
+      // node-pty reports 0 for "no signal"; keep that as null.
+      signal: signal === 0 ? null : (signal ?? null),
       uptimeMs: session ? Date.now() - session.spawnedAt : null,
       lastState: session?.lastState ?? null,
       provider: session?.provider?.name ?? null,
