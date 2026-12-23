@@ -594,6 +594,7 @@ function renderEnded(reason: string): void {
   reconnector.cancel();
   app.conn?.close();
   app.conn = null;
+  app.arrival = null; // no terminal left to land in when a sheet that stayed closes
   sheets.dropWithApp();
   rootEl.innerHTML = `<div class="screen-center"><div class="card-center">
     <div class="logo">${copy.icon}</div>

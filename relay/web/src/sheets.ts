@@ -59,6 +59,13 @@ interface OpenSheet {
 const FOCUSABLE =
   'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
+/**
+ * How long a new question ignores a tap on the button that does it. The sheet
+ * can open right under the finger, and the second half of a double tap would
+ * answer it unread. 500 ms is the usual limit for a double click.
+ */
+const UNREAD_MS = 500;
+
 export function createSheets(host: SheetHost) {
   const { doc } = host;
   const stack: OpenSheet[] = [];
@@ -201,7 +208,13 @@ export function createSheets(host: SheetHost) {
         sheet.querySelector('[data-no]')!.textContent = copy.no;
         const yes = sheet.querySelector<HTMLElement>('[data-yes]')!;
         yes.textContent = copy.yes;
-        yes.addEventListener('click', () => { agreed = true; host.back(); });
+        const askedAt = performance.now();
+        yes.addEventListener('click', (e) => {
+          // detail is 0 for a key press: focus starts on `no`, so that is no accident.
+          if (e.detail > 0 && performance.now() - askedAt < UNREAD_MS) return;
+          agreed = true;
+          host.back();
+        });
       }),
 
     isOpen: () => stack.length > 0,

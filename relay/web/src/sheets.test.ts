@@ -4,7 +4,7 @@
  * runs from relay/. happy-dom does not move focus on Tab, so the tests press
  * it only where the sheet itself has to act: at the two ends.
  */
-import { beforeEach, describe, expect, test } from 'bun:test';
+import { beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { Window } from 'happy-dom';
@@ -220,6 +220,23 @@ describe('confirm', () => {
     $('[data-yes]').click();
     expect(focused().id).toBe('opener');
     expect(await answer).toBe(true);
+  });
+
+  test('a tap on yes counts only once there was time to read the question', async () => {
+    const clock = spyOn(performance, 'now').mockReturnValue(1000);
+    try {
+      const answer = sheets.confirm(copy, $('#opener'));
+      const tap = () => $('[data-yes]').dispatchEvent(new win.MouseEvent('click', { bubbles: true, detail: 1 }) as unknown as Event);
+      clock.mockReturnValue(1499);
+      tap();
+      expect(sheets.isOpen()).toBe(true);
+      clock.mockReturnValue(1500);
+      tap();
+      expect(sheets.isOpen()).toBe(false);
+      expect(await answer).toBe(true);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   for (const [name, close] of [
