@@ -40,7 +40,8 @@ let running: Promise<CleanupReport> | null = null;
 let lastReport: CleanupReport | null = null;
 
 const accountsRoot = (): string => path.join(app.getPath('userData'), 'claude-accounts');
-const tempRoot = (): string => path.join(os.tmpdir(), 'claude');
+// Claude Code writes its own scratch folders here, so this is the folder to expire, not one we create.
+const tempRoot = (): string => path.join(os.tmpdir(), 'claude'); // NOSONAR(S5443) reads and prunes Claude's folders; creates nothing
 
 function intPref(key: string, fallback: number): number {
   const n = Number(getPreference(key));

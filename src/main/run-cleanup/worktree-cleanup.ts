@@ -68,21 +68,51 @@ export function isManagedWorktreePath(bodhiRoot: string, p: string): boolean {
 
 /** `owner/name` from a PR URL or a remote URL, or null. */
 export function slugFrom(url: string): string | null {
-  const pr = /^https?:\/\/[^/]+\/([^/]+)\/([^/]+)\/pull\/\d+/.exec(url.trim());
-  if (pr) return `${pr[1]}/${pr[2]}`;
-  const remote = /[/:]([^/:]+)\/([^/]+?)(?:\.git)?$/.exec(url.trim());
-  return remote ? `${remote[1]}/${remote[2]}` : null;
+  const trimmed = url.trim();
+  const pr = prSlug(trimmed);
+  if (pr) return pr;
+  // A remote: the last two segments, split on '/' (https, ssh://) or ':' (scp style).
+  const noGit = trimmed.endsWith('.git') ? trimmed.slice(0, -4) : trimmed;
+  const slash = noGit.lastIndexOf('/');
+  if (slash < 0) return null;
+  const name = noGit.slice(slash + 1);
+  const head = noGit.slice(0, slash);
+  const sep = Math.max(head.lastIndexOf('/'), head.lastIndexOf(':'));
+  const owner = head.slice(sep + 1);
+  return sep >= 0 && owner && name ? `${owner}/${name}` : null;
+}
+
+/** `owner/name` from `https://host/owner/name/pull/<n>`, or null for anything else. */
+function prSlug(url: string): string | null {
+  if (!url.startsWith('http://') && !url.startsWith('https://')) return null;
+  const [, , host, owner, name, kind, num] = url.split('/');
+  if (!host || !owner || !name || kind !== 'pull' || !num || !/^\d/.test(num)) return null;
+  return `${owner}/${name}`;
+}
+
+/** `s` without any trailing `/` or `\` characters. */
+function trimTrailingSeparators(s: string): string {
+  let end = s.length;
+  while (end > 0 && (s[end - 1] === '/' || s[end - 1] === '\\')) end--;
+  return s.slice(0, end);
+}
+
+/** Git quotes a path with special characters; drop the quotes it wraps around the name. */
+function unquote(s: string): string {
+  const start = s.startsWith('"') ? 1 : 0;
+  const end = s.length > start && s.endsWith('"') ? s.length - 1 : s.length;
+  return s.slice(start, end);
 }
 
 /** Porcelain lines that are real work: build output (untracked, listed names) is dropped. */
 export function dirtyLines(porcelain: string, buildOutput: readonly string[]): string[] {
-  const ignored = new Set(buildOutput.map((n) => n.replace(/[\\/]+$/, '')));
+  const ignored = new Set(buildOutput.map(trimTrailingSeparators));
   return porcelain
     .split(/\r?\n/)
     .filter((l) => l.trim().length > 0)
     .filter((l) => {
       if (!l.startsWith('?? ')) return true;
-      const name = l.slice(3).replace(/(?:^")|(?:"$)/g, '').replace(/[\\/]+$/, '');
+      const name = trimTrailingSeparators(unquote(l.slice(3)));
       return !ignored.has(name);
     });
 }

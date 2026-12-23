@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import * as path from 'path';
 import type { CommandResult } from '../../run-engine/reconcile';
-import { dirtyLines, isManagedWorktreePath, judgeWorktree, planOrphans, reapOwner, removeConfirmed, type CleanupDeps, type PrLookup } from '../worktree-cleanup';
+import { dirtyLines, isManagedWorktreePath, judgeWorktree, planOrphans, reapOwner, removeConfirmed, slugFrom, type CleanupDeps, type PrLookup } from '../worktree-cleanup';
 
 const ROOT = path.resolve('/work');
 const WT = path.join(ROOT, '_wt-x-api');
@@ -56,6 +56,31 @@ describe('dirtyLines', () => {
   it('ignores untracked build output only', () => {
     expect(dirtyLines('?? .scannerwork/\n', ['.scannerwork'])).toEqual([]);
     expect(dirtyLines('?? .scannerwork/\n M src/a.ts\n?? new.txt\n', ['.scannerwork'])).toEqual([' M src/a.ts', '?? new.txt']);
+  });
+});
+
+describe('dirtyLines quoting and separators', () => {
+  it('matches quoted names and either slash style on build output', () => {
+    expect(dirtyLines('?? "my out/"\n?? dist\\\n', ['my out', 'dist/'])).toEqual([]);
+    expect(dirtyLines('?? other/\n', ['dist'])).toEqual(['?? other/']);
+  });
+});
+
+describe('slugFrom', () => {
+  it('reads owner/name from a pull request URL', () => {
+    expect(slugFrom(' https://github.com/acme/api/pull/5 ')).toBe('acme/api');
+    expect(slugFrom('https://github.com/acme/api/pull/5/files')).toBe('acme/api');
+  });
+  it('reads owner/name from https, ssh and scp style remotes', () => {
+    expect(slugFrom('https://github.com/acme/api.git')).toBe('acme/api');
+    expect(slugFrom('https://github.com/acme/api')).toBe('acme/api');
+    expect(slugFrom('git@github.com:acme/api.git')).toBe('acme/api');
+    expect(slugFrom('ssh://git@github.com/acme/api.git')).toBe('acme/api');
+  });
+  it('gives null for anything without an owner and a name', () => {
+    for (const bad of ['', 'api', 'https://github.com/acme/api/', 'https://github.com/acme/api/pull/', 'git@github.com:api.git']) {
+      expect(slugFrom(bad)).toBeNull();
+    }
   });
 });
 
