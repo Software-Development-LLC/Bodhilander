@@ -245,6 +245,13 @@ describe('clientIp with trusted proxies', () => {
 });
 
 describe('ipInList', () => {
+  test('keeps matching after the canonical-form cache is filled and cleared', () => {
+    for (let i = 0; i < 2500; i++) ipInList(`2001:db8::${i.toString(16)}`, ['2001:db8::abc']);
+    expect(ipInList('2001:DB8::ABC', ['2001:db8::abc'])).toBe(true);
+    expect(ipInList('::ffff:7f00:1', ['127.0.0.1'])).toBe(true);
+    expect(ipInList('2001:db8::abd', ['2001:db8::abc'])).toBe(false);
+  });
+
   test('rejects a malformed prefix instead of reading it as /0', () => {
     for (const entry of ['10.0.0.0/', '10.0.0.0/1e1', '10.0.0.0/0x8', '10.0.0.0/8/9', '10.0.0.0/ 8', '10.0.0.0/-8']) {
       expect(ipInList('203.0.113.7', [entry])).toBe(false);

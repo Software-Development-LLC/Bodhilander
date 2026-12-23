@@ -246,6 +246,20 @@ export function isValidProxyEntry(entry: string): boolean {
  * Bun reports an IPv4 peer as `::ffff:a.b.c.d` on a dual-stack listener.
  */
 function canonicalIp(ip: string): string {
+  const cached = canonicalCache.get(ip);
+  if (cached !== undefined) return cached;
+  const result = canonicalizeIp(ip);
+  // Bounded: peers come off the wire, so a scan must not grow it. The list
+  // entries are few and fixed, so after a clear they are cached again at once.
+  if (canonicalCache.size >= MAX_CANONICAL_CACHE) canonicalCache.clear();
+  canonicalCache.set(ip, result);
+  return result;
+}
+
+const MAX_CANONICAL_CACHE = 1000;
+const canonicalCache = new Map<string, string>();
+
+function canonicalizeIp(ip: string): string {
   const lower = ip.toLowerCase();
   if (isIP(lower) !== 6 || lower.includes('%')) return lower;
   const v6 = new URL(`http://[${lower}]/`).hostname.slice(1, -1);

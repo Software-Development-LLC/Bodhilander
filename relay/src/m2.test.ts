@@ -334,12 +334,14 @@ describe('router: rate limiting', () => {
       expect(ignored.map((w) => w.fields?.peer)).toEqual(['198.51.100.4', '198.51.100.5']);
     });
 
-    test('stops adding peers to the warning list at its cap', async () => {
+    test('stops adding peers at its cap and says once that further peers are not reported', async () => {
       const warns: string[] = [];
       const spy = { ...logger, warn: (msg: string) => warns.push(msg) };
       const route = createRouter({ config: proxied, logger: spy, repos: freshRepos() });
       for (let i = 0; i < 105; i++) await claimFrom(route, `198.51.100.${i}`, '1.1.1.1');
-      expect(warns.filter((m) => m.includes('ignoring X-Forwarded-For'))).toHaveLength(100);
+      const ignored = warns.filter((m) => m.includes('ignoring X-Forwarded-For'));
+      expect(ignored).toHaveLength(101);
+      expect(ignored.filter((m) => m.includes('further peers will not be reported'))).toHaveLength(1);
     });
 
     test('does not warn for an unlisted peer that sent no header', async () => {
