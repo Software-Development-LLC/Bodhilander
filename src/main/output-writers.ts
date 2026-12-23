@@ -58,12 +58,12 @@ export function parseLsofWriters(out: string): number[] {
   return [...pids];
 }
 
-/** C# for PowerShell's Add-Type: `<pid> <start ms since 1970>` for each process holding the file in BODHI_RM_FILE. */
-const RESTART_MANAGER_CS = `
+/** C# for PowerShell's Add-Type: `<pid> <start ms since 1970>` for each process holding the file in BODHI_RM_FILE. Raw, so C# gets its own `\n`; FILETIME is named in full, as .NET has two. */
+const RESTART_MANAGER_CS = String.raw`
 using System;
 using System.Runtime.InteropServices;
-using System.Runtime.InteropServices.ComTypes;
 using System.Text;
+using FILETIME = System.Runtime.InteropServices.ComTypes.FILETIME;
 public static class BodhiRm {
   [StructLayout(LayoutKind.Sequential)] struct RM_UNIQUE_PROCESS { public int dwProcessId; public FILETIME ProcessStartTime; }
   [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct RM_PROCESS_INFO {

@@ -267,6 +267,11 @@ describe('finding the writer', () => {
       { pid: 1234, startMs: 1700000000000 },
       { pid: 5678, startMs: 1700000000500 },
     ]);
-    expect(Buffer.from(restartManagerCommand(), 'base64').toString('utf16le')).toContain('RmGetList');
+    const script = Buffer.from(restartManagerCommand(), 'base64').toString('utf16le');
+    expect(script).toContain('RmGetList');
+    // Neither compiles: a line break inside a C# literal, or a FILETIME that two namespaces offer.
+    expect(script).toContain(String.raw`.Append('\n')`);
+    expect(script).toContain('using FILETIME = System.Runtime.InteropServices.ComTypes.FILETIME;');
+    expect(script).not.toContain('using System.Runtime.InteropServices.ComTypes;');
   });
 });

@@ -106,7 +106,7 @@ export interface WatchdogDeps {
   sessions: () => KnownSession[];
   list: (known: Set<string>) => OutputFile[];
   now: () => number;
-  /** Pids writing `file`, among the descendants of `ptyPid`. */
+  /** Pids writing `file`, never the app itself or `ptyPid`; rejects when the lookup failed. */
   findWriters: (file: string, ptyPid: number | null, birthMs: number) => Promise<number[]>;
   /** Resolves once the process is gone; rejects when it could not be killed. */
   kill: (pid: number) => void | Promise<void>;
