@@ -721,4 +721,15 @@ describe('listCleanupOwners (#483)', () => {
     runs.upsertOwner({ ...owner(BASE.id), worktree: '' });
     expect(runs.listCleanupOwners()).toEqual([]);
   });
+
+  test('listLiveInitiativeKeys: runs still able to use their folders, before any owner row exists', () => {
+    runs.createRun({ ...BASE, id: 'a', initiativeKey: 'CO-1', pythonPath: null, permissionPosture: 'manual', budgetUsd: null });
+    runs.createRun({ ...BASE, id: 'b', initiativeKey: 'CO-2', pythonPath: null, permissionPosture: 'manual', budgetUsd: null });
+    runs.createRun({ ...BASE, id: 'c', initiativeKey: 'CO-3', pythonPath: null, permissionPosture: 'manual', budgetUsd: null });
+    runs.setRunState('a', 'preparing');
+    runs.setRunState('b', 'done');
+    runs.setRunState('c', 'abandoned');
+    runs.startGate({ id: 'g', runId: 'c', gate: 2, agent: 'x', posture: 'manual' });
+    expect(runs.listLiveInitiativeKeys().sort()).toEqual(['CO-1', 'CO-3']);
+  });
 });

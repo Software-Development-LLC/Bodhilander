@@ -39,6 +39,8 @@ export interface CleanupDeps {
   removeTree(p: string): Promise<void>;
   /** Move a folder aside to a name in the same directory; throws when it cannot (in use, permissions). */
   rename(from: string, to: string): Promise<void>;
+  /** A small text file's contents, or null when it cannot be read. */
+  readText(p: string): string | null;
   /** Fresh from the database each call: does any run hold this path, and can it still use it? */
   runOwnership(p: string): RunOwnership;
   sizeOf(p: string): Promise<number>;
@@ -181,8 +183,12 @@ export async function judgeWorktree(deps: CleanupDeps, t: OwnerTarget): Promise<
   const wt = t.worktree;
   if (!isManagedWorktreePath(deps.bodhiRoot, wt)) return keep('outside the workspace root or not a _wt- folder');
 
+  // A run may hold the folder without an owner row yet (it is still preparing), or a newer run may share it.
+  if (deps.runOwnership(wt) === 'live') return keep('a live run uses this folder');
   const current = await currentBranch(deps, wt);
-  const branch = current ?? t.branch;
+  // Detached HEAD or a rebase in progress: the branch name we hold is not what HEAD proved pushed.
+  if (!current) return keep('no branch is checked out (detached HEAD, or a rebase in progress)');
+  const branch = current;
   // A `_wt-*` folder can be reused by a later run on another branch: the owner's PR number and URL then
   // describe the old branch, so judge the branch that is checked out now.
   const reused = !!current && !!t.branch && current !== t.branch;
@@ -223,6 +229,20 @@ async function isProtectedBranch(deps: CleanupDeps, mainRepo: string, branch: st
 
 /** Prefix of a folder being deleted. It is not `_wt-`, so no pass mistakes it for a worktree or an orphan. */
 export const TRASH_PREFIX = '.trash-';
+const TRASH_NAME = /^\.trash-.+-\d+$/;
+
+/**
+ * A pass that died between the rename and `git worktree prune` leaves git listing a worktree whose folder
+ * is gone, which makes the next `git worktree add` at that path refuse. The moved folder's `.git` file
+ * names its main repo; prune there. (The branch is left: a newer run may be using the name by now.)
+ */
+async function forgetMovedWorktree(deps: CleanupDeps, trash: string): Promise<void> {
+  const dotGit = deps.readText(path.join(trash, '.git'));
+  if (!dotGit?.startsWith('gitdir:')) return;
+  const common = path.dirname(path.dirname(dotGit.slice('gitdir:'.length).trim())); // <main>/.git
+  if (path.basename(common) !== '.git') return;
+  await deps.git(path.dirname(common), ['worktree', 'prune']);
+}
 
 function trashPathFor(deps: CleanupDeps, p: string): string {
   return path.join(deps.bodhiRoot, `${TRASH_PREFIX}${path.basename(p)}-${deps.now()}`);
@@ -243,12 +263,18 @@ export async function removeWorktree(deps: CleanupDeps, t: OwnerTarget): Promise
   let bytes = 0;
   const hadWorktree = deps.exists(t.worktree);
   const mainRepo = hadWorktree ? await mainRepoOf(deps, t.worktree) : null;
-  const branch = (hadWorktree ? await currentBranch(deps, t.worktree) : null) ?? t.branch;
+  // The checked-out branch only: a worktree with none (detached, mid-rebase) is judged 'keep' and never gets here.
+  const branch = hadWorktree ? await currentBranch(deps, t.worktree) : null;
   let worktreeMoved = false;
   for (const p of [t.worktree, t.scratch]) {
     if (!p || !deps.exists(p)) continue;
     if (!isManagedWorktreePath(deps.bodhiRoot, p)) continue;
     const size = await deps.sizeOf(p);
+    // The size of a worktree takes a while to read; ask once more, right before the move.
+    if (deps.runOwnership(p) === 'live') {
+      deps.log(`kept ${p}: a live run holds it`);
+      continue;
+    }
     const trash = trashPathFor(deps, p);
     try {
       await deps.rename(p, trash);
@@ -280,11 +306,13 @@ export async function removeWorktree(deps: CleanupDeps, t: OwnerTarget): Promise
 export async function sweepTrash(deps: CleanupDeps, names: readonly string[]): Promise<number> {
   let freed = 0;
   for (const name of names) {
-    if (!name.startsWith(TRASH_PREFIX)) continue;
+    // Our own names only: `.trash-<folder>-<ms timestamp>`.
+    if (!TRASH_NAME.test(name)) continue;
     const p = path.join(deps.bodhiRoot, name);
     if (!isInside(deps.bodhiRoot, p) || path.resolve(path.dirname(p)) !== path.resolve(deps.bodhiRoot)) continue;
     try {
       freed += await deps.sizeOf(p);
+      await forgetMovedWorktree(deps, p);
       await deps.removeTree(p);
     } catch (err) {
       deps.log(`could not finish deleting ${p}: ${(err as Error).message}`);

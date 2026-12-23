@@ -55,6 +55,44 @@ describe('a live run holds the folder (blocker 1)', () => {
   });
 });
 
+describe('a run that has no owner row yet, a detached HEAD, and the last look before the move', () => {
+  it('judges a folder a live run holds as keep, so no orphan list or confirmation can take it', async () => {
+    const { deps, removed } = make({ existing: [WT, path.join(WT, '.git')], ownership: { [WT]: 'live' } });
+    expect((await judgeWorktree(deps, { ...owner, prNumber: null, prUrl: null, branch: '' })).reason).toBe('a live run uses this folder');
+    const plan = await planOrphans(deps, () => ['_wt-x-api'], new Set());
+    expect(plan[0]).toMatchObject({ verdict: 'keep', reason: 'a live run uses this folder' });
+    expect((await removeConfirmed(deps, [WT])).removed).toEqual([]);
+    expect(removed).toEqual([]);
+  });
+
+  it.each([
+    ['a detached HEAD or a rebase in progress', ''],
+  ])('keeps a worktree with no branch checked out: %s', async (_name, branch) => {
+    const { deps, gitCalls } = make({ existing: both, branch });
+    const j = await judgeWorktree(deps, owner);
+    expect(j).toMatchObject({ verdict: 'keep' });
+    expect(j.reason).toMatch(/no branch is checked out/);
+    expect((await reapOwner(deps, owner)).removed).toEqual([]);
+    expect(gitCalls.some((c) => c[0] === 'branch' && c[1] === '-D')).toBe(false);
+  });
+
+  it('looks once more right before each move, since reading a tree\'s size takes time', async () => {
+    const { deps, renamed, gitCalls } = make({ existing: both });
+    // Free for every earlier check; taken by the time the first folder is about to move.
+    let asks = 0;
+    deps.sizeOf = async () => {
+      asks += 1;
+      deps.runOwnership = () => 'live';
+      return 100;
+    };
+    const res = await removeWorktree(deps, owner);
+    expect(asks).toBe(2);
+    expect(renamed).toEqual([]);
+    expect(res.removed).toEqual([]);
+    expect(gitCalls.some((c) => c[0] === 'branch' && c[1] === '-D')).toBe(false);
+  });
+});
+
 describe('removeConfirmed refuses a folder a run owns', () => {
   it.each(['live', 'finished'] as const)('keeps a path a %s run holds', async (held) => {
     const { deps, removed } = make({ existing: [WT, path.join(WT, '.git')], ownership: { [WT]: held } });
@@ -174,6 +212,22 @@ describe('deleting a worktree safely', () => {
     const freed = await sweepTrash(deps, [`${TRASH_PREFIX}_wt-x-api-1`, '_wt-x-api', 'api', `${TRASH_PREFIX}scratch-2`]);
     expect(removed).toEqual([path.join(ROOT, `${TRASH_PREFIX}_wt-x-api-1`), path.join(ROOT, `${TRASH_PREFIX}scratch-2`)]);
     expect(freed).toBe(200);
+  });
+
+  it('sweepTrash ignores names that are not exactly ours', async () => {
+    const { deps, removed } = make({});
+    await sweepTrash(deps, ['.trash-', '.trash-notes', '.trash-x-abc', '.trash', `${TRASH_PREFIX}ok-7`]);
+    expect(removed).toEqual([path.join(ROOT, `${TRASH_PREFIX}ok-7`)]);
+  });
+
+  it('sweepTrash makes git forget a worktree whose pass died before it pruned, and leaves the branch', async () => {
+    const trash = path.join(ROOT, `${TRASH_PREFIX}_wt-x-api-9`);
+    const main = path.join(ROOT, 'api');
+    const gitdir = path.join(main, '.git', 'worktrees', '_wt-x-api');
+    const { deps, gitCalls, removed } = make({ files: { [path.join(trash, '.git')]: `gitdir: ${gitdir}\n` } });
+    await sweepTrash(deps, [`${TRASH_PREFIX}_wt-x-api-9`]);
+    expect(gitCalls).toEqual([['worktree', 'prune']]);
+    expect(removed).toEqual([trash]);
   });
 
   it('a .trash- folder is neither a worktree to judge nor an orphan to list', async () => {

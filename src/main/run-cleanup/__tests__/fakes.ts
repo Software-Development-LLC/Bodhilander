@@ -18,6 +18,8 @@ export interface World {
   ownership?: Record<string, RunOwnership>;
   /** Folders that cannot be renamed (in use). */
   renameFails?: string[];
+  /** File contents readText returns, by absolute path. */
+  files?: Record<string, string>;
   /** Branch checked out in the worktree. */
   branch?: string;
   /** Extra answers for git calls, by joined argv. */
@@ -58,6 +60,7 @@ export function make(w: World): { deps: CleanupDeps; removed: string[]; gitCalls
       existing.delete(path.resolve(from));
       existing.add(path.resolve(to));
     },
+    readText: (p) => w.files?.[path.resolve(p)] ?? null,
     runOwnership: (p) => w.ownership?.[path.resolve(p)] ?? 'none',
     sizeOf: async () => 100,
     lastTouched: async () => w.touched ?? 0,

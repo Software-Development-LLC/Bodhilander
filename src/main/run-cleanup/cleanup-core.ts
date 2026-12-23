@@ -37,6 +37,13 @@ export function createCleanup(ports: CleanupPorts): Cleanup {
   let cancelled = false;
   let running: Promise<CleanupReport> | null = null;
   let lastReport: CleanupReport | null = null;
+  // A pass and a person's confirmed removal never overlap: both move and delete folders.
+  let queue: Promise<unknown> = Promise.resolve();
+  const exclusive = <T>(job: () => Promise<T>): Promise<T> => {
+    const result = queue.then(job, job);
+    queue = result.catch(() => undefined);
+    return result;
+  };
 
   const pass = async (): Promise<CleanupReport> => {
     const report: CleanupReport = { removed: [], kept: [], freedBytes: 0, orphans: [], tempRemoved: 0, finishedAt: '' };
@@ -79,17 +86,19 @@ export function createCleanup(ports: CleanupPorts): Cleanup {
   return {
     run() {
       if (running) return running;
-      running = pass().finally(() => {
+      running = exclusive(pass).finally(() => {
         running = null;
       });
       return running;
     },
-    async removeOrphans(paths) {
-      const deps = ports.deps();
-      if (!deps) return { removed: [], kept: [], freedBytes: 0 };
-      const out = await removeConfirmed(deps, paths);
-      if (lastReport) lastReport = { ...lastReport, orphans: lastReport.orphans.filter((o) => !out.removed.includes(o.path)) };
-      return out;
+    removeOrphans(paths) {
+      return exclusive(async () => {
+        const deps = ports.deps();
+        if (!deps) return { removed: [], kept: [], freedBytes: 0 };
+        const out = await removeConfirmed(deps, paths);
+        if (lastReport) lastReport = { ...lastReport, orphans: lastReport.orphans.filter((o) => !out.removed.includes(o.path)) };
+        return out;
+      });
     },
     last: () => lastReport,
     async retentionNow() {

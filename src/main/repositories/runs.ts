@@ -1090,3 +1090,19 @@ export function listCleanupOwners(): CleanupOwnerRow[] {
     live: !isTerminal(r.run_state) || r.open_gate === 1,
   }));
 }
+
+/**
+ * Initiative keys of runs that can still use their folders: not terminal, or a gate open.
+ * A run that is still preparing has cut or resumed its `_wt-<initiative>-<repo>` folder before its
+ * owner rows exist, so the owner rows alone cannot say the folder is taken (#483).
+ */
+export function listLiveInitiativeKeys(): string[] {
+  const rows = getDatabase()
+    .prepare(
+      `SELECT r.initiative_key, r.state,
+              EXISTS(SELECT 1 FROM run_gates g WHERE g.run_id = r.id AND g.ended_at IS NULL) AS open_gate
+         FROM runs r`,
+    )
+    .all() as { initiative_key: string; state: RunState; open_gate: number }[];
+  return [...new Set(rows.filter((r) => !isTerminal(r.state) || r.open_gate === 1).map((r) => r.initiative_key))];
+}

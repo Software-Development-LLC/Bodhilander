@@ -27,9 +27,11 @@ import {
 import { removeTreeSafe, sizeTreeSafe } from './fs-safe';
 import { applyCleanupPeriod } from './account-retention';
 import { createCleanup } from './cleanup-core';
+import { createRunOwnership } from './run-ownership';
+import { slugify } from '../run-engine/worktrees';
 import { lookupPrWith } from './pr-lookup';
 import { expireTemp, measureTemp } from './temp-expiry';
-import type { CleanupDeps, RunOwnership } from './worktree-cleanup';
+import type { CleanupDeps } from './worktree-cleanup';
 
 const SWEEP_EVERY_MS = 30 * 60_000;
 const STARTUP_DELAY_MS = 90_000;
@@ -55,19 +57,13 @@ function buildOutput(): string[] {
   return list.length > 0 ? list : [...DEFAULT_BUILD_OUTPUT];
 }
 
-const samePath = (p: string): string => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
-
 /** Read fresh on every call: a run can take a folder at any moment. */
-function runOwnership(p: string): RunOwnership {
-  const want = samePath(p);
-  let held: RunOwnership = 'none';
-  for (const o of runsRepo.listCleanupOwners()) {
-    if (samePath(o.worktree) !== want && (!o.scratch || samePath(o.scratch) !== want)) continue;
-    if (o.live) return 'live';
-    held = 'finished';
-  }
-  return held;
-}
+const runOwnership = createRunOwnership({
+  owners: () => runsRepo.listCleanupOwners(),
+  liveInitiativeKeys: () => runsRepo.listLiveInitiativeKeys(),
+  slugify,
+  caseInsensitive: process.platform === 'win32',
+});
 
 function realDeps(root: string): CleanupDeps {
   return {
@@ -75,6 +71,13 @@ function realDeps(root: string): CleanupDeps {
     exists: (p) => fs.existsSync(p),
     removeTree: removeTreeSafe,
     rename: (from, to) => fs.promises.rename(from, to),
+    readText: (p) => {
+      try {
+        return fs.readFileSync(p, 'utf8');
+      } catch {
+        return null;
+      }
+    },
     runOwnership,
     sizeOf: sizeTreeSafe,
     lastTouched: async (p) => {

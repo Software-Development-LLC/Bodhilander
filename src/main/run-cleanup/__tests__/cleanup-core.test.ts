@@ -181,6 +181,36 @@ describe('removeOrphans', () => {
   });
 });
 
+describe('a pass and a confirmed removal never overlap', () => {
+  it('runs the removal after the pass in flight', async () => {
+    let release: () => void = () => undefined;
+    const events: string[] = [];
+    const r = rig({
+      dirs: ['_wt-x-api'],
+      world: { existing: [WT, path.join(WT, '.git')] },
+      expire: () => new Promise((resolve) => (release = () => { events.push('pass end'); resolve({ removed: 0, freedBytes: 0 }); })),
+    });
+    const origRename = r.deps.rename;
+    r.deps.rename = async (from, to) => { events.push('rename'); return origRename(from, to); };
+    const c = createCleanup(r.ports);
+    const pass = c.run();
+    const removal = c.removeOrphans([WT]);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(events).toEqual([]); // the removal is waiting
+    release();
+    await pass;
+    await removal;
+    expect(events).toEqual(['pass end', 'rename']);
+  });
+
+  it('a failed pass does not block the next removal', async () => {
+    const r = rig({ dirs: ['_wt-x-api'], world: { existing: [WT, path.join(WT, '.git')] }, expire: async () => { throw new Error('boom'); } });
+    const c = createCleanup(r.ports);
+    await expect(c.run()).rejects.toThrow('boom');
+    expect((await c.removeOrphans([WT])).removed).toEqual([WT]);
+  });
+});
+
 describe('stop', () => {
   it('waits for a pass in flight, but only up to the timeout', async () => {
     let release: () => void = () => undefined;
