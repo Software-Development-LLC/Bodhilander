@@ -238,6 +238,8 @@ describe('clientIp with trusted proxies', () => {
   test('matches CIDR edges and rejects junk', () => {
     expect(ipInList('172.31.255.255', ['172.16.0.0/12'])).toBe(true);
     expect(ipInList('172.32.0.1', ['172.16.0.0/12'])).toBe(false);
+    expect(ipInList('172.16.0.0', ['172.16.0.0/12'])).toBe(true);
+    expect(ipInList('172.15.255.255', ['172.16.0.0/12'])).toBe(false);
     expect(ipInList('1.2.3.4', ['bad/33', 'x/y'])).toBe(false);
   });
 });
@@ -267,6 +269,17 @@ describe('ipInList', () => {
     expect(ipInList('fd00::2', ['FD00::1'])).toBe(false);
   });
 
+  test('matches an address however it is spelled', () => {
+    for (const entry of ['::FFFF:7F00:1', '::ffff:127.0.0.1', '127.0.0.1']) {
+      expect(ipInList('::ffff:127.0.0.1', [entry])).toBe(true);
+      expect(ipInList('127.0.0.1', [entry])).toBe(true);
+      expect(ipInList('127.0.0.2', [entry])).toBe(false);
+    }
+    expect(ipInList('::1', ['0:0:0:0:0:0:0:1'])).toBe(true);
+    expect(ipInList('fd00::1', ['fd00:0:0:0::1'])).toBe(true);
+    expect(ipInList('fe80::1%eth0', ['fe80::1%eth0'])).toBe(true);
+  });
+
   test('nothing is listed for an unknown peer', () => {
     expect(ipInList(null, ['0.0.0.0/0'])).toBe(false);
   });
@@ -280,7 +293,7 @@ describe('isValidProxyEntry', () => {
   });
 
   test('rejects everything else, IPv6 CIDRs included', () => {
-    for (const bad of ['', '10.0.0.0/', '10.0.0.0/33', '10.0.0.0/1e1', '10.0.0.0/8/9', 'fd00::/8', '999.0.0.1', 'proxy.local']) {
+    for (const bad of ['', '10.0.0.0/', '10.0.0.0/33', '10.0.0.0/1e1', '10.0.0.0/8/9', 'fd00::/8', '010.0.0.0/8', '999.0.0.1', 'proxy.local']) {
       expect(isValidProxyEntry(bad)).toBe(false);
     }
   });

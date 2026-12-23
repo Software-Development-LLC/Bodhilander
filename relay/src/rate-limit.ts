@@ -237,20 +237,34 @@ function parsePrefix(bitsRaw: string): number | null {
 export function isValidProxyEntry(entry: string): boolean {
   const slash = entry.indexOf('/');
   if (slash === -1) return isIP(entry) !== 0;
-  return ipv4ToInt(entry.slice(0, slash)) !== null && parsePrefix(entry.slice(slash + 1)) !== null;
+  return isIP(entry.slice(0, slash)) === 4 && parsePrefix(entry.slice(slash + 1)) !== null;
+}
+
+/**
+ * One spelling per address, so an entry matches however it was written: IPv6 is
+ * lower-cased and compressed, and an IPv4-mapped address becomes its IPv4 form.
+ * Bun reports an IPv4 peer as `::ffff:a.b.c.d` on a dual-stack listener.
+ */
+function canonicalIp(ip: string): string {
+  const lower = ip.toLowerCase();
+  if (isIP(lower) !== 6 || lower.includes('%')) return lower;
+  const v6 = new URL(`http://[${lower}]/`).hostname.slice(1, -1);
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(v6);
+  if (!mapped) return v6;
+  const high = Number.parseInt(mapped[1]!, 16);
+  const low = Number.parseInt(mapped[2]!, 16);
+  return [high >> 8, high & 255, low >> 8, low & 255].join('.');
 }
 
 /** True when `ip` equals an entry or falls in an IPv4 CIDR entry (`a.b.c.d/n`). */
 export function ipInList(ip: string | null, entries: readonly string[]): boolean {
   if (!ip) return false;
-  const lower = ip.toLowerCase();
-  const bare = lower.replace(/^::ffff:/, '');
-  const value = ipv4ToInt(bare);
-  for (const raw of entries) {
-    const entry = raw.toLowerCase();
+  const peer = canonicalIp(ip);
+  const value = ipv4ToInt(peer);
+  for (const entry of entries) {
     const slash = entry.indexOf('/');
     if (slash === -1) {
-      if (entry === lower || entry === bare) return true;
+      if (canonicalIp(entry) === peer) return true;
       continue;
     }
     const baseInt = ipv4ToInt(entry.slice(0, slash));
