@@ -275,9 +275,10 @@ export function outputRoot(
   env: NodeJS.ProcessEnv = process.env,
   uid: number = process.getuid?.() ?? 0,
 ): string {
-  const own = env.CLAUDE_CODE_TMPDIR;
-  if (platform === 'win32') return path.join(own || os.tmpdir(), 'claude');
-  return path.join(own || '/tmp', `claude-${uid}`);
+  const set = env.CLAUDE_CODE_TMPDIR;
+  const own = set && set.trim() ? set : undefined;
+  if (platform === 'win32') return path.join(own ?? os.tmpdir(), 'claude');
+  return path.join(own ?? '/tmp', `claude-${uid}`);
 }
 
 /**
@@ -292,26 +293,32 @@ export function listOutputFiles(root: string, known: Set<string>): OutputFile[] 
     const hashDir = path.join(root, hash);
     for (const sid of dirs(hashDir)) {
       if (!known.has(sid)) continue;
-      const tasks = path.join(hashDir, sid, 'tasks');
-      let names: string[];
-      try {
-        // readdir would go through a link here, and `tasks` was not in a listing that rules one out.
-        if (!fs.lstatSync(tasks).isDirectory()) continue;
-        names = fs.readdirSync(tasks);
-      } catch {
-        continue;
-      }
-      for (const name of names) {
-        if (!name.endsWith('.output')) continue;
-        const file = path.join(tasks, name);
-        try {
-          const st = fs.lstatSync(file);
-          if (!st.isFile()) continue;
-          out.push({ file, claudeSessionId: sid, taskId: name.slice(0, -'.output'.length), size: st.size, birthMs: st.birthtimeMs });
-        } catch {
-          // Gone between the listing and the stat.
-        }
-      }
+      out.push(...taskFiles(path.join(hashDir, sid, 'tasks'), sid));
+    }
+  }
+  return out;
+}
+
+/** The `.output` files directly in one `tasks` folder, none of them a link; empty when `tasks` is missing or itself a link. */
+function taskFiles(tasks: string, claudeSessionId: string): OutputFile[] {
+  let names: string[];
+  try {
+    // readdir would go through a link here, and `tasks` was not in a listing that rules one out.
+    if (!fs.lstatSync(tasks).isDirectory()) return [];
+    names = fs.readdirSync(tasks);
+  } catch {
+    return [];
+  }
+  const out: OutputFile[] = [];
+  for (const name of names) {
+    if (!name.endsWith('.output')) continue;
+    const file = path.join(tasks, name);
+    try {
+      const st = fs.lstatSync(file);
+      if (!st.isFile()) continue;
+      out.push({ file, claudeSessionId, taskId: name.slice(0, -'.output'.length), size: st.size, birthMs: st.birthtimeMs });
+    } catch {
+      // Gone between the listing and the stat.
     }
   }
   return out;
@@ -339,16 +346,16 @@ export function readHead(file: string, bytes = HEAD_BYTES): string {
   }
 }
 
+function whatHappened(s: Stopped): string {
+  if (s.reason === 'writer-unknown') return `could not find the process writing it; delete ${s.file}`;
+  return s.reason === 'cap' ? 'stopped: over the size cap' : 'stopped: growing too fast';
+}
+
 /** Notification text: session, task, size, and the first lines of the file. */
 export function describe(s: Stopped): { title: string; body: string } {
   const mb = (s.size / MB).toFixed(s.size >= 1024 ** 3 ? 0 : 1);
   const lines = s.head.split(/\r?\n/).filter(l => l.trim()).slice(0, 3).map(l => l.slice(0, 120)).join(' | ');
-  const what =
-    s.reason === 'writer-unknown'
-      ? `could not find the process writing it; delete ${s.file}`
-      : s.reason === 'cap'
-        ? 'stopped: over the size cap'
-        : 'stopped: growing too fast';
+  const what = whatHappened(s);
   return {
     title:
       s.reason === 'writer-unknown'

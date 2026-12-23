@@ -138,7 +138,7 @@ export async function killWriter(pid: number): Promise<void> {
     // 128: no such process, so it is gone already.
     await new Promise<void>((resolve, reject) => {
       execFile(taskkill, ['/F', '/T', '/PID', String(pid)], { timeout: 15_000, windowsHide: true }, err =>
-        err && err.code !== 128 ? reject(err) : resolve());
+        err && err.code !== 128 ? reject(new Error(`taskkill failed: ${err.message}`)) : resolve());
     });
     return;
   }
