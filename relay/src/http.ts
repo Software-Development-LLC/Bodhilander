@@ -142,6 +142,7 @@ export function createRouter(ctx: RelayContext) {
   /** Peers already reported for an ignored X-Forwarded-For; bounded so a scan cannot grow it. */
   const warnedUntrustedPeers = new Set<string>();
   const MAX_WARNED_PEERS = 100;
+  let capNoticeLogged = false;
 
   /**
    * With an allowlist, an X-Forwarded-For from a peer that is not on it is
@@ -151,8 +152,16 @@ export function createRouter(ctx: RelayContext) {
    */
   function warnIfForwardedHeaderIgnored(req: Request, peerIp: string | null): void {
     if (!config.trustProxy || config.trustedProxies.length === 0 || !peerIp) return;
-    if (warnedUntrustedPeers.has(peerIp) || warnedUntrustedPeers.size >= MAX_WARNED_PEERS) return;
+    if (warnedUntrustedPeers.has(peerIp) || capNoticeLogged) return;
     if (!req.headers.has('x-forwarded-for') || isTrustedPeer(peerIp, config.trustedProxies)) return;
+    if (warnedUntrustedPeers.size >= MAX_WARNED_PEERS) {
+      // Say once that the list is full, so a missing line is not read as "no such peer".
+      capNoticeLogged = true;
+      logger.warn('ignoring X-Forwarded-For from peers not in TRUSTED_PROXY_CIDRS; further peers will not be reported', {
+        reported: MAX_WARNED_PEERS,
+      });
+      return;
+    }
     warnedUntrustedPeers.add(peerIp);
     logger.warn('ignoring X-Forwarded-For from a peer not in TRUSTED_PROXY_CIDRS', { peer: peerIp });
   }

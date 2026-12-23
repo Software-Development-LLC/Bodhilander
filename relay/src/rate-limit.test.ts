@@ -245,6 +245,30 @@ describe('clientIp with trusted proxies', () => {
 });
 
 describe('ipInList', () => {
+  test('keeps matching after the canonical-form cache is filled and cleared', () => {
+    for (let i = 0; i < 2500; i++) ipInList(`2001:db8::${i.toString(16)}`, ['2001:db8::abc']);
+    expect(ipInList('2001:DB8::ABC', ['2001:db8::abc'])).toBe(true);
+    expect(ipInList('::ffff:7f00:1', ['127.0.0.1'])).toBe(true);
+    expect(ipInList('2001:db8::abd', ['2001:db8::abc'])).toBe(false);
+  });
+
+  test('parses an IPv6 entry once, not on every request', () => {
+    const RealUrl = globalThis.URL;
+    const parsed: string[] = [];
+    globalThis.URL = class extends RealUrl {
+      constructor(url: string | URL, base?: string | URL) {
+        super(url, base);
+        parsed.push(String(url));
+      }
+    } as typeof URL;
+    try {
+      for (let i = 0; i < 10; i++) expect(ipInList('203.0.113.7', ['2001:db8:516::1'])).toBe(false);
+    } finally {
+      globalThis.URL = RealUrl;
+    }
+    expect(parsed).toEqual(['http://[2001:db8:516::1]/']);
+  });
+
   test('rejects a malformed prefix instead of reading it as /0', () => {
     for (const entry of ['10.0.0.0/', '10.0.0.0/1e1', '10.0.0.0/0x8', '10.0.0.0/8/9', '10.0.0.0/ 8', '10.0.0.0/-8']) {
       expect(ipInList('203.0.113.7', [entry])).toBe(false);
@@ -287,7 +311,7 @@ describe('ipInList', () => {
 
 describe('isValidProxyEntry', () => {
   test('accepts IP addresses and IPv4 CIDRs', () => {
-    for (const ok of ['127.0.0.1', '::1', 'fd00::1', '10.0.0.0/8', '0.0.0.0/0', '1.2.3.4/32']) {
+    for (const ok of ['127.0.0.1', '::1', 'fd00::1', 'fe80::1%eth0', '10.0.0.0/8', '0.0.0.0/0', '1.2.3.4/32']) {
       expect(isValidProxyEntry(ok)).toBe(true);
     }
   });
