@@ -8,6 +8,8 @@ import { cleanGroups } from './incoming-groups';
 import { createReconnectScheduler, readyCommands } from './reconnect';
 import { clearAccountState, INVITE_STASH } from './account';
 import { endedCopy } from './ended';
+import { attentionNews, createAnnouncer } from './attention';
+import { createBack, createSheets } from './sheets';
 import {
   autoOpenSessionId,
   machineLabel,
@@ -108,8 +110,21 @@ const rootEl = document.getElementById('root')!;
 
 // history-layer nav so Back works within the app
 const layers: Array<() => void> = [];
-function pushLayer(close: () => void) { layers.push(close); history.pushState({ n: layers.length }, ''); }
-window.addEventListener('popstate', () => { const c = layers.pop(); if (c) c(); });
+function pushLayer(close: () => void) { layers.push(close); history.pushState({ n: layers.length }, ''); nav.settled(); }
+const nav = createBack(() => history.back());
+window.addEventListener('popstate', () => { nav.settled(); const c = layers.pop(); if (c) c(); });
+
+const announce = createAnnouncer(document);
+const sheets = createSheets({
+  doc: document,
+  pushLayer,
+  back: nav.back,
+  // Arriving in the terminal waits for an open sheet: a layer pushed on top of
+  // it would take the Back that was meant to close it.
+  onAllClosed: () => maybeLandInTerminal(),
+});
+/** A click handler for a control that opens a sheet and gets focus back from it. */
+const opens = (open: (opener: HTMLElement) => void) => (e: MouseEvent) => open(e.currentTarget as HTMLElement);
 
 // ---------------------------------------------------------------------------
 // Boot
@@ -352,17 +367,12 @@ function renderApp(machines: Machine[]) {
       <button class="btn ghost" style="margin-top:10px" onclick="location.reload()">Refresh</button>
       ${accountFooter()}
     </div></div>`;
-    $('#linkBtn')!.onclick = openLinkMachine;
+    $('#linkBtn')!.onclick = opens(openLinkMachine);
     // "Nothing here yet" is exactly what the wrong account looks like, so this
     // screen of all of them must offer a way out of the identity you're in.
     const out = $<HTMLButtonElement>('#emptyOut');
     if (out) out.onclick = () => void signOut({ btn: out });
-    // Posts to /api/shares/redeem, never /link/claim — the latter would
-    // attempt an ownership transfer, which is a completely different act.
-    $('#inviteBtn')!.onclick = () => {
-      const code = prompt('Enter the invite code you were sent');
-      if (code?.trim()) void renderRedeem(code.trim());
-    };
+    $('#inviteBtn')!.onclick = opens(openInviteCode);
     return;
   }
   // Pick the last machine the user chose here, else the first. A machine
@@ -414,19 +424,16 @@ function renderApp(machines: Machine[]) {
         </div>
       </div>
     </section>
-    <div class="sheet-scrim" id="fpSheet"></div>
-    <div class="sheet-scrim" id="createSheet"></div>
-    <div class="sheet-scrim" id="newGroupSheet"></div>
   </div>`;
 
   $('#theme')!.onclick = toggleTheme;
-  $('#acct')!.onclick = openAccount;
-  $('#fab')!.onclick = openCreate;
-  $('#fpBtn')!.onclick = openFp; $('#fpBtn2')!.onclick = openFp;
+  $('#acct')!.onclick = opens(openAccount);
+  $('#fab')!.onclick = opens(openCreate);
+  $('#fpBtn')!.onclick = opens(openFp); $('#fpBtn2')!.onclick = opens(openFp);
   const machineBtn = $('#machineBtn');
-  if (machineBtn) machineBtn.onclick = openMachineMenu;
-  $('#shareBtn')!.onclick = () => (isGuest() ? openMyShares() : openSharing());
-  $('#back')!.onclick = () => history.back();
+  if (machineBtn) machineBtn.onclick = opens(openMachineMenu);
+  $('#shareBtn')!.onclick = opens((opener) => (isGuest() ? openMyShares(opener) : openSharing(opener)));
+  $('#back')!.onclick = nav.back;
   if (isGuest()) {
     applyWatchOnly();
     // Creating sessions belongs to no guest role, so the button could only
@@ -588,6 +595,8 @@ function renderEnded(reason: string): void {
   reconnector.cancel();
   app.conn?.close();
   app.conn = null;
+  app.arrival = null; // no terminal left to land in when a sheet that stayed closes
+  sheets.dropWithApp();
   rootEl.innerHTML = `<div class="screen-center"><div class="card-center">
     <div class="logo">${copy.icon}</div>
     <h1>${esc(copy.title)}</h1>
@@ -683,6 +692,7 @@ function onAgentMessage(m: Inner) {
  * Whether this is still owed is `autoOpenSessionId`'s decision, tested there.
  */
 function maybeLandInTerminal(): void {
+  if (sheets.isOpen()) return; // asked again once it closes
   const opened = { landed: app.landed, activeId: app.activeId };
   const id = autoOpenSessionId(app.arrival, app.sessions.map((x) => x.id), opened);
   const session = app.sessions.find((x) => x.id === id);
@@ -706,6 +716,8 @@ function groupPath(groupId: string): { label: string; color: string } {
   return { label: g.name, color: g.color };
 }
 
+let waitingIds: ReadonlySet<string> = new Set();
+
 function renderSessions() {
   const ul = $('#sessions')!;
   // Sort by attention state, then name, then id. The id tiebreak matters: two
@@ -715,7 +727,11 @@ function renderSessions() {
   const sorted = [...app.sessions].sort(
     (a, b) => STATE_RANK[a.state] - STATE_RANK[b.state] || a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
   );
-  const waiting = sorted.filter((s) => s.state === 'waiting').length;
+  const waitingNow = sorted.filter((s) => s.state === 'waiting');
+  const waiting = waitingNow.length;
+  const news = attentionNews(waitingIds, waitingNow, isGuest());
+  waitingIds = new Set(waitingNow.map((s) => s.id));
+  if (news) announce(news);
   const attn = $('#attn')!;
   if (waiting) { attn.textContent = `${waiting} needs you`; attn.classList.remove('hidden'); } else attn.classList.add('hidden');
 
@@ -968,17 +984,16 @@ function setupCompose() {
 // ---------------------------------------------------------------------------
 // Fingerprint sheet
 // ---------------------------------------------------------------------------
-function openFp() {
-  const sheet = $('#fpSheet')!;
-  sheet.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="fph">
-    <div class="sheet-head"><h3 id="fph">${esc(app.machine!.name)}</h3><button class="iconbtn" id="fpx" aria-label="Close">✕</button></div>
-    <p>Confirm this fingerprint matches the one shown in the desktop app — it proves you're connected to this machine, not an impostor relay.</p>
+function openFp(opener: HTMLElement) {
+  sheets.open({
+    title: app.machine!.name,
+    opener,
+    withApp: true,
+    html: `<p>Confirm this fingerprint matches the one shown in the desktop app — it proves you're connected to this machine, not an impostor relay.</p>
     <div class="fp">${esc(app.fp || '…')}</div>
     <div class="fp-ok ${app.fpVerified ? 'good' : 'bad'}">${app.fpVerified ? '✓ identity verified' : '⚠ not verified'}</div>
-    <button class="btn" id="fpd" style="margin-top:16px">Done</button></div>`;
-  sheet.classList.add('open'); pushLayer(() => sheet.classList.remove('open'));
-  sheet.onclick = (e) => { if (e.target === sheet) history.back(); };
-  $('#fpx')!.onclick = () => history.back(); $('#fpd')!.onclick = () => history.back();
+    <button class="btn" data-close style="margin-top:16px">Done</button>`,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -987,38 +1002,41 @@ function openFp() {
 let selGroupId = ''; let selProvider = 'claude'; let pendingGroupName = '';
 let onDirs: ((d: { path: string; entries: string[] }) => void) | null = null;
 const PROVIDERS = ['claude', 'codex', 'grok', 'opencode', 'kimi', 'cursor', 'antigravity', 'shell'];
-const GROUP_COLORS = ['#35c2d1', '#f2b23d', '#48c98b', '#c98be0', '#58a6ff', '#f0625d'];
+const GROUP_COLORS = [
+  { hex: '#35c2d1', name: 'Teal' }, { hex: '#f2b23d', name: 'Amber' }, { hex: '#48c98b', name: 'Green' },
+  { hex: '#c98be0', name: 'Purple' }, { hex: '#58a6ff', name: 'Blue' }, { hex: '#f0625d', name: 'Red' },
+] as const;
+/** Marks one button in a set of toggles as the chosen one. */
+function press(set: ParentNode, chosen: Element) {
+  set.querySelectorAll('[aria-pressed]').forEach((x) => x.setAttribute('aria-pressed', String(x === chosen)));
+}
 
-function openCreate() {
-  const sheet = $('#createSheet')!;
-  sheet.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="crh">
-    <div class="sheet-head"><h3 id="crh">New session</h3><button class="iconbtn" id="crx" aria-label="Close">✕</button></div>
-    <div class="fld-label">Group</div>
-    <ul class="grouptree" id="gtree" role="listbox" aria-label="Choose a group"></ul>
+function openCreate(opener: HTMLElement) {
+  sheets.open({ title: 'New session', opener, withApp: true, html: `
+    <div class="fld-label" id="gtreeLabel">Group</div>
+    <ul class="grouptree" id="gtree" role="list" aria-labelledby="gtreeLabel"></ul>
     <button class="newgroup" id="newGroupBtn">＋ New group…</button>
-    <div class="fld-label">Agent</div>
-    <div class="provider-row" id="prov">${PROVIDERS.map((p) => `<button class="pchip" data-p="${p}" aria-pressed="${p === 'claude'}">${p === 'shell' ? 'Shell' : p[0]!.toUpperCase() + p.slice(1)}</button>`).join('')}</div>
-    <div class="fld-label">Name <span style="text-transform:none;color:var(--faint)">(optional)</span></div>
+    <div class="fld-label" id="provLabel">Agent</div>
+    <div class="provider-row" id="prov" role="group" aria-labelledby="provLabel">${PROVIDERS.map((p) => `<button class="pchip" data-p="${p}" aria-pressed="${p === 'claude'}">${p === 'shell' ? 'Shell' : p[0]!.toUpperCase() + p.slice(1)}</button>`).join('')}</div>
+    <label class="fld-label" for="sname">Name <span style="text-transform:none">(optional)</span></label>
     <input class="txt" id="sname" placeholder="session" autocapitalize="off" spellcheck="false" />
-    <button class="btn" id="crGo" style="margin-top:18px">Start session</button>
-  </div>`;
-  sheet.classList.add('open'); pushLayer(() => sheet.classList.remove('open'));
-  sheet.onclick = (e) => { if (e.target === sheet) history.back(); };
-  $('#crx')!.onclick = () => history.back();
+    <button class="btn" id="crGo" style="margin-top:18px">Start session</button>` });
   selGroupId = ''; buildCreateTree();
   selProvider = 'claude';
-  $('#prov')!.addEventListener('click', (e) => { const b = (e.target as HTMLElement).closest('.pchip'); if (!b) { return; } selProvider = b.getAttribute('data-p')!; $('#prov')!.querySelectorAll('.pchip').forEach((x) => x.setAttribute('aria-pressed', 'false')); b.setAttribute('aria-pressed', 'true'); });
-  $('#newGroupBtn')!.onclick = openNewGroup;
+  $('#prov')!.addEventListener('click', (e) => { const b = (e.target as HTMLElement).closest('.pchip'); if (!b) { return; } selProvider = b.getAttribute('data-p')!; press($('#prov')!, b); });
+  $('#newGroupBtn')!.onclick = opens(openNewGroup);
   $('#crGo')!.onclick = () => {
     if (!selGroupId) return;
     const name = ($<HTMLInputElement>('#sname')!.value || '').trim();
     app.conn?.command({ type: 'session:create', groupId: selGroupId, name: name || undefined, provider: selProvider });
-    history.back();
+    nav.back();
   };
 }
 
 function buildCreateTree() {
   const tree = $('#gtree'); if (!tree) return;
+  // The machine can resend its groups at any time; the row in use stays in use.
+  const focused = tree.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.gid : undefined;
   tree.innerHTML = '';
   for (const g of app.groups.filter((x) => !x.parentId)) {
     addGroupRow(tree, g, false);
@@ -1030,47 +1048,43 @@ function buildCreateTree() {
   if (!pick && selGroupId) pick = rows.find((r) => r.dataset.gid === selGroupId) || null;
   pick ??= rows[0] ?? null;
   if (pick) selectGroup(pick, pick.dataset.gid!); else { selGroupId = ''; const go = $<HTMLButtonElement>('#crGo'); if (go) go.disabled = true; }
+  if (focused) (rows.find((r) => r.dataset.gid === focused) ?? pick)?.focus();
+  sheets.keepFocus();
 }
 function addGroupRow(tree: HTMLElement, g: RGroup, isSub: boolean, parent?: RGroup) {
   const color = (parent || g).color;
-  const b = h('button', { class: 'gitem' + (isSub ? ' sub' : ''), role: 'option', 'aria-selected': 'false' },
-    `<span class="g-dot" style="background:${color}"></span><span class="g-name ${isSub ? 'subname' : ''}">${esc(g.name)}</span><span class="g-dir">${esc(g.workingDir || '~')}</span><span class="g-check">✓</span>`);
+  const b = h('button', { class: 'gitem' + (isSub ? ' sub' : ''), 'aria-pressed': 'false' },
+    `<span class="g-dot" style="background:${color}"></span><span class="g-name ${isSub ? 'subname' : ''}">${esc(g.name)}</span><span class="g-dir">${esc(g.workingDir || '~')}</span><span class="g-check" aria-hidden="true">✓</span>`);
   b.dataset.gid = g.id;
   b.addEventListener('click', () => selectGroup(b, g.id));
   const li = document.createElement('li'); li.appendChild(b); tree.appendChild(li);
 }
-function selectGroup(el: HTMLElement, id: string) { selGroupId = id; el.closest('.grouptree')!.querySelectorAll('.gitem').forEach((x) => x.setAttribute('aria-selected', 'false')); el.setAttribute('aria-selected', 'true'); const go = $<HTMLButtonElement>('#crGo'); if (go) go.disabled = false; }
+function selectGroup(el: HTMLElement, id: string) { selGroupId = id; press(el.closest('.grouptree')!, el); const go = $<HTMLButtonElement>('#crGo'); if (go) go.disabled = false; }
 
 // --- new group ---
-let ngParent = '__top'; let ngPath = '~'; let ngColor = GROUP_COLORS[0];
-function openNewGroup() {
+let ngParent = '__top'; let ngPath = '~'; let ngColor: string = GROUP_COLORS[0].hex;
+function openNewGroup(opener: HTMLElement) {
   const sel = app.groups.find((x) => x.id === selGroupId);
   ngParent = sel ? (sel.parentId ?? sel.id) : '__top';
-  ngColor = GROUP_COLORS[0];
+  ngColor = GROUP_COLORS[0].hex;
   const tops = app.groups.filter((g) => !g.parentId);
-  const sheet = $('#newGroupSheet')!;
-  sheet.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="ngh">
-    <div class="sheet-head"><h3 id="ngh">New group</h3><button class="iconbtn" id="ngx" aria-label="Close">✕</button></div>
-    <div class="fld-label">Add to</div>
-    <div class="provider-row" id="ngPlace">
+  sheets.open({ title: 'New group', opener, withApp: true, onClose: () => { onDirs = null; }, html: `
+    <div class="fld-label" id="ngPlaceLabel">Add to</div>
+    <div class="provider-row" id="ngPlace" role="group" aria-labelledby="ngPlaceLabel">
       ${tops.map((g) => `<button class="pchip" data-parent="${escAttr(g.id)}" aria-pressed="${g.id === ngParent}"><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${g.color};margin-right:6px;vertical-align:middle"></span>${esc(g.name)}</button>`).join('')}
       <button class="pchip" data-parent="__top" aria-pressed="${ngParent === '__top'}">＋ New top-level</button>
     </div>
-    <div class="fld-label">Name</div>
+    <label class="fld-label" for="ngName">Name</label>
     <input class="txt" id="ngName" placeholder="e.g. AI Engine" autocapitalize="off" spellcheck="false" />
-    <div class="fld-label">Working folder</div>
-    <div class="dirbrowser"><div class="crumbs" id="ngCrumbs"></div><ul class="dirlist" id="ngList"></ul></div>
-    <div id="ngColorField"><div class="fld-label">Color <span style="text-transform:none;color:var(--faint)">(top-level only)</span></div><div class="swatches" id="ngSw"></div></div>
-    <button class="btn" id="ngGo" style="margin-top:18px">Create group</button>
-  </div>`;
-  sheet.classList.add('open'); pushLayer(() => { sheet.classList.remove('open'); onDirs = null; });
-  sheet.onclick = (e) => { if (e.target === sheet) history.back(); };
-  $('#ngx')!.onclick = () => history.back();
+    <div class="fld-label" id="ngDirLabel">Working folder</div>
+    <div class="dirbrowser" role="group" aria-labelledby="ngDirLabel"><div class="crumbs" id="ngCrumbs"></div><ul class="dirlist" id="ngList"></ul></div>
+    <div id="ngColorField"><div class="fld-label" id="ngSwLabel">Color <span style="text-transform:none">(top-level only)</span></div><div class="swatches" id="ngSw" role="group" aria-labelledby="ngSwLabel"></div></div>
+    <button class="btn" id="ngGo" style="margin-top:18px">Create group</button>` });
   const colorField = $('#ngColorField')!;
   const syncColor = () => { colorField.style.display = ngParent === '__top' ? 'block' : 'none'; };
-  $('#ngPlace')!.addEventListener('click', (e) => { const b = (e.target as HTMLElement).closest('.pchip'); if (!b) { return; } ngParent = b.getAttribute('data-parent')!; $('#ngPlace')!.querySelectorAll('.pchip').forEach((x) => x.setAttribute('aria-pressed', 'false')); b.setAttribute('aria-pressed', 'true'); syncColor(); });
+  $('#ngPlace')!.addEventListener('click', (e) => { const b = (e.target as HTMLElement).closest('.pchip'); if (!b) { return; } ngParent = b.getAttribute('data-parent')!; press($('#ngPlace')!, b); syncColor(); });
   const sw = $('#ngSw')!;
-  GROUP_COLORS.forEach((c, i) => { const b = h('button', { class: 'sw', 'aria-pressed': String(i === 0), 'aria-label': 'color' }); b.style.background = c; b.onclick = () => { ngColor = c; sw.querySelectorAll('.sw').forEach((x) => x.setAttribute('aria-pressed', 'false')); b.setAttribute('aria-pressed', 'true'); }; sw.appendChild(b); });
+  GROUP_COLORS.forEach((c, i) => { const b = h('button', { class: 'sw', 'aria-pressed': String(i === 0), 'aria-label': c.name }); b.style.setProperty('--sw', c.hex); b.onclick = () => { ngColor = c.hex; press(sw, b); }; sw.appendChild(b); });
   syncColor();
   onDirs = renderDirs;
   const parentDir = sel?.parentId ? app.groups.find((g) => g.id === sel.parentId)?.workingDir : sel?.workingDir;
@@ -1079,7 +1093,7 @@ function openNewGroup() {
     const name = ($<HTMLInputElement>('#ngName')!.value || '').trim() || 'Group';
     pendingGroupName = name;
     app.conn?.command({ type: 'group:create', name, parentId: ngParent === '__top' ? null : ngParent, workingDir: ngPath, color: ngColor });
-    history.back(); // groups refresh will rebuild the tree and select the new group
+    nav.back(); // groups refresh will rebuild the tree and select the new group
   };
 }
 /** A group with no working folder ('') browses from home, same as a missing one. */
@@ -1091,6 +1105,8 @@ function browseDir(p: string) { ngPath = p; app.conn?.command({ type: 'dirs:list
 function renderDirs(d: { path: string; entries: string[] }) {
   ngPath = d.path;
   const crumbs = $('#ngCrumbs'); const list = $('#ngList'); if (!crumbs || !list) return;
+  // The folder just opened with the keyboard is about to be replaced.
+  const hadFocus = crumbs.parentElement!.contains(document.activeElement);
   crumbs.innerHTML = '';
   const parts = d.path === '/' ? [''] : d.path.replace(/\/$/, '').split('/');
   let acc = '';
@@ -1098,20 +1114,27 @@ function renderDirs(d: { path: string; entries: string[] }) {
     const base = acc === '/' ? '' : acc;
     acc = i === 0 ? (seg || '/') : base + '/' + seg;
     const p = acc;
-    const b = h('button', { class: 'crumb' + (i === parts.length - 1 ? ' last' : '') }, esc(seg || '/'));
+    const b = h('button', { class: 'crumb' + (i === parts.length - 1 ? ' last' : ''), ...(i === parts.length - 1 ? { 'aria-current': 'location' } : {}) }, esc(seg || '/'));
     b.onclick = () => browseDir(p);
     crumbs.appendChild(b);
     if (i < parts.length - 1) crumbs.appendChild(h('span', { class: 'crumb-sep' }, ' / '));
   });
   crumbs.appendChild(h('span', { class: 'grow' }));
   const edit = h('button', { class: 'crumb-edit', 'aria-label': 'Type a path' }, '✎ path'); crumbs.appendChild(edit);
-  const inp = document.createElement('input'); inp.className = 'path-input'; inp.value = d.path; inp.placeholder = '~/code/newproject'; inp.setAttribute('spellcheck', 'false'); crumbs.appendChild(inp);
+  const inp = document.createElement('input'); inp.className = 'path-input'; inp.value = d.path; inp.placeholder = '~/code/newproject'; inp.setAttribute('spellcheck', 'false'); inp.setAttribute('aria-label', 'Folder path'); crumbs.appendChild(inp);
   edit.onclick = () => { crumbs.classList.add('editing'); inp.focus(); inp.select(); };
-  inp.onkeydown = (e) => { if (e.key === 'Enter') { crumbs.classList.remove('editing'); if (inp.value.trim()) browseDir(inp.value.trim()); } else if (e.key === 'Escape') crumbs.classList.remove('editing'); };
+  inp.onkeydown = (e) => {
+    if (e.isComposing || (e.key !== 'Enter' && e.key !== 'Escape')) return;
+    e.preventDefault(); // Escape leaves the field, not the sheet
+    const path = inp.value.trim();
+    edit.focus(); // blur puts the field away
+    if (e.key === 'Enter' && path) browseDir(path);
+  };
   inp.onblur = () => crumbs.classList.remove('editing');
   list.innerHTML = '';
   if (!d.entries.length) list.appendChild(h('li', {}, '<div class="dir empty">No subfolders — use this folder</div>'));
-  for (const name of d.entries) { const b = h('button', { class: 'dir' }, `<span class="f-ico">📁</span><span class="f-name">${esc(name)}</span><span class="f-chev">›</span>`); b.onclick = () => browseDir(d.path.replace(/\/$/, '') + '/' + name); const li = document.createElement('li'); li.appendChild(b); list.appendChild(li); }
+  for (const name of d.entries) { const b = h('button', { class: 'dir' }, `<span class="f-ico" aria-hidden="true">📁</span><span class="f-name">${esc(name)}</span><span class="f-chev" aria-hidden="true">›</span>`); b.onclick = () => browseDir(d.path.replace(/\/$/, '') + '/' + name); const li = document.createElement('li'); li.appendChild(b); list.appendChild(li); }
+  if (hadFocus) crumbs.querySelector<HTMLElement>('.crumb.last')?.focus();
 }
 
 // ---------------------------------------------------------------------------
@@ -1145,7 +1168,7 @@ function accountButton(): string {
   return `<button class="acctbtn" id="acct" aria-label="Account — signed in as ${escAttr(name)}">${face}</button>`;
 }
 
-function openAccount() {
+function openAccount(opener: HTMLElement) {
   const u = app.user;
   const name = u?.displayName ?? 'Signed in';
   const avatar = safeAvatar(u?.avatarUrl);
@@ -1156,10 +1179,7 @@ function openAccount() {
     : `<div class="banner warn" role="status">We don't have your GitHub handle on file. Invites addressed to a
        specific account can't reach you until you sign in again — that fetches it.</div>`;
 
-  const scrim = document.createElement('div');
-  scrim.className = 'sheet-scrim open';
-  scrim.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="acch">
-    <div class="sheet-head"><h3 id="acch">Account</h3><button class="iconbtn" id="accx" aria-label="Close">✕</button></div>
+  sheets.open({ title: 'Account', opener, html: `
     <div class="acct-id">
       ${avatar ? `<img class="avatar lg" src="${escAttr(avatar)}" alt="" />` : `<span class="avatar init lg">${esc(initialOf(name))}</span>`}
       <div class="acct-who">
@@ -1169,16 +1189,11 @@ function openAccount() {
     </div>
     ${handle}
     <button class="btn ghost" id="accLink" style="margin-top:18px">Link a machine</button>
-    <button class="btn ghost" id="accOut" style="margin-top:10px">Sign out</button>
-  </div>`;
-  document.body.appendChild(scrim);
-  pushLayer(() => scrim.remove());
-  scrim.onclick = (e) => { if (e.target === scrim) history.back(); };
-  $('#accx')!.onclick = () => history.back();
+    <button class="btn ghost" id="accOut" style="margin-top:10px">Sign out</button>` });
   // The pill's menu is the other way in, and a single-grant guest has no pill.
   // Someone who owns a machine and was then invited to a session must not lose
   // the ability to link their own — this sheet is reachable from every screen.
-  $('#accLink')!.onclick = () => openLinkMachine();
+  $('#accLink')!.onclick = opens(openLinkMachine);
   $('#accOut')!.onclick = (e) => void signOut({ btn: e.currentTarget as HTMLButtonElement });
 }
 
@@ -1216,19 +1231,17 @@ async function signOut(opts: { to?: string; stashInvite?: string; btn?: HTMLButt
 // mirror of what is shared with them
 // ---------------------------------------------------------------------------
 
-function openSharing(): void {
-  const scrim = document.createElement('div');
-  scrim.className = 'sheet-scrim open';
-  scrim.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="shh">
-    <div class="sheet-head"><h3 id="shh">Sharing</h3><button class="iconbtn" id="shx" aria-label="Close">✕</button></div>
+/** What a revoke or leave came to, said in the sheet and read out. */
+function shareNote(sel: string, kind: 'ok' | 'warn' | 'err', text: string): void {
+  const note = $(sel);
+  if (note) note.innerHTML = `<div class="banner ${kind}">${esc(text)}</div>`;
+}
+
+function openSharing(opener: HTMLElement): void {
+  sheets.open({ title: 'Sharing', opener, html: `
     <p>Who can reach <b>${esc(app.machine!.name)}</b> right now, and who has been invited.</p>
-    <div class="banner hidden" id="shNote" role="status"></div>
-    <ul class="share-list" id="shList"><li class="empty-note"><div class="spinner"></div></li></ul>
-  </div>`;
-  document.body.appendChild(scrim);
-  pushLayer(() => scrim.remove());
-  scrim.onclick = (e) => { if (e.target === scrim) history.back(); };
-  $('#shx')!.onclick = () => history.back();
+    <div id="shNote" role="status"></div>
+    <ul class="share-list" id="shList"><li class="empty-note"><div class="spinner"></div></li></ul>` });
   void loadOwnerShares();
 }
 
@@ -1251,39 +1264,29 @@ async function loadOwnerShares(): Promise<void> {
 }
 
 async function revokeOwnerRow(row: ShareRow, btn: HTMLButtonElement): Promise<void> {
-  if (!confirm(confirmCopy(row))) return;
+  if (!(await sheets.confirm(confirmCopy(row), btn))) return;
   btn.disabled = true;
+  sheets.keepFocus();
   // Invites are cancelled on the machine-scoped route; grants on their own.
   const path = row.kind === 'invite'
     ? `/api/machines/${app.machine!.id}/shares/${row.id}`
     : `/api/shares/${row.id}`;
   const status = await del(path);
-  const note = $('#shNote');
   if (status === 204 || status === 404) {
-    if (note) {
-      note.className = `banner ${status === 204 ? 'ok' : 'warn'}`;
-      note.textContent = status === 204 ? revokeDoneCopy(row, machineOffline) : revokeFailedCopy(404);
-    }
+    if (status === 204) shareNote('#shNote', 'ok', revokeDoneCopy(row, machineOffline));
+    else shareNote('#shNote', 'warn', revokeFailedCopy(404));
     void loadOwnerShares();
     return;
   }
-  if (note) { note.className = 'banner err'; note.textContent = revokeFailedCopy(status); }
+  shareNote('#shNote', 'err', revokeFailedCopy(status));
   btn.disabled = false;
 }
 
-function openMyShares(): void {
-  const scrim = document.createElement('div');
-  scrim.className = 'sheet-scrim open';
-  scrim.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="msh">
-    <div class="sheet-head"><h3 id="msh">Your access</h3><button class="iconbtn" id="msx" aria-label="Close">✕</button></div>
+function openMyShares(opener: HTMLElement): void {
+  sheets.open({ title: 'Your access', opener, html: `
     <p>What people are sharing with you. Leaving hands access back — nobody has to approve it.</p>
-    <div class="banner hidden" id="msNote" role="status"></div>
-    <ul class="share-list" id="msList"><li class="empty-note"><div class="spinner"></div></li></ul>
-  </div>`;
-  document.body.appendChild(scrim);
-  pushLayer(() => scrim.remove());
-  scrim.onclick = (e) => { if (e.target === scrim) history.back(); };
-  $('#msx')!.onclick = () => history.back();
+    <div id="msNote" role="status"></div>
+    <ul class="share-list" id="msList"><li class="empty-note"><div class="spinner"></div></li></ul>` });
   void loadMyShares();
 }
 
@@ -1306,8 +1309,9 @@ async function loadMyShares(): Promise<void> {
 }
 
 async function leaveShareRow(row: ShareRow, btn: HTMLButtonElement): Promise<void> {
-  if (!confirm(confirmCopy(row))) return;
+  if (!(await sheets.confirm(confirmCopy(row), btn))) return;
   btn.disabled = true;
+  sheets.keepFocus();
   // Leaving the share we are connected THROUGH: tear the channel down first,
   // deliberately, so the relay cutting it doesn't render as "your access was
   // ended" — a false story about a choice this person just made.
@@ -1316,13 +1320,11 @@ async function leaveShareRow(row: ShareRow, btn: HTMLButtonElement): Promise<voi
   const status = await del(`/api/shares/${row.id}`);
   if (status === 204 || status === 404) {
     if (current) { localStorage.removeItem('bodhi.machineId'); location.href = '/'; return; }
-    const note = $('#msNote');
-    if (note) { note.className = 'banner ok'; note.textContent = revokeDoneCopy(row, false); }
+    shareNote('#msNote', 'ok', revokeDoneCopy(row, false));
     void loadMyShares();
     return;
   }
-  const note = $('#msNote');
-  if (note) { note.className = 'banner err'; note.textContent = revokeFailedCopy(status); }
+  shareNote('#msNote', 'err', revokeFailedCopy(status));
   if (current) connect();
   btn.disabled = false;
 }
@@ -1335,7 +1337,7 @@ function renderShareRows(
 ): void {
   const list = $(listSel);
   if (!list) return; // the sheet was closed while the fetch was in flight
-  if (!rows.length) { list.innerHTML = `<li class="empty-note">${emptyHtml}</li>`; return; }
+  if (!rows.length) { list.innerHTML = `<li class="empty-note">${emptyHtml}</li>`; sheets.keepFocus(); return; }
   list.innerHTML = '';
   for (const r of rows) {
     const li = document.createElement('li');
@@ -1350,6 +1352,7 @@ function renderShareRows(
     btn.onclick = () => act(r, btn);
     list.appendChild(li);
   }
+  sheets.keepFocus(); // the row that was acted on is gone
 }
 
 function renderShareLoadError(listSel: string, retry: () => Promise<void>): void {
@@ -1360,6 +1363,7 @@ function renderShareLoadError(listSel: string, retry: () => Promise<void>): void
     <button class="btn ghost" style="margin-top:6px">Try again</button></li>`;
   list.querySelector('button')!.addEventListener('click', () => {
     list.innerHTML = `<li class="empty-note"><div class="spinner"></div></li>`;
+    sheets.keepFocus();
     void retry();
   });
 }
@@ -1376,19 +1380,11 @@ async function del(path: string): Promise<number | null> {
 // ---------------------------------------------------------------------------
 // Machine switching + linking
 // ---------------------------------------------------------------------------
-function openMachineMenu() {
+function openMachineMenu(opener: HTMLElement) {
   const title = machineMenuTitle(app.machines);
-  const scrim = document.createElement('div');
-  scrim.className = 'sheet-scrim open';
-  scrim.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="mmh">
-    <div class="sheet-head"><h3 id="mmh">${esc(title)}</h3><button class="iconbtn" id="mmx" aria-label="Close">✕</button></div>
-    <ul class="grouptree" id="mmList" role="listbox" aria-label="${escAttr(title)}"></ul>
-    <button class="newgroup" id="mmLink">＋ Link another machine</button>
-  </div>`;
-  document.body.appendChild(scrim);
-  pushLayer(() => scrim.remove());
-  scrim.onclick = (e) => { if (e.target === scrim) history.back(); };
-  $('#mmx')!.onclick = () => history.back();
+  sheets.open({ title, opener, html: `
+    <ul class="grouptree" id="mmList" role="list" aria-label="${escAttr(title)}"></ul>
+    <button class="newgroup" id="mmLink">＋ Link another machine</button>` });
   const list = $('#mmList')!;
   // Sectioned, and shared rows labelled by the person who shared them:
   // "SHARED WITH ME" over "Will's laptop". A guest reads the list as people.
@@ -1398,16 +1394,15 @@ function openMachineMenu() {
     if (titled) {
       const head = document.createElement('li');
       head.className = 'gsection';
-      head.setAttribute('role', 'presentation');
       head.textContent = section.title;
       list.appendChild(head);
     }
     for (const m of section.items) {
       const sel = m.id === app.machine?.id;
-      const b = h('button', { class: 'gitem machine', role: 'option', 'aria-selected': String(sel) },
-        `<span class="g-dot" style="background:${sel ? 'var(--idle)' : 'var(--stop)'}"></span><span class="g-name">${esc(machineLabel(m))}</span><span class="g-check">✓</span>`);
+      const b = h('button', { class: 'gitem machine', ...(sel ? { 'aria-current': 'true' } : {}) },
+        `<span class="g-dot" style="background:${sel ? 'var(--idle)' : 'var(--stop)'}"></span><span class="g-name">${esc(machineLabel(m))}</span><span class="g-check" aria-hidden="true">✓</span>`);
       b.onclick = () => {
-        if (sel) { history.back(); return; }
+        if (sel) { nav.back(); return; }
         localStorage.setItem('bodhi.machineId', m.id);
         location.reload();
       };
@@ -1415,35 +1410,60 @@ function openMachineMenu() {
     }
   }
   // Stack the link sheet on top of the menu (like the create → new-group
-  // flow). Do NOT history.back() first: popstate is async and would fire
+  // flow). Do NOT go back first: popstate is async and would fire
   // after openLinkMachine() pushed its layer, tearing the link sheet down.
-  $('#mmLink')!.onclick = () => openLinkMachine();
+  $('#mmLink')!.onclick = opens(openLinkMachine);
 }
 
-function openLinkMachine() {
-  const scrim = document.createElement('div');
-  scrim.className = 'sheet-scrim open';
-  scrim.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="lkh">
-    <div class="sheet-head"><h3 id="lkh">Link a machine</h3><button class="iconbtn" id="lkx" aria-label="Close">✕</button></div>
+/**
+ * The invite code by hand, for someone who was sent the code and not the link.
+ * Goes to /api/shares/redeem, never /link/claim — the latter would attempt an
+ * ownership transfer, which is a completely different act.
+ */
+function openInviteCode(opener: HTMLElement) {
+  let code = '';
+  sheets.open({
+    title: 'Enter an invite code',
+    opener,
+    focus: '#invCode',
+    // Only once the sheet's history step is gone: redeeming rewrites the URL.
+    onClose: () => { if (code) void renderRedeem(code); },
+    html: `<p id="invHelp">It was sent to you by the person who shared their session.</p>
+    <label class="fld-label" for="invCode">Invite code</label>
+    <input class="txt" id="invCode" aria-describedby="invHelp" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="go" />
+    <button class="btn" id="invGo" style="margin-top:16px" disabled>Join</button>`,
+  });
+  const input = $<HTMLInputElement>('#invCode')!;
+  const go = $<HTMLButtonElement>('#invGo')!;
+  const submit = () => { code = input.value.trim(); if (code) nav.back(); };
+  input.addEventListener('input', () => { go.disabled = !input.value.trim(); });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); submit(); } });
+  go.onclick = submit;
+}
+
+function openLinkMachine(opener: HTMLElement) {
+  sheets.open({ title: 'Link a machine', opener, focus: '#lkCode', html: `
     <p>In the desktop app open <b>Settings → Remote Hosting → Generate link code</b>, then enter the code here.</p>
-    <div class="fld-label">Link code</div>
-    <input class="txt" id="lkCode" placeholder="XXXX-XXXX" autocapitalize="characters" autocomplete="off" spellcheck="false" />
+    <label class="fld-label" for="lkCode">Link code</label>
+    <input class="txt" id="lkCode" aria-describedby="lkErr" placeholder="XXXX-XXXX" autocapitalize="characters" autocomplete="off" spellcheck="false" />
     <div class="banner err hidden" id="lkErr" role="alert"></div>
-    <button class="btn" id="lkGo" style="margin-top:16px">Link machine</button>
-  </div>`;
-  document.body.appendChild(scrim);
-  pushLayer(() => scrim.remove());
-  scrim.onclick = (e) => { if (e.target === scrim) history.back(); };
-  $('#lkx')!.onclick = () => history.back();
+    <button class="btn" id="lkGo" style="margin-top:16px">Link machine</button>` });
   const codeInput = $<HTMLInputElement>('#lkCode')!;
   const err = $('#lkErr')!;
   const go = $<HTMLButtonElement>('#lkGo')!;
-  setTimeout(() => codeInput.focus(), 50);
+  const fail = (text: string) => {
+    err.textContent = text;
+    err.classList.remove('hidden');
+    codeInput.setAttribute('aria-invalid', 'true');
+    go.disabled = false;
+    codeInput.focus();
+  };
   codeInput.addEventListener('input', () => { codeInput.value = codeInput.value.toUpperCase(); });
   const submit = async () => {
     const code = codeInput.value.trim();
     if (!code) return;
-    go.disabled = true; err.classList.add('hidden');
+    go.disabled = true; err.classList.add('hidden'); codeInput.removeAttribute('aria-invalid');
+    sheets.keepFocus();
     try {
       const res = await api('/link/claim', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }) });
       if (res.ok) {
@@ -1453,13 +1473,9 @@ function openLinkMachine() {
         return;
       }
       const data = (await res.json().catch(() => ({ error: 'link_failed' }))) as { error?: string };
-      err.textContent = linkErrorText(data.error);
-      err.classList.remove('hidden');
-      go.disabled = false;
+      fail(linkErrorText(data.error));
     } catch {
-      err.textContent = "Couldn't reach the relay. Check your connection and try again.";
-      err.classList.remove('hidden');
-      go.disabled = false;
+      fail("Couldn't reach the relay. Check your connection and try again.");
     }
   };
   go.onclick = submit;

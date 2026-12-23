@@ -195,10 +195,19 @@ describe('the copy around a revoke', () => {
   const leaveRow = guestShareRows([myShare()], NOW)[0]!;
 
   test('each action asks a question about what it actually does', () => {
-    expect(confirmCopy(activeRow)).toContain('Revoke access for @dana-k');
-    expect(confirmCopy(pendingRow)).toContain('Refuse @dana-k');
-    expect(confirmCopy(inviteRow)).toContain('Cancel this invite');
-    expect(confirmCopy(leaveRow)).toContain("Leave Will's laptop");
+    expect(confirmCopy(activeRow).title).toContain('Revoke access for @dana-k');
+    expect(confirmCopy(pendingRow).title).toContain('Refuse @dana-k');
+    expect(confirmCopy(inviteRow).title).toContain('Cancel this invite');
+    expect(confirmCopy(leaveRow).title).toContain("Leave Will's laptop");
+  });
+
+  test('each action names both ways out, so neither button is a bare OK or Cancel', () => {
+    for (const row of [activeRow, pendingRow, inviteRow, leaveRow]) {
+      const { yes, no } = confirmCopy(row);
+      expect(yes).toStartWith(row.action);
+      expect(no).not.toBe(yes);
+      expect([yes, no]).not.toContain('Cancel');
+    }
   });
 
   test('revoking with the machine connected says the guest was cut off', () => {
@@ -232,7 +241,7 @@ describe('the copy around a revoke', () => {
 /** Every string a person could read, checked against the words that must not appear. */
 function expectHumanWordsOnly(rows: ShareRow[]): void {
   for (const row of rows) {
-    const visible = [row.person, row.roleWord, row.detail, row.action, confirmCopy(row), revokeDoneCopy(row, false), revokeDoneCopy(row, true)].join(' ');
+    const visible = [row.person, row.roleWord, row.detail, row.action, ...Object.values(confirmCopy(row)), revokeDoneCopy(row, false), revokeDoneCopy(row, true)].join(' ');
     expect(visible).not.toMatch(/viewer|operator|grantee|scope|\bgrants?\b/i);
   }
 }
