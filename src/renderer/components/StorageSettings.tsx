@@ -38,6 +38,8 @@ export const StorageSettings: React.FC = () => {
   const [tempDays, setTempDays] = useState(String(DEFAULT_TEMP_DAYS));
   const [buildOutput, setBuildOutput] = useState(DEFAULT_BUILD_OUTPUT.join(', '));
 
+  const saved = useRef<Record<string, string> | null>(null);
+
   const refresh = useCallback(async () => {
     try {
       setUsage(await window.electronAPI.cleanupUsage());
@@ -59,8 +61,6 @@ export const StorageSettings: React.FC = () => {
       })
       .catch(() => undefined);
   }, [refresh]);
-
-  const saved = useRef<Record<string, string> | null>(null);
 
   const save = async (key: string, value: string): Promise<void> => {
     const next = value.trim();

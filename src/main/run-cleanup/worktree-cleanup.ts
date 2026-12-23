@@ -23,12 +23,24 @@ export interface PrLookup {
   state: PrState;
   /** The PR's head commit, so a squash-merged branch's local commits can be proven pushed. */
   headSha: string | null;
+  /**
+   * Found by branch name alone (the owner has no PR number). A branch name is reused, so such a PR may
+   * belong to an older use of it: only trusted when the checked-out commit sits inside its head.
+   */
+  viaBranch?: boolean;
 }
+
+/** How a run's rows hold a folder: a live run can still use it; a finished one only names it. */
+export type RunOwnership = 'live' | 'finished' | 'none';
 
 export interface CleanupDeps {
   git(cwd: string, argv: readonly string[]): Promise<CommandResult>;
   exists(p: string): boolean;
   removeTree(p: string): Promise<void>;
+  /** Move a folder aside to a name in the same directory; throws when it cannot (in use, permissions). */
+  rename(from: string, to: string): Promise<void>;
+  /** Fresh from the database each call: does any run hold this path, and can it still use it? */
+  runOwnership(p: string): RunOwnership;
   sizeOf(p: string): Promise<number>;
   /** Newest top-level mtime in a worktree, ms; 0 when unknown. */
   lastTouched(p: string): Promise<number>;
@@ -47,6 +59,8 @@ export interface OwnerTarget {
   worktree: string;
   scratch: string | null;
   branch: string;
+  /** The branch the run cut from; never deleted. */
+  base?: string;
   prNumber: number | null;
   prUrl: string | null;
 }
@@ -152,6 +166,15 @@ async function unpushedReason(deps: CleanupDeps, wt: string, pr: PrLookup): Prom
   return `${count} unpushed commit(s)`;
 }
 
+/** True when the checked-out commit is the PR's head or inside it, so that PR is the one this work belongs to. */
+async function prCoversHead(deps: CleanupDeps, wt: string, pr: PrLookup): Promise<boolean> {
+  if (!pr.headSha) return false;
+  const has = await deps.git(wt, ['cat-file', '-e', `${pr.headSha}^{commit}`]);
+  if (has.code !== 0) return false;
+  const anc = await deps.git(wt, ['merge-base', '--is-ancestor', 'HEAD', pr.headSha]);
+  return anc.code === 0;
+}
+
 /** Decide one worktree: clean, fully pushed, and (PR resolved or none) → remove. */
 export async function judgeWorktree(deps: CleanupDeps, t: OwnerTarget): Promise<Judged> {
   const keep = (reason: string, pr: PrLookup = { state: 'unknown', headSha: null }): Judged => ({ verdict: 'keep', reason, pr });
@@ -171,6 +194,9 @@ export async function judgeWorktree(deps: CleanupDeps, t: OwnerTarget): Promise<
 
   if (pr.state === 'open') return keep('its PR is still open', pr);
   if (pr.state === 'unknown') return keep("could not read the PR's state", pr);
+  if (pr.viaBranch && (pr.state === 'merged' || pr.state === 'closed') && !(await prCoversHead(deps, wt, pr))) {
+    return keep('the branch has commits its last PR does not contain (the name was reused)', pr);
+  }
 
   const status = await deps.git(wt, ['status', '--porcelain']);
   if (status.code !== 0) return keep('git status failed here', pr);
@@ -186,25 +212,90 @@ export async function judgeWorktree(deps: CleanupDeps, t: OwnerTarget): Promise<
   return { verdict: 'remove', reason: null, pr };
 }
 
-/** Remove a verified worktree, its scratch folder and its local branch. */
+const NEVER_DELETE_BRANCHES: ReadonlySet<string> = new Set(['main', 'master', 'development', 'develop', 'trunk']);
+
+/** A base or default branch is never deleted, even when an orphan worktree has it checked out. */
+async function isProtectedBranch(deps: CleanupDeps, mainRepo: string, branch: string, base: string | undefined): Promise<boolean> {
+  if (NEVER_DELETE_BRANCHES.has(branch) || (base && branch === base)) return true;
+  const head = await deps.git(mainRepo, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
+  return head.code === 0 && head.stdout.trim().replace(/^origin\//, '') === branch;
+}
+
+/** Prefix of a folder being deleted. It is not `_wt-`, so no pass mistakes it for a worktree or an orphan. */
+export const TRASH_PREFIX = '.trash-';
+
+function trashPathFor(deps: CleanupDeps, p: string): string {
+  return path.join(deps.bodhiRoot, `${TRASH_PREFIX}${path.basename(p)}-${deps.now()}`);
+}
+
+/**
+ * Remove a verified worktree, its scratch folder and its local branch.
+ *
+ * Each folder is renamed to a `.trash-` name first (atomic, same directory), and git forgets the worktree
+ * and the branch is dropped while that rename is the only thing done. Only then is the trashed copy
+ * deleted. A quit or crash partway through deleting leaves a `.trash-` folder that `sweepTrash` finishes
+ * on the next pass, never a half-deleted worktree that git still lists. A folder that cannot be renamed
+ * (in use, permissions) is left whole.
+ */
 export async function removeWorktree(deps: CleanupDeps, t: OwnerTarget): Promise<{ removed: string[]; bytes: number }> {
   const removed: string[] = [];
+  const trashed: string[] = [];
   let bytes = 0;
-  const mainRepo = deps.exists(t.worktree) ? await mainRepoOf(deps, t.worktree) : null;
-  const branch = (deps.exists(t.worktree) ? await currentBranch(deps, t.worktree) : null) ?? t.branch;
+  const hadWorktree = deps.exists(t.worktree);
+  const mainRepo = hadWorktree ? await mainRepoOf(deps, t.worktree) : null;
+  const branch = (hadWorktree ? await currentBranch(deps, t.worktree) : null) ?? t.branch;
+  let worktreeMoved = false;
   for (const p of [t.worktree, t.scratch]) {
     if (!p || !deps.exists(p)) continue;
     if (!isManagedWorktreePath(deps.bodhiRoot, p)) continue;
-    bytes += await deps.sizeOf(p);
-    await deps.removeTree(p);
+    const size = await deps.sizeOf(p);
+    const trash = trashPathFor(deps, p);
+    try {
+      await deps.rename(p, trash);
+    } catch (err) {
+      deps.log(`kept ${p}: could not move it aside (${(err as Error).message})`);
+      continue;
+    }
+    bytes += size;
+    trashed.push(trash);
     removed.push(p);
+    if (p === t.worktree) worktreeMoved = true;
   }
-  if (mainRepo) {
+  if (mainRepo && worktreeMoved) {
     await deps.git(mainRepo, ['worktree', 'prune']);
     // -D: a squash-merged branch is never "fully merged" to git; the verdict already proved it pushed.
-    if (branch) await deps.git(mainRepo, ['branch', '-D', branch]);
+    if (branch && !(await isProtectedBranch(deps, mainRepo, branch, t.base))) await deps.git(mainRepo, ['branch', '-D', branch]);
+  }
+  for (const trash of trashed) {
+    try {
+      await deps.removeTree(trash);
+    } catch (err) {
+      deps.log(`${trash} is only partly deleted (${(err as Error).message}); the next pass finishes it`);
+    }
   }
   return { removed, bytes };
+}
+
+/** Finish deleting `.trash-` folders an earlier pass (or a quit) left partway. Returns bytes freed. */
+export async function sweepTrash(deps: CleanupDeps, names: readonly string[]): Promise<number> {
+  let freed = 0;
+  for (const name of names) {
+    if (!name.startsWith(TRASH_PREFIX)) continue;
+    const p = path.join(deps.bodhiRoot, name);
+    if (!isInside(deps.bodhiRoot, p) || path.resolve(path.dirname(p)) !== path.resolve(deps.bodhiRoot)) continue;
+    try {
+      freed += await deps.sizeOf(p);
+      await deps.removeTree(p);
+    } catch (err) {
+      deps.log(`could not finish deleting ${p}: ${(err as Error).message}`);
+    }
+  }
+  return freed;
+}
+
+/** True when a live run can still use the owner's worktree or scratch folder. */
+function heldByLiveRun(deps: CleanupDeps, t: OwnerTarget): boolean {
+  return [t.worktree, t.scratch].some((p) => !!p && deps.runOwnership(p) === 'live');
 }
 
 /** A run owner's PR resolved: reap it, or say why it stays. */
@@ -212,10 +303,13 @@ export async function reapOwner(deps: CleanupDeps, t: OwnerTarget): Promise<Reap
   const result: ReapResult = { removed: [], kept: [], freedBytes: 0 };
   const present = [t.worktree, t.scratch].filter((p): p is string => !!p && deps.exists(p));
   if (present.length === 0) return result;
+  // A newer live run may have resumed this very folder (names are per initiative and repo): not ours to reap.
+  if (heldByLiveRun(deps, t)) return result;
   if (!deps.exists(t.worktree)) {
     // Worktree already gone: only the scratch folder is left, and the PR's state decides nothing more.
     const pr = await deps.lookupPr(t.prUrl ? slugFrom(t.prUrl) : null, t.branch, t.prNumber);
     if (pr.state === 'open' || pr.state === 'unknown') return result;
+    if (heldByLiveRun(deps, t)) return result;
     const out = await removeWorktree(deps, t);
     return { removed: out.removed, kept: [], freedBytes: out.bytes };
   }
@@ -227,6 +321,8 @@ export async function reapOwner(deps: CleanupDeps, t: OwnerTarget): Promise<Reap
     }
     return result;
   }
+  // The verdict took network and git calls; a run may have taken the folder meanwhile.
+  if (heldByLiveRun(deps, t)) return result;
   const out = await removeWorktree(deps, t);
   deps.log(`reaped ${t.worktree} (${out.bytes} bytes)`);
   return { removed: out.removed, kept: [], freedBytes: out.bytes };
@@ -255,14 +351,28 @@ export async function planOrphans(
   return out;
 }
 
+/** Any run, live or finished, holds this folder or its scratch sibling. */
+function isRunOwned(deps: CleanupDeps, p: string): boolean {
+  return deps.runOwnership(p) !== 'none' || deps.runOwnership(`${p}-scratch`) !== 'none';
+}
+
 /** Remove folders a person confirmed, re-judging each first so a stale list cannot delete new work. */
 export async function removeConfirmed(deps: CleanupDeps, paths: readonly string[]): Promise<ReapResult> {
   const result: ReapResult = { removed: [], kept: [], freedBytes: 0 };
   for (const p of paths) {
     if (!isManagedWorktreePath(deps.bodhiRoot, p) || !deps.exists(p)) continue;
+    // An orphan is a folder no run owns. One a run owns now (it resumed into it after the list was built) stays.
+    if (isRunOwned(deps, p)) {
+      result.kept.push({ path: p, verdict: 'keep', reason: 'a run owns this folder', bytes: 0 });
+      continue;
+    }
     const judged = await judgeWorktree(deps, { worktree: p, scratch: null, branch: '', prNumber: null, prUrl: null });
     if (judged.verdict === 'keep') {
       result.kept.push({ path: p, verdict: 'keep', reason: judged.reason, bytes: 0 });
+      continue;
+    }
+    if (isRunOwned(deps, p)) {
+      result.kept.push({ path: p, verdict: 'keep', reason: 'a run owns this folder', bytes: 0 });
       continue;
     }
     const out = await removeWorktree(deps, { worktree: p, scratch: `${p}-scratch`, branch: '', prNumber: null, prUrl: null });

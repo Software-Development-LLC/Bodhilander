@@ -1763,11 +1763,16 @@ app.whenReady().then(() => {
     // turns auto-drive on in Settings (CO-722 Workstream B). Its own try/catch
     // above the loop's would swallow the loop's failure, so keep them separate.
     startBoardWatcherService();
-    startCleanupService();
   } catch (error) {
     // A loop that fails to start must not take the app down with it: the app
     // is a session manager first, and the engine ships behind it.
     log.error('[Main] Failed to start the run loop:', error);
+  }
+  // Temp expiry and transcript retention do not depend on the engine, so they start whether or not it did.
+  try {
+    startCleanupService();
+  } catch (error) {
+    log.error('[Main] Failed to start storage cleanup:', error);
   }
 }).catch((error) => {
   log.error('[Main] Failed to initialize app:', error);
@@ -1888,6 +1893,8 @@ app.on('before-quit', (event) => {
   event.preventDefault();
   markAppQuitting();
 
+  // A cleanup pass partway through a folder gets a moment to stop before the database closes.
+  let cleanupStopped: Promise<void> = Promise.resolve();
   runGuardedShutdown({
     budgetMs: QUIT_CLEANUP_BUDGET_MS,
     log: (msg) => log.info(msg),
@@ -1933,13 +1940,14 @@ app.on('before-quit', (event) => {
         }
         stopBoardWatcherService();
         stopRunLoopService();
-        stopCleanupService();
+        cleanupStopped = stopCleanupService();
         try {
           claudeDesktopAccessInstance?.onApiStopped();
         } catch (e) {
           log.error('Error removing the Claude Desktop discovery file on quit:', e);
         }
       },
+      settleServices: () => cleanupStopped,
       closeDatabase,
       logError: (message, err) => log.error(message, err),
     }),

@@ -3,11 +3,18 @@
  *
  * Claude Code prunes its own `projects` transcripts when `cleanupPeriodDays`
  * is set in the config dir's `settings.json`. This writes that one key into
- * every `<accountsRoot>/<id>/.claude/settings.json` (only where unset unless told to overwrite), leaving the rest of the
- * file alone. A file that is not valid JSON is skipped, never overwritten.
+ * every `<accountsRoot>/<id>/.claude/settings.json` (only where unset unless
+ * told to overwrite), leaving the rest of the file alone.
+ *
+ * It uses `loadClaudeSettings` / `writeClaudeSettings`, the same helpers the
+ * statusline and MCP setup use: an empty file reads as `{}`, a file that is
+ * not a JSON object is skipped and never overwritten, and the read and the
+ * write are both synchronous with nothing awaited between them, so a pass
+ * cannot interleave with another writer of the same file.
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import { loadClaudeSettings, writeClaudeSettings } from '../claude-settings';
 
 export interface RetentionResult {
   updated: string[];
@@ -32,32 +39,16 @@ export async function applyCleanupPeriod(accountsRoot: string, days: number, ove
   for (const id of ids) {
     const dir = path.join(accountsRoot, id, '.claude');
     const file = path.join(dir, 'settings.json');
-    let settings: Record<string, unknown> = {};
-    try {
-      const parsed: unknown = JSON.parse(await fs.promises.readFile(file, 'utf8'));
-      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-        result.skipped.push({ file, reason: 'not a JSON object' });
-        continue;
-      }
-      settings = parsed as Record<string, unknown>;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-        result.skipped.push({ file, reason: 'not valid JSON' });
-        continue;
-      }
-      try {
-        await fs.promises.access(dir);
-      } catch {
-        continue; // an account folder with no config dir yet
-      }
+    if (!fs.existsSync(dir)) continue; // an account folder with no config dir yet
+    const settings = loadClaudeSettings(dir, false);
+    if (settings === null) {
+      result.skipped.push({ file, reason: 'not a valid JSON object' });
+      continue;
     }
     if (settings.cleanupPeriodDays === days) continue;
     if (!overwrite && settings.cleanupPeriodDays !== undefined) continue;
-    settings.cleanupPeriodDays = days;
-    const tmp = `${file}.tmp-${process.pid}`;
-    await fs.promises.writeFile(tmp, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
-    await fs.promises.rename(tmp, file);
-    result.updated.push(file);
+    if (writeClaudeSettings({ ...settings, cleanupPeriodDays: days }, dir)) result.updated.push(file);
+    else result.skipped.push({ file, reason: 'could not write it' });
   }
   return result;
 }

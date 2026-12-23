@@ -1,54 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import * as path from 'path';
-import type { CommandResult } from '../../run-engine/reconcile';
-import { dirtyLines, isManagedWorktreePath, judgeWorktree, planOrphans, reapOwner, removeConfirmed, slugFrom, type CleanupDeps, type PrLookup } from '../worktree-cleanup';
+import { dirtyLines, isManagedWorktreePath, judgeWorktree, planOrphans, reapOwner, removeConfirmed, slugFrom, sweepTrash, TRASH_PREFIX, type PrLookup } from '../worktree-cleanup';
 
-const ROOT = path.resolve('/work');
-const WT = path.join(ROOT, '_wt-x-api');
-const ok = (stdout = ''): CommandResult => ({ code: 0, stdout, stderr: '' });
-const fail = (): CommandResult => ({ code: 1, stdout: '', stderr: 'x' });
-
-interface World {
-  status?: string;
-  ahead?: string;
-  pr?: PrLookup;
-  inPr?: boolean;
-  touched?: number;
-  existing?: string[];
-}
-
-function make(w: World): { deps: CleanupDeps; removed: string[]; gitCalls: string[][] } {
-  const removed: string[] = [];
-  const gitCalls: string[][] = [];
-  const existing = new Set((w.existing ?? [WT]).map((p) => path.resolve(p)));
-  const deps: CleanupDeps = {
-    async git(_cwd, argv) {
-      gitCalls.push([...argv]);
-      const k = argv.join(' ');
-      if (k === 'status --porcelain') return ok(w.status ?? '');
-      if (k.startsWith('rev-list')) return ok(w.ahead ?? '0');
-      if (k === 'branch --show-current') return ok('feat/x');
-      if (k.startsWith('remote get-url')) return ok('https://github.com/acme/api.git');
-      if (k.includes('--git-common-dir')) return ok(path.join(ROOT, 'api', '.git'));
-      if (k.startsWith('cat-file')) return ok();
-      if (k.startsWith('merge-base')) return w.inPr ? ok() : fail();
-      return ok();
-    },
-    exists: (p) => existing.has(path.resolve(p)),
-    removeTree: async (p) => {
-      removed.push(p);
-    },
-    sizeOf: async () => 100,
-    lastTouched: async () => w.touched ?? 0,
-    lookupPr: async () => w.pr ?? { state: 'merged', headSha: 'abc' },
-    now: () => 10 * 86_400_000,
-    bodhiRoot: ROOT,
-    buildOutput: ['.scannerwork'],
-    recentMs: 2 * 86_400_000,
-    log: () => undefined,
-  };
-  return { deps, removed, gitCalls };
-}
+import { make, ok, fail, ROOT, WT } from './fakes';
 
 const owner = { worktree: WT, scratch: `${WT}-scratch`, branch: 'feat/x', prNumber: 5, prUrl: 'https://github.com/acme/api/pull/5' };
 

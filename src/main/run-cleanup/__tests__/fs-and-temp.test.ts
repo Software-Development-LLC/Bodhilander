@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { removeTreeSafe } from '../fs-safe';
-import { expireTemp } from '../temp-expiry';
+import { expireTemp, measureTemp, untrustedRootReason } from '../temp-expiry';
 import { applyCleanupPeriod } from '../account-retention';
 
 let tmp: string;
@@ -72,6 +72,84 @@ describe('expireTemp', () => {
   });
 });
 
+describe('expireTemp refuses a temp root it cannot trust (blocker 2)', () => {
+  const day = 86_400_000;
+  const old = new Date(Date.now() - 30 * day);
+  /** `<dir>/old-project/old-session/a.txt`, aged 30 days. */
+  function victim(dir: string): string {
+    const session = path.join(dir, 'old-project', 'old-session');
+    fs.mkdirSync(session, { recursive: true });
+    fs.writeFileSync(path.join(session, 'a.txt'), 'precious');
+    for (const p of [path.join(session, 'a.txt'), session, path.dirname(session)]) fs.utimesSync(p, old, old);
+    return session;
+  }
+  const opts = (root: string) => ({ root, maxAgeDays: 7, now: Date.now(), liveSessionIds: new Set<string>() });
+
+  it('does not follow a root that is a link to somebody else\'s folder', async () => {
+    const home = path.join(tmp, 'victim-home');
+    const session = victim(home);
+    const root = path.join(tmp, 'claude');
+    linkDir(home, root);
+
+    const res = await expireTemp(opts(root));
+
+    expect(res.removed).toBe(0);
+    expect(res.skipped).toMatch(/is a link/);
+    expect(fs.readFileSync(path.join(session, 'a.txt'), 'utf8')).toBe('precious');
+  });
+
+  it('measures nothing under a link, and skips a root that is a plain file', async () => {
+    const home = path.join(tmp, 'victim-home');
+    victim(home);
+    const root = path.join(tmp, 'claude');
+    linkDir(home, root);
+    expect(await measureTemp(root)).toEqual({ bytes: 0, count: 0 });
+    const file = path.join(tmp, 'file');
+    fs.writeFileSync(file, 'x');
+    expect((await expireTemp(opts(file))).skipped).toMatch(/not a directory/);
+  });
+
+  it('expires nothing, and says nothing is wrong, when the root does not exist', async () => {
+    const res = await expireTemp(opts(path.join(tmp, 'nope')));
+    expect(res).toEqual({ removed: 0, freedBytes: 0 });
+  });
+
+  it.skipIf(process.platform === 'win32')('skips a root that is writable by its group or everyone', async () => {
+    const root = path.join(tmp, 'claude');
+    const session = victim(root);
+    for (const mode of [0o770, 0o757, 0o777]) {
+      fs.chmodSync(root, mode);
+      const res = await expireTemp(opts(root));
+      expect(res.skipped).toMatch(/writable by its group or everyone/);
+      expect(fs.existsSync(session)).toBe(true);
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('expires under a root only this user can write', async () => {
+    const root = path.join(tmp, 'claude');
+    const session = victim(root);
+    fs.chmodSync(root, 0o755);
+    expect(await untrustedRootReason(root)).toBeNull();
+    const res = await expireTemp(opts(root));
+    expect(res.removed).toBe(1);
+    expect(fs.existsSync(session)).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32' || typeof process.getuid !== 'function')('skips a root owned by another user', async () => {
+    const real = process.getuid;
+    const root = path.join(tmp, 'claude');
+    victim(root);
+    fs.chmodSync(root, 0o755);
+    // Pretend to be a different user rather than needing a second account.
+    process.getuid = () => (real?.call(process) ?? 0) + 1;
+    try {
+      expect(await untrustedRootReason(root)).toMatch(/owned by another user/);
+    } finally {
+      process.getuid = real;
+    }
+  });
+});
+
 describe('applyCleanupPeriod', () => {
   it('sets cleanupPeriodDays, keeps other keys, and skips a file that is not JSON', async () => {
     const a = path.join(tmp, 'a', '.claude');
@@ -101,5 +179,48 @@ describe('applyCleanupPeriod', () => {
 
     await applyCleanupPeriod(tmp, 14, true);
     expect(JSON.parse(fs.readFileSync(path.join(a, 'settings.json'), 'utf8')).cleanupPeriodDays).toBe(14);
+  });
+});
+
+describe('applyCleanupPeriod reuses the settings helpers', () => {
+  it('reads an empty settings file as {} instead of skipping it', async () => {
+    const a = path.join(tmp, 'a', '.claude');
+    fs.mkdirSync(a, { recursive: true });
+    fs.writeFileSync(path.join(a, 'settings.json'), '');
+    const res = await applyCleanupPeriod(tmp, 14);
+    expect(res.updated).toHaveLength(1);
+    expect(JSON.parse(fs.readFileSync(path.join(a, 'settings.json'), 'utf8'))).toEqual({ cleanupPeriodDays: 14 });
+  });
+
+  it('skips a settings file that is JSON but not an object, and an account with no config dir', async () => {
+    const a = path.join(tmp, 'a', '.claude');
+    fs.mkdirSync(a, { recursive: true });
+    fs.writeFileSync(path.join(a, 'settings.json'), '[1,2]');
+    fs.mkdirSync(path.join(tmp, 'b'), { recursive: true });
+    const res = await applyCleanupPeriod(tmp, 14);
+    expect(res.updated).toEqual([]);
+    expect(res.skipped).toHaveLength(1);
+    expect(fs.readFileSync(path.join(a, 'settings.json'), 'utf8')).toBe('[1,2]');
+    expect(fs.existsSync(path.join(tmp, 'b', '.claude'))).toBe(false);
+  });
+
+  it('two overlapping passes both succeed and leave valid JSON (no shared temp name to collide on)', async () => {
+    for (const id of ['a', 'b', 'c']) {
+      fs.mkdirSync(path.join(tmp, id, '.claude'), { recursive: true });
+      fs.writeFileSync(path.join(tmp, id, '.claude', 'settings.json'), JSON.stringify({ theme: id }));
+    }
+    const [one, two] = await Promise.all([applyCleanupPeriod(tmp, 14, true), applyCleanupPeriod(tmp, 14, true)]);
+    expect(one.skipped).toEqual([]);
+    expect(two.skipped).toEqual([]);
+    for (const id of ['a', 'b', 'c']) {
+      expect(JSON.parse(fs.readFileSync(path.join(tmp, id, '.claude', 'settings.json'), 'utf8'))).toEqual({ theme: id, cleanupPeriodDays: 14 });
+      expect(fs.readdirSync(path.join(tmp, id, '.claude'))).toEqual(['settings.json']);
+    }
+  });
+
+  it('refuses a bad day count', async () => {
+    fs.mkdirSync(path.join(tmp, 'a', '.claude'), { recursive: true });
+    expect((await applyCleanupPeriod(tmp, 0, true)).updated).toEqual([]);
+    expect((await applyCleanupPeriod(tmp, 1.5, true)).updated).toEqual([]);
   });
 });

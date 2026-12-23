@@ -1,8 +1,8 @@
 /**
- * The storage cleanup service (#483): reaps worktrees whose PR resolved, plans
- * the orphan sweep, expires Claude's temp folders and bounds account
- * transcripts. Everything is async and yields between folders, so it never
- * blocks startup or quit; `stop()` cancels between folders.
+ * The storage cleanup service (#483): wires the real database, file system,
+ * git and `gh` into `cleanup-core` and owns the timer. Reaps worktrees whose
+ * PR resolved (only for finished runs), plans the orphan sweep, expires
+ * Claude's temp folders and bounds account transcripts.
  */
 import { app } from 'electron';
 import * as fs from 'fs';
@@ -19,7 +19,6 @@ import {
   CLEANUP_PERIOD_PREF,
   CLEANUP_TEMP_DAYS_PREF,
   DEFAULT_BUILD_OUTPUT,
-  DEFAULT_CLEANUP_PERIOD_DAYS,
   DEFAULT_TEMP_DAYS,
   type CleanupReport,
   type CleanupVerdict,
@@ -27,21 +26,23 @@ import {
 } from '../../shared/cleanup-types';
 import { removeTreeSafe, sizeTreeSafe } from './fs-safe';
 import { applyCleanupPeriod } from './account-retention';
+import { createCleanup } from './cleanup-core';
+import { lookupPrWith } from './pr-lookup';
 import { expireTemp, measureTemp } from './temp-expiry';
-import { planOrphans, reapOwner, removeConfirmed, type CleanupDeps, type PrLookup } from './worktree-cleanup';
+import type { CleanupDeps, RunOwnership } from './worktree-cleanup';
 
 const SWEEP_EVERY_MS = 30 * 60_000;
 const STARTUP_DELAY_MS = 90_000;
 const RECENT_MS = 2 * 86_400_000;
+/** How long quitting waits for a pass partway through a folder before going on without it. */
+const QUIT_WAIT_MS = 1_200;
 
 let timer: NodeJS.Timeout | null = null;
-let cancelled = false;
-let running: Promise<CleanupReport> | null = null;
-let lastReport: CleanupReport | null = null;
 
 const accountsRoot = (): string => path.join(app.getPath('userData'), 'claude-accounts');
 // Claude Code writes its own scratch folders here, so this is the folder to expire, not one we create.
-const tempRoot = (): string => path.join(os.tmpdir(), 'claude'); // NOSONAR(S5443) reads and prunes Claude's folders; creates nothing
+// It is not ours, so `expireTemp` checks it is a real directory this user owns before deleting under it.
+const tempRoot = (): string => path.join(os.tmpdir(), 'claude');
 
 function intPref(key: string, fallback: number): number {
   const n = Number(getPreference(key));
@@ -54,27 +55,18 @@ function buildOutput(): string[] {
   return list.length > 0 ? list : [...DEFAULT_BUILD_OUTPUT];
 }
 
-/** The PR for a branch (or number), over REST: GraphQL's budget is shared with the whole app. */
-async function lookupPr(slug: string | null, branch: string, prNumber: number | null): Promise<PrLookup> {
-  const unknown: PrLookup = { state: 'unknown', headSha: null };
-  if (!slug) return unknown;
-  let endpoint: string | null = null;
-  if (prNumber) endpoint = `repos/${slug}/pulls/${prNumber}`;
-  else if (branch) endpoint = `repos/${slug}/pulls?state=all&head=${slug.split('/')[0]}:${encodeURIComponent(branch)}&per_page=5`;
-  if (!endpoint) return unknown;
-  const res = await runCommand(ghBin(), ['api', endpoint], { timeoutMs: 30_000 });
-  if (res.code !== 0) return unknown;
-  try {
-    const parsed = JSON.parse(res.stdout) as unknown;
-    const rows = (Array.isArray(parsed) ? parsed : [parsed]) as Record<string, unknown>[];
-    if (rows.length === 0) return { state: 'none', headSha: null };
-    const row = rows.find((r) => r.state === 'open') ?? rows[0];
-    const head = (row.head as { sha?: string } | undefined)?.sha ?? null;
-    if (row.state === 'open') return { state: 'open', headSha: head };
-    return { state: row.merged_at ? 'merged' : 'closed', headSha: head };
-  } catch {
-    return unknown;
+const samePath = (p: string): string => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+
+/** Read fresh on every call: a run can take a folder at any moment. */
+function runOwnership(p: string): RunOwnership {
+  const want = samePath(p);
+  let held: RunOwnership = 'none';
+  for (const o of runsRepo.listCleanupOwners()) {
+    if (samePath(o.worktree) !== want && (!o.scratch || samePath(o.scratch) !== want)) continue;
+    if (o.live) return 'live';
+    held = 'finished';
   }
+  return held;
 }
 
 function realDeps(root: string): CleanupDeps {
@@ -82,6 +74,8 @@ function realDeps(root: string): CleanupDeps {
     git: (cwd, argv) => runCommand(gitPath(), argv, { cwd, timeoutMs: 60_000 }),
     exists: (p) => fs.existsSync(p),
     removeTree: removeTreeSafe,
+    rename: (from, to) => fs.promises.rename(from, to),
+    runOwnership,
     sizeOf: sizeTreeSafe,
     lastTouched: async (p) => {
       let newest = 0;
@@ -96,7 +90,7 @@ function realDeps(root: string): CleanupDeps {
       }
       return newest;
     },
-    lookupPr,
+    lookupPr: (slug, branch, prNumber) => lookupPrWith((args) => runCommand(ghBin(), [...args], { timeoutMs: 30_000 }), slug, branch, prNumber),
     now: () => Date.now(),
     bodhiRoot: root,
     buildOutput: buildOutput(),
@@ -105,10 +99,14 @@ function realDeps(root: string): CleanupDeps {
   };
 }
 
+/** Claude session ids a running session or an open gate owns: their temp folders are never expired. */
 function liveSessionIds(): Set<string> {
   try {
-    const rows = getDatabase().prepare('SELECT claude_session_id FROM sessions WHERE ended_at IS NULL AND claude_session_id IS NOT NULL').all() as { claude_session_id: string }[];
-    return new Set(rows.map((r) => r.claude_session_id));
+    const db = getDatabase();
+    const sessions = db.prepare('SELECT claude_session_id FROM sessions WHERE ended_at IS NULL AND claude_session_id IS NOT NULL').all() as { claude_session_id: string }[];
+    // A gate waiting on a person keeps its scratchpad however long it waits.
+    const gates = db.prepare('SELECT claude_session_id FROM run_gates WHERE ended_at IS NULL AND claude_session_id IS NOT NULL').all() as { claude_session_id: string }[];
+    return new Set([...sessions, ...gates].map((r) => r.claude_session_id));
   } catch {
     return new Set();
   }
@@ -122,64 +120,46 @@ function listDir(root: string): string[] {
   }
 }
 
-/** Items 1-3 of #483: reap resolved owners, list orphans (never deleting them), expire temp. */
-export function runCleanup(): Promise<CleanupReport> {
-  if (running) return running;
-  running = (async (): Promise<CleanupReport> => {
-    const report: CleanupReport = { removed: [], kept: [], freedBytes: 0, orphans: [], tempRemoved: 0, finishedAt: '' };
-    const root = bodhiRoot();
-    if (root) {
-      const deps = realDeps(root);
-      const known = new Set<string>();
-      for (const owner of runsRepo.listCleanupOwners()) {
-        known.add(path.resolve(owner.worktree));
-        if (owner.scratch) known.add(path.resolve(owner.scratch));
-        if (cancelled) break;
-        if (owner.prNumber === null && !owner.prUrl) continue; // no PR yet: nothing resolved
-        try {
-          const one = await reapOwner(deps, owner);
-          report.removed.push(...one.removed);
-          report.kept.push(...one.kept);
-          report.freedBytes += one.freedBytes;
-        } catch (err) {
-          log.warn(`[Cleanup] ${owner.worktree}:`, err);
-        }
-      }
-      if (!cancelled) report.orphans = await planOrphans(deps, listDir, known);
-    }
-    if (!cancelled) {
-      const temp = await expireTemp({
-        root: tempRoot(),
-        maxAgeDays: intPref(CLEANUP_TEMP_DAYS_PREF, DEFAULT_TEMP_DAYS),
-        now: Date.now(),
-        liveSessionIds: liveSessionIds(),
-        isCancelled: () => cancelled,
-      });
-      report.tempRemoved = temp.removed;
-      report.freedBytes += temp.freedBytes;
-    }
-    await applyCleanupPeriod(accountsRoot(), intPref(CLEANUP_PERIOD_PREF, DEFAULT_CLEANUP_PERIOD_DAYS)).catch((err) => log.warn('[Cleanup] retention:', err));
-    report.finishedAt = new Date().toISOString();
-    lastReport = report;
-    return report;
-  })().finally(() => {
-    running = null;
-  });
-  return running;
+function storedPeriodDays(): number | null {
+  const raw = getPreference(CLEANUP_PERIOD_PREF);
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 1 ? n : null;
 }
+
+const cleanup = createCleanup({
+  deps: () => {
+    const root = bodhiRoot();
+    return root ? realDeps(root) : null;
+  },
+  owners: () => runsRepo.listCleanupOwners(),
+  listDir,
+  expireTemp: async (isCancelled) => {
+    const out = await expireTemp({
+      root: tempRoot(),
+      maxAgeDays: intPref(CLEANUP_TEMP_DAYS_PREF, DEFAULT_TEMP_DAYS),
+      now: Date.now(),
+      liveSessionIds: liveSessionIds(),
+      isCancelled,
+    });
+    if (out.skipped) log.warn(`[Cleanup] temp expiry skipped: ${out.skipped}`);
+    return out;
+  },
+  storedPeriodDays,
+  applyRetention: (days, overwrite) => applyCleanupPeriod(accountsRoot(), days, overwrite),
+  warn: (message, err) => log.warn(message, err),
+});
+
+/** Items 1-3 of #483: reap resolved owners, list orphans (never deleting them), expire temp. */
+export const runCleanup = (): Promise<CleanupReport> => cleanup.run();
 
 /** Delete the orphan folders a person confirmed (each re-judged first). */
-export async function removeConfirmedOrphans(paths: string[]): Promise<{ removed: string[]; kept: CleanupVerdict[]; freedBytes: number }> {
-  const root = bodhiRoot();
-  if (!root) return { removed: [], kept: [], freedBytes: 0 };
-  const out = await removeConfirmed(realDeps(root), paths);
-  if (lastReport) lastReport = { ...lastReport, orphans: lastReport.orphans.filter((o) => !out.removed.includes(o.path)) };
-  return out;
-}
+export const removeConfirmedOrphans = (paths: string[]): Promise<{ removed: string[]; kept: CleanupVerdict[]; freedBytes: number }> => cleanup.removeOrphans(paths);
 
-export function lastCleanupReport(): CleanupReport | null {
-  return lastReport;
-}
+export const lastCleanupReport = (): CleanupReport | null => cleanup.last();
+
+/** Re-apply transcript retention now (after the setting changes). */
+export const applyRetentionNow = (): Promise<unknown> => cleanup.retentionNow();
 
 export async function storageUsage(): Promise<StorageUsage> {
   const root = bodhiRoot();
@@ -198,17 +178,9 @@ export async function storageUsage(): Promise<StorageUsage> {
   return { worktreeBytes, worktreeCount, tempBytes: temp.bytes, tempCount: temp.count, transcriptBytes, bodhiRoot: root };
 }
 
-/** Re-apply transcript retention now (after the setting changes). */
-export async function applyRetentionNow(): Promise<unknown> {
-  // Only a valid stored number overwrites accounts; a blank or bad value must never fall back to the default here.
-  const n = Number(getPreference(CLEANUP_PERIOD_PREF));
-  if (!Number.isInteger(n) || n < 1) return null;
-  return applyCleanupPeriod(accountsRoot(), n, true);
-}
-
 export function startCleanupService(): void {
   if (timer) return;
-  cancelled = false;
+  cleanup.resume();
   const tick = (): void => {
     void runCleanup().catch((err) => log.warn('[Cleanup] pass failed:', err));
   };
@@ -221,8 +193,9 @@ export function startCleanupService(): void {
   timer.unref?.();
 }
 
-export function stopCleanupService(): void {
-  cancelled = true;
+/** Stop the timer, cancel between folders and wait (briefly) for a pass partway through one. */
+export async function stopCleanupService(): Promise<void> {
   if (timer) clearTimeout(timer);
   timer = null;
+  await cleanup.stop(QUIT_WAIT_MS);
 }

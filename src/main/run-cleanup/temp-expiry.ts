@@ -25,6 +25,33 @@ export interface TempExpiryOptions {
 export interface TempExpiryResult {
   removed: number;
   freedBytes: number;
+  /** Why the pass did nothing, when the root could not be trusted. */
+  skipped?: string;
+}
+
+/**
+ * Null when `root` is safe to scan and delete under, else why not.
+ *
+ * The temp folder is not ours: on Linux it is `/tmp/claude`, a world-writable place where another user
+ * can create that name first, as a link to somebody's home folder. `readdir` follows a link at the root,
+ * so everything below would be judged and deleted there. The root must itself be a real directory (not
+ * a link), and on POSIX owned by this user with no group or world write bit. A root that does not exist
+ * is fine: there is nothing to expire.
+ */
+export async function untrustedRootReason(root: string): Promise<string | null> {
+  let stat: fs.Stats;
+  try {
+    stat = await fs.promises.lstat(root);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? null : `cannot read ${root}`;
+  }
+  if (stat.isSymbolicLink()) return `${root} is a link`;
+  if (!stat.isDirectory()) return `${root} is not a directory`;
+  if (typeof process.getuid === 'function') {
+    if (stat.uid !== process.getuid()) return `${root} is owned by another user`;
+    if ((stat.mode & 0o022) !== 0) return `${root} is writable by its group or everyone`;
+  }
+  return null;
 }
 
 async function subdirs(dir: string): Promise<string[]> {
@@ -39,6 +66,8 @@ async function subdirs(dir: string): Promise<string[]> {
 
 export async function expireTemp(opts: TempExpiryOptions): Promise<TempExpiryResult> {
   const result: TempExpiryResult = { removed: 0, freedBytes: 0 };
+  const untrusted = await untrustedRootReason(opts.root);
+  if (untrusted) return { ...result, skipped: untrusted };
   const cutoff = opts.now - opts.maxAgeDays * 86_400_000;
   for (const project of await subdirs(opts.root)) {
     const projectDir = path.join(opts.root, project);
@@ -59,6 +88,7 @@ export async function expireTemp(opts: TempExpiryOptions): Promise<TempExpiryRes
 
 /** Bytes and session-folder count under the temp root, for the Storage view. */
 export async function measureTemp(root: string): Promise<{ bytes: number; count: number }> {
+  if (await untrustedRootReason(root)) return { bytes: 0, count: 0 };
   let count = 0;
   for (const project of await subdirs(root)) count += (await subdirs(path.join(root, project))).length;
   return { bytes: await sizeTreeSafe(root), count };
