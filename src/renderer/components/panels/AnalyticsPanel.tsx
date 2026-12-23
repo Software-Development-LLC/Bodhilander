@@ -1,7 +1,7 @@
 import React, { useState, useCallback } from 'react';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
-  PieChart, Pie, ResponsiveContainer, Legend,
+  PieChart, Pie, ResponsiveContainer,
 } from 'recharts';
 import { useAnalytics, TimeRange } from '../../store/analytics';
 import { useSessionStats, formatDuration as formatStatsDuration } from '../../store/session-stats';
