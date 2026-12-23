@@ -44,8 +44,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.removeListener('pty:data', listener);
     };
   },
-  onPtyExit: (callback: (id: string, exitCode: number) => void) => {
-    const listener = (_: Electron.IpcRendererEvent, id: string, exitCode: number) => callback(id, exitCode);
+  onPtyExit: (callback: (id: string, exitCode: number, signal?: number | null, unexpected?: boolean) => void) => {
+    const listener = (_: Electron.IpcRendererEvent, id: string, exitCode: number, signal?: number | null, unexpected?: boolean) =>
+      callback(id, exitCode, signal, unexpected);
     ipcRenderer.on('pty:exit', listener);
     return () => {
       ipcRenderer.removeListener('pty:exit', listener);

@@ -73,6 +73,7 @@ beforeEach(() => {
     primePty: noop,
     killSession: async () => {},
     onPtyData: noopSub,
+    onPtyExit: noopSub,
     onPtyResize: noopSub,
     onRelayResizeRequest: noopSub,
     onProviderInstallHint: (cb: (hint: ProviderInstallHint) => void) => {

@@ -239,6 +239,31 @@ function getWaitingPatterns(provider: ProviderDefinition | null): readonly RegEx
   return merged;
 }
 
+/** How a session's pty ended (#435); carried by the manager's 'ended' event. */
+export interface PtyEnding {
+  id: string;
+  pid: number;
+  exitCode: number | null;
+  signal: number | null;
+  uptimeMs: number | null;
+  lastState: string | null;
+  provider: string | null;
+  /** True when nobody asked for it: the process died on its own. */
+  unexpected: boolean;
+  /** 'vanished' = the liveness check found the pid gone and onExit never fired. */
+  reason: 'exit' | 'vanished';
+}
+
+function defaultPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM means it exists but is not ours; only ESRCH means gone.
+    return (err as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
+
 export class PtyManager extends EventEmitter {
   private sessions: Map<string, PtySession> = new Map();
   private readonly pendingKills: Map<string, PendingKill> = new Map();
@@ -256,9 +281,15 @@ export class PtyManager extends EventEmitter {
   /** Queued ptys not yet signalled, so killAll can signal them out of turn. */
   private readonly queuedSignals: Map<pty.IPty, () => void> = new Map();
   private apiPortSource: () => number | null = () => null;
+  /** Ptys the liveness check reported gone; their onExit, if it ever fires, stays quiet. */
+  private readonly vanished: WeakSet<pty.IPty> = new WeakSet();
+  private livenessTimer: NodeJS.Timeout | null = null;
+  /** Whether a pid still names a process. Injectable so tests need no real pid. */
+  private readonly pidAlive: (pid: number) => boolean;
 
-  constructor(opts?: { killGraceMs?: number; serializeTeardown?: boolean }) {
+  constructor(opts?: { killGraceMs?: number; serializeTeardown?: boolean; pidAlive?: (pid: number) => boolean }) {
     super();
+    this.pidAlive = opts?.pidAlive ?? defaultPidAlive;
     this.socketPath = getSocketPath();
     this.killGraceMs = opts?.killGraceMs ?? 3000;
     this.serializeTeardown = opts?.serializeTeardown ?? process.platform === 'win32';
@@ -411,12 +442,15 @@ export class PtyManager extends EventEmitter {
       }
     });
 
-    ptyProcess.onExit(({ exitCode }) => {
+    ptyProcess.onExit(({ exitCode, signal }) => {
       // Always release a kill() that is waiting on THIS process, even when the
       // id has since been re-used: the caller asked about this pty, not about
       // the id. Must precede the superseded check, or a kill whose id was
       // re-bound never resolves and the renderer awaits it forever.
       this.settleKill(id, ptyProcess);
+
+      // The liveness check already reported this pty as gone (#435).
+      if (this.vanished.has(ptyProcess)) return;
 
       if (this.isSupersededPty(id, ptyProcess)) {
         // A replacement is already running under this id (#164). This exit
@@ -445,6 +479,10 @@ export class PtyManager extends EventEmitter {
       // and a provider with no account support (staging never ran, so null)
       // keeps the original unconditional behavior.
       const session = this.sessions.get(id);
+      // #435: every exit leaves one line. Before this a normal exit was silent
+      // and node-pty's signal was thrown away, so a session that died under a
+      // signal left nothing to diagnose it from.
+      const ending = this.describeExit(id, ptyProcess, session, exitCode, signal);
       const resumeFailedEarly = !!session?.provider
         && session.resumeAttempted
         && exitCode !== 0
@@ -464,6 +502,7 @@ export class PtyManager extends EventEmitter {
           `age=${Date.now() - session.spawnedAt}ms). Clearing stored session ID ` +
           `and retrying with a fresh agent session.`
         );
+        const providerName = session.provider!.name;
         try {
           clearStoredClaudeSessionId(id);
         } catch (e) {
@@ -479,6 +518,9 @@ export class PtyManager extends EventEmitter {
         this.sessions.delete(id);
         try {
           this.createSession(id, cwd, true, providerId, replacementSize);
+          // #364: the conversation is gone; say so in the terminal instead of
+          // letting a fresh agent look like the one the user was talking to.
+          this.announceFreshStart(id, providerName, exitCode);
           return; // Successful retry — suppress the exit emission.
         } catch (e) {
           log.error(`[PTY] Resume-failure retry spawn failed for ${id}:`, e);
@@ -487,7 +529,8 @@ export class PtyManager extends EventEmitter {
       }
 
       if (session) this.disposeSessionTimers(session);
-      this.emit('exit', { id, exitCode });
+      this.emit('exit', { id, exitCode, signal: ending.signal, unexpected: ending.unexpected });
+      this.emit('ended', ending);
       this.sessions.delete(id);
       // A stopped session stops claiming a live account (#165).
       this.emit('liveAccount', { id, binding: null });
@@ -530,6 +573,22 @@ export class PtyManager extends EventEmitter {
   }
 
   /**
+   * Write a one-line notice into a session's terminal (live and replay
+   * buffer) saying its previous conversation could not be resumed and a new
+   * one was started (#364). Delivered through the normal 'data' event, so
+   * every attached viewer sees it.
+   */
+  private announceFreshStart(id: string, providerName: string, exitCode: number): void {
+    const session = this.sessions.get(id);
+    if (!session) return;
+    const notice =
+      `\r\n\x1b[33m[Bodhilander] ${providerName} could not resume the previous conversation ` +
+      `(exit code ${exitCode}), so this is a new conversation.\x1b[0m\r\n`;
+    appendScrollback(session, notice);
+    this.emit('data', { id, data: notice });
+  }
+
+  /**
    * Has `id` been re-bound to a different pty than the one whose callback is
    * running (#164)?
    *
@@ -550,6 +609,79 @@ export class PtyManager extends EventEmitter {
    * a second, contradictable notion of the same fact. Object identity cannot
    * collide and costs nothing.
    */
+  /**
+   * Log one `[PTY] exit` line and describe the end of a session (#435).
+   * `unexpected` is true when nobody asked for it: kill() drops the session
+   * from the map before signalling, so a pty still tracked here died on its own.
+   */
+  private describeExit(
+    id: string,
+    ptyProcess: pty.IPty,
+    session: PtySession | undefined,
+    exitCode: number | null,
+    signal: number | null | undefined,
+    reason: 'exit' | 'vanished' = 'exit',
+  ): PtyEnding {
+    const tracked = session !== undefined && session.pty === ptyProcess && !session.killing;
+    const ending: PtyEnding = {
+      id,
+      pid: ptyProcess.pid,
+      exitCode: exitCode ?? null,
+      // node-pty reports 0 for "no signal"; keep that as null.
+      signal: signal === 0 ? null : (signal ?? null),
+      uptimeMs: session ? Date.now() - session.spawnedAt : null,
+      lastState: session?.lastState ?? null,
+      provider: session?.provider?.name ?? null,
+      unexpected: tracked,
+      reason,
+    };
+    const line =
+      `[PTY] ${reason === 'vanished' ? 'Process vanished' : 'Exit'}: session ${id}` +
+      (ending.provider ? ` (${ending.provider})` : '') +
+      ` pid=${ending.pid} exitCode=${ending.exitCode} signal=${ending.signal}` +
+      ` uptimeMs=${ending.uptimeMs} lastState=${ending.lastState}` +
+      (ending.unexpected ? ' unexpected' : ' requested');
+    if (ending.unexpected) log.warn(line); else log.info(line);
+    return ending;
+  }
+
+  /**
+   * Start the periodic check for a pty whose process is gone without onExit
+   * ever firing (#435). Idempotent.
+   */
+  startLivenessCheck(intervalMs = 15_000): void {
+    if (this.livenessTimer) return;
+    this.livenessTimer = setInterval(() => this.checkLiveness(), intervalMs);
+    this.livenessTimer.unref?.();
+  }
+
+  stopLivenessCheck(): void {
+    if (this.livenessTimer) clearInterval(this.livenessTimer);
+    this.livenessTimer = null;
+  }
+
+  /** One pass of the liveness check; public so a test can drive it. */
+  checkLiveness(): void {
+    for (const [id, session] of Array.from(this.sessions)) {
+      if (session.killing || !session.pty.pid || this.pidAlive(session.pty.pid)) continue;
+      const ptyProcess = session.pty;
+      this.vanished.add(ptyProcess);
+      // Close the pty itself: kill() only signals the dead pid and leaves the
+      // fds open (#435). destroy() exists at runtime but not in the typings.
+      try {
+        (ptyProcess as unknown as { destroy?: () => void }).destroy?.();
+      } catch (err) {
+        log.debug(`[PTY] destroy of vanished pty ${id} failed (already gone):`, err);
+      }
+      const ending = this.describeExit(id, ptyProcess, session, null, null, 'vanished');
+      this.disposeSessionTimers(session);
+      this.sessions.delete(id);
+      this.emit('exit', { id, exitCode: null, signal: null, unexpected: true });
+      this.emit('ended', ending);
+      this.emit('liveAccount', { id, binding: null });
+    }
+  }
+
   private isSupersededPty(id: string, ptyProcess: pty.IPty): boolean {
     const current = this.sessions.get(id);
     return current !== undefined && current.pty !== ptyProcess;
