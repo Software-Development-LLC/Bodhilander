@@ -464,6 +464,7 @@ export class PtyManager extends EventEmitter {
           `age=${Date.now() - session.spawnedAt}ms). Clearing stored session ID ` +
           `and retrying with a fresh agent session.`
         );
+        const providerName = session.provider!.name;
         try {
           clearStoredClaudeSessionId(id);
         } catch (e) {
@@ -479,6 +480,9 @@ export class PtyManager extends EventEmitter {
         this.sessions.delete(id);
         try {
           this.createSession(id, cwd, true, providerId, replacementSize);
+          // #364: the conversation is gone; say so in the terminal instead of
+          // letting a fresh agent look like the one the user was talking to.
+          this.announceFreshStart(id, providerName, exitCode);
           return; // Successful retry — suppress the exit emission.
         } catch (e) {
           log.error(`[PTY] Resume-failure retry spawn failed for ${id}:`, e);
@@ -527,6 +531,22 @@ export class PtyManager extends EventEmitter {
     // covers first launch, the renderer's restart, the silent resume-failure
     // respawn, and every headless spawn (relay, HTTP API).
     this.emit('liveAccount', { id, binding: liveAccount });
+  }
+
+  /**
+   * Write a one-line notice into a session's terminal (live and replay
+   * buffer) saying its previous conversation could not be resumed and a new
+   * one was started (#364). Delivered through the normal 'data' event, so
+   * every attached viewer sees it.
+   */
+  private announceFreshStart(id: string, providerName: string, exitCode: number): void {
+    const session = this.sessions.get(id);
+    if (!session) return;
+    const notice =
+      `\r\n\x1b[33m[Bodhilander] ${providerName} could not resume the previous conversation ` +
+      `(exit code ${exitCode}), so this is a new conversation.\x1b[0m\r\n`;
+    appendScrollback(session, notice);
+    this.emit('data', { id, data: notice });
   }
 
   /**
