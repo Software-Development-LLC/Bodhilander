@@ -13,6 +13,7 @@ import * as keyVault from './key-vault';
 import { getDatabase, closeDatabase } from './database';
 import * as groupsRepo from './repositories/groups';
 import * as runsRepo from './repositories/runs';
+import { startCleanupService, stopCleanupService, runCleanup, removeConfirmedOrphans, lastCleanupReport, storageUsage, applyRetentionNow } from './run-cleanup/cleanup-service';
 import { startRunLoopService, stopRunLoopService, startBoardWatcherService, stopBoardWatcherService, listRunPermissions, answerRunPermission, armInitiativeDir, listHarnessRepos, prepareInitiativeFromApp, prepareCrossRepoRun, initiateFromBoard, getBoardWithRunState, readRunManifest, approveRunManifest, rejectRunManifest } from './run-engine/run-loop-service';
 import { loadOrchestrationConfig } from './github/orchestration-config';
 import * as sessionsRepo from './repositories/sessions';
@@ -1241,6 +1242,11 @@ safeHandle('arrival:resolveRelink', (sessionId: string, workingDir: string, kind
 });
 
 // Preferences IPC Handlers
+safeHandle('cleanup:usage', () => storageUsage());
+safeHandle('cleanup:last', () => lastCleanupReport());
+safeHandle('cleanup:run', () => runCleanup());
+safeHandle('cleanup:removeOrphans', (paths: string[]) => removeConfirmedOrphans(Array.isArray(paths) ? paths.filter((p) => typeof p === 'string') : []));
+safeHandle('cleanup:applyRetention', () => applyRetentionNow());
 safeHandle('prefs:get', (key: string) => {
   return prefsRepo.getPreference(key);
 });
@@ -1791,6 +1797,12 @@ app.whenReady().then(() => {
     // is a session manager first, and the engine ships behind it.
     log.error('[Main] Failed to start the run loop:', error);
   }
+  // Temp expiry and transcript retention do not depend on the engine, so they start whether or not it did.
+  try {
+    startCleanupService();
+  } catch (error) {
+    log.error('[Main] Failed to start storage cleanup:', error);
+  }
 }).catch((error) => {
   log.error('[Main] Failed to initialize app:', error);
 });
@@ -1910,6 +1922,8 @@ app.on('before-quit', (event) => {
   event.preventDefault();
   markAppQuitting();
 
+  // A cleanup pass partway through a folder gets a moment to stop before the database closes.
+  let cleanupStopped: Promise<void> = Promise.resolve();
   runGuardedShutdown({
     budgetMs: QUIT_CLEANUP_BUDGET_MS,
     log: (msg) => log.info(msg),
@@ -1955,12 +1969,14 @@ app.on('before-quit', (event) => {
         }
         stopBoardWatcherService();
         stopRunLoopService();
+        cleanupStopped = stopCleanupService();
         try {
           claudeDesktopAccessInstance?.onApiStopped();
         } catch (e) {
           log.error('Error removing the Claude Desktop discovery file on quit:', e);
         }
       },
+      settleServices: () => cleanupStopped,
       closeDatabase,
       logError: (message, err) => log.error(message, err),
     }),

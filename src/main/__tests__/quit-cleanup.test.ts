@@ -63,4 +63,29 @@ describe('runQuitCleanup', () => {
   test('the held save fits inside the guarded cleanup budget', () => {
     expect(HELD_ROTATION_SAVE_MS).toBeLessThan(QUIT_CLEANUP_BUDGET_MS);
   });
+
+  test('waits for work the services started, such as a cleanup pass, before closing the database', async () => {
+    const { order, steps, finishSave } = recorder();
+    let settle: () => void = () => undefined;
+    steps.settleServices = () => new Promise<void>(resolve => { settle = () => { order.push('services settled'); resolve(); }; });
+    const cleanup = runQuitCleanup(steps);
+    await Bun.sleep(5);
+    finishSave();
+    await Bun.sleep(5);
+    expect(order).not.toContain('database closed');
+    settle();
+    await cleanup;
+    expect(order.slice(-2)).toEqual(['services settled', 'database closed']);
+  });
+
+  test('a services settle that throws is logged and the database still closes', async () => {
+    const { order, steps, finishSave } = recorder();
+    steps.settleServices = async () => { throw new Error('stuck'); };
+    const cleanup = runQuitCleanup(steps);
+    await Bun.sleep(5);
+    finishSave();
+    await cleanup;
+    expect(order).toContain('Error settling services on quit:');
+    expect(order.at(-1)).toBe('database closed');
+  });
 });

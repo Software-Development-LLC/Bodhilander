@@ -59,7 +59,7 @@ export type WorktreeResult =
 
 /** `bodhi-code` → `code`; the worktree/branch names drop the `bodhi-` prefix like the harness. */
 const shortRepo = (repo: string): string => repo.replace(/^bodhi-/, '');
-const slugify = (initiative: string): string => initiative.toLowerCase().replace(/ /g, '-');
+export const slugify = (initiative: string): string => initiative.toLowerCase().replace(/ /g, '-');
 
 /** The worktree dir: a sibling inside BODHI_ROOT (a repo may pin its package manager one dir up). */
 export function worktreePath(bodhiRoot: string, initiative: string, repo: string): string {

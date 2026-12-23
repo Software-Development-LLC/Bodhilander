@@ -4,6 +4,7 @@ import { ProviderSettings } from './ProviderSettings';
 import { RemoteHostingSettings } from './RemoteHostingSettings';
 import { ClaudeDesktopSettings } from './ClaudeDesktopSettings';
 import { RunEngineSettings } from './RunEngineSettings';
+import { StorageSettings } from './StorageSettings';
 import { ClaudeAccountsPanel } from './ClaudeAccountsModal';
 import { HandoffPreparePanel } from './MachineHandoff';
 import { ArrivalReportModal } from './ArrivalReport';
@@ -21,6 +22,7 @@ export type SettingsTab =
   | 'remoteHosting'
   | 'claudeDesktop'
   | 'runEngine'
+  | 'storage'
   | 'updates';
 
 interface SettingsModalProps {
@@ -479,6 +481,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, i
               Run Engine
             </button>
             <button
+              className={navClass('storage')}
+              onClick={() => setActiveTab('storage')}
+            >
+              Storage
+            </button>
+            <button
               className={navClass('updates')}
               onClick={() => setActiveTab('updates')}
             >
@@ -838,6 +846,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, i
             {activeTab === 'claudeDesktop' && <ClaudeDesktopSettings />}
 
             {activeTab === 'runEngine' && <RunEngineSettings />}
+            {activeTab === 'storage' && <StorageSettings />}
 
             {activeTab === 'mobile' && (
               <div className="settings-section">

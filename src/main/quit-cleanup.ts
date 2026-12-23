@@ -13,6 +13,8 @@ export interface QuitCleanupSteps {
   saveHeldRotations: (budgetMs: number) => Promise<void>;
   killPtys: () => Promise<void>;
   stopServices: () => void;
+  /** Work `stopServices` started that must finish (inside the budget) before the database closes. */
+  settleServices?: () => Promise<void>;
   closeDatabase: () => void;
   logError: (message: string, err: unknown) => void;
 }
@@ -28,6 +30,11 @@ export async function runQuitCleanup(steps: QuitCleanupSteps): Promise<void> {
     steps.stopServices();
   } catch (e) {
     steps.logError('Error stopping services on quit:', e);
+  }
+  try {
+    await steps.settleServices?.();
+  } catch (e) {
+    steps.logError('Error settling services on quit:', e);
   }
   await savingHeldRotations;
   steps.closeDatabase();

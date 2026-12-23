@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { Group, Session, SessionEvent, SessionStats, GlobalStats, ClaudeAccount, AccountSwitchResult, AccountFailoverEvent, AccountUsageMap, LiveAccountBinding, LiveAccountBindings, ProviderStatus, ProviderInstallHint, ArenaRun, ArenaUpdate, KeyVaultStatus, RelayStatus, RelayShare, RelayResizeRequest, PortableExportResult, PortableImportResult, HandoffOfferState, HandoffPrepareResult, ArrivalReport, AccountRemovalCost, RunInboxRow, RunActiveRow, BoardResult, ConfigResult, RunPermissionRequest, RunArmResult, RunPrepareResult, RunCrossRepoPrepareResult, SeamManifest, ClaudeDesktopStatus, ClaudeDesktopActionResult } from '../shared/types';
+import type { StorageUsage, CleanupReport, CleanupVerdict } from '../shared/cleanup-types';
 
 // Get homedir from environment since os module isn't available in sandbox
 const homedir = process.env.HOME || process.env.USERPROFILE || '/';
@@ -276,6 +277,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     kind?: 'session' | 'group',
   ): Promise<ArrivalReport | null> =>
     ipcRenderer.invoke('arrival:resolveRelink', sessionId, workingDir, kind),
+
+  // Storage cleanup (#483)
+  cleanupUsage: (): Promise<StorageUsage> => ipcRenderer.invoke('cleanup:usage'),
+  cleanupLast: (): Promise<CleanupReport | null> => ipcRenderer.invoke('cleanup:last'),
+  cleanupRun: (): Promise<CleanupReport> => ipcRenderer.invoke('cleanup:run'),
+  cleanupRemoveOrphans: (paths: string[]): Promise<{ removed: string[]; kept: CleanupVerdict[]; freedBytes: number }> =>
+    ipcRenderer.invoke('cleanup:removeOrphans', paths),
+  cleanupApplyRetention: (): Promise<void> => ipcRenderer.invoke('cleanup:applyRetention'),
 
   // Preferences
   getPreference: (key: string): Promise<string | null> =>

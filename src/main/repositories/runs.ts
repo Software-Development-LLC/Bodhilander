@@ -13,7 +13,7 @@
  * YAML. Where the two disagree the file wins.
  */
 import { getDatabase } from '../database';
-import { NEEDS_A_PERSON, rollupState, type RunState } from '../run-engine/transitions';
+import { NEEDS_A_PERSON, isTerminal, rollupState, type RunState } from '../run-engine/transitions';
 import type { RunOwnerSummary } from '../../shared/types';
 import type { BootstrapState, RunKind } from '../run-engine/bootstrap';
 
@@ -1037,4 +1037,72 @@ export function listActive(): ActiveRow[] {
     repos: byRun.get(row.id) ?? [],
     owners: ownersByRun.get(row.id) ?? [],
   }));
+}
+
+/** One run owner with a worktree on disk, for the storage reaper (#483). */
+export interface CleanupOwnerRow {
+  runId: string;
+  repo: string;
+  worktree: string;
+  scratch: string | null;
+  branch: string;
+  base: string;
+  prNumber: number | null;
+  prUrl: string | null;
+  /**
+   * The run can still use this folder: it is not terminal, or a gate is open on it.
+   * `_wt-<initiative>-<repo>` and its branch are reused across runs, so a finished
+   * run's row can name a folder a newer live run is working in.
+   */
+  live: boolean;
+}
+
+/** Every owner that has a worktree on disk to account for, for the storage reaper (#483). */
+export function listCleanupOwners(): CleanupOwnerRow[] {
+  const rows = getDatabase()
+    .prepare(
+      `SELECT o.run_id, o.repo, o.worktree, o.scratch, o.branch, o.base, o.pr_number, o.pr_url, r.state AS run_state,
+              EXISTS(SELECT 1 FROM run_gates g WHERE g.run_id = o.run_id AND g.ended_at IS NULL) AS open_gate
+         FROM run_owners o JOIN runs r ON r.id = o.run_id
+        WHERE o.worktree != ''`,
+    )
+    .all() as {
+    run_id: string;
+    repo: string;
+    worktree: string;
+    scratch: string | null;
+    branch: string;
+    base: string;
+    pr_number: number | null;
+    pr_url: string | null;
+    run_state: RunState;
+    open_gate: number;
+  }[];
+  return rows.map((r) => ({
+    runId: r.run_id,
+    repo: r.repo,
+    worktree: r.worktree,
+    scratch: r.scratch,
+    branch: r.branch,
+    base: r.base,
+    prNumber: r.pr_number,
+    prUrl: r.pr_url,
+    live: !isTerminal(r.run_state) || r.open_gate === 1,
+  }));
+}
+
+/**
+ * Initiative keys of runs that can still use their folders: not terminal, or a gate open.
+ * A run that is still preparing has cut or resumed its `_wt-<initiative>-<repo>` folder before its
+ * owner rows exist, so the owner rows alone cannot say the folder is taken (#483).
+ */
+export function listLiveInitiativeKeys(): string[] {
+  const rows = getDatabase()
+    .prepare(
+      `SELECT r.initiative_key, r.state,
+              EXISTS(SELECT 1 FROM run_gates g WHERE g.run_id = r.id AND g.ended_at IS NULL) AS open_gate
+         FROM runs r`,
+    )
+    .all() as { initiative_key: string; state: RunState; open_gate: number }[];
+  return [...new Set(rows.filter((r) => !isTerminal(r.state) || r.open_gate === 1).map((r) => r.initiative_key))];
 }

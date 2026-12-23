@@ -675,3 +675,61 @@ describe('auto-drive dedup and per-day count (CO-722 Workstream B)', () => {
     expect(runs.countRunsCreatedSince(Date.now() - 24 * 60 * 60 * 1000)).toBe(0);
   });
 });
+
+describe('listCleanupOwners (#483)', () => {
+  const owner = (runId: string, repo = 'api') => ({
+    runId, repo, worktree: '/root/_wt-x-api', branch: 'feat/x', base: 'development',
+    scratch: '/root/_wt-x-api-scratch', agent: 'api-lead', status: 'pending', prNumber: 5, prUrl: 'https://github.com/acme/api/pull/5',
+  });
+  const newRun = (id: string, state: Parameters<typeof runs.setRunState>[1]) => {
+    runs.createRun({ ...BASE, id, pythonPath: null, permissionPosture: 'manual', budgetUsd: null });
+    runs.setRunState(id, state);
+    runs.upsertOwner(owner(id));
+  };
+
+  test.each(['preparing', 'provisioning', 'running', 'waitingChecks', 'waitingReview', 'inconclusive'] as const)(
+    'a run that is %s is live, whatever its PR says',
+    (state) => {
+      newRun('r', state);
+      expect(runs.listCleanupOwners()).toMatchObject([{ runId: 'r', base: 'development', live: true }]);
+    },
+  );
+
+  test.each(['done', 'approved', 'failed', 'abandoned'] as const)('a %s run with no open gate is not live', (state) => {
+    newRun('r', state);
+    expect(runs.listCleanupOwners()).toMatchObject([{ runId: 'r', live: false }]);
+  });
+
+  test('a finished run with a gate still open is live', () => {
+    newRun('r', 'done');
+    runs.startGate({ id: 'g', runId: 'r', gate: 2, agent: 'api-lead', posture: 'manual' });
+    expect(runs.listCleanupOwners()[0].live).toBe(true);
+    runs.finishGate('g', 'passed');
+    expect(runs.listCleanupOwners()[0].live).toBe(false);
+  });
+
+  test('an old finished run and a newer live run can name the same folder, each with its own flag', () => {
+    newRun('old', 'done');
+    newRun('new', 'running');
+    const rows = runs.listCleanupOwners();
+    expect(rows.map((r) => [r.runId, r.live]).sort()).toEqual([['new', true], ['old', false]]);
+    expect(new Set(rows.map((r) => r.worktree)).size).toBe(1);
+  });
+
+  test('an owner with no worktree recorded is left out', () => {
+    runs.createRun({ ...BASE, pythonPath: null, permissionPosture: 'manual', budgetUsd: null });
+    runs.upsertOwner({ ...owner(BASE.id), worktree: '' });
+    expect(runs.listCleanupOwners()).toEqual([]);
+  });
+
+  test('listLiveInitiativeKeys: runs still able to use their folders, before any owner row exists', () => {
+    runs.createRun({ ...BASE, id: 'a', initiativeKey: 'CO-1', pythonPath: null, permissionPosture: 'manual', budgetUsd: null });
+    runs.createRun({ ...BASE, id: 'b', initiativeKey: 'CO-2', pythonPath: null, permissionPosture: 'manual', budgetUsd: null });
+    runs.createRun({ ...BASE, id: 'c', initiativeKey: 'CO-3', pythonPath: null, permissionPosture: 'manual', budgetUsd: null });
+    runs.setRunState('a', 'preparing');
+    runs.setRunState('b', 'done');
+    runs.setRunState('c', 'abandoned');
+    runs.startGate({ id: 'g', runId: 'c', gate: 2, agent: 'x', posture: 'manual' });
+    expect(runs.listLiveInitiativeKeys().sort()).toEqual(['CO-1', 'CO-3']);
+  });
+});
