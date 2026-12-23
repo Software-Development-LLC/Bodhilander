@@ -4,6 +4,8 @@
  * in it is reachable from a unit test.
  */
 
+import type { ConfirmCopy } from './sheets';
+
 /** An invite as `GET /api/machines/:id/shares` returns it (the fields read here). */
 export interface WireShareInvite {
   id: string;
@@ -146,11 +148,22 @@ function guestDetail(g: WireShareGrant, now: number): string {
 }
 
 /** The question a revoke action asks, honest about what saying yes does. */
-export function confirmCopy(row: ShareRow): string {
-  if (row.action === 'Leave') return `Leave ${row.person}? You'll need a new link to come back.`;
-  if (row.kind === 'invite') return 'Cancel this invite? The link will stop working.';
-  if (row.pending) return `Refuse ${row.person}? They won't be let in.`;
-  return `Revoke access for ${row.person}? If they're connected, they'll be cut off.`;
+export function confirmCopy(row: ShareRow): ConfirmCopy {
+  if (row.action === 'Leave') {
+    return { title: `Leave ${row.person}?`, body: "You'll need a new link to come back.", yes: 'Leave', no: 'Stay' };
+  }
+  if (row.kind === 'invite') {
+    return { title: 'Cancel this invite?', body: 'The link will stop working.', yes: 'Cancel invite', no: 'Keep invite' };
+  }
+  if (row.pending) {
+    return { title: `Refuse ${row.person}?`, body: "They won't be let in.", yes: 'Refuse', no: 'Not now' };
+  }
+  return {
+    title: `Revoke access for ${row.person}?`,
+    body: "If they're connected, they'll be cut off.",
+    yes: 'Revoke access',
+    no: 'Keep access',
+  };
 }
 
 /**
