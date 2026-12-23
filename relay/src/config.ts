@@ -88,6 +88,36 @@ function parseBool(name: string, raw: string): boolean {
   return fail(`${name} must be a boolean (true/false/1/0/yes/no), got ${JSON.stringify(raw)}`);
 }
 
+function parseTrustedProxies(raw: string | undefined): string[] {
+  const entries = (raw ?? '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  // A bad entry can widen trust (an empty prefix reads as /0 and trusts every
+  // peer), so refuse it outright like every other malformed setting.
+  for (const entry of entries) {
+    if (!isValidProxyEntry(entry)) {
+      fail(
+        `TRUSTED_PROXY_CIDRS entries must be an IP address or an IPv4 CIDR like 10.0.0.0/8, got ${JSON.stringify(entry)}`,
+      );
+    }
+  }
+  return entries;
+}
+
+function proxyWarnings(trustProxy: boolean, trustedProxies: readonly string[]): string[] {
+  if (trustProxy && trustedProxies.length === 0) {
+    return [
+      'TRUST_PROXY is on but TRUSTED_PROXY_CIDRS is not set — X-Forwarded-For is honoured from any peer, ' +
+        'so the published port must be reachable only through the proxy.',
+    ];
+  }
+  if (!trustProxy && trustedProxies.length > 0) {
+    return ['TRUSTED_PROXY_CIDRS is set but TRUST_PROXY is off — the list has no effect.'];
+  }
+  return [];
+}
+
 export function loadConfig(env: Record<string, string | undefined> = process.env): LoadedConfig {
   const warnings: string[] = [];
 
@@ -124,28 +154,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 
   const trustProxy = env.TRUST_PROXY ? parseBool('TRUST_PROXY', env.TRUST_PROXY) : false;
 
-  const trustedProxies = (env.TRUSTED_PROXY_CIDRS ?? '')
-    .split(',')
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0);
-  // A bad entry can widen trust (an empty prefix reads as /0 and trusts every
-  // peer), so refuse it outright like every other malformed setting.
-  for (const entry of trustedProxies) {
-    if (!isValidProxyEntry(entry)) {
-      fail(
-        `TRUSTED_PROXY_CIDRS entries must be an IP address or an IPv4 CIDR like 10.0.0.0/8, got ${JSON.stringify(entry)}`,
-      );
-    }
-  }
-  if (trustProxy && trustedProxies.length === 0) {
-    warnings.push(
-      'TRUST_PROXY is on but TRUSTED_PROXY_CIDRS is not set — X-Forwarded-For is honoured from any peer, ' +
-        'so the published port must be reachable only through the proxy.',
-    );
-  }
-  if (!trustProxy && trustedProxies.length > 0) {
-    warnings.push('TRUSTED_PROXY_CIDRS is set but TRUST_PROXY is off — the list has no effect.');
-  }
+  const trustedProxies = parseTrustedProxies(env.TRUSTED_PROXY_CIDRS);
+  warnings.push(...proxyWarnings(trustProxy, trustedProxies));
 
   const allowedOrigins = (env.ALLOWED_ORIGINS ?? '')
     .split(',')
